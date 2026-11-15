@@ -1,6 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ReactNode } from 'react'
 import type { Client, Device } from './lib/api'
 import { App } from './App'
 
@@ -21,8 +20,7 @@ vi.mock('./lib/api', async (importOriginal) => ({
   api: mocks.api,
 }))
 vi.mock('./lib/live', () => ({ live: mocks.live }))
-vi.mock('./screens/Dashboard', () => ({ Dashboard: () => <p>Dashboard screen</p> }))
-vi.mock('./screens/clean/CleanDashboard', () => ({ CleanDashboard: () => <p>Clean dashboard</p> }))
+vi.mock('./screens/Dashboard', () => ({ Dashboard: () => <p>Dashboard screen</p>, DashboardSkeleton: () => <p>Dashboard loading</p> }))
 vi.mock('./screens/Statistics', () => ({ Statistics: () => <p>Statistics screen</p> }))
 vi.mock('./screens/Logs', () => ({ Logs: () => <p>Logs screen</p> }))
 vi.mock('./screens/Settings', () => ({
@@ -46,11 +44,7 @@ vi.mock('./screens/Devices', async () => {
       </div>}
     </div>
   }
-  return { Probe, Devices: (props: object) => <Probe name="Full devices" {...props} /> }
-})
-vi.mock('./screens/clean/CleanDevices', async () => {
-  const { Probe } = await import('./screens/Devices') as unknown as { Probe: (props: { name: string }) => ReactNode }
-  return { CleanDevices: (props: object) => <Probe name="Clean devices" {...props} /> }
+  return { Devices: (props: object) => <Probe name="Full devices" {...props} /> }
 })
 vi.mock('./screens/Clients', async () => {
   const { useEffect, useState } = await import('react')
@@ -68,11 +62,7 @@ vi.mock('./screens/Clients', async () => {
       </section>}
     </div>
   }
-  return { Probe, Clients: (props: object) => <Probe name="Full clients" {...props} /> }
-})
-vi.mock('./screens/clean/CleanClients', async () => {
-  const { Probe } = await import('./screens/Clients') as unknown as { Probe: (props: { name: string }) => ReactNode }
-  return { CleanClients: (props: object) => <Probe name="Clean clients" {...props} /> }
+  return { Clients: (props: object) => <Probe name="Full clients" {...props} /> }
 })
 
 const gateway: Device = {
@@ -199,16 +189,12 @@ describe('App command palette', () => {
     for (const name of withheld) expect(names).not.toContain(name)
   })
 
-  it.each([
-    ['full', 'Full devices'],
-    ['clean', 'Clean devices'],
-  ])('opens a device on the Devices screen of the %s view, and the panel keeps the focus', async (view, heading) => {
-    window.localStorage.setItem('oonfeewrt:view', view)
+  it('opens a device on the Devices screen, and the panel keeps the focus', async () => {
     await start()
     await choose('office')
     expect(window.location.pathname).toBe('/devices')
     expect(screen.getByRole('heading', { level: 1, name: 'Devices' })).toBeTruthy()
-    expect(screen.getByText(heading)).toBeTruthy()
+    expect(screen.getByText('Full devices')).toBeTruthy()
     expect(screen.getByRole('dialog', { name: 'device 4' })).toBeTruthy()
     // Past the shell's heading-focus timer: it must not pull focus out of the panel.
     await flush()
@@ -219,16 +205,12 @@ describe('App command palette', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Insights' })))
   })
 
-  it.each([
-    ['full', 'Full clients'],
-    ['clean', 'Clean clients'],
-  ])('opens a client on the Clients screen of the %s view', async (view, heading) => {
-    window.localStorage.setItem('oonfeewrt:view', view)
+  it('opens a client on the Clients screen', async () => {
     await start()
     await choose('laptop')
     expect(window.location.pathname).toBe('/clients')
     expect(screen.getByRole('heading', { level: 1, name: 'Clients' })).toBeTruthy()
-    expect(screen.getByText(heading)).toBeTruthy()
+    expect(screen.getByText('Full clients')).toBeTruthy()
     expect(screen.getByRole('region', { name: `client ${laptop.mac}` })).toBeTruthy()
     await flush()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'close client' }))

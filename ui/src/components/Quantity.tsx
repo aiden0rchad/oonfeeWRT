@@ -7,17 +7,25 @@ import './Quantity.css'
  * same size, one no-break space between them. `text` is the output of a
  * `lib/format` function ("49.9 Mbps", "−57 dBm", "16.5 GB"); the unit is
  * whatever follows the last no-break space. Text without a unit (a bare number,
- * "23%", "—") renders as a value only.
+ * "23%", "—") renders as a value only, unless `percent` asks for a closing
+ * percent sign to be set as the unit, with no space before it.
  */
-export function Quantity({ text, className }: { text: string; className?: string }) {
-  const split = text.lastIndexOf(NBSP)
+export function Quantity({ text, percent, className }: {
+  text: string
+  /** Set the sign of "23%" as its unit, where the figure stands beside others that have one. */
+  percent?: boolean
+  className?: string
+}) {
+  const space = text.lastIndexOf(NBSP)
+  const sign = space < 0 && percent === true && text.length > 1 && text.endsWith('%')
   const classes = className ? `quantity ${className}` : 'quantity'
-  if (split < 0) return <span className={classes}>{text}</span>
+  if (space < 0 && !sign) return <span className={classes}>{text}</span>
+  const split = sign ? text.length - 1 : space
   return (
     <span className={classes}>
       <span className="quantity-value">{text.slice(0, split)}</span>
-      {NBSP}
-      <span className="quantity-unit">{text.slice(split + 1)}</span>
+      {sign ? null : NBSP}
+      <span className="quantity-unit">{text.slice(sign ? split : split + 1)}</span>
     </span>
   )
 }

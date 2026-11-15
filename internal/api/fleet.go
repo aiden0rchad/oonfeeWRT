@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -979,6 +980,7 @@ type dashboard struct {
 	UnscopedDevices int                      `json:"unscoped_devices"`
 	GatewayUplinks  []dashboardGatewayUplink `json:"gateway_uplinks"`
 	WAN             dashboardWAN             `json:"wan"`
+	AccessPoints    []dashboardAccessPoint   `json:"access_points"`
 
 	Focused  int           `json:"focused_devices"`
 	Quiesced int           `json:"quiesced_devices"`
@@ -1029,26 +1031,36 @@ type dashboardWANGateway struct {
 }
 
 type dashboardWANMetrics struct {
-	Download  dashboardWANMetric `json:"download_bps"`
-	Upload    dashboardWANMetric `json:"upload_bps"`
-	Latency   dashboardWANMetric `json:"latency_ms"`
-	Loss      dashboardWANMetric `json:"loss_pct"`
-	Reachable dashboardWANMetric `json:"reachable"`
+	Download  dashboardMetric `json:"download_bps"`
+	Upload    dashboardMetric `json:"upload_bps"`
+	Latency   dashboardMetric `json:"latency_ms"`
+	Loss      dashboardMetric `json:"loss_pct"`
+	Reachable dashboardMetric `json:"reachable"`
 }
 
-type dashboardWANMetric struct {
-	Kind    string              `json:"kind"`
-	Unit    string              `json:"unit"`
-	Meaning string              `json:"meaning"`
-	Status  string              `json:"status"`
-	Value   *float64            `json:"value"`
-	AsOf    *int64              `json:"as_of"`
-	Points  []dashboardWANPoint `json:"points"`
+type dashboardMetric struct {
+	Kind    string           `json:"kind"`
+	Unit    string           `json:"unit"`
+	Meaning string           `json:"meaning"`
+	Status  string           `json:"status"`
+	Value   *float64         `json:"value"`
+	AsOf    *int64           `json:"as_of"`
+	Points  []dashboardPoint `json:"points"`
 }
 
-type dashboardWANPoint struct {
+type dashboardPoint struct {
 	TS    int64    `json:"ts"`
 	Value *float64 `json:"value"`
+}
+
+// dashboardAccessPoint is one adopted access point. Name and Status are the
+// device list's own values for the device.
+type dashboardAccessPoint struct {
+	DeviceID   int64           `json:"device_id"`
+	Name       string          `json:"name"`
+	Status     string          `json:"status"`
+	Clients    dashboardMetric `json:"clients"`
+	AirtimePct dashboardMetric `json:"airtime_pct"`
 }
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -1083,6 +1095,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	var selectedGateway *dashboardWANGateway
 	d.GatewayUplinks, selectedGateway = s.dashboardGatewayTopology(ctx, devices, now)
 	d.WAN = s.dashboardWANTelemetry(ctx, selectedGateway, now)
+	d.AccessPoints = s.dashboardAccessPoints(ctx, devices, d.WAN.From, d.WAN.To, now)
 
 	// This is exactly the Client Devices default scope and presence with its
 	// Wireless connection filter selected. In particular, a private MAC on a
@@ -1225,16 +1238,8 @@ func (s *Server) dashboardWANTelemetry(ctx context.Context, gateway *dashboardWA
 		Gateway: gateway, Resolution: "5m", BucketMS: dashboardWANBucketMS,
 		From: from.UnixMilli(), To: to.UnixMilli(),
 	}
-	points := func() []dashboardWANPoint {
-		out := make([]dashboardWANPoint, 0, int(dashboardWANWindow/telemetry.DefaultWindow))
-		for at := from; at.Before(to); at = at.Add(telemetry.DefaultWindow) {
-			out = append(out, dashboardWANPoint{TS: at.UnixMilli()})
-		}
-		return out
-	}
-	metric := func(kind telemetry.Kind, unit, meaning string) dashboardWANMetric {
-		return dashboardWANMetric{Kind: string(kind), Unit: unit, Meaning: meaning,
-			Status: "unavailable", Points: points()}
+	metric := func(kind telemetry.Kind, unit, meaning string) dashboardMetric {
+		return newDashboardMetric(kind, unit, meaning, out.From, out.To)
 	}
 	out.Metrics.Download = metric(telemetry.KindIfaceRx, "B/s",
 		"Bytes per second received by the gateway on the selected WAN interface from the upstream network.")
@@ -1279,7 +1284,7 @@ func (s *Server) dashboardWANTelemetry(ctx context.Context, gateway *dashboardWA
 		s.Log.Debug("could not read dashboard WAN telemetry", "device_id", gateway.DeviceID, "err", err)
 		return out
 	}
-	metrics := map[string]*dashboardWANMetric{
+	metrics := map[string]*dashboardMetric{
 		string(telemetry.KindIfaceRx):        &out.Metrics.Download,
 		string(telemetry.KindIfaceTx):        &out.Metrics.Upload,
 		string(telemetry.KindSiteWANLatency): &out.Metrics.Latency,
@@ -1308,16 +1313,194 @@ func (s *Server) dashboardWANTelemetry(ctx context.Context, gateway *dashboardWA
 		m.Value, m.AsOf = &value, &asOf
 	}
 	for _, m := range metrics {
-		if m.AsOf == nil {
-			continue
-		}
-		m.Status = "last_observed"
-		if age := now.UnixMilli() - *m.AsOf; age >= 0 && age <= dashboardWANFreshness.Milliseconds() {
-			m.Status = "fresh"
-		}
+		m.settle(now)
 	}
 	out.Freshness, out.AsOf = out.Metrics.Reachable.Status, out.Metrics.Reachable.AsOf
 	return out
+}
+
+// settle sets Status from AsOf under the WAN rule: no observation is
+// "unavailable", one within dashboardWANFreshness is "fresh", an older one is
+// "last_observed". Value and AsOf are never invented here.
+func (m *dashboardMetric) settle(now time.Time) {
+	if m.AsOf == nil {
+		m.Status = "unavailable"
+		return
+	}
+	m.Status = "last_observed"
+	if age := now.UnixMilli() - *m.AsOf; age >= 0 && age <= dashboardWANFreshness.Milliseconds() {
+		m.Status = "fresh"
+	}
+}
+
+// dashboardPoints is one empty point per bucket of [from, to), so a bucket
+// with no valid observation stays an explicit null rather than disappearing.
+func dashboardPoints(from, to int64) []dashboardPoint {
+	out := make([]dashboardPoint, 0, max(0, int((to-from)/dashboardWANBucketMS)))
+	for ts := from; ts < to; ts += dashboardWANBucketMS {
+		out = append(out, dashboardPoint{TS: ts})
+	}
+	return out
+}
+
+func newDashboardMetric(kind telemetry.Kind, unit, meaning string, from, to int64) dashboardMetric {
+	return dashboardMetric{Kind: string(kind), Unit: unit, Meaning: meaning,
+		Status: "unavailable", Points: dashboardPoints(from, to)}
+}
+
+const (
+	dashboardAPClientsMeaning = "Stations associated with the access point, summed over its wireless interfaces."
+	dashboardAPAirtimeMeaning = "Busiest radio's BSS load as hostapd advertises it to clients, as a percentage."
+)
+
+// dashboardAccessPoints lists adopted devices with the "ap" function, with the
+// latest client count and airtime from series already stored, over the same
+// window and buckets as the WAN telemetry. One store query serves every access
+// point. On a store error every access point is still listed, with both
+// metrics unavailable.
+func (s *Server) dashboardAccessPoints(ctx context.Context, devices []*store.Device,
+	from, to int64, now time.Time) []dashboardAccessPoint {
+	out := []dashboardAccessPoint{}
+	var ids []int64
+	for _, dev := range devices {
+		v := s.viewDevice(dev, now)
+		if !v.Adopted || !slices.Contains(v.Functions, string(model.FunctionAP)) {
+			continue
+		}
+		out = append(out, dashboardAccessPoint{DeviceID: v.ID, Name: v.Name, Status: v.Status,
+			Clients: newDashboardMetric(telemetry.KindAPClients, "stations",
+				dashboardAPClientsMeaning, from, to),
+			AirtimePct: newDashboardMetric(telemetry.KindAPAirtime, "%",
+				dashboardAPAirtimeMeaning, from, to)})
+		ids = append(ids, v.ID)
+	}
+	if len(out) == 0 {
+		return out
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
+		if a != b {
+			return a < b
+		}
+		return out[i].DeviceID < out[j].DeviceID
+	})
+
+	rows, _, _, err := s.Store.QueryObservabilityRollups(ctx, store.ObservabilityRollupQuery{
+		DeviceIDs: ids,
+		Kinds:     []string{string(telemetry.KindAPClients), string(telemetry.KindAPAirtime)},
+		From:      from, To: to,
+	})
+	if err != nil {
+		s.Log.Debug("could not read dashboard access point telemetry", "err", err)
+		return out
+	}
+
+	buckets := len(out[0].Clients.Points)
+	// device -> source -> value per bucket. A client source is one BSS
+	// interface; an airtime source is one radio, because several BSS on a radio
+	// advertise the same quantity.
+	clients := map[int64]map[string][]*float64{}
+	airtime := map[int64]map[string][]*float64{}
+	put := func(into map[int64]map[string][]*float64, device int64, source string, bucket int, value float64) {
+		sources := into[device]
+		if sources == nil {
+			sources = map[string][]*float64{}
+			into[device] = sources
+		}
+		series := sources[source]
+		if series == nil {
+			series = make([]*float64, buckets)
+			sources[source] = series
+		}
+		// Rows are unique per interface and bucket, so this only decides
+		// between BSS values that share a radio: the highest wins.
+		if series[bucket] == nil || value > *series[bucket] {
+			series[bucket] = &value
+		}
+	}
+	for _, row := range rows {
+		bucket := int((row.TS - from) / dashboardWANBucketMS)
+		if row.TS < from || bucket >= buckets || from+int64(bucket)*dashboardWANBucketMS != row.TS {
+			continue
+		}
+		switch row.Kind {
+		case string(telemetry.KindAPClients):
+			put(clients, row.DeviceID, row.Key, bucket, row.Avg)
+		case string(telemetry.KindAPAirtime):
+			put(airtime, row.DeviceID, apRadioOf(row.Key), bucket, row.Avg)
+		}
+	}
+	for i := range out {
+		out[i].Clients.fill(combineSeries(clients[out[i].DeviceID], buckets,
+			func(a, b float64) float64 { return a + b }), now)
+		out[i].AirtimePct.fill(combineSeries(airtime[out[i].DeviceID], buckets, math.Max), now)
+	}
+	return out
+}
+
+// apRadioOf is the radio an access point interface belongs to: the name up to
+// "-ap", so "phy0-ap1" is "phy0". A key without that pattern is its own radio.
+func apRadioOf(iface string) string {
+	if cut := strings.Index(iface, "-ap"); cut > 0 {
+		return iface[:cut]
+	}
+	return iface
+}
+
+// combineSeries folds several sources into one value per bucket. A bucket is
+// null when no source has a value in it, and also when a source has values
+// both before and after it but none in it: that source was reporting around
+// the bucket, so folding the others alone would silently drop it. A source
+// that starts or stops reporting inside the window is not a gap at its edges.
+func combineSeries(sources map[string][]*float64, buckets int,
+	fold func(a, b float64) float64) []*float64 {
+	out := make([]*float64, buckets)
+	gap := make([]bool, buckets)
+	for _, series := range sources {
+		first, last := -1, -1
+		for i, v := range series {
+			if v != nil {
+				if first < 0 {
+					first = i
+				}
+				last = i
+			}
+		}
+		for i, v := range series {
+			switch {
+			case v == nil:
+				if i > first && i < last {
+					gap[i] = true
+				}
+			case out[i] == nil:
+				value := *v
+				out[i] = &value
+			default:
+				folded := fold(*out[i], *v)
+				out[i] = &folded
+			}
+		}
+	}
+	for i := range out {
+		if gap[i] {
+			out[i] = nil
+		}
+	}
+	return out
+}
+
+// fill copies per-bucket values into the points and derives Value, AsOf and
+// Status from the newest bucket that holds one, exactly as the WAN metrics do.
+func (m *dashboardMetric) fill(values []*float64, now time.Time) {
+	for i, v := range values {
+		if v == nil || i >= len(m.Points) {
+			continue
+		}
+		m.Points[i].Value = v
+		asOf := m.Points[i].TS + dashboardWANBucketMS
+		m.Value, m.AsOf = v, &asOf
+	}
+	m.settle(now)
 }
 
 // wouldAlsoBroadcast names the OTHER devices that would start transmitting a

@@ -46,6 +46,13 @@ const dashboard = {
   focused_devices: 0,
   quiesced_devices: 0,
   series_count: 24,
+  access_points: [{
+    device_id: 2, name: 'Access point', status: 'online',
+    clients: { kind: 'ap_clients', unit: 'stations', meaning: 'Stations on this access point.', status: 'fresh', value: 1,
+      as_of: dashboardObservedAt, points: dashboardTimes.slice(-12).map((ts, index) => ({ ts, value: index % 3 })) },
+    airtime_pct: { kind: 'ap_airtime_pct', unit: '%', meaning: 'the radio driver does not report airtime', status: 'unavailable',
+      value: null, as_of: null, points: [] },
+  }],
   recent_events: [],
   recent_alert_events: [{
     ID: 4,
@@ -495,7 +502,7 @@ test('controller update modal traps focus, survives delayed dashboard data, snoo
   expect(box!.y + box!.height).toBeLessThanOrEqual(720)
 
   releaseDashboard()
-  await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Recent warnings need review.' })).toBeVisible()
   await expect(close).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
@@ -1094,6 +1101,18 @@ async function installControllerFixture(
   return unexpectedRequests
 }
 
+/**
+ * Type sizes are px tokens, so a 200% root size would change nothing. Doubling every
+ * element's computed size is what a browser's text-only zoom does to them.
+ */
+async function doubleTextSizes(page: Page) {
+  await page.evaluate(() => {
+    const elements = [...document.querySelectorAll<HTMLElement>('body, body *')]
+    const sizes = elements.map((element) => parseFloat(getComputedStyle(element).fontSize))
+    elements.forEach((element, index) => { element.style.fontSize = `${sizes[index] * 2}px` })
+  })
+}
+
 async function readOverflow(page: Page) {
   return page.evaluate(() => {
     const main = document.querySelector<HTMLElement>('#main-content')
@@ -1132,45 +1151,6 @@ async function expectWithinMain(page: Page, locator: Locator) {
   expect(element!.x + element!.width).toBeLessThanOrEqual(main!.x + main!.width + 1)
 }
 
-async function expectFleetValuesOnRight(cards: Locator) {
-  const baselines: Array<{ label: number; icon: number | null }> = []
-  for (const card of await cards.all()) {
-    const layout = await card.evaluate((element) => {
-      const value = element.querySelector('.ui-stat-value')!
-      const label = element.querySelector('.ui-stat-label')!
-      const note = element.querySelector('.ui-stat-note')
-      const range = document.createRange()
-      range.selectNodeContents(value)
-      const bounds = element.getBoundingClientRect()
-      const number = range.getBoundingClientRect()
-      const style = getComputedStyle(element)
-      const icon = element.querySelector('.dashboard-summary-icon')!.getBoundingClientRect()
-      return {
-        left: value.getBoundingClientRect().left, labelRight: label.getBoundingClientRect().right,
-        noteRight: note?.getBoundingClientRect().right,
-        labelTop: label.getBoundingClientRect().top - bounds.top,
-        iconTop: icon.height > 0 ? icon.top - bounds.top : null,
-        borders: [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth],
-        rightGap: bounds.right - number.right,
-        contained: number.left >= bounds.left && number.right <= bounds.right
-          && number.top >= bounds.top && number.bottom <= bounds.bottom,
-      }
-    })
-    expect(layout.left).toBeGreaterThanOrEqual(layout.labelRight - 1)
-    if (layout.noteRight != null) expect(layout.left).toBeGreaterThanOrEqual(layout.noteRight - 1)
-    expect(layout.rightGap).toBeLessThanOrEqual(18)
-    expect(layout.contained).toBe(true)
-    expect(['0px', '1px']).toContain(layout.borders[0])
-    expect(layout.borders.slice(1)).toEqual(['0px', '0px', '0px'])
-    if (layout.iconTop != null) expect(Math.abs(layout.labelTop - layout.iconTop)).toBeLessThanOrEqual(5)
-    baselines.push({ label: layout.labelTop, icon: layout.iconTop })
-  }
-  for (const key of ['label', 'icon'] as const) {
-    const offsets = baselines.map((baseline) => baseline[key]).filter((offset): offset is number => offset != null)
-    if (offsets.length > 0) expect(Math.max(...offsets) - Math.min(...offsets)).toBeLessThanOrEqual(1)
-  }
-}
-
 async function contrastRatio(locator: Locator) {
   return locator.evaluate((element) => {
     const rgb = (value: string) => (value.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number)
@@ -1195,165 +1175,294 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
       const unexpectedRequests = await installControllerFixture(page)
       await page.goto('/')
 
-      await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible()
+      const headline = page.getByRole('heading', { level: 1 })
+      await expect(headline).toHaveText('Recent warnings need review.')
+      await expect(page.locator('h1')).toHaveCount(1)
       await page.getByRole('button', { name: 'Expand navigation' }).click()
       await chooseTheme(page, theme)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-      await expect(page.getByText('fixture.warning')).toBeVisible()
-      await expect(page.getByText('Complete coverage')).toBeVisible()
 
-      const summaryCards = page.locator('.dashboard-stat-grid > .ui-card')
-      await expect(summaryCards).toHaveCount(5)
-      for (const [index, label] of ['Devices online', 'Wireless clients', 'Devices on the LAN', 'Devices in focus', 'Series collected'].entries()) {
-        const card = summaryCards.nth(index)
-        expect((await card.boundingBox())!.height).toBeLessThanOrEqual(100)
-        const caption = card.getByText(label, { exact: true })
-        await expect(caption).toBeVisible()
-        await expect(caption).toHaveCSS('font-size', '15px')
-        await expect(caption).toHaveCSS('font-weight', '600')
-        await expect(caption).toHaveCSS('color', theme === 'dark' ? 'rgb(255, 255, 255)' : 'rgb(20, 23, 28)')
-        if (viewport.width === 1280) {
-          expect(await caption.evaluate((element) => element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight)), `${label} stays on one line`).toBeLessThanOrEqual(1.05)
-        }
-        await expect(card.locator('.num')).toBeVisible()
-        await expect(card.locator('.num')).not.toHaveText('')
+      // Twelve columns, each its own stack: Internet, Access points and Recent activity on the left,
+      // Needs attention and Speed test on the right.
+      const section = (name: string) => page.getByRole('region', { name, exact: true })
+      const attention = section('Needs attention')
+      await expect(attention.getByText('fixture.warning')).toBeVisible()
+      const internet = section('Internet')
+      const boxes = await Promise.all(['Internet', 'Needs attention', 'Access points', 'Speed test', 'Recent activity']
+        .map(async (name) => (await section(name).boundingBox())!))
+      expect(boxes[1].x).toBeGreaterThanOrEqual(boxes[0].x + boxes[0].width)
+      expect(Math.abs(boxes[1].y - boxes[0].y)).toBeLessThanOrEqual(1)
+      expect(boxes[2].y).toBeGreaterThanOrEqual(boxes[0].y + boxes[0].height)
+      expect(boxes[3].x).toBeGreaterThanOrEqual(boxes[2].x + boxes[2].width)
+      // No hole under the shorter Needs attention: Speed test follows it, not the bottom of Internet.
+      expect(boxes[3].y - (boxes[1].y + boxes[1].height)).toBeLessThanOrEqual(17)
+      expect(Math.abs(boxes[4].x - boxes[2].x)).toBeLessThanOrEqual(1)
+      expect(boxes[4].y).toBeGreaterThanOrEqual(boxes[2].y + boxes[2].height)
+      for (const name of ['Fleet summary', 'Internet', 'Needs attention', 'Access points', 'Speed test', 'Recent activity']) {
+        await expectWithinMain(page, section(name))
       }
-      await expectFleetValuesOnRight(summaryCards)
 
-      const health = page.getByRole('region', { name: 'Internet health details' })
-      const healthCharts = health.locator('.dashboard-wan-metrics')
-      await expect(healthCharts.getByRole('img')).toHaveCount(4)
+      // The reachability timeline and the traffic chart each carry a text alternative.
+      await expect(internet.getByRole('img')).toHaveCount(2)
+      expect((await internet.locator('.dash-chart-plot').boundingBox())!.height).toBe(200)
+      const table = internet.locator('summary', { hasText: 'Show the figures as a table' })
+      await table.focus()
+      await table.press('Enter')
+      const historyTable = internet.getByRole('region', { name: 'Internet history table' })
+      await expect(historyTable.getByRole('row')).toHaveCount(73)
+      await expectWithinMain(page, historyTable)
+      await table.press('Enter')
+      await expect(historyTable).toBeHidden()
+
+      // An access point whose driver reports no airtime prints unknown with the reason, not a zero.
+      const accessPoint = section('Access points').getByRole('row', { name: /Access point/ })
+      await expect(accessPoint.getByRole('button', { name: 'Unknown: the radio driver does not report airtime' })).toBeVisible()
+
+      const previous = section('Speed test').locator('summary', { hasText: 'Previous tests' })
+      await previous.focus()
+      await previous.press('Enter')
       await expect(page.getByLabel(/Throughput history for 3 completed tests/)).toBeVisible()
-      expect(await healthCharts.evaluate((element) =>
-        getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)).toBe(2)
-      const operationCards = page.locator('.dashboard-operations-grid > section')
-      await expect(operationCards).toHaveCount(2)
-      const cardHeights = await operationCards.evaluateAll((cards) =>
-        cards.map((card) => card.getBoundingClientRect().height))
-      expect(Math.abs(cardHeights[0] - cardHeights[1])).toBeLessThanOrEqual(1)
-
-      const healthView = health.getByRole('group', { name: 'Internet health history view' })
-      await healthView.getByRole('button', { name: 'Table' }).click()
-      const healthTable = health.getByRole('region', { name: 'Internet health history table' })
-      await expect(healthTable.getByRole('row')).toHaveCount(73)
-      await expectWithinMain(page, healthTable)
-      await healthView.getByRole('button', { name: 'Chart' }).click()
+      await previous.press('Enter')
 
       const overflow = await readOverflow(page)
       expect(overflow.document).toBeLessThanOrEqual(1)
       expect(overflow.main).toBeLessThanOrEqual(1)
 
-      const noticeSummary = page.locator('.notice-summary', {
-        hasText: 'Current scoped evidence',
-      })
-      const lines = await noticeSummary.evaluate((element) => {
-        const style = getComputedStyle(element)
-        return element.getBoundingClientRect().height / Number.parseFloat(style.lineHeight)
-      })
-      expect(lines).toBeLessThanOrEqual(2.1)
-
-      const disclosure = page
-        .getByRole('group', { name: 'Information: Dashboard metrics' })
-        .locator('button[aria-haspopup="dialog"]')
-      await expect(disclosure).toHaveAccessibleName('How these counts are calculated')
-      const details = page.getByText(/“Wireless clients” is the same count/)
+      const disclosure = internet.getByRole('button', { name: 'How is this measured?' })
       await expect(disclosure).toHaveAttribute('aria-expanded', 'false')
-      await expect(details).toBeHidden()
       await disclosure.focus()
       await disclosure.press('Enter')
       await expect(disclosure).toHaveAttribute('aria-expanded', 'true')
-      const metricDialog = page.getByRole('dialog', { name: 'Information: Dashboard metrics' })
-      await expect(metricDialog).toBeVisible()
-      await expect(metricDialog.getByRole('button', {
-        name: 'Close Information: Dashboard metrics',
-      })).toBeFocused()
-      await expectWithinMain(page, metricDialog)
-      await expect(metricDialog.getByText(/“Wireless clients” is the same count/)).toBeVisible()
+      const measured = page.getByRole('dialog', { name: 'How the internet figures are measured' })
+      await expect(measured).toBeVisible()
+      await expect(measured.getByText('ICMP ping to 1.1.1.1, sent from the gateway')).toBeVisible()
+      await expectWithinMain(page, measured)
       const expandedOverflow = await readOverflow(page)
       expect(expandedOverflow.document).toBeLessThanOrEqual(1)
       expect(expandedOverflow.main).toBeLessThanOrEqual(1)
       await page.keyboard.press('Escape')
-      await expect(metricDialog).toBeHidden()
+      await expect(measured).toBeHidden()
       await expect(disclosure).toBeFocused()
       expect(unexpectedRequests).toEqual([])
     })
   }
 }
 
-for (const [width, columns] of [[320, 1], [768, 2], [1280, 5]]) {
-  test(`${width}px fleet strip uses ${columns} columns without separate card borders or clipped content`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 800 })
-    const unexpected = await installControllerFixture(page)
-    await page.goto('/')
-    if (width === 1280) await page.getByRole('button', { name: 'Expand navigation' }).click()
-    const strip = page.locator('.dashboard-stat-grid')
-    const cards = strip.locator(':scope > .ui-card')
-    await expect(cards).toHaveCount(5)
-    for (const theme of ['dark', 'light'] as const) {
-      await chooseTheme(page, theme)
-      await expect(strip).toHaveCSS('border-top-width', '1px')
-      await expect(strip).toHaveCSS('border-bottom-width', '1px')
-      expect(await strip.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)).toBe(columns)
-      for (let index = 0; index < 5; index++) {
-        await expect(cards.nth(index)).toHaveCSS('border-top-width', index < columns ? '0px' : '1px')
-      }
-      await expectFleetValuesOnRight(cards)
-      await expectWithinMain(page, strip)
-      expect((await readOverflow(page)).document).toBeLessThanOrEqual(1)
-      expect((await readOverflow(page)).main).toBeLessThanOrEqual(1)
+test('Dashboard keeps keyboard focus on a moved section when the width crosses 1024 px', async ({ page }) => {
+  const unexpectedRequests = await installControllerFixture(page)
+  const section = (name: string) => page.getByRole('region', { name, exact: true })
+  const controls = [
+    () => section('Needs attention').getByRole('button', { name: /fixture\.warning/ }),
+    () => section('Recent activity').getByRole('link', { name: 'All events', exact: true }),
+  ]
+  for (const control of controls) {
+    for (const [from, to] of [[1024, 1023], [1023, 1024]]) {
+      await page.setViewportSize({ width: from, height: 800 })
+      await page.goto('/')
+      await control().focus()
+      await expect(control()).toBeFocused()
+      await page.setViewportSize({ width: to, height: 800 })
+      // Two columns put Needs attention beside Internet; one column puts it above. The
+      // sections remount after the resize event, so wait for the new placement.
+      await expect.poll(async () => {
+        const attention = await section('Needs attention').boundingBox()
+        const internet = await section('Internet').boundingBox()
+        if (!attention || !internet) return false
+        return to >= 1024
+          ? attention.x >= internet.x + internet.width
+          : attention.y + attention.height <= internet.y
+      }).toBe(true)
+      await expect(control()).toBeFocused()
     }
-    expect(unexpected).toEqual([])
-  })
-}
+  }
+  expect(unexpectedRequests).toEqual([])
+})
 
-for (const width of [320, 1280]) {
-  test(`${width}px compact fleet cards preserve missing-evidence and exclusion details`, async ({ page }) => {
+test('Internet chart time labels thin out instead of overflowing when text is doubled at 320 px', async ({ page }) => {
+  const unexpectedRequests = await installControllerFixture(page)
+  const readLabels = () => page.evaluate(() => {
+    const row = document.querySelector<HTMLElement>('.dash-chart-times')!
+    const plot = document.querySelector<HTMLElement>('.dash-chart-plot')!.getBoundingClientRect()
+    const main = document.querySelector<HTMLElement>('#main-content')!
+    const all = [...row.children]
+    const shown = all.filter((label) => label.getClientRects().length > 0)
+    // The text itself, not its box: a wrapped label's box is wider than its glyphs.
+    const boxes = shown.map((label) => {
+      const range = document.createRange()
+      range.selectNodeContents(label)
+      return range.getBoundingClientRect()
+    })
+    return {
+      total: all.length,
+      shown: shown.length,
+      keepsEnds: shown[0] === all[0] && shown[shown.length - 1] === all[all.length - 1],
+      insidePlot: boxes.every((box) => box.left >= plot.left - 0.5 && box.right <= plot.right + 0.5),
+      overlapping: boxes.some((a, index) => boxes.slice(index + 1).some((b) =>
+        a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom)),
+      fontSize: parseFloat(getComputedStyle(row).fontSize),
+      mainOverflow: main.scrollWidth - main.clientWidth,
+    }
+  })
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await expect(page.locator('.dash-chart-times')).toBeVisible()
+  const wide = await readLabels()
+  expect(wide).toMatchObject({ total: 4, shown: 4, insidePlot: true, overlapping: false })
+  expect(wide.mainOverflow).toBeLessThanOrEqual(0)
+
+  await page.setViewportSize({ width: 320, height: 844 })
+  await doubleTextSizes(page)
+  const narrow = await readLabels()
+  expect(narrow.fontSize).toBe(wide.fontSize * 2)
+  expect(narrow.shown).toBeGreaterThanOrEqual(2)
+  expect(narrow).toMatchObject({ keepsEnds: true, insidePlot: true, overlapping: false })
+  expect(narrow.mainOverflow).toBeLessThanOrEqual(0)
+  expect(unexpectedRequests).toEqual([])
+})
+
+test('Dashboard text keeps clear of itself when text is doubled at 320 px', async ({ page }) => {
+  const unexpectedRequests = await installControllerFixture(page)
+  // Rows long enough to wrap at this width, in both lists.
+  const wrapping = 'fixture.warning that takes several lines to tell at this width'
+  await page.route('**/api/v1/dashboard', (route) => route.fulfill({ json: {
+    ...dashboard,
+    recent_alert_events: [{ ...dashboard.recent_alert_events[0], Event: wrapping }],
+    recent_events: [{ ID: 9, TS: Math.floor(dashboardObservedAt / 1000), DeviceID: 2, Category: 'system', Severity: 'info', Event: wrapping }],
+  } }))
+  const read = () => page.evaluate(() => {
+    type Box = { left: number; right: number; top: number; bottom: number }
+    // Text a sighted reader does not get: a closed disclosure's body, and anything clipped to a pixel.
+    const unseen = (node: Node) => {
+      let inSummary = false
+      for (let element = node.parentElement; element; element = element.parentElement) {
+        if (element.tagName === 'SUMMARY') inSummary = true
+        if (element instanceof HTMLDetailsElement && !element.open && !inSummary) return true
+        const box = element.getBoundingClientRect()
+        if (box.width <= 1 && box.height <= 1) return true
+      }
+      return false
+    }
+    // One box per line of each text node: the glyphs' own extent, not the element's.
+    const lineBoxes = (root: Element) => {
+      const boxes: Box[] = []
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.textContent?.trim() || unseen(node)) continue
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        boxes.push(...[...range.getClientRects()].filter((box) => box.width > 0.5 && box.height > 0.5))
+      }
+      return boxes
+    }
+    const collisions = (root: Element | null | undefined) => {
+      if (!root) return -1
+      const boxes = lineBoxes(root)
+      return boxes.reduce((count, a, index) => count + boxes.slice(index + 1).filter((b) =>
+        a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5).length, 0)
+    }
+    const section = (name: string) => [...document.querySelectorAll('main section')]
+      .find((item) => item.querySelector('h2')?.textContent === name)
+    const title = document.querySelector<HTMLElement>('.app-topbar .app-title-text')!
+    const main = document.querySelector<HTMLElement>('#main-content')!
+    // The names of the figure columns wherever they are printed: in the header row, or
+    // beside each figure as the cell's generated label. A label has no box of its own to
+    // read, so there the cell must hold everything it prints without overflowing.
+    const table = section('Access points')!.querySelector('table')!
+    const headers = [...table.querySelectorAll<HTMLElement>('thead th')]
+      .filter((header) => !unseen(header.firstChild!))
+      .map((header) => ({ text: header.textContent, cell: header }))
+    const labels = [...table.querySelectorAll<HTMLElement>('tbody td')]
+      .filter((cell) => !['none', 'normal'].includes(getComputedStyle(cell, '::before').content))
+      .map((cell) => ({ text: cell.dataset.label, cell }))
+    const names = [...headers, ...labels].map(({ text, cell }) => {
+      const box = cell.getBoundingClientRect()
+      const bounds = table.getBoundingClientRect()
+      return {
+        text,
+        inside: cell.scrollWidth <= cell.clientWidth && box.left >= bounds.left - 0.5 && box.right <= bounds.right + 0.5
+          && lineBoxes(cell).every((line) => line.left >= box.left - 0.5 && line.right <= box.right + 0.5),
+      }
+    })
+    return {
+      collisions: {
+        headline: collisions(document.querySelector('main h1')),
+        subline: collisions(document.querySelector('main h1 + p')),
+        attention: collisions(section('Needs attention')),
+        activity: collisions(section('Recent activity')),
+        accessPoints: collisions(section('Access points')),
+        title: collisions(title),
+      },
+      shownNames: [...new Set(names.map((name) => name.text))].sort(),
+      namesOutside: names.filter((name) => !name.inside).map((name) => name.text),
+      titleClipped: title.scrollHeight - title.clientHeight,
+      titleFontSize: parseFloat(getComputedStyle(title).fontSize),
+      mainOverflow: main.scrollWidth - main.clientWidth,
+    }
+  })
+  const clear = { headline: 0, subline: 0, attention: 0, activity: 0, accessPoints: 0, title: 0 }
+  const columnNames = ['Airtime, %', 'Avg clients', 'Client trend', 'Name']
+
+  await page.setViewportSize({ width: 320, height: 844 })
+  await page.goto('/')
+  const accessPoints = page.getByRole('region', { name: 'Access points', exact: true })
+  await expect(accessPoints.getByRole('button', { name: /^Access point/ })).toBeVisible()
+  const plain = await read()
+  expect(plain.collisions).toEqual(clear)
+  expect(plain.shownNames).toEqual(columnNames)
+  expect(plain.namesOutside).toEqual([])
+
+  await doubleTextSizes(page)
+  const doubled = await read()
+  expect(doubled.titleFontSize).toBe(plain.titleFontSize * 2)
+  expect(doubled.collisions).toEqual(clear)
+  // Every figure column is still named on screen, and each name stays inside its own cell.
+  expect(doubled.shownNames).toEqual(expect.arrayContaining(columnNames.filter((name) => name !== 'Name')))
+  expect(doubled.namesOutside).toEqual([])
+  expect(doubled.titleClipped).toBeLessThanOrEqual(0)
+  expect(doubled.mainOverflow).toBeLessThanOrEqual(0)
+  // The table is still a table to assistive technology, and the row still opens its device.
+  await expect(accessPoints.getByRole('columnheader')).toHaveCount(4)
+  expect(unexpectedRequests).toEqual([])
+  await accessPoints.getByRole('button', { name: /^Access point/ }).click()
+  await expect(page).toHaveURL(/\/devices/)
+})
+
+for (const width of [320, 768, 1280]) {
+  test(`${width}px fleet summary is one strip of totals that keeps missing-evidence and exclusion details`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 })
     const unexpected = await installControllerFixture(page)
     await page.route('**/api/v1/dashboard', (route) => route.fulfill({ json: {
       ...dashboard, wireless_clients: 123456, wireless_clients_complete: false,
-      upstream_devices: 123456, unscoped_devices: 789012, series_count: 1234567,
+      upstream_devices: 123456, unscoped_devices: 789012,
     } }))
     await page.goto('/')
 
-    const cards = page.locator('.dashboard-stat-grid > .ui-card')
-    const wireless = cards.filter({ hasText: 'Wireless clients' })
-    const unknown = wireless.getByRole('button', { name: 'Unknown: one or more devices did not report their current station set' })
+    const strip = page.getByRole('region', { name: 'Fleet summary' })
+    const entries = strip.getByRole('listitem')
+    await expect(entries).toHaveCount(3)
     // 4.9: one grouping convention ("1,240") for every count.
-    const missing = wireless.getByText('123,456 matching rows identified; full total unavailable', { exact: true })
-    const excluded = cards.filter({ hasText: 'Devices on the LAN' }).getByText('123,456 upstream, 789,012 unplaced not counted', { exact: true })
+    const excluded = strip.getByText('123,456 upstream, 789,012 unplaced not counted', { exact: true })
+    // The partial Wi-Fi count is withheld; the strip says it is unknown and why.
+    const missing = strip.getByRole('button', { name: 'Unknown: one or more devices did not report their current station set' })
     for (const theme of ['dark', 'light'] as const) {
       await chooseTheme(page, theme)
-      await expect(unknown).toBeVisible()
-      await expect(cards.filter({ hasText: 'Series collected' }).locator('.ui-stat-value')).toHaveText('1,234,567')
-      await expectFleetValuesOnRight(cards)
+      // No cards: an entry has no border or fill of its own.
+      for (const entry of await entries.all()) {
+        await expect(entry).toHaveCSS('border-top-width', '0px')
+        await expect(entry).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+      }
+      await expect(page.locator('.dash')).not.toContainText('123,456 on Wi-Fi')
       for (const detail of [missing, excluded]) {
         await expect(detail).toBeVisible()
         await expectWithinMain(page, detail)
-        const layout = await detail.evaluate((element) => {
-          const card = element.closest('.ui-card')!.getBoundingClientRect()
-          const rect = element.getBoundingClientRect()
-          const range = document.createRange()
-          range.selectNodeContents(element)
-          const text = range.getBoundingClientRect()
-          return {
-            card: { top: card.top, bottom: card.bottom, left: card.left, right: card.right },
-            detail: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
-            text: { top: text.top, bottom: text.bottom, left: text.left, right: text.right },
-            overflow: element.scrollHeight - element.clientHeight,
-          }
-        })
-        expect(layout.detail.top).toBeGreaterThanOrEqual(layout.card.top)
-        expect(layout.detail.bottom).toBeLessThanOrEqual(layout.card.bottom)
-        expect(layout.text.left).toBeGreaterThanOrEqual(layout.card.left)
-        expect(layout.text.right).toBeLessThanOrEqual(layout.card.right)
-        expect(layout.text.bottom).toBeLessThanOrEqual(layout.card.bottom)
-        expect(layout.overflow).toBeLessThanOrEqual(1)
       }
-      await unknown.focus()
+      await missing.focus()
       await expect(page.getByRole('tooltip').filter({ hasText: 'one or more devices did not report their current station set' })).toBeVisible()
-      await unknown.press('Escape')
+      await missing.press('Escape')
+      await expectWithinMain(page, strip)
       expect((await readOverflow(page)).document).toBeLessThanOrEqual(1)
+      expect((await readOverflow(page)).main).toBeLessThanOrEqual(1)
     }
     expect(unexpected).toEqual([])
   })
@@ -1364,16 +1473,13 @@ for (const viewport of [
   { width: 390, height: 844 },
   { width: 320, height: 568 },
 ]) {
-  test(`${viewport.width}px routine help and speed-test impact stay compact`, async ({ page }) => {
+  test(`${viewport.width}px speed-test impact and routine help stay compact`, async ({ page }) => {
     await page.setViewportSize(viewport)
     const unexpectedRequests = await installControllerFixture(page)
 
     await page.goto('/')
     const speed = page.getByRole('group', { name: 'Controller speed test' })
-    const metrics = page.getByRole('group', { name: 'Information: Dashboard metrics' })
     await expectWithinMain(page, speed)
-    await expect(metrics).toHaveAttribute('data-compact', 'true')
-    await expectWithinMain(page, metrics)
     const run = speed.getByRole('button', { name: 'Run speed test' })
     const impact = speed.getByRole('button', { name: 'Impact & consent' })
     await expect(run).toBeVisible()
@@ -1403,44 +1509,22 @@ for (const viewport of [
           actions.querySelector<HTMLElement>(':scope > .ui-button')!,
         ].map((control) => control.getBoundingClientRect())
         const [impactBounds, runBounds] = controls
-        const style = getComputedStyle(element)
-        // System fonts wrap differently on macOS and Linux; bound text lines, not a platform-specific 90px height.
-        const maxHeight = 5 * parseFloat(getComputedStyle(summary).lineHeight)
-          + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
-          + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)
         return {
-          height: bounds.height,
-          maxHeight,
           summaryClipped: summary.scrollHeight > summary.clientHeight + 1,
           contentContained: [summaryBounds, ...controls].every((box) =>
             box.width > 0 && box.height > 0 && box.left >= bounds.left - 1
             && box.right <= bounds.right + 1 && box.top >= bounds.top - 1 && box.bottom <= bounds.bottom + 1),
-          summaryOverlap: summaryBounds.right > actions.getBoundingClientRect().left + 1,
+          // The consequence line sits above the actions, in the 4-column side of the grid.
+          summaryOverlap: summaryBounds.bottom > actions.getBoundingClientRect().top + 1,
           controlsOverlap: !(impactBounds.right <= runBounds.left || runBounds.right <= impactBounds.left
             || impactBounds.bottom <= runBounds.top || runBounds.bottom <= impactBounds.top),
         }
       })
-      expect(compact.height).toBeLessThanOrEqual(compact.maxHeight + 1)
       expect(compact.summaryClipped).toBe(false)
       expect(compact.contentContained).toBe(true)
       expect(compact.summaryOverlap).toBe(false)
       expect(compact.controlsOverlap).toBe(false)
-      expect((await metrics.boundingBox())!.height).toBeLessThanOrEqual(64)
     }
-
-    const metricDisclosure = metrics.locator('button[aria-haspopup="dialog"]')
-    await expect(metricDisclosure).toHaveAccessibleName('How these counts are calculated')
-    await expect(metricDisclosure).toHaveAttribute('aria-expanded', 'false')
-    expect((await metricDisclosure.boundingBox())!.height).toBeGreaterThanOrEqual(24)
-    await metricDisclosure.focus()
-    await metricDisclosure.press('Enter')
-    await expect(metricDisclosure).toHaveAttribute('aria-expanded', 'true')
-    const metricDialog = page.getByRole('dialog', { name: 'Information: Dashboard metrics' })
-    await expect(metricDialog).toBeVisible()
-    await expectWithinMain(page, metricDialog)
-    await page.keyboard.press('Escape')
-    await expect(metricDisclosure).toHaveAttribute('aria-expanded', 'false')
-    await expect(metricDisclosure).toBeFocused()
 
     await page.goto('/logs')
     const sources = page.getByRole('group', { name: 'Information: General event sources' })
@@ -1903,7 +1987,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
       expect(overflow.main).toBeLessThanOrEqual(1)
 
       for (const route of [
-        { name: 'Dashboard', control: 'Live controller view' },
+        { name: 'Dashboard', control: 'Internet', heading: 'Recent warnings need review.' },
         { name: 'Insights', control: '24h' },
         { name: 'Topology', control: 'Current' },
         { name: 'Radios', control: 'Refresh' },
@@ -1911,9 +1995,11 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
         { name: 'Settings', control: 'Network' },
       ]) {
         await page.getByRole('button', { name: route.name, exact: true }).click()
-        const heading = page.getByRole('heading', { level: 1, name: route.name, exact: true })
+        // The dashboard's h1 is its headline sentence, in the page; everywhere else it is the top-bar title.
+        const heading = page.getByRole('heading', { level: 1, name: route.heading ?? route.name, exact: true })
         await expect(heading).toHaveCount(1)
-        await expect(heading.locator('xpath=ancestor::header')).toHaveClass(/app-topbar/)
+        await expect(page.locator('h1')).toHaveCount(1)
+        if (!route.heading) await expect(heading.locator('xpath=ancestor::header')).toHaveClass(/app-topbar/)
         await expect(page.locator('#main-content').getByText(route.control, { exact: true }).first()).toBeVisible()
         overflow = await readOverflow(page)
         expect(overflow.document).toBeLessThanOrEqual(1)
@@ -2013,14 +2099,16 @@ test('320px narrow dashboard, Logs pager, and Channel Plan do not clip', async (
   const unexpectedRequests = await installControllerFixture(page)
 
   await page.goto('/')
-  await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible()
-  const health = page.getByRole('region', { name: 'Internet health details' })
-  await expect(health.getByRole('img')).toHaveCount(4)
-  await expectWithinMain(page, health)
-  const healthView = health.getByRole('group', { name: 'Internet health history view' })
-  await healthView.getByRole('button', { name: 'Table' }).click()
-  await expectWithinMain(page, health.getByRole('region', { name: 'Internet health history table' }))
-  await healthView.getByRole('button', { name: 'Chart' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Recent warnings need review.' })).toBeVisible()
+  const internet = page.getByRole('region', { name: 'Internet', exact: true })
+  await expect(internet.getByRole('img')).toHaveCount(2)
+  await expectWithinMain(page, internet)
+  expect((await internet.locator('.dash-chart-plot').boundingBox())!.height).toBe(160)
+  await internet.locator('summary', { hasText: 'Show the figures as a table' }).click()
+  await expectWithinMain(page, internet.getByRole('region', { name: 'Internet history table' }))
+  await internet.locator('summary', { hasText: 'Show the figures as a table' }).click()
+  await expectWithinMain(page, page.getByRole('region', { name: 'Access points', exact: true }))
+  await page.getByRole('region', { name: 'Speed test', exact: true }).locator('summary', { hasText: 'Previous tests' }).click()
   const speedChart = page.getByLabel(/Throughput history for 3 completed tests/)
   await expect(speedChart).toBeVisible()
   await expectWithinMain(page, speedChart)
@@ -2101,9 +2189,9 @@ for (const theme of ['dark', 'light'] as const) {
     }
 
     await page.goto('/')
-    const health = page.getByRole('region', { name: 'Internet health details' })
-    await expect(health.getByRole('img')).toHaveCount(4)
-    await expectWithinMain(page, health)
+    const internet = page.getByRole('region', { name: 'Internet', exact: true })
+    await expect(internet.getByRole('img')).toHaveCount(2)
+    await expectWithinMain(page, internet)
     const overflow = await readOverflow(page)
     expect(overflow.document).toBeLessThanOrEqual(1)
     expect(overflow.main).toBeLessThanOrEqual(1)
@@ -2211,79 +2299,73 @@ for (const width of [320, 1280, 1440, 1920]) {
   })
 }
 
-for (const view of ['full', 'clean'] as const) {
-  test(`${view} view command palette jumps to a screen and opens a client from the keyboard`, async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 800 })
-    const unexpectedRequests = await installControllerFixture(page)
-    await routeClientObservability(page)
-    await page.addInitScript((value) => window.localStorage.setItem('oonfeewrt:view', value), view)
-    await page.goto('/')
-    await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
-    const palette = page.locator('dialog.command-palette')
-    const field = page.getByRole('combobox', { name: 'Search screens, devices and clients' })
-    const trigger = page.getByRole('button', { name: 'Search', exact: true })
-    await expect(trigger.locator('.app-palette-control-hint')).toBeVisible()
+test('command palette jumps to a screen and opens a client from the keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const unexpectedRequests = await installControllerFixture(page)
+  await routeClientObservability(page)
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
+  const palette = page.locator('dialog.command-palette')
+  const field = page.getByRole('combobox', { name: 'Search screens, devices and clients' })
+  const trigger = page.getByRole('button', { name: 'Search', exact: true })
+  await expect(trigger.locator('.app-palette-control-hint')).toBeVisible()
 
-    await page.keyboard.press('ControlOrMeta+k')
-    await expect(field).toBeFocused()
-    // Fourteen screens (the eight destinations, the four Insights tabs, Adopt and
-    // Accounts) and the six Settings tabs an owner may open.
-    await expect(page.getByRole('option')).toHaveCount(20)
-    await field.fill('fixture')
-    await expect(page.getByRole('option', { name: /Fixture phone/ })).toHaveAttribute('aria-selected', 'true')
-    await page.keyboard.press('Enter')
-    await expect(page).toHaveURL(/\/clients$/)
-    await expect(page.locator(view === 'clean' ? '.clean-clients' : '.client-observability-workspace.is-open')).toBeVisible()
-    const closePanel = page.getByRole('button', { name: 'Close client observability' })
-    await expect(closePanel).toBeFocused()
-    // The shell focuses a new screen's heading on a timer; the opened panel keeps the focus.
-    await page.waitForTimeout(250)
-    await expect(closePanel).toBeFocused()
+  await page.keyboard.press('ControlOrMeta+k')
+  await expect(field).toBeFocused()
+  // Fourteen screens (the eight destinations, the four Insights tabs, Adopt and
+  // Accounts) and the six Settings tabs an owner may open.
+  await expect(page.getByRole('option')).toHaveCount(20)
+  await field.fill('fixture')
+  await expect(page.getByRole('option', { name: /Fixture phone/ })).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/clients$/)
+  await expect(page.locator('.client-observability-workspace.is-open')).toBeVisible()
+  const closePanel = page.getByRole('button', { name: 'Close client observability' })
+  await expect(closePanel).toBeFocused()
+  // The shell focuses a new screen's heading on a timer; the opened panel keeps the focus.
+  await page.waitForTimeout(250)
+  await expect(closePanel).toBeFocused()
 
-    // Escape closes the palette alone, not the panel behind it, and focus returns.
-    await page.keyboard.press('ControlOrMeta+k')
-    await expect(palette).toHaveAttribute('open', '')
-    await page.keyboard.press('Escape')
-    await expect(palette).not.toHaveAttribute('open')
-    await expect(closePanel).toBeFocused()
+  // Escape closes the palette alone, not the panel behind it, and focus returns.
+  await page.keyboard.press('ControlOrMeta+k')
+  await expect(palette).toHaveAttribute('open', '')
+  await page.keyboard.press('Escape')
+  await expect(palette).not.toHaveAttribute('open')
+  await expect(closePanel).toBeFocused()
 
-    await page.keyboard.press('ControlOrMeta+k')
-    await field.fill('logs')
-    await page.keyboard.press('Enter')
-    await expect(page).toHaveURL(/\/logs$/)
-    await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
-    expect(unexpectedRequests).toEqual([])
-  })
-}
+  await page.keyboard.press('ControlOrMeta+k')
+  await field.fill('logs')
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/logs$/)
+  await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
+  expect(unexpectedRequests).toEqual([])
+})
 
 test.describe('touch command palette', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
-  for (const view of ['full', 'clean'] as const) {
-    test(`${view} view opens from the top bar as a sheet and opens a client`, async ({ page }) => {
-      const unexpectedRequests = await installControllerFixture(page)
-      await routeClientObservability(page)
-      await page.addInitScript((value) => window.localStorage.setItem('oonfeewrt:view', value), view)
-      await page.goto('/')
-      const trigger = page.getByRole('button', { name: 'Search', exact: true })
-      await expect(trigger.locator('.app-palette-control-hint')).toBeHidden()
-      const target = (await trigger.boundingBox())!
-      expect(target.width).toBeGreaterThanOrEqual(44)
-      expect(target.height).toBeGreaterThanOrEqual(44)
-      await trigger.tap()
-      const field = page.getByRole('combobox', { name: 'Search screens, devices and clients' })
-      await expect(field).toBeFocused()
-      const sheet = (await page.locator('dialog.command-palette').boundingBox())!
-      expect(sheet.x).toBe(0)
-      expect(sheet.y).toBe(0)
-      expect(Math.round(sheet.width)).toBe(390)
-      expect(sheet.height).toBeLessThanOrEqual(844)
-      await field.fill('fixture')
-      await page.getByRole('option', { name: /Fixture phone/ }).tap()
-      await expect(page.getByText('Client observability · Fixture phone')).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Close client observability' })).toBeFocused()
-      expect((await readOverflow(page)).document).toBeLessThanOrEqual(1)
-      expect(unexpectedRequests).toEqual([])
-    })
-  }
+  test('opens from the top bar as a sheet and opens a client', async ({ page }) => {
+    const unexpectedRequests = await installControllerFixture(page)
+    await routeClientObservability(page)
+    await page.goto('/')
+    const trigger = page.getByRole('button', { name: 'Search', exact: true })
+    await expect(trigger.locator('.app-palette-control-hint')).toBeHidden()
+    const target = (await trigger.boundingBox())!
+    expect(target.width).toBeGreaterThanOrEqual(44)
+    expect(target.height).toBeGreaterThanOrEqual(44)
+    await trigger.tap()
+    const field = page.getByRole('combobox', { name: 'Search screens, devices and clients' })
+    await expect(field).toBeFocused()
+    const sheet = (await page.locator('dialog.command-palette').boundingBox())!
+    expect(sheet.x).toBe(0)
+    expect(sheet.y).toBe(0)
+    expect(Math.round(sheet.width)).toBe(390)
+    expect(sheet.height).toBeLessThanOrEqual(844)
+    await field.fill('fixture')
+    await page.getByRole('option', { name: /Fixture phone/ }).tap()
+    await expect(page.getByText('Client observability · Fixture phone')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Close client observability' })).toBeFocused()
+    expect((await readOverflow(page)).document).toBeLessThanOrEqual(1)
+    expect(unexpectedRequests).toEqual([])
+  })
 })

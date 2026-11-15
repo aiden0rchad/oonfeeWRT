@@ -21,6 +21,17 @@ describe('Quantity', () => {
       unmount()
     }
   })
+
+  it('sets a percent sign as the unit, with no space before it, only where asked', () => {
+    const { container, rerender } = render(<Quantity text="0.3%" percent />)
+    expect(container.querySelector('.quantity-value')?.textContent).toBe('0.3')
+    expect(container.querySelector('.quantity-unit')?.textContent).toBe('%')
+    expect(container.textContent).toBe('0.3%')
+
+    rerender(<Quantity text={'\u2014'} percent />)
+    expect(container.querySelector('.quantity-unit')).toBeNull()
+    expect(container.textContent).toBe('\u2014')
+  })
 })
 
 describe('Age', () => {

@@ -1,0 +1,1659 @@
+/* The dashboard (design direction 4.4, 4.9–4.12): one sentence, then the
+ * evidence. No section is boxed; a hairline above each one is the only rule.
+ * Breakpoints are 720 and 1024 px on the viewport, as tokens.css requires.
+ *
+ * Every line height here is a number: the `--leading-*` / `--text-*` pair of
+ * the rule's own text size, written as its ratio (20 / 13 is `--leading-sm`
+ * over `--text-sm`). The computed line is the token's at the token's size and
+ * grows with the text when a reader enlarges only the text, so wrapped lines
+ * never close up on each other. 20 / 15 is written 1.3333334: Chromium lays
+ * `calc(20 / 15)` out 1/64 px short of 20 px at 15 px. */
+
+.dash {
+  min-width: 0;
+  max-width: 1280px;
+  line-height: calc(20 / 13);
+}
+
+.dash-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Something that is still loading appears only after 150 ms, so a fast load does not flash. */
+@keyframes dash-appear {
+  to { opacity: 1; }
+}
+
+.dash-dot {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--critical);
+}
+
+.dash-dot[data-tone='warning'] {
+  background: var(--warning);
+}
+
+.dash-link {
+  color: var(--accent-text);
+  text-decoration: none;
+}
+
+.dash-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dash-text-button {
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--accent-text);
+  cursor: pointer;
+  font: inherit;
+  font-weight: var(--weight-medium);
+}
+
+.dash-text-button:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dash-note {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+/* `--text-xs` set among `--text-sm` text keeps that text's 20 px line. */
+.dash-fleet-note,
+.dash-row-meta,
+.dash-event-time,
+.dash-age,
+.dash-observed,
+.dash-table small {
+  line-height: calc(20 / 12);
+}
+
+.dash-empty {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+
+.dash-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-4);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+
+.dash-error > span:not(.dash-dot) {
+  flex: 1 1 12em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dash-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--leading-sm);
+  margin: 0 0 var(--space-4);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.dash-skeleton {
+  display: inline-block;
+  width: 60%;
+  height: 12px;
+  border-radius: var(--radius-1);
+  background: var(--surface-2);
+  opacity: 0;
+  animation: dash-appear 0s linear 150ms forwards;
+}
+
+/* ---- headline ---- */
+
+.dash-head {
+  max-width: 720px;
+}
+
+.dash-headline {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.01em;
+  line-height: calc(32 / 24);
+  overflow-wrap: anywhere;
+}
+
+/* The pending sentence is withheld for 150 ms; the heading keeps its line so nothing shifts when it appears. */
+.dash-headline:empty {
+  min-height: var(--leading-xl);
+}
+
+.dash-headline-dot {
+  position: relative;
+  top: -3px;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: var(--space-4);
+  border-radius: 50%;
+  background: var(--critical);
+}
+
+.dash-headline-dot[data-tone='warning'] {
+  background: var(--warning);
+}
+
+.dash-subline {
+  min-height: var(--leading-sm);
+  margin: var(--space-2) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+  overflow-wrap: anywhere;
+}
+
+/* The subline is one line of secondary text; its links are told apart by the underline. */
+.dash-subline .dash-link {
+  position: relative;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+}
+
+.dash-subline .dash-link:hover {
+  color: var(--text-primary);
+  text-decoration-color: currentColor;
+}
+
+/* ---- fleet summary ---- */
+
+.dash-fleet-section {
+  margin-top: var(--space-5);
+  border-top: 1px solid var(--border);
+}
+
+.dash-fleet {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-height: 40px;
+  margin: 0;
+  padding: var(--space-2) 0;
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+  list-style: none;
+}
+
+.dash-fleet > li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 32px;
+}
+
+.dash-fleet > li:not(:last-child)::after {
+  margin: 0 var(--space-4) 0 var(--space-2);
+  color: var(--text-muted);
+  content: '·';
+}
+
+.dash-fleet-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  font: inherit;
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+  text-align: left;
+  text-decoration: none;
+}
+
+.dash-fleet-entry:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dash-fleet-glyph {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
+.dash-fleet-note {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+/* ---- sections and the grid (4.11) ---- */
+
+.dash-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: var(--space-5);
+}
+
+/* The two columns of 4.11. Each is its own stack, so a short section in one
+ * never leaves a hole beside a tall section in the other. Below 1024 px they
+ * follow one another; Dashboard.tsx puts each section in the column that
+ * keeps the reading order. */
+.dash-main,
+.dash-side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  min-width: 0;
+  row-gap: var(--space-5);
+}
+
+.dash-section {
+  min-width: 0;
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--border);
+}
+
+.dash-section-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-5);
+  margin-bottom: var(--space-4);
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+
+.dash-section-head h2 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  line-height: 1.3333334;
+}
+
+.dash-count {
+  color: var(--text-secondary);
+}
+
+@media (min-width: 1024px) {
+  .dash-grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    align-items: start;
+    column-gap: var(--space-6);
+  }
+
+  .dash-main {
+    grid-column: 1 / span 8;
+  }
+
+  .dash-side {
+    grid-column: 9 / span 4;
+  }
+}
+
+/* ---- rows: needs attention and recent activity ---- */
+
+.dash-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dash-rows > li + li {
+  border-top: 1px solid var(--border);
+}
+
+.dash-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  min-height: var(--row-height);
+  padding: var(--space-3) 0;
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+
+.dash-row-button {
+  width: calc(100% + 2 * var(--space-3));
+  margin: 0 calc(-1 * var(--space-3));
+  padding: var(--space-3);
+  border: 0;
+  border-radius: var(--radius-2);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.dash-row-button:hover {
+  background: var(--surface-2);
+}
+
+.dash-row-button:focus-visible {
+  outline-offset: -2px;
+}
+
+.dash-row > .ui-status {
+  flex: 0 0 auto;
+  min-width: 76px;
+}
+
+.dash-row-text {
+  flex: 1 1 12em;
+  min-width: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* Device and age sit under the sentence, aligned with it, at every width. */
+.dash-row-meta {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  padding-left: calc(76px + var(--space-4));
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.dash-group + .dash-group {
+  margin-top: var(--space-4);
+}
+
+.dash-group h3 {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: calc(16 / 12);
+}
+
+.dash-hint {
+  margin: 0 0 var(--space-3);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+.dash-more {
+  padding: var(--space-3) 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+
+.dash-more[data-width='narrow'] {
+  display: none;
+}
+
+.dash-event {
+  align-items: baseline;
+  flex-wrap: nowrap;
+}
+
+.dash-event-time {
+  flex: 0 0 72px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.dash-event-device {
+  color: var(--text-secondary);
+}
+
+.dash-event .ui-status {
+  display: inline-flex;
+  vertical-align: baseline;
+}
+
+/* ---- internet ---- */
+
+.dash-figures {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-1) var(--space-4);
+  min-width: 0;
+  margin-left: auto;
+  color: var(--text-secondary);
+  text-align: right;
+}
+
+.dash-figures ul {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dash-figures li {
+  white-space: nowrap;
+}
+
+.dash-figures li:not(:last-child)::after {
+  margin: 0 var(--space-3);
+  color: var(--text-muted);
+  content: '·';
+}
+
+/* 4.9: the value is primary; its unit and its label are lighter. */
+.dash-figures .quantity-value {
+  font-weight: var(--weight-medium);
+}
+
+.dash-age {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.dash-observed {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.dash-reach-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
+  margin-bottom: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+.dash-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+.dash-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dash-legend i {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-1);
+}
+
+.dash-legend i[data-state='reply'] {
+  background: var(--border-strong);
+}
+
+.dash-legend i[data-state='no-reply'] {
+  background: var(--critical);
+}
+
+.dash-legend i[data-state='none'] {
+  border: 1px solid var(--border-strong);
+}
+
+.dash-legend i[data-series] {
+  width: 12px;
+  height: 2px;
+  border-radius: 0;
+  background: var(--accent);
+}
+
+.dash-legend i[data-series='upload'] {
+  background: var(--text-muted);
+}
+
+.dash-reach-strip {
+  display: block;
+  width: 100%;
+  height: 12px;
+}
+
+.dash-reach-strip rect[data-state='reply'] {
+  fill: var(--border-strong);
+}
+
+.dash-reach-strip rect[data-state='no-reply'] {
+  fill: var(--critical);
+}
+
+.dash-reach-strip rect[data-state='none'] {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+/* The scale column takes its width from its labels, so enlarged text is never
+ * clipped; the times and the legend sit in the plot's column. */
+.dash-chart {
+  display: grid;
+  grid-template-columns: minmax(56px, max-content) minmax(0, 1fr);
+  grid-template-rows: 200px;
+  column-gap: var(--space-3);
+  margin: var(--space-4) 0 0;
+}
+
+.dash-chart-frame {
+  display: contents;
+}
+
+/* Every label shares the one cell, which is as wide as the widest of them;
+ * `top` (set inline) then places each against the plot's height. */
+.dash-chart-scale {
+  display: grid;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+.dash-chart-scale > span {
+  position: relative;
+  grid-area: 1 / 1;
+  align-self: start;
+  justify-self: end;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+
+.dash-chart-scale > span[data-edge='base'] {
+  transform: translateY(-100%);
+}
+
+.dash-chart-scale .quantity-value,
+.dash-chart-scale .quantity-unit {
+  color: inherit;
+}
+
+.dash-chart-plot {
+  position: relative;
+  min-width: 0;
+}
+
+.dash-chart-plot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.dash-chart-grid,
+.dash-chart-base {
+  stroke: var(--border);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.dash-chart-base {
+  stroke: var(--border-strong);
+}
+
+/* Faint enough for the gridlines to show through. */
+.dash-chart-area {
+  fill: var(--accent);
+  fill-opacity: 0.08;
+}
+
+[data-theme='dark'] .dash-chart-area {
+  fill-opacity: 0.12;
+}
+
+.dash-chart-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.dash-chart-line[data-series='upload'] {
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+}
+
+.dash-chart-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  margin: 0;
+  place-items: center;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+/* The row's own width, measured in its own text size, decides how many
+ * labels it prints: where four do not fit, only the start and the end of the
+ * window remain, and where even those two do not fit side by side the end
+ * moves to a line of its own, still at the right. Enlarged text therefore
+ * thins the labels rather than widening the page. The line height is the
+ * `--leading-xs` / `--text-xs` ratio as a number, so that wrapped lines keep
+ * clear of each other when only the text size is enlarged. */
+.dash-chart-times {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 2;
+  justify-content: space-between;
+  gap: 0 1em;
+  min-width: 0;
+  margin: var(--space-2) 0 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+  container-type: inline-size;
+}
+
+/* Four clock times ("08:05") and the gaps between them. */
+@container (max-width: 15em) {
+  .dash-chart-times > span:not(:first-child, :last-child) {
+    display: none;
+  }
+
+  .dash-chart-times > span:last-child {
+    margin-left: auto;
+    text-align: right;
+  }
+}
+
+/* Four of the longest label there is ("30 Nov 2025, 23:50"), printed when
+ * the window is not all today. */
+@container (max-width: 44em) {
+  .dash-chart-times[data-dated] > span:not(:first-child, :last-child) {
+    display: none;
+  }
+
+  .dash-chart-times[data-dated] > span:last-child {
+    margin-left: auto;
+    text-align: right;
+  }
+}
+
+.dash-chart > .dash-legend {
+  display: flex;
+  grid-column: 2;
+  margin: var(--space-3) 0 0;
+}
+
+.dash-internet-foot {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0 var(--space-5);
+  margin-top: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.dash-internet-foot .details-popover-trigger {
+  padding: 0;
+  color: var(--accent-text);
+  font-weight: var(--weight-medium);
+}
+
+.dash-measure {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px var(--space-4);
+  margin: 0 0 var(--space-3);
+}
+
+.dash-measure dt {
+  color: var(--text-muted);
+}
+
+.dash-measure dd {
+  margin: 0;
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.dash-disclosure {
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.dash-disclosure[open] {
+  flex-basis: 100%;
+}
+
+.dash-disclosure > summary {
+  width: fit-content;
+  max-width: 100%;
+  min-height: 28px;
+  color: var(--accent-text);
+  cursor: pointer;
+  font-weight: var(--weight-medium);
+  line-height: calc(28 / 13);
+}
+
+.dash-disclosure > summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dash-speed > .dash-disclosure {
+  margin-top: var(--space-3);
+}
+
+/* ---- tables ---- */
+
+.dash-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+
+.dash-table th,
+.dash-table td {
+  padding: var(--space-3) var(--space-4) var(--space-3) 0;
+  border-bottom: 1px solid var(--border);
+  font-weight: var(--weight-regular);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.dash-table th:last-child,
+.dash-table td:last-child {
+  padding-right: 0;
+}
+
+.dash-table .num {
+  text-align: right;
+}
+
+.dash-table thead th {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: calc(16 / 12);
+}
+
+.dash-table tbody th {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+
+.dash-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.dash-table small {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.dash-table-scroll {
+  max-width: 100%;
+  max-height: 320px;
+  margin-top: var(--space-3);
+  overflow: auto;
+}
+
+.dash-table-scroll .dash-table {
+  white-space: nowrap;
+}
+
+.dash-table-scroll thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-0);
+}
+
+/* The Internet history prints the day once, above the rows. */
+.dash-history caption {
+  padding-bottom: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+  text-align: left;
+}
+
+/* A row of the access points table opens its device: the name is the button
+ * and its hit area covers the row. */
+.dash-ap-table tbody tr {
+  position: relative;
+}
+
+.dash-ap-table tbody tr:hover {
+  background: var(--surface-2);
+}
+
+/* The section is the table's measure: its width in its own text size, not the
+ * viewport's, picks the layout below, so enlarged text gets the layout of a
+ * narrower window instead of headers that run into each other. */
+.dash-aps {
+  container-type: inline-size;
+}
+
+/* Fixed columns: the name takes what the figures leave, and the trend, the one
+ * moving thing in the table, gets the room. The figure columns are sized in
+ * the header's own em (88 px at its 12 px), so its words still fit when the
+ * text is larger. */
+.dash-ap-table {
+  table-layout: fixed;
+}
+
+.dash-ap-table thead th:nth-child(2),
+.dash-ap-table thead th:nth-child(3) {
+  width: calc(88em / 12);
+}
+
+.dash-ap-table thead th:nth-child(4) {
+  width: 40%;
+}
+
+/* Too narrow, at this text size, for two 88 px figures and a 40% trend beside
+ * a readable name: the narrow columns of the 719 px rule further down. */
+@container (max-width: 35em) {
+  .dash-ap-table th,
+  .dash-ap-table td {
+    padding-right: var(--space-3);
+  }
+
+  .dash-ap-table thead th:nth-child(2),
+  .dash-ap-table thead th:nth-child(4) {
+    width: calc(56em / 12);
+  }
+
+  .dash-ap-table thead th:nth-child(3) {
+    width: calc(76em / 12);
+  }
+}
+
+/* Too narrow for any columns: each access point is a block, its name and then
+ * each figure beside the header it belongs to, as the Internet history does
+ * below 720 px. The header row leaves the page but stays in the table, so the
+ * cells keep their headers for assistive technology; the header's words are
+ * printed beside each figure from `data-label`, with an empty text
+ * alternative where that is supported so they are not read twice. */
+@container (max-width: 20em) {
+  .dash-ap-table,
+  .dash-ap-table tbody,
+  .dash-ap-table tbody tr {
+    display: block;
+  }
+
+  .dash-ap-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .dash-ap-table tbody tr {
+    padding: var(--space-3) 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .dash-ap-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .dash-ap-table tbody th,
+  .dash-ap-table tbody td {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 var(--space-4);
+    padding: var(--space-1) 0;
+    border: 0;
+  }
+
+  .dash-ap-table tbody td::before {
+    flex: 1 1 auto;
+    color: var(--text-secondary);
+    /* `--text-xs` beside the cell's `--text-sm`, in em so it grows with it. */
+    font-size: calc(12em / 13);
+    font-weight: var(--weight-medium);
+    line-height: calc(16 / 12);
+    text-align: left;
+    content: attr(data-label);
+    content: attr(data-label) / '';
+  }
+
+  .dash-ap-table .dash-observed {
+    flex: 0 0 100%;
+  }
+
+  .dash-ap-table .dash-trend {
+    flex: 1 1 8em;
+    width: auto;
+    min-width: 0;
+    align-self: center;
+  }
+}
+
+.dash-ap-table tbody th .ui-status {
+  margin-left: var(--space-3);
+  font-weight: var(--weight-regular);
+}
+
+.dash-ap-table .dash-observed {
+  display: block;
+}
+
+.dash-ap-table .unknown-value {
+  z-index: 1;
+}
+
+.dash-row-open {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  /* Breaks inside a word only when the word alone is wider than the column. */
+  overflow-wrap: break-word;
+  text-align: left;
+}
+
+.dash-row-open::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+}
+
+.dash-row-open:focus-visible {
+  outline: none;
+}
+
+.dash-row-open:focus-visible::after {
+  border-radius: var(--radius-2);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.dash-trend {
+  display: block;
+  width: 100%;
+}
+
+.dash-after {
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+
+/* ---- speed test ---- */
+
+/* The speed-test area keeps its pre-round-5 line heights (owner: its styling is deferred). */
+.dash-speed {
+  line-height: var(--leading-sm);
+}
+
+.dash-speed-result {
+  margin: 0 0 var(--space-4);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+
+.speedtest-launch,
+.speedtest-active,
+.speedtest-history {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.speedtest-launch-consequence {
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  overflow-wrap: anywhere;
+}
+
+.speedtest-plan-unavailable {
+  color: var(--warning);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+}
+
+.speedtest-launch-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
+}
+
+.speedtest-impact {
+  position: relative;
+}
+
+.speedtest-impact-trigger,
+.speedtest-impact-close {
+  border: 0;
+  background: transparent;
+  color: var(--accent-text);
+  cursor: pointer;
+  font: inherit;
+}
+
+.speedtest-impact-trigger {
+  min-height: 28px;
+  padding: 0;
+  font-weight: var(--weight-medium);
+}
+
+.speedtest-impact-close {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--radius-2);
+  color: var(--text-secondary);
+  font-size: var(--text-lg);
+  line-height: 1;
+}
+
+.speedtest-impact-trigger:hover,
+.speedtest-impact-trigger:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.speedtest-impact-close:hover,
+.speedtest-impact-close:focus-visible {
+  background: var(--surface-2);
+  color: var(--text-primary);
+}
+
+.speedtest-impact-popover {
+  position: fixed;
+  z-index: 30;
+  inset: 76px 16px auto auto;
+  width: min(500px, calc(100vw - 32px));
+  max-height: calc(100dvh - 92px);
+  margin: 0;
+  padding: var(--space-4);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-raised);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.speedtest-impact-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-3);
+}
+
+.speedtest-impact-popover p {
+  margin: var(--space-3) 0 0;
+}
+
+.speedtest-plan {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px var(--space-4);
+  margin: var(--space-1) 0;
+}
+
+.speedtest-plan > div {
+  min-width: 0;
+}
+
+.speedtest-plan dt {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.speedtest-plan dd {
+  margin: 1px 0 0;
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.speedtest-active-heading,
+.speedtest-history-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.speedtest-progress {
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--radius-1);
+  background: var(--surface-2);
+}
+
+.speedtest-progress > span {
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  animation: speedtest-progress 1.3s ease-in-out infinite alternate;
+}
+
+.speedtest-progress[data-determinate='true'] > span {
+  transform: none;
+  transition: width var(--motion-base) var(--ease);
+  animation: none;
+}
+
+@keyframes speedtest-progress {
+  from { transform: translateX(-15%); }
+  to { transform: translateX(165%); }
+}
+
+.speedtest-progress-label {
+  display: none;
+  color: var(--text-secondary);
+}
+
+.speedtest-live-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-4);
+  margin: 0;
+}
+
+.speedtest-live-metrics dt {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+}
+
+.speedtest-live-metrics dd {
+  margin: 0;
+  text-align: left;
+}
+
+.speedtest-history {
+  margin-top: var(--space-2);
+}
+
+.speedtest-view-toggle,
+.speedtest-chart-legend,
+.speedtest-responsiveness {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px var(--space-4);
+}
+
+.speedtest-history-heading {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.speedtest-chart {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+}
+
+.speedtest-chart-legend {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.speedtest-chart-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.speedtest-chart-legend i {
+  width: 18px;
+  height: 8px;
+  border-radius: 0 var(--radius-1) var(--radius-1) 0;
+  background: var(--accent);
+}
+
+/* One accent series and one muted comparison series, as on the traffic chart. */
+.speedtest-chart-legend i[data-series='upload'],
+.speedtest-bar-fill[data-series='upload'] {
+  background: var(--text-muted);
+}
+
+/* The scale spans exactly the bar tracks: label column and gap on the left, value column and gap on the right. */
+.speedtest-chart-scale {
+  display: flex;
+  justify-content: space-between;
+  margin-right: 80px;
+  margin-left: 72px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.speedtest-chart-scale .quantity-value,
+.speedtest-chart-scale .quantity-unit {
+  color: inherit;
+}
+
+.speedtest-chart-run {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3) 0;
+}
+
+.speedtest-chart-run + .speedtest-chart-run {
+  border-top: 1px solid var(--border);
+}
+
+.speedtest-chart-run > header {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+  font-size: var(--text-xs);
+}
+
+.speedtest-chart-run > header > strong {
+  font-weight: var(--weight-medium);
+}
+
+.speedtest-chart-run > header > span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.speedtest-bar-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 72px;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.speedtest-bar-label,
+.speedtest-bar-value,
+.speedtest-responsiveness {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.speedtest-bar-value {
+  text-align: right;
+}
+
+.speedtest-bar-wrap {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+
+.speedtest-bar-track {
+  display: block;
+  width: 100%;
+  height: 12px;
+  border-radius: 0 var(--radius-1) var(--radius-1) 0;
+  background: var(--surface-2);
+}
+
+.speedtest-bar-track[data-unavailable='true'] {
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+}
+
+.speedtest-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 0 var(--radius-1) var(--radius-1) 0;
+  background: var(--accent);
+}
+
+.speedtest-bar-tooltip {
+  position: absolute;
+  z-index: 4;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 112px));
+  padding: var(--space-2) var(--space-3);
+  transform: translateX(-50%);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-raised);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.speedtest-bar-wrap:hover .speedtest-bar-tooltip,
+.speedtest-bar-track:focus + .speedtest-bar-tooltip {
+  opacity: 1;
+  visibility: visible;
+}
+
+.speedtest-responsiveness {
+  color: var(--text-muted);
+}
+
+.speedtest-uncharted {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px var(--space-4);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.speedtest-table small {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- narrow (4.11) and coarse pointers (4.12) ---- */
+
+@media (max-width: 719px) {
+  .dash-headline {
+    font-size: var(--text-lg);
+    line-height: calc(28 / 20);
+  }
+
+  .dash-headline-dot {
+    top: -2px;
+    margin-right: var(--space-3);
+  }
+
+  .dash-chart {
+    grid-template-rows: 160px;
+  }
+
+  .dash-figures {
+    justify-content: flex-start;
+    margin-left: 0;
+    text-align: left;
+  }
+
+  .dash-figures ul {
+    justify-content: flex-start;
+    column-gap: var(--space-5);
+  }
+
+  .dash-history thead th {
+    position: static;
+  }
+
+  /* Where the lists wrap, a dot would be left hanging at the end of a line: the gap separates instead. */
+  .dash-fleet {
+    column-gap: var(--space-5);
+  }
+
+  .dash-fleet > li:not(:last-child)::after,
+  .dash-figures li:not(:last-child)::after {
+    content: none;
+  }
+
+  /* A sheet along the bottom edge, clear of the chart it explains. */
+  .details-popover-panel.dash-measure-panel {
+    inset: auto var(--space-4) max(var(--space-4), env(safe-area-inset-bottom));
+    width: auto;
+    max-height: 70vh;
+  }
+
+  /* The Internet history reflows instead of scrolling sideways: each interval
+   * is a line with its time and reply, then its four figures in equal columns
+   * under the headings, which are laid out the same way. */
+  .dash-history .dash-table,
+  .dash-history caption,
+  .dash-history thead,
+  .dash-history tbody {
+    display: block;
+  }
+
+  .dash-history .dash-table {
+    white-space: normal;
+  }
+
+  .dash-history thead {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    background: var(--surface-0);
+  }
+
+  .dash-history tr {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: var(--space-3);
+    padding: var(--space-3) 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .dash-history tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  /* Ends the first line after the reply, whatever the width. */
+  .dash-history tr::after {
+    flex: 0 0 100%;
+    order: 1;
+    content: '';
+  }
+
+  .dash-history th,
+  .dash-history td {
+    position: static;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .dash-history tr > :first-child {
+    flex: 0 0 auto;
+    min-width: 3.5rem;
+  }
+
+  .dash-history tbody tr > :first-child {
+    font-weight: var(--weight-medium);
+  }
+
+  .dash-history tr > :nth-child(2) {
+    flex: 1 1 0;
+  }
+
+  .dash-history tr > :nth-child(n + 3) {
+    flex: 1 1 5.25em;
+    order: 2;
+    margin-top: var(--space-1);
+    font-size: var(--text-xs);
+    line-height: calc(16 / 12);
+  }
+
+  /* Narrow figures and a 56 px trend leave the name two lines at 320 px. */
+  .dash-ap-table th,
+  .dash-ap-table td {
+    padding-right: var(--space-3);
+  }
+
+  .dash-ap-table thead th:nth-child(2),
+  .dash-ap-table thead th:nth-child(4) {
+    width: calc(56em / 12);
+  }
+
+  .dash-ap-table thead th:nth-child(3) {
+    width: calc(76em / 12);
+  }
+
+  /* The list never pushes the Internet chart off the first screen. */
+  .dash-rows > li[data-extra] {
+    display: none;
+  }
+
+  .dash-more[data-width='wide'] {
+    display: none;
+  }
+
+  .dash-more[data-width='narrow'] {
+    display: block;
+  }
+
+  .speedtest-bar-row {
+    grid-template-columns: 58px minmax(0, 1fr) 68px;
+    gap: 6px;
+  }
+
+  .speedtest-chart-scale {
+    margin-right: 74px;
+    margin-left: 64px;
+  }
+
+  .speedtest-impact-popover {
+    inset: 56px 8px auto 8px;
+    width: auto;
+    max-height: calc(100dvh - 64px);
+  }
+
+  .speedtest-impact-popover .speedtest-plan,
+  .dash-measure {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (pointer: coarse) {
+  .dash-fleet-entry,
+  .dash-text-button,
+  .dash-row-button,
+  .dash-section-head .dash-link,
+  .dash-after .dash-link,
+  .dash-disclosure > summary,
+  .dash-internet-foot .details-popover-trigger,
+  .speedtest-impact-trigger {
+    min-height: 44px;
+  }
+
+  .dash-section-head .dash-link,
+  .dash-after .dash-link {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .dash-disclosure > summary {
+    line-height: calc(44 / 13);
+  }
+
+  /* 44 px targets that leave the line, and so the fold, where they are. */
+  .dash-subline .dash-link::after {
+    position: absolute;
+    top: 50%;
+    right: 0;
+    left: 0;
+    height: 44px;
+    transform: translateY(-50%);
+    content: '';
+  }
+
+  .speedtest-impact-close,
+  .dash-measure-panel .details-popover-close {
+    width: 44px;
+    height: 44px;
+    margin: -8px;
+  }
+
+  .dash-ap-table th,
+  .dash-ap-table td {
+    padding-top: var(--space-4);
+    padding-bottom: var(--space-4);
+  }
+}
+
+/* The indeterminate progress bar is the only looping animation; under reduced
+ * motion it is replaced by the static "Working…" label. */
+@media (prefers-reduced-motion: reduce) {
+  .speedtest-progress:not([data-determinate='true']) {
+    display: none;
+  }
+
+  .speedtest-progress-label {
+    display: block;
+  }
+}
+
+/* ---- fix L: the dashboard before its first payload ---- */
+
+.dash-block {
+  display: block;
+  height: 12px;
+  border-radius: var(--radius-1);
+  background: var(--surface-2);
+}
+
+.dash-block + .dash-block {
+  margin-top: var(--space-3);
+}
+
+.dash-block[data-size='headline'] {
+  width: min(100%, 28em);
+  height: 20px;
+  margin-bottom: var(--space-3);
+}
+
+.dash-block[data-size='short'] {
+  width: 40%;
+}

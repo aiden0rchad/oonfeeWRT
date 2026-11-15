@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   age,
+  average,
   ageOrNever,
   ageTitle,
   axisPercent,
@@ -20,6 +21,7 @@ import {
   plainNumber,
   range,
   rate,
+  timeOfDay,
   rateFromBytes,
   volume,
   withUnit,
@@ -186,6 +188,20 @@ describe('load average and bounds', () => {
     expect(range(1, 100)).toBe('1–100')
     expect(range(1, 100, 1240)).toBe('1–100 of 1,240')
   })
+
+  it('prints an average without ever turning a positive value into zero', () => {
+    expect(average(4)).toBe('4')
+    expect(average(0)).toBe('0')
+    expect(average(0.4)).toBe('0.4')
+    expect(average(4.5)).toBe('4.5')
+    expect(average(0.30000000000000004)).toBe('0.3')
+    expect(average(0.05)).toBe('0.1')
+    expect(average(0.049)).toBe('< 0.1')
+    expect(average(0.0001)).toBe('< 0.1')
+    expect(average(Number.NaN)).toBe('—')
+    expect(average(null)).toBe('—')
+    for (const value of [0.001, 0.04, 0.05, 0.1, 0.44, 0.96]) expect(average(value)).not.toMatch(/^0(\.0)?$/)
+  })
 })
 
 describe('age', () => {
@@ -322,5 +338,18 @@ describe('dateTimeMs and dateTimeIso', () => {
     expect(dateTimeIso('not a date')).toBe('—')
     expect(dateTimeIso('')).toBe('—')
     expect(dateTimeIso(null)).toBe('—')
+  })
+})
+
+describe('timeOfDay', () => {
+  const now = new Date(2026, 10, 15, 12, 0, 0).getTime()
+
+  it('prints the clock alone for a time on the same day', () => {
+    expect(timeOfDay(new Date(2026, 10, 15, 8, 5, 40).getTime() / 1000, now)).toBe('08:05')
+  })
+
+  it('adds the date when the time is on another day, and prints an unknown time as a dash', () => {
+    expect(timeOfDay(new Date(2026, 10, 14, 23, 50, 0).getTime() / 1000, now)).toBe('14 Nov, 23:50')
+    expect(timeOfDay(null, now)).toBe('—')
   })
 })

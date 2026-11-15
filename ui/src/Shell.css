@@ -107,16 +107,30 @@
   background: var(--surface-0);
 }
 .app-title { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-3); min-width: 0; }
-.app-title h1 { min-width: 0; margin: 0; overflow: hidden; color: var(--text-primary); font-size: var(--text-md); font-weight: var(--weight-semibold); line-height: var(--leading-md); text-overflow: ellipsis; white-space: nowrap; }
+/* .app-title-text is the same title where it is not the page's heading: on the dashboard the headline sentence is the <h1>.
+ * The line height is --leading-md over --text-md as a number (20 / 15; `calc(20 / 15)` lays out 1/64 px short in Chromium),
+ * so the line grows with the text and the title is not clipped. */
+.app-title h1, .app-title-text { min-width: 0; margin: 0; overflow: hidden; color: var(--text-primary); font-size: var(--text-md); font-weight: var(--weight-semibold); line-height: 1.3333334; text-overflow: ellipsis; white-space: nowrap; }
 .app-breadcrumb { display: flex; align-items: center; gap: var(--space-3); min-width: 0; max-width: 100%; font-size: var(--text-md); line-height: var(--leading-md); }
 .app-breadcrumb a { display: inline-flex; flex: 0 1 auto; align-items: center; min-width: 0; overflow: hidden; color: var(--text-secondary); font-weight: var(--weight-medium); text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
 .app-breadcrumb a:hover { color: var(--accent-text); text-decoration: underline; }
 .app-breadcrumb-back { display: none; }
 .app-breadcrumb > span { color: var(--text-muted); }
-.app-demo-label { flex: 0 0 auto; color: var(--text-muted); font-size: var(--text-xs); line-height: var(--leading-xs); white-space: nowrap; }
+.app-demo-label { flex: 0 0 auto; color: var(--text-muted); font-size: var(--text-xs); line-height: calc(16 / 12); white-space: nowrap; }
 .app-topbar-end { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-4); }
 .app-connection { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); white-space: nowrap; }
 .app-connection::before { width: 6px; height: 6px; border-radius: 50%; background: var(--warning); content: ''; }
+/* When the bar is short of room (a 720 px window at 200% zoom leaves it 304 px), the search control gives way first,
+ * so the title is not squeezed out and the avatar is not pushed off the bar. Too narrow for its words, it is its icon.
+ * The shrink factor is large enough that the title's share of the shrinking rounds to nothing: a fraction of a pixel
+ * taken from the title would already cut it to an ellipsis. */
+@media (min-width: 720px) {
+  .app-topbar > .app-palette-control { flex-shrink: 100000; min-width: 44px; container-type: inline-size; }
+}
+@container (max-width: 119.98px) {
+  .app-palette-control-text, .app-palette-control-hint { display: none; }
+  .app-palette-control svg { margin-inline: auto; }
+}
 
 .app-menu-button { place-items: center; flex: 0 0 44px; width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--radius-2); background: transparent; color: var(--text-primary); cursor: pointer; }
 .app-menu-button svg { width: 20px; height: 20px; stroke-width: 1.5; }
@@ -175,11 +189,6 @@
 .app-popover-choice input { margin: 0; }
 .app-popover-choice:has(:focus-visible) { outline: 2px solid var(--accent); }
 .app-popover-choice input:focus-visible { outline: none; }
-/* The Clean/Full toggle keeps its button role, name and aria-pressed; the
- * state shows as a filled (on) or hollow (off) dot at the row's end. */
-.app-view-control::after { width: 8px; height: 8px; margin-left: auto; border: 1.5px solid var(--text-muted); border-radius: 50%; content: ''; }
-.app-view-control[aria-pressed='true']::after { border-color: var(--accent); background: var(--accent); }
-.app-view-control[aria-pressed='true'] { font-weight: var(--weight-medium); }
 
 /* ---- page tabs and content ---- */
 
@@ -192,7 +201,6 @@
 .page-header-purpose { min-width: 0; overflow-wrap: anywhere; color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--leading-sm); }
 .page-header-actions { display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: var(--space-3); min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .page-header-actions button, .page-header-actions a, .page-header-actions [role='button'] { max-width: 100%; min-height: 32px; overflow-wrap: anywhere; white-space: normal; }
-.dashboard-page > .page-header { padding-bottom: 0; }
 
 /* ---- state: a dot and a word (3.1) ---- */
 
@@ -293,9 +301,9 @@ main[tabindex='-1']:focus-visible { outline: none; }
   .app-topbar { position: relative; flex-basis: auto; gap: var(--space-2); padding-inline: var(--space-2) var(--space-5); }
   .app-menu-button { display: grid; }
   .app-title { flex-direction: column; align-items: flex-start; gap: 0; }
-  .app-title h1, .app-breadcrumb { font-size: var(--text-md); }
+  .app-title h1, .app-title-text, .app-breadcrumb { font-size: var(--text-md); }
   /* The title is never cut to an ellipsis: it takes the room the 44 px controls leave and wraps (two lines, then a clamp). */
-  .app-title h1 { display: -webkit-box; overflow: hidden; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+  .app-title h1, .app-title-text { display: -webkit-box; overflow: hidden; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
   /* The parents collapse to a back arrow (a real link; its name stays "Devices"), leaving the width to the current level. */
   .app-breadcrumb { gap: 0; padding-left: 44px; }
   /* 4.1 (320–719): every top-bar control is a 44 px target on any pointer. The back link is placed against the bar,

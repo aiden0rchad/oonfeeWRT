@@ -1,5 +1,5 @@
 import type {
-  Client, Dashboard, DashboardMetric, Device, DeviceDetail, EventRow, RadiosResponse,
+  Client, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, EventRow, RadiosResponse,
   Series, Site, SpeedTestCollection, TopologyEdge, TopologySnapshot,
 } from '../lib/api'
 import type { AlertResponse } from '../lib/alerts'
@@ -125,7 +125,29 @@ function wanMetric(kind: string, sourceKind: string, unit: string, key: string):
     status: 'fresh', value: points.at(-1)?.value ?? null, as_of: demoNow, points }
 }
 
-export const dashboard: Dashboard = {
+const syntheticMeaning = 'Synthetic demonstration observations; not measured network traffic.'
+
+/** Each demo access point with the stations the demo clients list puts on it and the busier of its two radios. */
+const accessPoints: DashboardAccessPoint[] = devices.filter((device) => device.functions?.includes('ap')).map((device) => {
+  const from = demoSeconds - 6 * 3600
+  const connected = clients.filter((client) => client.online && client.device_id === device.id).length
+  const airtime = ['radio0', 'radio1'].map((key) => series('radio_utilization_pct', device.id, key, from, demoSeconds).points)
+  // The same reproducible collection gap as every other demo series: not observed, never zero.
+  const stations = airtime[0].map((point) => ({
+    ts: point.ts * 1000,
+    value: point.ts > demoSeconds - 3600 ? connected : Math.max(0, connected + Math.round(Math.sin(point.ts / 5400 + device.id) * 1.4)),
+  }))
+  const busiest = airtime[0].map((point, index) => ({ ts: point.ts * 1000, value: Math.max(point.avg, airtime[1][index].avg) }))
+  return {
+    device_id: device.id, name: device.name, status: device.status,
+    clients: { kind: 'ap_clients', unit: 'stations', meaning: syntheticMeaning, status: 'fresh',
+      value: stations.at(-1)?.value ?? null, as_of: demoNow, points: stations },
+    airtime_pct: { kind: 'ap_airtime_pct', unit: '%', meaning: syntheticMeaning, status: 'fresh',
+      value: busiest.at(-1)?.value ?? null, as_of: demoNow, points: busiest },
+  }
+})
+
+const baseDashboard: Dashboard = {
   devices: { total: devices.length, online: devices.length, offline: 0, pending: 0, unknown: 0 },
   wireless_clients: clients.filter((client) => client.online && client.connection === 'wireless').length,
   wireless_clients_complete: true, known_devices: clients.length, active_devices: clients.filter((client) => client.online).length,
@@ -142,6 +164,36 @@ export const dashboard: Dashboard = {
       reachable: wanMetric('site_wan_reachable', 'site_wan_up', 'boolean', ''),
     },
   },
+  access_points: accessPoints,
+}
+
+/**
+ * The dashboard as the demo controller answers a request made at `now`. The
+ * samples are the fixed demo series; only the evidence times follow the clock,
+ * as a live controller's do, so the demo never reads as stale while it is open.
+ */
+export function dashboard(now = Date.now()): Dashboard {
+  const stamp = (metric: DashboardMetric): DashboardMetric => ({ ...metric, as_of: now })
+  const { wan, access_points } = baseDashboard
+  return {
+    ...baseDashboard,
+    wan: {
+      ...wan,
+      as_of: now,
+      metrics: {
+        download_bps: stamp(wan.metrics.download_bps),
+        upload_bps: stamp(wan.metrics.upload_bps),
+        latency_ms: stamp(wan.metrics.latency_ms),
+        loss_pct: stamp(wan.metrics.loss_pct),
+        reachable: stamp(wan.metrics.reachable),
+      },
+    },
+    access_points: access_points.map((point) => ({
+      ...point,
+      clients: stamp(point.clients),
+      airtime_pct: stamp(point.airtime_pct),
+    })),
+  }
 }
 
 export function topology(from = demoNow - day * 1000, to = demoNow): TopologySnapshot {
@@ -195,7 +247,8 @@ export const site: Site = { name: 'Studio demonstration', uuid: '00000000-0000-4
 }
 
 export const alerts: AlertResponse = {
-  evaluated_at: demoSeconds,
+  // The demo's rules are evaluated as the page is read; a load-time stamp would go stale after three minutes.
+  get evaluated_at() { return Math.floor(Date.now() / 1000) },
   rules: [
     { id: 1, name: 'Gateway reachability', condition: 'device_offline', device_id: 1, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
       state: 'clear', since: demoSeconds - day, value: 0, observed_at: demoSeconds, reason: 'Synthetic healthy observation.' },

@@ -790,6 +790,21 @@ export interface Dashboard {
   /** Server-selected WAN evidence. Interface throughput is only present when
    * the observed default-route interface exactly matches a stored series key. */
   wan: DashboardWAN
+  /** Every adopted device with the access-point function, in device-list
+   * order, with its latest client count and airtime from stored series. */
+  access_points: DashboardAccessPoint[]
+}
+
+export interface DashboardAccessPoint {
+  device_id: number
+  /** The same name as the device list. */
+  name: string
+  /** Device status as in the device list. */
+  status: string
+  /** kind 'ap_clients', unit 'stations': the sum over the device's BSS. */
+  clients: DashboardMetric
+  /** kind 'ap_airtime_pct', unit '%': the busiest radio. */
+  airtime_pct: DashboardMetric
 }
 
 export type DashboardWANFreshness = 'fresh' | 'last_observed' | 'unavailable'

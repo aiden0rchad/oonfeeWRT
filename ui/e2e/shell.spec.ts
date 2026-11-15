@@ -13,6 +13,9 @@ test.beforeEach(async ({ page }) => {
   pageErrors.set(page, errors)
   page.on('pageerror', (error) => errors.push(error.message))
 })
+
+/** The top bar's title. It is the page's h1 everywhere except the dashboard, whose h1 is the headline sentence. */
+const barTitle = (page: Page) => page.locator('.app-topbar :is(h1, .app-title-text)')
 test.afterEach(async ({ page }) => {
   expect(pageErrors.get(page)).toEqual([])
 })
@@ -157,7 +160,7 @@ async function walkShell(page: Page): Promise<Sample[]> {
   const take = async (probes: Probe[]) => { samples.push(...await measure(page, probes)) }
 
   await page.goto('/')
-  await expect(page.locator('.app-topbar h1')).toBeVisible()
+  await expect(barTitle(page)).toBeVisible()
 
   // Top bar and the search field (text, hint, border).
   await take([
@@ -263,7 +266,7 @@ for (const [path, ready] of [['/', 'Dashboard'], ['/devices', 'Devices'], ['/ado
   test(`320px ${path} has no horizontal page scroll`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 640 })
     await page.goto(path)
-    await expect(page.locator('.app-topbar h1')).toHaveText(ready)
+    await expect(barTitle(page)).toHaveText(ready)
     await page.waitForLoadState('networkidle')
     const overflow = await page.evaluate(() => {
       const root = document.scrollingElement!
@@ -277,7 +280,7 @@ for (const [path, ready] of [['/', 'Dashboard'], ['/devices', 'Devices'], ['/ado
   test(`320px ${path} shows the whole title, not an ellipsis`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 640 })
     await page.goto(path)
-    const title = page.locator('.app-topbar h1')
+    const title = barTitle(page)
     await expect(title).toHaveText(ready)
     await page.waitForLoadState('networkidle')
     const fit = await title.evaluate((h1) => ({ width: h1.scrollWidth - h1.clientWidth, height: h1.scrollHeight - h1.clientHeight }))
@@ -527,7 +530,7 @@ test.describe('command palette layout', () => {
 
   test('opens with the keyboard shortcut and closes with Escape; the search field opens it too', async ({ page }) => {
     await page.goto('/')
-    await expect(page.locator('.app-topbar h1')).toBeVisible()
+    await expect(barTitle(page)).toBeVisible()
     const palette = await openPalette(page)
     await expect(page.getByRole('combobox', { name: 'Search screens, devices and clients' })).toBeFocused()
     await page.keyboard.press('Escape')
@@ -552,7 +555,7 @@ test.describe('command palette layout', () => {
 test('below 720 px the palette is a full-width sheet at the top', async ({ page }) => {
   await page.setViewportSize({ width: 719, height: 800 })
   await page.goto('/')
-  await expect(page.locator('.app-topbar h1')).toBeVisible()
+  await expect(barTitle(page)).toBeVisible()
   const palette = await openPalette(page)
   const box = (await palette.boundingBox())!
   expect(box.x).toBe(0)
@@ -712,7 +715,7 @@ test.describe('the search field in the top bar', () => {
     await page.goto('/')
     const field = page.getByRole('button', { name: 'Search', exact: true })
     const palette = page.locator('dialog.command-palette')
-    await expect(page.locator('.app-topbar h1')).toBeVisible()
+    await expect(barTitle(page)).toBeVisible()
 
     await field.focus()
     await expect(palette).toBeVisible()
@@ -723,7 +726,7 @@ test.describe('the search field in the top bar', () => {
     await expect(palette).toBeHidden()
 
     // Leaving the field and coming back opens it again; so does a click.
-    await page.locator('.app-topbar h1').focus()
+    await page.getByRole('heading', { level: 1 }).focus()
     await field.focus()
     await expect(palette).toBeVisible()
     await page.keyboard.press('Escape')
@@ -734,12 +737,13 @@ test.describe('the search field in the top bar', () => {
     await expect(palette).toBeHidden()
 
     // The shortcut still opens it from anywhere.
-    await page.locator('.app-topbar h1').focus()
+    await page.getByRole('heading', { level: 1 }).focus()
     await openPalette(page)
   })
 
   test('reaching it with Tab opens the palette', async ({ page }) => {
-    await page.goto('/')
+    // Devices, not the dashboard: there the h1 is in the top bar, ahead of the search field in Tab order.
+    await page.goto('/devices')
     const field = page.getByRole('button', { name: 'Search', exact: true })
     await expect(page.locator('.app-topbar h1')).toBeVisible()
     await page.locator('.app-topbar h1').focus()
@@ -751,7 +755,7 @@ test.describe('the search field in the top bar', () => {
     await page.setViewportSize({ width: 719, height: 800 })
     await page.goto('/')
     const field = page.getByRole('button', { name: 'Search', exact: true })
-    await expect(page.locator('.app-topbar h1')).toBeVisible()
+    await expect(barTitle(page)).toBeVisible()
     const box = (await field.boundingBox())!
     expect(box.width).toBeGreaterThanOrEqual(44)
     expect(box.height).toBeGreaterThanOrEqual(44)
@@ -768,7 +772,7 @@ test.describe('the 720 px breakpoint', () => {
     test(`${width}px is ${desktop ? 'desktop: rail, 320 px search field that opens on focus' : 'mobile: menu button, 44 px search button that focus does not open'}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 })
       await page.goto('/')
-      await expect(page.locator('.app-topbar h1')).toBeVisible()
+      await expect(barTitle(page)).toBeVisible()
       const rail = page.getByRole('navigation', { name: 'Main navigation' })
       const menu = page.getByRole('button', { name: 'Open navigation', exact: true })
       const field = page.getByRole('button', { name: 'Search', exact: true })
@@ -832,7 +836,7 @@ for (const [path, heading] of oldUrls) {
   test(`old URL ${path} opens "${heading}" in the new shell`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto(path)
-    await expect(page.locator('.app-topbar h1')).toHaveText(heading)
+    await expect(barTitle(page)).toHaveText(heading)
     await expect(page.locator('h1')).toHaveCount(1)
     await expect(page.locator('.app-shell .app-rail')).toBeVisible()
     await expect(page.locator('#main-content')).toBeVisible()
@@ -843,10 +847,10 @@ for (const [path, heading] of oldUrls) {
 test.describe('avatar menu', () => {
   test.use({ viewport: { width: 1280, height: 800 } })
 
-  test('opens Accounts, stores and applies System, Light and Dark, toggles Clean, and Escape returns focus to the avatar', async ({ page }) => {
+  test('opens Accounts, stores and applies System, Light and Dark, has no Clean control, and Escape returns focus to the avatar', async ({ page }) => {
     await page.emulateMedia({ colorScheme: 'dark' })
     await page.goto('/')
-    await expect(page.locator('.app-topbar h1')).toHaveText('Dashboard')
+    await expect(barTitle(page)).toHaveText('Dashboard')
     const avatar = page.getByRole('button', { name: /^Account menu:/ })
     await avatar.click()
     const menu = page.getByRole('dialog', { name: 'Account', exact: true })
@@ -867,13 +871,7 @@ test.describe('avatar menu', () => {
     await menu.getByRole('radio', { name: 'System', exact: true }).check()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
 
-    const clean = menu.getByRole('button', { name: 'Clean view', exact: true })
-    await expect(clean).toHaveAttribute('aria-pressed', 'false')
-    await clean.click()
-    await expect(clean).toHaveAttribute('aria-pressed', 'true')
-    expect(await page.evaluate(() => localStorage.getItem('oonfeewrt:view'))).toBe('clean')
-    await clean.click()
-    await expect(clean).toHaveAttribute('aria-pressed', 'false')
+    await expect(menu.getByRole('button', { name: /clean|full view/i })).toHaveCount(0)
 
     await page.keyboard.press('Escape')
     await expect(menu).toHaveCount(0)
@@ -891,7 +889,7 @@ test.describe('mobile drawer at 320 px', () => {
 
   test('opens with focus inside; Escape and the scrim close it and return focus to the menu button', async ({ page }) => {
     await page.goto('/')
-    await expect(page.locator('.app-topbar h1')).toBeVisible()
+    await expect(barTitle(page)).toBeVisible()
     const open = page.getByRole('button', { name: 'Open navigation' })
     const nav = page.getByRole('navigation', { name: 'Main navigation' })
     await open.click()

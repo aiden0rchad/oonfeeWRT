@@ -78,8 +78,8 @@ All durable Phase-4 data is REST; the WebSocket supplies only `device.stats`
 focus/current updates.
 
 **Historical schema-19 UI checkpoint:** the post-`v0.1.0` source introduced
-equal-height WAN-health and controller-speed-test cards retained by the current
-UI. Internet health
+equal-height WAN-health and controller-speed-test cards. The Phase 1b dashboard
+(section 6) replaced that layout and keeps these evidence rules. Internet health
 shows the observed gateway, default-route interface and fixed-target probe as
 separate evidence, then plots server-selected six-hour throughput, latency and
 loss as zero-based five-minute activity columns. Missing buckets remain missing
@@ -183,8 +183,9 @@ proof. The UI must still let an operator clear existing block/fixed-address
 intent one client at a time. Partial client inventory, referenced-set deletion,
 changed compile inputs, and stale Preview state must remain visible blockers.
 
-Dashboard, Statistics, Devices, Topology, Radios, Policy Engine, Accounts, Settings,
-adoption, and Logs use the shared PageHeader/action hierarchy. Desktop and
+Statistics, Devices, Topology, Radios, Policy Engine, Accounts, Settings,
+adoption, and Logs use the shared PageHeader/action hierarchy; the Dashboard
+has no PageHeader, its headline is the page heading. Desktop and
 mobile browser coverage now runs in light and dark themes; tokens, focus,
 status-without-color, and responsive no-overflow behavior remain release
 gates.
@@ -303,11 +304,16 @@ Engine, and Adopt a device. Insights groups Statistics, Reports, and Alerts.
 Settings, Accounts, and Logs stay at the bottom, followed by the compact
 signed-in profile shortcut to Accounts. The profile is not an account switcher.
 
+There is no Clean/Full view switch: Devices, Clients and Alerts have one form
+each. The avatar menu holds Account, Theme and Sign out. A value stored by the
+retired switch (`oonfeewrt:view` in local storage) is removed on first load and
+changes nothing.
+
 **Search.** Cmd+K on Apple platforms, Ctrl+K elsewhere, or the **Search**
 button in the top bar (icon-only at 720px and below) opens one search over
 every screen, the Settings sections the signed-in role may open, adopted
-devices, and clients seen in the last 24 hours. It behaves identically in the
-Full and Clean views. Results are grouped Screens, Devices, Clients, eight per
+devices, and clients seen in the last 24 hours. It behaves the same on every
+screen. Results are grouped Screens, Devices, Clients, eight per
 group; a match in the name outranks one in a MAC, address, or group, and online
 outranks offline at equal strength. Choosing a device opens its detail panel on
 Devices; choosing a client opens its observability panel on Client Devices.
@@ -577,18 +583,36 @@ Requirements:
 
 ## 6. Screen specs (abbreviated)
 
-**Dashboard.** Keep the existing fleet counts, device status and recent events,
-then add WAN interface download/upload throughput, fixed-target ICMP
-reachability/freshness/latency/loss, recent warning/critical events, a compact
-topology summary and speed-test history. `site_wan_*` comes from the selected
-gateway; interface counters state download/upload direction and freshness.
-The displayed route interface and counter key come from the installed kernel
-default-route device, including PPPoE names such as `pppoe-wan`; the UI never
-guesses from the first available interface series.
-Label the availability strip `ICMP reachability to 1.1.1.1`, never ISP uptime.
-Missing or stale evidence reads `Unavailable` or `Last observed`, never zero.
-Cards link to the corresponding filtered screen; count methodology moves behind
-`How these counts are calculated`.
+**Dashboard.** One sentence first, then the evidence for it. The sentence is
+the page's `<h1>` and the first of seven rules that matches wins: (1) a
+gateway with a fresh observation of no default route; (2) the fixed-target
+ping gets no reply; (3) devices offline; (4) an alert rule firing or an
+incident open; (5) a device with an invalid management configuration; (6)
+none of those and every check made: `No problems detected in current checks.`;
+(7) none of those, but a check could not be made or warnings remain. Rule 6
+needs a fresh, answering ping, device counts that match the inventory, a
+current alert-rule evaluation, and the alert rules, the warning/error feed and
+the inventory all read with nothing left in Needs attention. There is no
+health score.
+
+Below the sentence: a subline (the facts for rule 6; otherwise a link to Needs
+attention and the checks that could not be made), the Fleet summary (Internet,
+each gateway, other devices by kind, clients), Needs attention (only when
+something is listed; Alerts, Devices, Recent warnings and errors; a lower bound
+when a source could not be read), Internet (ping timeline, zero-based
+download/upload chart, latest figures, table, `How is this measured?`), Access
+points (latest clients and airtime per access point with a client trend, read
+from series already stored; no new collection), Speed test and Recent
+activity. Devices in focus and Series collected are not shown.
+
+`site_wan_*` comes from the selected gateway; interface counters state
+download/upload direction and freshness. The displayed route interface and
+counter key come from the installed kernel default-route device, including
+PPPoE names such as `pppoe-wan`; the UI never guesses from the first available
+interface series. The ping timeline is labelled `Ping to <target>` and the
+result is never called ISP or gateway uptime. Unknown never prints as zero: a
+missing or stale figure reads `Unknown`, `Unavailable` or `last observed`, with
+the reason; a count in a sentence is never a zero stated as fact.
 
 The speed-test card defaults to **Controller test** and says `Runs from the
 controller host/container; makes no router management call or change`. It also

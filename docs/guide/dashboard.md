@@ -1,9 +1,10 @@
 # Dashboard and Internet health
 
-The Dashboard answers three questions quickly: **is the controller receiving
-fresh evidence, can the managed Gateway reach the Internet, and where should I
-investigate next?** It combines fleet counts, WAN observations, topology,
-speed-test history, and recent warnings without hiding missing sources.
+The Dashboard answers three questions quickly: **is anything wrong, can the
+managed Gateway reach the Internet, and where should I look next?** It opens
+with one sentence, then shows the evidence behind it: the fleet, what needs
+attention, Internet health, access points, the speed test and recent activity,
+without hiding missing sources.
 
 ::: info History and alerts in Insights
 The workspaces introduced in v0.1.6 remain available under **Insights** in the
@@ -26,47 +27,90 @@ sample is not a healthy result.
 - Allow time for the first collection cycle. An empty value before collection
   is different from an observed zero.
 
-## Read the fleet overview
+## Read the headline
 
-Open **Workspace → Dashboard**. The shared fleet strip summarizes the whole
-current fleet, with labels and scope notes on the left and counts on the
-right. Its five metrics retain the same meaning as the v0.1.6 overview cards:
+Open **Workspace → Dashboard**. The page opens with one sentence that says how
+the network is. It is the page's main heading, and keyboard focus lands on it.
+The Dashboard never shows a health score. The first rule that matches wins:
 
-| Card | Meaning | Investigate when |
+| Order | When | The headline reads |
 |---|---|---|
-| Devices online | Devices with sufficiently recent successful management evidence | The online count falls or a device alternates between states |
-| Wireless clients | Fresh stations attributed to devices with the AP function | The value is marked incomplete or differs from an AP's local view |
-| Devices on the LAN | Client inventory scoped to managed LANs | Infrastructure appears as a client or a neighbour is incorrectly scoped |
-| Devices in focus | Devices temporarily using the fast collection tier because a live detail view is open | The count stays high after viewers leave detail screens |
-| Series collected | Durable metric series currently known to the controller | Charts remain empty after several collection intervals |
+| 1 | A gateway has a fresh observation of no default route | “*Gateway* has no internet route.”, or “*N* gateways have no internet route.” |
+| 2 | The fixed-target ping gets no reply | “The internet is not answering.”, with “Last reply 14:05.” or “No reply observed since …” |
+| 3 | Devices are offline | “*Device* is offline.” or “*N* of *M* devices are offline.” |
+| 4 | An alert rule is firing or an incident is open | The rule and its device, such as “High WAN latency on Studio gateway.”, or “*N* incidents are open.” |
+| 5 | A device has an invalid management configuration | “*Device*’s configuration is invalid; writes are blocked.” |
+| 6 | None of the above, and every check could be made | “No problems detected in current checks.” |
+| 7 | None of the above, but a check could not be made or warnings remain | “Nothing wrong in what could be checked.”, or “Recent warnings need review.” (errors, or both, when present) |
 
-Counts carry source-coverage information. A partial wireless-client count is
-not silently presented as a complete fleet total. Follow the adjacent source
-message before treating a number as authoritative.
+A successful response is not proof of health, so rule 6 needs every check to
+hold: the ping is fresh and answering, the device counts agree with the
+inventory, the alert rules were evaluated recently, and the alert rules, the
+warning and error feed and the device inventory were all read with nothing
+left to attend to. If any of them is missing, the headline is rule 7 and the
+line under it says which. Until the alert rules have answered once, the
+headline reads “Checking alert rules…”.
 
-The strip uses one surface with subtle dividers instead of five separate
-card outlines. Labels stay aligned when some metrics need helper text and
-others do not. At smaller widths the strip becomes two columns, then a single
-column; decorative icons can disappear to make room, but values and evidence
-explanations remain. A large count or long source note can expand a cell—text
-is not clipped to preserve a fixed height.
+The line under the headline is the evidence. With rule 6 it reads, for
+example, “4 devices online · 12 clients, 9 on Wi-Fi · internet answering in
+12 ms”, each part linking to its screen. With any other rule it links to
+**Needs attention** (“and 2 more things need attention”, or “at least …” when
+a source could not be read) and names the checks that could not be made.
 
-<DocScreenshot
-  src="dashboard-overview" :width="1600" :height="1000"
-  alt="oonfeeWRT Dashboard with the compact fleet summary strip and Precision navigation"
-  caption="Start with fleet counts and source freshness, then open the workspace that answers the next question. Settings, Accounts, and Logs remain together at the bottom of the navigation."
-/>
+## Read the Fleet summary
+
+The Fleet summary is one strip of totals, not a path: it does not draw the
+Gateway as the parent of anything. Each entry opens its screen:
+
+| Entry | Meaning | Words that appear beside it |
+|---|---|---|
+| Internet | The fixed-target ping, from the Gateway | **no reply** or **unknown** |
+| Each Gateway | Its name; opens the device | **offline**, **no route**, **invalid configuration**, or **monitor only** |
+| Other devices | Switches, access points and others, counted by kind | **offline**, **not adopted**, **never polled** with counts |
+| Clients | Connected clients in managed LANs | **Unknown**, or a note for networks not counted |
+
+A count the controller could not make says **Unknown** and gives the reason.
+When a wireless count is partial, the Fleet summary prints **Wi-Fi count
+Unknown** and the subline names the devices that did not report; a partial
+count is never presented as a fleet total. “No clients connected” means the
+controller counted none, not that it could not count.
+
+## Needs attention
+
+This section appears only when something is listed. It shows named things that
+are wrong, each counted once, in three groups: **Alerts**, **Devices** and
+**Recent warnings and errors**. A row opens its device or its screen. Up to
+five rows show per group (three on narrow screens), then “and *N* more”.
+
+The count is a lower bound (“≥ 3”) when a source could not be read, and the
+section says which one: alert rules, the warning and error feed, or the device
+inventory. If the rules were never evaluated or the evaluation is older than
+three minutes, it says so; retained rule states are not a new check.
+
+## Read the access points
+
+**Access points** lists the adopted access points, five at most, with the
+latest client count, the airtime and a small client trend. **All N access
+points** opens Devices when there are more. These come from series the
+controller already stores; the Dashboard starts no new collection. With very
+large text or a narrow window each access point is shown as a block: its name
+first, then each figure with its label.
+
+- **Clients** is the stations associated with the access point, summed over
+  its wireless interfaces, as a five-minute average. It can be fractional
+  when an average is.
+- **Airtime, %** is the busiest radio's BSS load as the access point
+  advertises it to clients, not a measured channel utilization.
+- A value older than the current window reads “last observed” with a time. An
+  access point with no sample reads **Unknown** with the reason. A measured 0
+  prints as 0; an unknown value is never printed as 0.
+- Names open the device. An access point that is not online also shows its
+  status.
 
 ## Understand Internet health
 
 Internet health is derived from the managed Gateway, not from the browser and
 not from a cloud service.
-
-<DocScreenshot
-  src="dashboard-internet" :width="1600" :height="1000"
-  alt="Dashboard Internet health section with Gateway and WAN observations"
-  caption="Read the Gateway path and observation times alongside Internet health. The controller-host speed test is a separate measurement, not a substitute for Gateway evidence."
-/>
 
 ### Observed Gateway path
 
@@ -107,18 +151,22 @@ They do **not** prove:
 ICMP may also be deprioritized by a network. Correlate loss with traffic,
 events, device state, and an independent application test.
 
-### Six-hour trends
+### Internet traffic and ping
 
-The chart and accessible table show five-minute rollups for:
+The Internet section shows five-minute rollups over the window the controller
+selected (about six hours):
 
-- download traffic;
-- upload traffic;
-- ICMP latency;
-- ICMP loss.
+- a ping timeline with one cell per interval: reply, no reply, or not
+  measured;
+- a zero-based chart of download and upload traffic;
+- the latest latency, loss, download and upload figures beside the heading.
 
-Coverage markers distinguish observed buckets from unavailable ones. A gap is
-not a zero. Use the table when you need exact timestamps and values; use the
-chart to correlate simultaneous changes.
+Latency and loss appear in the latest figures and in the table, not on the
+chart. An interval with no measurement is left empty. A gap is not a zero.
+**Show the figures as a table** lists every interval with exact timestamps and
+values, and prints **Unavailable** where there is no value. A figure that is
+older than the current window says when it was last observed. **How is this
+measured?** names the probe target, the Gateway and its route interface.
 
 Open **Insights → Statistics** when you need
 the same proved WAN source over **24h**, **7d**, or **30d**, want explicit
@@ -153,10 +201,13 @@ latency and loaded jitter are not measured in v0.1.8. The controller retains
 the newest three terminal attempts, including failed or cancelled attempts, so
 a failure does not disappear from history.
 
+The card shows the most recent result when no test is running. **Previous
+tests** opens the retained attempts as a chart and a table.
+
 ### Verify the result
 
 - Confirm the result says **Completed** and has a finish time.
-- Compare the chart bar with the exact result table.
+- Open **Previous tests** and compare the chart bars with the exact result table.
 - Check whether the controller host uses the same uplink, VPN, container
   network, or traffic policy as the device path you intended to evaluate.
 - Compare against live traffic. A speed test run while the network is busy is
@@ -168,12 +219,13 @@ Use **Cancel** while a test is running. The terminal history should report the
 cancelled outcome. If the UI disconnects, reopen the Dashboard; the controller
 owns the job and exposes its current or terminal state after reconnecting.
 
-## Use topology and event summaries
+## Use recent activity and linked screens
 
-The Dashboard includes a compact topology view and recent warning/error list.
+**Recent activity** lists the newest events, with warnings and errors named as
+such. **All events** opens Logs.
 
 - Open **Topology** for confidence, medium, VLAN, history, and full source-gap
-  controls.
+  controls. The Dashboard has no topology summary.
 - Open **Logs** when a warning needs its complete details or surrounding audit
   events.
 - Open the named **Device** when the event points to capability, collection,
@@ -181,13 +233,16 @@ The Dashboard includes a compact topology view and recent warning/error list.
 
 ## A practical investigation sequence
 
-When the Dashboard looks unhealthy:
+When the headline is not **No problems detected in current checks.**:
 
-1. Confirm whether the data is fresh, stale, partial, or unavailable.
-2. Compare the affected device's online state and last-seen time.
-3. Check the Gateway path and WAN source message.
-4. Correlate traffic, latency, and loss across the same time range.
-5. Review recent warnings and errors.
+1. Read the headline and the sentence under it: what is wrong, and which
+   checks could not be made.
+2. Open the named item in **Needs attention**, or the device in the Fleet
+   summary, and compare its online state and last-seen time.
+3. Check the Internet section: the ping timeline, the latest figures and the
+   Gateway path under **How is this measured?**.
+4. Correlate traffic, latency and loss across the same time range.
+5. Review **Recent activity**, then **Logs** for the complete record.
 6. Open **Topology** for a path or placement change.
 7. Run a speed test only if its controller-host vantage and bandwidth impact
    answer the remaining question.
@@ -197,8 +252,10 @@ When the Dashboard looks unhealthy:
 | Symptom | Likely explanation | What to do |
 |---|---|---|
 | Internet health is unavailable | No managed Gateway, stale/incomplete kernel-route and interface evidence, failed poll, or unsupported route shape | Open the Gateway device and review the default-route source gap. Correct the route or transport/permission problem, then allow the next network/topology cycle; refresh the ACL only when the UI names a missing permission |
-| Wireless count is incomplete | One or more AP-function devices lack fresh station evidence | Open **Devices**, find the named coverage gaps, and wait for or troubleshoot their focused poll |
-| Charts show gaps | The bucket had no valid samples; the controller restarted, device was unreachable, or a source failed | Use the accessible table and Logs; do not interpret the gap as zero |
+| The Wi-Fi client count reads **Unknown** | One or more AP-function devices lack fresh station evidence; the Dashboard names them | Open **Devices**, find the named devices, and wait for or troubleshoot their focused poll |
+| The headline says **Nothing wrong in what could be checked.** | Nothing is failing, but a check could not be made: the ping evidence is not current, the alert rules have not been evaluated recently, or a feed could not be read. The sentence under the headline says which | Wait one refresh, then follow the named source. An unread source is not a healthy one |
+| An access point shows **Unknown** for clients or airtime | The controller has no sample for it in the current window, or the series is not reported by that device | Open the device and check its collection state. Unknown is never drawn as 0 |
+| Charts show gaps | The bucket had no valid samples; the controller restarted, device was unreachable, or a source failed | Use the table under **Show the figures as a table** and Logs; do not interpret the gap as zero |
 | Speed test is much slower than expected | Container/VPN path, concurrent traffic, controller-host limits, or shared WAN saturation | Verify the host path and repeat during a controlled quiet window only if another 15 MiB test is acceptable |
 | Speed test fails immediately | Controller cannot reach the Cloudflare endpoints or the job was refused by current state | Check controller logs, DNS/HTTPS egress, and whether another test is active |
 | A device is online but WAN health is missing | Device management reachability and Gateway Internet evidence are separate | Verify the Gateway function, default route source, and probe result on that device |

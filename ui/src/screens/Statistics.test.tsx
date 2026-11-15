@@ -76,6 +76,7 @@ function dashboard(seriesKey: string | null = 'wan-proof-key'): Dashboard {
     recent_events: [],
     recent_alert_events: [],
     series_count: 1,
+    access_points: [],
     wan: {
       target: '1.1.1.1',
       probe: 'icmp',

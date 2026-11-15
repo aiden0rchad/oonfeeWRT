@@ -37,19 +37,6 @@
   line-height: 1.3;
 }
 
-/* Visually hidden, still read: destination words inside navigating rows. */
-[data-view='clean'] .clean-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border: 0;
-}
-
 [data-view='clean'] .clean-hint {
   margin: 0;
   color: var(--text-secondary);
@@ -104,325 +91,6 @@
 [data-view='clean'] .clean-count .num {
   color: var(--text-primary);
   font-weight: 600;
-}
-
-/* ---- cards (dashboard traffic) ---- */
-
-[data-view='clean'] .clean-card {
-  display: grid;
-  align-content: start;
-  gap: 14px;
-  min-width: 0;
-  padding: 16px 18px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  background: var(--surface-1);
-}
-
-[data-view='clean'] .clean-card-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 2px 12px;
-  min-width: 0;
-}
-
-[data-view='clean'] .clean-card-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.3;
-}
-
-[data-view='clean'] .clean-card-note {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-/* ---- dashboard tiles ---- */
-
-[data-view='clean'] .clean-tiles {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  min-width: 0;
-}
-
-[data-view='clean'] .clean-tile {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  padding: 16px 18px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  background: var(--surface-1);
-}
-
-/* A restrained marker; the value and sub-lines carry the meaning in words. */
-[data-view='clean'] .clean-tile[data-tone='critical'] {
-  box-shadow: inset 3px 0 0 var(--critical);
-}
-
-[data-view='clean'] .clean-tile[data-tone='warning'] {
-  box-shadow: inset 3px 0 0 var(--warning);
-}
-
-[data-view='clean'] .clean-tile-label {
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-[data-view='clean'] .clean-tile-value {
-  margin: 2px 0 4px;
-  color: var(--text-primary);
-  font-size: 28px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.15;
-  overflow-wrap: anywhere;
-}
-
-[data-view='clean'] .clean-tile-sub {
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-[data-view='clean'] .clean-tile-counts .clean-count {
-  margin-right: 14px;
-}
-
-[data-view='clean'] .clean-tile-link {
-  align-self: flex-start;
-  min-height: 32px;
-  margin-top: auto;
-  padding: 10px 0 0;
-  border: 0;
-  background: transparent;
-  color: var(--accent-text);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  text-align: left;
-}
-
-[data-view='clean'] .clean-tile-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-/* Needs-attention tile: one link-button per kind, each to its own screen. */
-[data-view='clean'] .clean-breakdown {
-  display: grid;
-  justify-items: start;
-  gap: 0;
-  min-width: 0;
-  margin: 2px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-[data-view='clean'] .clean-breakdown > li {
-  min-width: 0;
-  max-width: 100%;
-}
-
-[data-view='clean'] .clean-breakdown-link {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  min-height: 28px;
-  margin: 0;
-  padding: 2px 0;
-  border: 0;
-  background: transparent;
-  color: var(--accent-text);
-  cursor: pointer;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1.35;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-
-[data-view='clean'] .clean-breakdown-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-/* ---- dashboard lower area: attention list + traffic card ---- */
-
-[data-view='clean'] .clean-dash-split {
-  display: grid;
-  align-items: start;
-  gap: 20px;
-  min-width: 0;
-}
-
-[data-view='clean'] .clean-groups {
-  display: grid;
-  gap: 16px;
-  min-width: 0;
-}
-
-[data-view='clean'] .clean-group {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-}
-
-[data-view='clean'] .clean-group-title {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
-/* ---- traffic card and sparkline ---- */
-
-[data-view='clean'] .clean-traffic-list {
-  display: grid;
-  gap: 14px;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-[data-view='clean'] .clean-traffic-row {
-  --clean-spark-tone: var(--series-1);
-  display: grid;
-  grid-template-areas:
-    'label note'
-    'value value'
-    'spark spark';
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: baseline;
-  gap: 2px 12px;
-  min-width: 0;
-}
-
-/* Same series as Full's dashboard-metric: download series-1, upload series-2. */
-[data-view='clean'] .clean-traffic-row[data-tone='upload'] {
-  --clean-spark-tone: var(--series-2);
-}
-
-[data-view='clean'] .clean-traffic-row + .clean-traffic-row {
-  padding-top: 14px;
-  border-top: 1px solid var(--border);
-}
-
-[data-view='clean'] .clean-traffic-label {
-  display: inline-flex;
-  grid-area: label;
-  align-items: center;
-  gap: 7px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-/* Legend key tying the word to its line colour; decorative. */
-[data-view='clean'] .clean-traffic-label::before {
-  flex: 0 0 auto;
-  width: 12px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--clean-spark-tone);
-  content: '';
-}
-
-[data-view='clean'] .clean-traffic-note {
-  grid-area: note;
-  min-width: 0;
-  color: var(--text-muted);
-  font-size: 12px;
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-
-[data-view='clean'] .clean-traffic-value {
-  grid-area: value;
-  min-width: 0;
-  color: var(--text-primary);
-  font-size: 22px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-
-[data-view='clean'] .clean-spark {
-  display: block;
-  grid-area: spark;
-  width: 100%;
-  height: 40px;
-  margin-top: 6px;
-  overflow: visible;
-}
-
-[data-view='clean'] .clean-spark-baseline {
-  stroke: var(--border);
-  stroke-width: 1;
-  vector-effect: non-scaling-stroke;
-}
-
-[data-view='clean'] .clean-spark-area {
-  fill: var(--clean-spark-tone);
-  fill-opacity: 0.16;
-  stroke: none;
-}
-
-[data-view='clean'] .clean-spark-line {
-  fill: none;
-  stroke: var(--clean-spark-tone);
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.5;
-  vector-effect: non-scaling-stroke;
-}
-
-/* A missing run: dashed muted baseline, never a coloured zero. */
-[data-view='clean'] .clean-spark-gap {
-  stroke: var(--text-muted);
-  stroke-dasharray: 2 3;
-  stroke-width: 1.5;
-  vector-effect: non-scaling-stroke;
-}
-
-[data-view='clean'] .clean-spark-empty {
-  display: grid;
-  grid-area: spark;
-  place-items: center;
-  min-height: 40px;
-  margin: 6px 0 0;
-  padding: 4px 8px;
-  border: 1px dashed var(--border-strong);
-  border-radius: 5px;
-  color: var(--text-muted);
-  font-size: 12px;
-  text-align: center;
-  overflow-wrap: anywhere;
-}
-
-[data-view='clean'] .clean-traffic-axis {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  margin: -6px 0 0;
-  color: var(--text-muted);
-  font-size: var(--text-xs);
 }
 
 /* ---- lists and rows ---- */
@@ -518,13 +186,6 @@
   font-weight: 600;
 }
 
-/* Sentence-style row copy (attention items, log messages): regular weight. */
-[data-view='clean'] .clean-row-text {
-  flex: 1 1 12rem;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
 /* Separators ride at the end of each item except the last, inside the flex
  * item, so they wrap with it: a wrapped meta line starts with a value, never
  * with "·". The column gap supplies the space after the dot. */
@@ -571,12 +232,6 @@
 
 [data-view='clean'] .clean-devices .clean-flag {
   border-color: var(--warning);
-}
-
-[data-view='clean'] .clean-more {
-  padding: 10px 16px;
-  color: var(--text-secondary);
-  font-size: 12px;
 }
 
 /* ---- alerts ---- */
@@ -696,8 +351,7 @@
     margin: 0 4px 0 calc(-5.5rem - 10px);
   }
 
-  [data-view='clean'] .clean-row-main > .clean-row-name,
-  [data-view='clean'] .clean-row-main > .clean-row-text {
+  [data-view='clean'] .clean-row-main > .clean-row-name {
     flex: 1 1 100%;
   }
 }
@@ -781,65 +435,6 @@
   [data-view='clean'] .clean-list[data-columns] [data-col='signal'] { grid-area: signal; }
 }
 
-/* Dashboard: attention list (wider, left) beside the traffic card (right). */
-@media (min-width: 1180px) {
-  [data-view='clean'] .clean-dash-split {
-    grid-template-columns: minmax(0, 5fr) minmax(340px, 3fr);
-  }
-}
-
-/* Dashboard without the split: the traffic card spans the page, so Download
- * and Upload sit side by side and each sparkline keeps a chart-like aspect
- * instead of stretching into a flat strip. From 540px each column is still
- * ≥ 200px (also at 721px with the 184px rail expanded); below, they stack.
- * The aria-hidden axis repeats its two ends under each column
- * (::before/::after supply the inner pair). */
-@media (min-width: 540px) and (max-width: 1179px) {
-  [data-view='clean'] .clean-traffic-list,
-  [data-view='clean'] .clean-traffic-axis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: 32px;
-  }
-
-  [data-view='clean'] .clean-traffic-row + .clean-traffic-row {
-    padding-top: 0;
-    border-top: 0;
-  }
-
-  [data-view='clean'] .clean-spark,
-  [data-view='clean'] .clean-spark-empty {
-    height: 52px;
-  }
-
-  [data-view='clean'] .clean-traffic-axis {
-    display: grid;
-  }
-
-  [data-view='clean'] .clean-traffic-axis > :first-child {
-    grid-area: 1 / 1;
-    justify-self: start;
-  }
-
-  [data-view='clean'] .clean-traffic-axis::before {
-    grid-area: 1 / 1;
-    justify-self: end;
-    content: 'Now';
-    content: 'Now' / '';
-  }
-
-  [data-view='clean'] .clean-traffic-axis::after {
-    grid-area: 1 / 2;
-    justify-self: start;
-    content: '6 h ago';
-    content: '6 h ago' / '';
-  }
-
-  [data-view='clean'] .clean-traffic-axis > :last-child {
-    grid-area: 1 / 2;
-    justify-self: end;
-  }
-}
-
 @media (min-width: 1280px) {
   [data-view='clean'] .clean-alerts-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -852,35 +447,11 @@
 
 /* ---- narrow ---- */
 
-@media (max-width: 1080px) {
-  [data-view='clean'] .clean-tiles {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 @media (max-width: 720px) {
   [data-view='clean'] .clean-page {
     gap: 16px;
   }
 
-  [data-view='clean'] .clean-tiles {
-    gap: 10px;
-  }
-
-  [data-view='clean'] .clean-tile,
-  [data-view='clean'] .clean-card {
-    padding: 14px;
-  }
-
-  [data-view='clean'] .clean-tile-value {
-    font-size: 24px;
-  }
-
-  [data-view='clean'] .clean-traffic-value {
-    font-size: 20px;
-  }
-
-  [data-view='clean'] .clean-dash-split,
   [data-view='clean'] .clean-alerts-grid {
     gap: 16px;
   }
@@ -909,32 +480,12 @@
 }
 
 @media (max-width: 374px) {
-  [data-view='clean'] .clean-tiles {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  /* Label, then note, stacked: no squeeze between two text runs. */
-  [data-view='clean'] .clean-traffic-row {
-    grid-template-areas:
-      'label'
-      'value'
-      'note'
-      'spark';
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  [data-view='clean'] .clean-traffic-note {
-    text-align: left;
-  }
-
   [data-view='clean'] .clean-footer > .ui-button {
     margin-left: 0;
   }
 }
 
 @media (pointer: coarse) {
-  [data-view='clean'] .clean-tile-link,
-  [data-view='clean'] .clean-breakdown-link,
   [data-view='clean'] .clean-toolbar input {
     min-height: 44px;
   }

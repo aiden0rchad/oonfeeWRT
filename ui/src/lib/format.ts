@@ -141,6 +141,20 @@ export function loadAverage(value: Maybe): string {
   return decimal(value, 2)
 }
 
+/**
+ * An average that may be fractional, such as a 5-minute mean of a station
+ * count: an integer as an integer, anything else with one decimal ("4.5"), and
+ * a positive value too small for one decimal as "< 0.1". Exactly zero prints
+ * "0"; a positive value is never printed as zero. The space is an ordinary
+ * one, so `Quantity` does not read the "0.1" as a unit.
+ */
+export function average(value: Maybe): string {
+  if (!isNumber(value)) return UNKNOWN
+  if (Number.isInteger(value)) return decimal(value)
+  if (value > 0 && value < 0.05) return '< 0.1'
+  return decimal(value, 1)
+}
+
 /** Signal strength in dBm, as a stable function for chart axes. */
 export function dbm(value: number): string {
   return withUnit(value, 'dBm')
@@ -233,6 +247,18 @@ export function dateTimeMs(
   options: { seconds?: boolean; now?: number } = {},
 ): string {
   return isNumber(ms) ? dateTime(ms / 1000, options) : UNKNOWN
+}
+
+/**
+ * The time of day of a timestamp (epoch seconds) for a sentence: "14:05" when
+ * it falls on today's date, otherwise the full `dateTime` ("14 Nov, 23:50"), so
+ * a time from before midnight is never read as today's.
+ */
+export function timeOfDay(ts: Maybe, now: number = Date.now()): string {
+  if (!isNumber(ts)) return UNKNOWN
+  const date = new Date(ts * 1000)
+  if (date.toDateString() !== new Date(now).toDateString()) return dateTime(ts, { now })
+  return `${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}`
 }
 
 /**

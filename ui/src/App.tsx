@@ -1,9 +1,9 @@
-import { Component, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Component, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { api, ApiError, isDemo, onControllerRestart, onUnauthorized } from './lib/api'
 import type { ControllerUpdateStatus, Dashboard as DashboardData, Device, SessionInfo } from './lib/api'
 import { Auth } from './screens/Auth'
-import { Dashboard } from './screens/Dashboard'
+import { Dashboard, DashboardSkeleton } from './screens/Dashboard'
 import { Statistics } from './screens/Statistics'
 import { Reports } from './screens/Reports'
 import { Alerts } from './screens/Alerts'
@@ -16,10 +16,6 @@ import type { SettingsTab } from './screens/Settings'
 import { AccountsPage } from './screens/AccountsPage'
 import { PolicyEngine } from './screens/PolicyEngine'
 import { Topology } from './screens/Topology'
-import { CleanDashboard } from './screens/clean/CleanDashboard'
-import { CleanDevices } from './screens/clean/CleanDevices'
-import { CleanClients } from './screens/clean/CleanClients'
-import { CleanAlerts } from './screens/clean/CleanAlerts'
 import { Radios } from './screens/Radios'
 import { Banner, Button } from './components/ui'
 import { NavigationIcon } from './components/icons'
@@ -60,17 +56,8 @@ function systemPrefersDark(): boolean {
   return typeof window.matchMedia === 'function' ? window.matchMedia(darkSchemeQuery).matches : true
 }
 
-type View = 'full' | 'clean'
-
-const viewPreferenceKey = 'oonfeewrt:view'
-
-function readViewPreference(): View {
-  try {
-    return window.localStorage.getItem(viewPreferenceKey) === 'clean' ? 'clean' : 'full'
-  } catch {
-    return 'full'
-  }
-}
+/** The Clean/Full switch stored its choice under this key; the app now only removes it. */
+const retiredViewKey = 'oonfeewrt:view'
 
 const screenNames: Record<Screen, string> = {
   dashboard: 'Dashboard',
@@ -91,7 +78,6 @@ const screenIds = Object.keys(screenNames)
 
 const insightScreens: Screen[] = ['statistics', 'reports', 'alerts', 'logs']
 const insightTabs: PageTab[] = insightScreens.map((id) => ({ id, label: screenNames[id], href: `/${id}` }))
-const cleanScreens: Screen[] = ['dashboard', 'devices', 'clients', 'alerts']
 
 const RAIL: { id: Destination; label: string; icon: NavigationIconName; screen: Screen }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', screen: 'dashboard' },
@@ -209,19 +195,16 @@ const themeChoices: { id: ThemePreference; label: string }[] = [
 ]
 
 /**
- * The avatar and its popover: who is signed in, Account, Theme, the Clean/Full
- * toggle and Sign out. A disclosure, not a menu: the Clean toggle stays a
- * button with aria-pressed, the theme choices a radio group, and Tab walks
- * through them in order. Escape and an outside click close it; Escape returns
- * focus to the avatar.
+ * The avatar and its popover: who is signed in, Account, Theme and Sign out. A
+ * disclosure, not a menu: the theme choices are a radio group, and Tab walks
+ * through the controls in order. Escape and an outside click close it; Escape
+ * returns focus to the avatar.
  */
-function AvatarMenu({ username, roleLabel, themePreference, onThemeChange, clean, onToggleClean, onAccount, canSignOut, signingOut, onSignOut }: {
+function AvatarMenu({ username, roleLabel, themePreference, onThemeChange, onAccount, canSignOut, signingOut, onSignOut }: {
   username: string
   roleLabel: string
   themePreference: ThemePreference
   onThemeChange: (next: ThemePreference) => void
-  clean: boolean
-  onToggleClean: () => void
   onAccount: () => void
   canSignOut: boolean
   signingOut: boolean
@@ -295,13 +278,6 @@ function AvatarMenu({ username, roleLabel, themePreference, onThemeChange, clean
               </label>
             ))}
           </fieldset>
-          <div className="app-popover-section">
-            <button className="app-popover-row app-view-control" type="button"
-              aria-pressed={clean}
-              aria-label="Clean view"
-              title={clean ? 'Switch to full view' : 'Switch to clean view'}
-              onClick={onToggleClean}>Clean</button>
-          </div>
           {canSignOut && (
             <div className="app-popover-section">
               <button className="app-popover-row app-signout-control" type="button" disabled={signingOut} onClick={onSignOut}>
@@ -354,8 +330,6 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(settingsTabFromLocation)
   const [themePreference, setThemePreference] = useState<ThemePreference>(readThemePreference)
   const [systemDark, setSystemDark] = useState(systemPrefersDark)
-  const [view, setView] = useState<View>(readViewPreference)
-  const clean = view === 'clean'
   const [navigationExpanded, setNavigationExpanded] = useState(false)
   // The rail is one tab stop: the id of the item that holds it (null = the current page's).
   const [railStop, setRailStop] = useState<string | null>(null)
@@ -550,17 +524,14 @@ export function App() {
     }
   }, [themePreference])
 
-  // useLayoutEffect so toggling never paints one unstyled frame. Full mode
-  // carries no attribute, keeping its DOM identical to before Clean existed.
-  useLayoutEffect(() => {
-    if (view === 'clean') document.documentElement.dataset.view = 'clean'
-    else delete document.documentElement.dataset.view
+  // The Clean/Full switch is gone; drop the choice it stored.
+  useEffect(() => {
     try {
-      window.localStorage.setItem(viewPreferenceKey, view)
+      window.localStorage.removeItem(retiredViewKey)
     } catch {
-      // View switching remains available when browser storage is blocked.
+      // Blocked storage holds nothing to remove.
     }
-  }, [view])
+  }, [])
 
   useEffect(() => {
     canonicalizeInsightsPath()
@@ -741,20 +712,17 @@ export function App() {
   }, [username])
 
   const headingReady = screen !== 'dashboard' || dash != null
-  // Clean screens' "switch to Full" controls unmount themselves; a request
-  // moves focus to the Full screen's heading instead of dropping it on <body>.
+  // A breadcrumb's parent link stays inside one destination, so the focus key
+  // does not change; a request re-runs the heading focus for it.
   const [headingFocusRequest, setHeadingFocusRequest] = useState(0)
-  const showFull = useCallback(() => {
-    setView('full')
-    setHeadingFocusRequest((n) => n + 1)
-  }, [])
   useEffect(() => {
     if (!username) return
     document.title = `${documentTitle(screen, settingsTab)} — oonfeeWRT`
   }, [screen, settingsTab, username])
 
   // Moving between the tabs of one destination keeps focus on the tab strip;
-  // every other navigation moves it to the page's <h1> in the top bar.
+  // every other navigation moves it to the page's <h1>: the top-bar title, or
+  // on the dashboard its headline sentence.
   const focusKey = destinationOf(screen) ?? screen
   useEffect(() => setRailStop(null), [focusKey])
   useEffect(() => {
@@ -978,7 +946,8 @@ export function App() {
                   <span className="app-breadcrumb-separator" aria-hidden="true">/</span>
                   <h1 aria-current="page">{trail.current}</h1>
                 </nav>
-                : <h1>{title}</h1>}
+                // The dashboard's headline sentence is that page's one <h1>; the bar then only names the screen.
+                : screen === 'dashboard' && dash ? <p className="app-title-text">{title}</p> : <h1>{title}</h1>}
               {isDemo && <span className="app-demo-label">Demo data</span>}
             </div>
             <PaletteTrigger open={paletteOpen} onOpen={openPalette} />
@@ -989,8 +958,6 @@ export function App() {
                 roleLabel={roleLabel}
                 themePreference={themePreference}
                 onThemeChange={setThemePreference}
-                clean={clean}
-                onToggleClean={() => setView((v) => (v === 'clean' ? 'full' : 'clean'))}
                 onAccount={() => navigate('accounts')}
                 canSignOut={!isDemo}
                 signingOut={signingOut}
@@ -1010,11 +977,10 @@ export function App() {
               <div role="alert"><Banner tone="critical">{accountErr}</Banner></div>
             </div>
           )}
-          {screen === 'dashboard' && refreshErrors.dashboard && (
+          {screen === 'dashboard' && dash && refreshErrors.dashboard && (
             <div role="alert" style={{ marginBottom: 12 }}>
               <Banner tone="critical">
-                Dashboard refresh failed: {refreshErrors.dashboard}
-                {dash ? ' The last successful dashboard remains visible.' : ''}
+                Dashboard refresh failed: {refreshErrors.dashboard} The last successful dashboard remains visible.
               </Banner>
             </div>
           )}
@@ -1027,23 +993,21 @@ export function App() {
             </div>
           )}
           <OpenDeviceContext.Provider value={setOpenDevice}>
-          <ScreenBoundary key={cleanScreens.includes(screen) ? `${screen}:${view}` : screen} name={title}>
+          <ScreenBoundary key={screen} name={title}>
             {screen === 'dashboard' && (dash
-              ? (clean
-                ? <CleanDashboard data={dash} devices={devices} devicesLoaded={devicesLoaded} onNavigate={(target) => navigate(target)} />
-                : <Dashboard data={dash} onOpenTopology={() => navigate('topology')} />)
-              : !refreshErrors.dashboard && <div role="status">Loading dashboard…</div>)}
+              ? <Dashboard data={dash} devices={devices} devicesLoaded={devicesLoaded}
+                onNavigate={(target) => navigate(target)}
+                onOpenDevice={(id) => openPaletteTarget({ type: 'device', id })} />
+              : <DashboardSkeleton error={refreshErrors.dashboard ?? ''} onRetry={refresh} />)}
             {screen === 'statistics' && insightsPanel(<Statistics />)}
             {screen === 'reports' && insightsPanel(<Reports />)}
-            {screen === 'alerts' && session && insightsPanel(clean
-              ? <CleanAlerts devices={devices} onShowFull={showFull} />
-              : <Alerts devices={devices} session={session} />)}
+            {screen === 'alerts' && session && insightsPanel(<Alerts devices={devices} session={session} />)}
             {screen === 'topology' && (
               <Topology userKey={session ? `${session.admin_id}:${session.username}` : undefined} onReviewCapabilities={() => navigate('devices')} />
             )}
             {screen === 'radios' && <Radios />}
-            {screen === 'devices' && (clean
-              ? <CleanDevices
+            {screen === 'devices' && (
+              <Devices
                 devices={devices}
                 devicesLoaded={devicesLoaded}
                 devicesError={refreshErrors.devices}
@@ -1051,22 +1015,12 @@ export function App() {
                 onChanged={refresh}
                 openDeviceID={itemRequest?.type === 'device' ? itemRequest.id : null}
                 onOpenDeviceHandled={clearItemRequest}
-                uplinks={dash?.gateway_uplinks}
               />
-              : <Devices
-                devices={devices}
-                devicesLoaded={devicesLoaded}
-                devicesError={refreshErrors.devices}
-                onAdopt={() => navigate('adopt')}
-                onChanged={refresh}
-                openDeviceID={itemRequest?.type === 'device' ? itemRequest.id : null}
-                onOpenDeviceHandled={clearItemRequest}
-              />)}
-            {screen === 'clients' && (clean
-              ? <CleanClients onShowFull={showFull}
+            )}
+            {screen === 'clients' && (
+              <Clients
                 openClient={itemRequest?.type === 'client' ? itemRequest.client : null} onOpenClientHandled={clearItemRequest} />
-              : <Clients
-                openClient={itemRequest?.type === 'client' ? itemRequest.client : null} onOpenClientHandled={clearItemRequest} />)}
+            )}
             {screen === 'policy' && (
               <PolicyEngine onReviewChanges={() => navigate('settings')} />
             )}
