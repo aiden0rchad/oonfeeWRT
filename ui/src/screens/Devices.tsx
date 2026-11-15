@@ -29,15 +29,54 @@ export function Devices({
   devicesError = '',
   onAdopt,
   onChanged,
+  openDeviceID = null,
+  onOpenDeviceHandled,
 }: {
   devices: Device[]
   devicesLoaded?: boolean
   devicesError?: string
   onAdopt?: () => void
   onChanged?: () => void
+  /** A request from outside (the command palette) to open one device's panel. */
+  openDeviceID?: number | null
+  /** Called once when `openDeviceID` has been taken, so the caller can clear it. */
+  onOpenDeviceHandled?: () => void
 }) {
   const [colPrefs, setColPrefs] = useColumnPrefs('devices')
-  const [openID, setOpenID] = useState<number | null>(null)
+  const [openID, setOpenID] = useState<number | null>(() => typeof openDeviceID === 'number' ? openDeviceID : null)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const takenRequest = useRef<number | null>(null)
+  const requestedOpen = useRef<number | null>(null)
+  const handled = useRef(onOpenDeviceHandled)
+  handled.current = onOpenDeviceHandled
+  // The panel is already present on the first render when the request is set
+  // at mount; this takes a request once, including a later change, and reports it.
+  useEffect(() => {
+    if (typeof openDeviceID !== 'number') { takenRequest.current = null; return }
+    if (takenRequest.current === openDeviceID) return
+    takenRequest.current = openDeviceID
+    requestedOpen.current = openDeviceID
+    setOpenID(openDeviceID)
+    handled.current?.()
+  }, [openDeviceID])
+  // A panel opened by a request had no row focused when it mounted, so the
+  // panel has nowhere to hand focus back to: give it to the device's own button,
+  // else the page heading, rather than leaving it on <body>.
+  useEffect(() => {
+    if (openID !== null) return
+    const id = requestedOpen.current
+    if (id === null) return
+    requestedOpen.current = null
+    const active = document.activeElement
+    if (active && active !== document.body && active.isConnected) return
+    const device = devices.find((d) => d.id === id)
+    const label = device ? `Open device ${device.name || device.mac}` : null
+    const buttons = pageRef.current ? Array.from(pageRef.current.querySelectorAll('button')) : []
+    const opener = label === null ? undefined : buttons.find((b) => b.getAttribute('aria-label') === label)
+    if (opener) { opener.focus(); return }
+    const heading = pageRef.current?.querySelector('h1')
+    if (heading) { heading.tabIndex = -1; heading.focus() }
+  }, [openID])
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
   const [view, setView] = useState<'cards' | 'list'>(() => {
@@ -140,7 +179,7 @@ export function Devices({
   ]
 
   return (
-    <div className="inventory-page">
+    <div ref={pageRef} className="inventory-page">
       <PageHeader
         title="Devices"
         purpose="Managed OpenWrt inventory, adoption status, and live device details."

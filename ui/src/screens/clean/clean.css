@@ -1,0 +1,941 @@
+/* Clean view. Every rule is scoped under [data-view='clean'] so the Full view,
+ * which carries no data-view attribute, is never affected. Only existing
+ * tokens from lib/tokens.css are used; status is always carried by a word
+ * (Status primitive or text), colour only reinforces it.
+ *
+ * Layout switches use viewport media queries, not container queries: a size
+ * container establishes a containing block for position: fixed descendants,
+ * and both SlideOver (DeviceDetailPanel) and the Unknown tooltip are fixed
+ * elements rendered inside the page. Thresholds assume the widest navigation
+ * rail (184px) plus .app-main padding (52px). Spec: /tmp/clean-pass2/spec.md */
+
+/* ---- page ---- */
+
+[data-view='clean'] .clean-page {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+  max-width: 1560px;
+}
+
+[data-view='clean'] .clean-page > .page-header {
+  padding-bottom: 0;
+}
+
+[data-view='clean'] .clean-section {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+}
+
+[data-view='clean'] .clean-section > h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+/* Visually hidden, still read: destination words inside navigating rows. */
+[data-view='clean'] .clean-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+[data-view='clean'] .clean-hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* One quiet line for server notes (Clients note + scope_note). Not a banner:
+ * it qualifies the list, it does not warn. */
+[data-view='clean'] .clean-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Separator trails its item ("note ·"), glued by the IS×AL no-break rule and
+ * followed by a space, so a wrapped line never begins with a dot. */
+[data-view='clean'] .clean-note > :not(:last-child)::after {
+  margin-left: 6px;
+  content: '· ';
+  content: '· ' / '';
+}
+
+[data-view='clean'] .clean-empty {
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-1);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+[data-view='clean'] .clean-counts {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+[data-view='clean'] .clean-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 18px;
+  white-space: nowrap;
+}
+
+[data-view='clean'] .clean-count .num {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* ---- cards (dashboard traffic) ---- */
+
+[data-view='clean'] .clean-card {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-1);
+}
+
+[data-view='clean'] .clean-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+  min-width: 0;
+}
+
+[data-view='clean'] .clean-card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+[data-view='clean'] .clean-card-note {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* ---- dashboard tiles ---- */
+
+[data-view='clean'] .clean-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+[data-view='clean'] .clean-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-1);
+}
+
+/* A restrained marker; the value and sub-lines carry the meaning in words. */
+[data-view='clean'] .clean-tile[data-tone='critical'] {
+  box-shadow: inset 3px 0 0 var(--critical);
+}
+
+[data-view='clean'] .clean-tile[data-tone='warning'] {
+  box-shadow: inset 3px 0 0 var(--warning);
+}
+
+[data-view='clean'] .clean-tile-label {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+[data-view='clean'] .clean-tile-value {
+  margin: 2px 0 4px;
+  color: var(--text-primary);
+  font-size: 28px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+[data-view='clean'] .clean-tile-sub {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+[data-view='clean'] .clean-tile-counts .clean-count {
+  margin-right: 14px;
+}
+
+[data-view='clean'] .clean-tile-link {
+  align-self: flex-start;
+  min-height: 32px;
+  margin-top: auto;
+  padding: 10px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+}
+
+[data-view='clean'] .clean-tile-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Needs-attention tile: one link-button per kind, each to its own screen. */
+[data-view='clean'] .clean-breakdown {
+  display: grid;
+  justify-items: start;
+  gap: 0;
+  min-width: 0;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-view='clean'] .clean-breakdown > li {
+  min-width: 0;
+  max-width: 100%;
+}
+
+[data-view='clean'] .clean-breakdown-link {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 28px;
+  margin: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+[data-view='clean'] .clean-breakdown-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ---- dashboard lower area: attention list + traffic card ---- */
+
+[data-view='clean'] .clean-dash-split {
+  display: grid;
+  align-items: start;
+  gap: 20px;
+  min-width: 0;
+}
+
+[data-view='clean'] .clean-groups {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+[data-view='clean'] .clean-group {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+[data-view='clean'] .clean-group-title {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* ---- traffic card and sparkline ---- */
+
+[data-view='clean'] .clean-traffic-list {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-view='clean'] .clean-traffic-row {
+  --clean-spark-tone: var(--series-1);
+  display: grid;
+  grid-template-areas:
+    'label note'
+    'value value'
+    'spark spark';
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 2px 12px;
+  min-width: 0;
+}
+
+/* Same series as Full's dashboard-metric: download series-1, upload series-2. */
+[data-view='clean'] .clean-traffic-row[data-tone='upload'] {
+  --clean-spark-tone: var(--series-2);
+}
+
+[data-view='clean'] .clean-traffic-row + .clean-traffic-row {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+[data-view='clean'] .clean-traffic-label {
+  display: inline-flex;
+  grid-area: label;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* Legend key tying the word to its line colour; decorative. */
+[data-view='clean'] .clean-traffic-label::before {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--clean-spark-tone);
+  content: '';
+}
+
+[data-view='clean'] .clean-traffic-note {
+  grid-area: note;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+[data-view='clean'] .clean-traffic-value {
+  grid-area: value;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+[data-view='clean'] .clean-spark {
+  display: block;
+  grid-area: spark;
+  width: 100%;
+  height: 40px;
+  margin-top: 6px;
+  overflow: visible;
+}
+
+[data-view='clean'] .clean-spark-baseline {
+  stroke: var(--border);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+[data-view='clean'] .clean-spark-area {
+  fill: var(--clean-spark-tone);
+  fill-opacity: 0.16;
+  stroke: none;
+}
+
+[data-view='clean'] .clean-spark-line {
+  fill: none;
+  stroke: var(--clean-spark-tone);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+/* A missing run: dashed muted baseline, never a coloured zero. */
+[data-view='clean'] .clean-spark-gap {
+  stroke: var(--text-muted);
+  stroke-dasharray: 2 3;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+[data-view='clean'] .clean-spark-empty {
+  display: grid;
+  grid-area: spark;
+  place-items: center;
+  min-height: 40px;
+  margin: 6px 0 0;
+  padding: 4px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 5px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+[data-view='clean'] .clean-traffic-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -6px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* ---- lists and rows ---- */
+
+[data-view='clean'] .clean-list {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-1);
+  list-style: none;
+}
+
+[data-view='clean'] .clean-item + .clean-item {
+  border-top: 1px solid var(--border);
+}
+
+[data-view='clean'] .clean-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 16px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 16px;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+}
+
+[data-view='clean'] button.clean-row {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+}
+
+[data-view='clean'] .clean-row-nav {
+  position: relative;
+  padding-right: 40px;
+}
+
+/* Drawn chevron: decorative, so it adds nothing to the button's name. */
+[data-view='clean'] .clean-row-nav::after {
+  position: absolute;
+  top: 50%;
+  right: 19px;
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid var(--text-muted);
+  border-bottom: 1.5px solid var(--text-muted);
+  transform: translateY(-50%) rotate(-45deg);
+  content: '';
+}
+
+[data-view='clean'] .clean-row-nav:hover {
+  background: var(--surface-2);
+}
+
+/* Inset so the list's rounded clipping never hides the focus ring. */
+[data-view='clean'] .clean-row-nav:focus-visible {
+  outline-offset: -2px;
+}
+
+[data-view='clean'] .clean-row-main {
+  display: flex;
+  flex: 1 1 18rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-view='clean'] .clean-row-status {
+  flex: 0 0 auto;
+  min-width: 5.5rem;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+/* Grows beside the status, so a long name wraps next to it instead of
+ * dropping whole below it; flags then start on the line under the name. */
+[data-view='clean'] .clean-row-name {
+  flex: 1 1 8rem;
+  min-width: 0;
+  font-weight: 600;
+}
+
+/* Sentence-style row copy (attention items, log messages): regular weight. */
+[data-view='clean'] .clean-row-text {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Separators ride at the end of each item except the last, inside the flex
+ * item, so they wrap with it: a wrapped meta line starts with a value, never
+ * with "·". The column gap supplies the space after the dot. */
+[data-view='clean'] .clean-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 7px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+[data-view='clean'] .clean-row-meta > :not(:last-child)::after {
+  margin-left: 7px;
+  color: var(--text-muted);
+  content: '·';
+  content: '·' / '';
+}
+
+/* Narrow device rows: the functions label ("Gateway · AP · Switch") has its
+ * own dots, so it takes its own line instead of joining the meta run. */
+[data-view='clean'] .clean-list[data-columns='devices'] .clean-row-meta > [data-col='functions'] {
+  flex-basis: 100%;
+}
+
+[data-view='clean'] .clean-list[data-columns='devices'] .clean-row-meta > [data-col='functions']::after {
+  content: none;
+}
+
+[data-view='clean'] .clean-flag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+[data-view='clean'] .clean-devices .clean-flag {
+  border-color: var(--warning);
+}
+
+[data-view='clean'] .clean-more {
+  padding: 10px 16px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+/* ---- alerts ---- */
+
+[data-view='clean'] .clean-alerts-grid {
+  display: grid;
+  align-items: start;
+  gap: 20px;
+  min-width: 0;
+}
+
+/* ---- toolbar, footer, summary ---- */
+
+[data-view='clean'] .clean-toolbar {
+  max-width: 420px;
+}
+
+[data-view='clean'] .clean-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+[data-view='clean'] .clean-footer > .ui-button {
+  margin-left: auto;
+}
+
+[data-view='clean'] .clean-footer-note {
+  color: var(--text-secondary);
+}
+
+[data-view='clean'] .clean-footer-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* Client observability, opened from a client row. ClientObservability renders
+ * three siblings (toolbar, event spine, analysis) that name their own grid
+ * areas in tokens.css; this host supplies the grid. Below the client list and
+ * full width, not beside it, so the list keeps the whole page width: stacked
+ * up to 720px (one readable column at 390px), then the toolbar across the top
+ * with the spine and analysis side by side, as the Full screen lays them out
+ * between 721px and 1799px. Tokens only, so both themes follow. */
+[data-view='clean'] .clean-clients .clean-client-observability {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    'toolbar'
+    'events'
+    'analysis';
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+
+@media (min-width: 721px) {
+  [data-view='clean'] .clean-clients .clean-client-observability {
+    grid-template-columns: minmax(180px, 0.45fr) minmax(0, 1.55fr);
+    grid-template-areas:
+      'toolbar toolbar'
+      'events analysis';
+  }
+}
+
+[data-view='clean'] .clean-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 0;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-1);
+}
+
+/* Dividers drawn up/left of each cell and clipped by the container edge, so
+ * an unfilled trailing grid cell stays surface-coloured. */
+[data-view='clean'] .clean-summary > div {
+  min-width: 0;
+  padding: 12px 16px;
+  box-shadow: -1px -1px 0 var(--border);
+}
+
+[data-view='clean'] .clean-summary dt {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+[data-view='clean'] .clean-summary dd {
+  margin: 2px 0 0;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* ---- wide: aligned columns, side-by-side regions ---- */
+
+/* Hanging indent: the status sits in a fixed 5.5rem gutter left of the
+ * padding edge, the name fills the first line beside it, and any flags wrap
+ * in rows under the name, never under the status. The status's outer width
+ * (5.5rem + 4px - 5.5rem - 10px = -6px) cancels the 6px column gap, so a
+ * 100%-basis name exactly fills line one. Below 721px the status keeps no
+ * gutter (it reads inline as "status name"). */
+@media (min-width: 721px) {
+  [data-view='clean'] .clean-row-main {
+    column-gap: 6px;
+    padding-left: calc(5.5rem + 10px);
+  }
+
+  [data-view='clean'] .clean-row-main > .clean-row-status {
+    width: 5.5rem;
+    min-width: 0;
+    margin: 0 4px 0 calc(-5.5rem - 10px);
+  }
+
+  [data-view='clean'] .clean-row-main > .clean-row-name,
+  [data-view='clean'] .clean-row-main > .clean-row-text {
+    flex: 1 1 100%;
+  }
+}
+
+/* Alerts: two columns from 900px (delivery spans below), three from 1280px. */
+@media (min-width: 900px) {
+  [data-view='clean'] .clean-alerts-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  [data-view='clean'] .clean-alerts-grid > .clean-alerts-delivery {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Devices and clients rows become aligned columns. Column minimums plus gaps
+ * and row padding stay ≤ 842px, the row width at a 1080px viewport with the
+ * navigation rail expanded. */
+@media (min-width: 1080px) {
+  [data-view='clean'] .clean-list[data-columns] .clean-row {
+    display: grid;
+    align-items: center;
+    gap: 4px 16px;
+  }
+
+  /* Devices: main 17.25rem = 5.5rem status gutter + 10px + the widest flag
+   * ("Invalid gateway configuration", ~176px) on one line; its 2.2fr share
+   * fits two flags side by side from ~1300px. Minimums 43.25rem + 64px gaps
+   * + 56px padding = 812px. Clients: 39rem + 64px + 32px. */
+  [data-view='clean'] .clean-list[data-columns='devices'] .clean-row {
+    grid-template-areas: 'main functions firmware clients seen';
+    grid-template-columns:
+      minmax(17.25rem, 2.2fr) minmax(8rem, 1fr) minmax(6.25rem, 1fr)
+      minmax(6.25rem, 0.9fr) minmax(5.5rem, 0.8fr);
+  }
+
+  [data-view='clean'] .clean-list[data-columns='clients'] .clean-row {
+    grid-template-areas: 'main address connection signal seen';
+    grid-template-columns:
+      minmax(15rem, 1.8fr) minmax(7rem, 1fr) minmax(7rem, 1fr)
+      minmax(4.5rem, 0.6fr) minmax(5.5rem, 0.8fr);
+  }
+
+  [data-view='clean'] .clean-list[data-columns] .clean-flag {
+    max-width: 100%;
+    border-radius: 9px;
+    white-space: normal;
+  }
+
+  [data-view='clean'] .clean-list[data-columns] .clean-row-main {
+    grid-area: main;
+  }
+
+  /* The meta run dissolves so each cell sits in its named column. */
+  [data-view='clean'] .clean-list[data-columns] .clean-row-meta {
+    display: contents;
+  }
+
+  [data-view='clean'] .clean-list[data-columns] .clean-row-meta > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  [data-view='clean'] .clean-list[data-columns] .clean-row-meta > *::after {
+    content: none;
+  }
+
+  /* Anything without a column (should not happen) gets its own full row
+   * instead of creating implicit columns that would overflow. */
+  [data-view='clean'] .clean-list[data-columns] .clean-row-meta > :not([data-col]) {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
+  [data-view='clean'] .clean-list[data-columns] [data-col='functions'] { grid-area: functions; }
+  [data-view='clean'] .clean-list[data-columns] [data-col='firmware'] { grid-area: firmware; }
+  [data-view='clean'] .clean-list[data-columns] [data-col='clients'] { grid-area: clients; }
+  [data-view='clean'] .clean-list[data-columns] [data-col='seen'] { grid-area: seen; }
+  [data-view='clean'] .clean-list[data-columns] [data-col='address'] { grid-area: address; }
+  [data-view='clean'] .clean-list[data-columns] [data-col='connection'] { grid-area: connection; }
+  [data-view='clean'] .clean-list[data-columns] [data-col='signal'] { grid-area: signal; }
+}
+
+/* Dashboard: attention list (wider, left) beside the traffic card (right). */
+@media (min-width: 1180px) {
+  [data-view='clean'] .clean-dash-split {
+    grid-template-columns: minmax(0, 5fr) minmax(340px, 3fr);
+  }
+}
+
+/* Dashboard without the split: the traffic card spans the page, so Download
+ * and Upload sit side by side and each sparkline keeps a chart-like aspect
+ * instead of stretching into a flat strip. From 540px each column is still
+ * ≥ 200px (also at 721px with the 184px rail expanded); below, they stack.
+ * The aria-hidden axis repeats its two ends under each column
+ * (::before/::after supply the inner pair). */
+@media (min-width: 540px) and (max-width: 1179px) {
+  [data-view='clean'] .clean-traffic-list,
+  [data-view='clean'] .clean-traffic-axis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 32px;
+  }
+
+  [data-view='clean'] .clean-traffic-row + .clean-traffic-row {
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  [data-view='clean'] .clean-spark,
+  [data-view='clean'] .clean-spark-empty {
+    height: 52px;
+  }
+
+  [data-view='clean'] .clean-traffic-axis {
+    display: grid;
+  }
+
+  [data-view='clean'] .clean-traffic-axis > :first-child {
+    grid-area: 1 / 1;
+    justify-self: start;
+  }
+
+  [data-view='clean'] .clean-traffic-axis::before {
+    grid-area: 1 / 1;
+    justify-self: end;
+    content: 'Now';
+    content: 'Now' / '';
+  }
+
+  [data-view='clean'] .clean-traffic-axis::after {
+    grid-area: 1 / 2;
+    justify-self: start;
+    content: '6 h ago';
+    content: '6 h ago' / '';
+  }
+
+  [data-view='clean'] .clean-traffic-axis > :last-child {
+    grid-area: 1 / 2;
+    justify-self: end;
+  }
+}
+
+@media (min-width: 1280px) {
+  [data-view='clean'] .clean-alerts-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  [data-view='clean'] .clean-alerts-grid > .clean-alerts-delivery {
+    grid-column: auto;
+  }
+}
+
+/* ---- narrow ---- */
+
+@media (max-width: 1080px) {
+  [data-view='clean'] .clean-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  [data-view='clean'] .clean-page {
+    gap: 16px;
+  }
+
+  [data-view='clean'] .clean-tiles {
+    gap: 10px;
+  }
+
+  [data-view='clean'] .clean-tile,
+  [data-view='clean'] .clean-card {
+    padding: 14px;
+  }
+
+  [data-view='clean'] .clean-tile-value {
+    font-size: 24px;
+  }
+
+  [data-view='clean'] .clean-traffic-value {
+    font-size: 20px;
+  }
+
+  [data-view='clean'] .clean-dash-split,
+  [data-view='clean'] .clean-alerts-grid {
+    gap: 16px;
+  }
+
+  [data-view='clean'] .clean-row {
+    padding-inline: 14px;
+  }
+
+  [data-view='clean'] .clean-row-nav {
+    padding-right: 36px;
+  }
+
+  [data-view='clean'] .clean-row-nav::after {
+    right: 16px;
+  }
+
+  /* The aligned status column only pays off on wide rows; narrow rows read
+   * as "status name" with the meta line wrapped underneath. */
+  [data-view='clean'] .clean-row-status {
+    min-width: 0;
+  }
+
+  [data-view='clean'] .clean-toolbar {
+    max-width: none;
+  }
+}
+
+@media (max-width: 374px) {
+  [data-view='clean'] .clean-tiles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Label, then note, stacked: no squeeze between two text runs. */
+  [data-view='clean'] .clean-traffic-row {
+    grid-template-areas:
+      'label'
+      'value'
+      'note'
+      'spark';
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  [data-view='clean'] .clean-traffic-note {
+    text-align: left;
+  }
+
+  [data-view='clean'] .clean-footer > .ui-button {
+    margin-left: 0;
+  }
+}
+
+@media (pointer: coarse) {
+  [data-view='clean'] .clean-tile-link,
+  [data-view='clean'] .clean-breakdown-link,
+  [data-view='clean'] .clean-toolbar input {
+    min-height: 44px;
+  }
+}

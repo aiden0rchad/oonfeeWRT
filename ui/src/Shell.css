@@ -32,8 +32,12 @@
 .app-navigation[data-expanded='false'] .app-profile-copy { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .app-breadcrumb { display: flex; align-items: center; gap: 12px; min-width: 0; color: var(--text-muted); font-size: 12px; }
 .app-breadcrumb strong { color: var(--text-secondary); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.app-account-controls { margin-left: auto; }
+/* flex-shrink: 0 is required: without it this container (min-width: 0) shrinks below its buttons in Demo and clips them. */
+.app-account-controls { margin-left: auto; flex-shrink: 0; }
 .app-demo-label { color: var(--accent-text); font-size: 11px; margin-left: 8px; }
+.app-view-control { min-height: 32px; flex-shrink: 0; padding: 4px 8px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--text-secondary); cursor: pointer; font-size: 12px; }
+.app-view-control:hover { background: var(--surface-2); border-color: var(--border); }
+.app-view-control[aria-pressed='true'] { border-color: var(--border-strong); background: var(--accent-soft); color: var(--accent-text); }
 .mobile-menu-button, .mobile-close-button, .mobile-nav-backdrop, .app-mobile-brand { display: none; }
 
 .controller-updates { display: grid; gap: 14px; max-width: 920px; padding-top: 14px; }
@@ -65,9 +69,9 @@
 .controller-update-dialog-close:hover { background: var(--surface-2); color: var(--text-primary); }
 .controller-update-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
 @media (pointer: coarse) {
-  .app-nav-item, .app-profile, .app-nav-control, .app-theme-control, .app-signout-control, .ui-button,
+  .app-nav-item, .app-profile, .app-nav-control, .app-theme-control, .app-view-control, .app-signout-control, .ui-button,
   .page-header-actions button, .page-header-actions a, .page-header-actions [role='button'] { min-height: 44px; }
-  .app-nav-control, .app-theme-control { min-width: 44px; }
+  .app-nav-control, .app-theme-control, .app-view-control { min-width: 44px; }
   .app-navigation[data-expanded='false'] .app-nav-item { width: 44px; }
   .app-navigation[data-expanded='false'] .app-profile { min-width: 44px; }
   .controller-update-dialog-close { min-width: 44px; min-height: 44px; }
@@ -92,6 +96,12 @@
   .controller-update-dialog { padding: 20px; }
   .controller-update-dialog-actions { display: grid; }
   .controller-update-dialog-actions .ui-button { width: 100%; }
+}
+@media (max-width: 420px) {
+  /* The Clean toggle shrinks to a glyph. Its text stays in the DOM, hidden by
+     font-size: 0; the accessible name is the button's aria-label ("Clean view"). */
+  .app-view-control { width: 32px; padding: 0; font-size: 0; }
+  .app-view-control::before { content: '◧'; font-size: 17px; line-height: 1; }
 }
 @media (max-width: 380px) {
   .app-mobile-brand { display: none; }

@@ -12,6 +12,21 @@ import type {
 import { eventLabel, ipv6RACondition } from '../lib/eventCondition'
 import { Banner, Button, Card, Notice, PageHeader, Stat, Status, Unknown } from '../components/ui'
 import { ago } from '../components/Chart'
+import {
+  alertRows,
+  deviceStateMismatch,
+  deviceTone,
+  formatRate,
+  invalidGatewayReasons,
+  invalidGateways,
+  lanExclusions,
+  missingWAN,
+  monitorOnlyUplinks,
+  reachability,
+  reachabilityDataState,
+  validCount,
+  validWANValue,
+} from '../lib/dashboardFacts'
 
 function SummaryIcon({ kind }: { kind: 'devices' | 'wireless' | 'network' | 'focus' | 'history' }) {
   const paths = {
@@ -33,9 +48,7 @@ function SummaryIcon({ kind }: { kind: 'devices' | 'wireless' | 'network' | 'foc
 /** A distribution of reported states, never an inferred health score. */
 export function FleetStatus({ devices }: { devices: DashboardData['devices'] }) {
   const states = ['online', 'offline', 'pending', 'unknown'] as const
-  const validCount = (value: number) => Number.isSafeInteger(value) && value >= 0
-  const complete = validCount(devices.total) && states.every((state) => validCount(devices[state])) &&
-    states.reduce((total, state) => total + devices[state], 0) === devices.total
+  const complete = !deviceStateMismatch(devices)
   let offset = 0
   return (
     <div className="dashboard-fleet-status">
@@ -75,14 +88,6 @@ export function FleetStatus({ devices }: { devices: DashboardData['devices'] }) 
       </div>
     </div>
   )
-}
-
-function formatRate(value: number, unit?: string) {
-  const bitsPerSecond = unit === 'B/s' ? value * 8 : value
-  if (bitsPerSecond >= 1_000_000_000) return `${(bitsPerSecond / 1_000_000_000).toFixed(1)} Gbps`
-  if (bitsPerSecond >= 1_000_000) return `${(bitsPerSecond / 1_000_000).toFixed(1)} Mbps`
-  if (bitsPerSecond >= 1_000) return `${(bitsPerSecond / 1_000).toFixed(0)} Kbps`
-  return `${bitsPerSecond.toFixed(0)} bps`
 }
 
 function formatBytes(value: number) {
@@ -133,11 +138,6 @@ function speedTestProvenance(value: string | null | undefined) {
 }
 
 type WANTrendTone = 'download' | 'upload' | 'latency' | 'loss'
-
-function validWANValue(kind: string, value: number | null | undefined): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 &&
-    (!kind.endsWith('loss_pct') || value <= 100)
-}
 
 export function wanTrendCeiling(kind: string, values: number[]) {
   if (kind.endsWith('loss_pct')) return 100
@@ -880,12 +880,8 @@ function InternetHealth({ data }: { data: DashboardData }) {
   const [view, setView] = useState<'chart' | 'table'>('chart')
   const wan = data.wan
   const routeState = wan?.gateway ? 'up' : 'unknown'
-  const monitorOnlyUplinks = (data.gateway_uplinks ?? []).filter(
-    (gateway) => !gateway.management_mode_error && !gateway.function_error &&
-      gateway.management_mode === 'monitor_only',
-  )
+  const monitorOnly = monitorOnlyUplinks(data.gateway_uplinks)
   const reachable = wan?.metrics.reachable
-  const reachableValue = reachable?.value
 
   return (
     <Card
@@ -908,24 +904,24 @@ function InternetHealth({ data }: { data: DashboardData }) {
             <strong>{wan?.gateway?.route_interface ?? 'Unavailable'}</strong>
           </div>
           <span className="dashboard-wan-path-link" aria-hidden>→</span>
-          <div className="dashboard-wan-path-node" data-state={reachableValue == null ? 'unknown' : reachableValue > 0 ? 'up' : 'missing'}>
+          <div className="dashboard-wan-path-node" data-state={reachabilityDataState(reachable)}>
             <span>External ICMP target · from gateway</span>
             <strong>
               {wan?.target ?? '1.1.1.1'} ·{' '}
-              {reachableValue == null || reachable?.status === 'unavailable'
+              {reachability(reachable) === 'unknown'
                 ? <Unknown why={reachable?.meaning || 'fixed-target ICMP evidence is unavailable'} />
-                : reachableValue > 0 ? 'Reachable' : 'No reply'}
+                : reachability(reachable) === 'reachable' ? 'Reachable' : 'No reply'}
             </strong>
           </div>
         </div>
 
-        {monitorOnlyUplinks.length > 0 && (
+        {monitorOnly.length > 0 && (
           <div role="group" aria-label="Monitor-only router route observations" style={{ display: 'grid', gap: 5 }}>
             <strong style={{ fontSize: 12 }}>Monitor-only route observations</strong>
             <div style={{ color: 'var(--text-muted)', fontSize: 11 }}>
               These routers contribute evidence only. They never become the primary site gateway shown above.
             </div>
-            {monitorOnlyUplinks.map((gateway) => (
+            {monitorOnly.map((gateway) => (
               <div key={gateway.device_id} style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
                 {gateway.name} · {gateway.state === 'up' ? 'route observed' : gateway.state === 'missing' ? 'no route observed' : 'route unknown'}
               </div>
@@ -1136,21 +1132,11 @@ export function Dashboard({
 }) {
   const d = data.devices
   const alertPayload = data.recent_alert_events
-  const alerts = (alertPayload ?? []).filter(
-    (event) => event.Severity === 'warning' || event.Severity === 'error',
-  )
-  const invalidAlerts = (alertPayload ?? []).length - alerts.length
+  const { rows: alerts, invalid: invalidAlerts } = alertRows(alertPayload)
   const wirelessUnknownOn = data.wireless_clients_unknown_on ?? []
-  const missingWAN = (data.gateway_uplinks ?? []).filter(
-    (gateway) => !gateway.management_mode_error && !gateway.function_error &&
-      gateway.management_mode !== 'monitor_only' && gateway.state === 'missing',
-  )
-  const invalidGatewayConfiguration = (data.gateway_uplinks ?? []).filter(
-    (gateway) => !!gateway.management_mode_error || !!gateway.function_error,
-  )
-  const invalidGatewayReasons = invalidGatewayConfiguration.flatMap((gateway) =>
-    [gateway.management_mode_error, gateway.function_error].filter((reason): reason is string => !!reason),
-  )
+  const missingWANGateways = missingWAN(data.gateway_uplinks)
+  const invalidGatewayConfiguration = invalidGateways(data.gateway_uplinks)
+  const invalidReasons = invalidGatewayReasons(invalidGatewayConfiguration)
 
   // What "Devices on the LAN" leaves out, named under the number itself.
   //
@@ -1158,9 +1144,7 @@ export function Dashboard({
   // neighbours on the uplink — 11 of 14 on the reference device. Without this
   // line the headline is simply smaller than the previous build's and the
   // operator has no way to tell a correct rescoping from lost devices.
-  const elsewhere: string[] = []
-  if (data.upstream_devices > 0) elsewhere.push(`${data.upstream_devices} upstream`)
-  if (data.unscoped_devices > 0) elsewhere.push(`${data.unscoped_devices} unplaced`)
+  const elsewhere = lanExclusions(data)
 
   return (
     <div className="dashboard-page">
@@ -1174,17 +1158,17 @@ export function Dashboard({
           <Banner tone="critical">
             Invalid gateway configuration on{' '}
             <strong>{invalidGatewayConfiguration.map((gateway) => gateway.name).join(', ')}</strong>:{' '}
-            {invalidGatewayReasons.join('; ')}.
+            {invalidReasons.join('; ')}.
             {' '}The controller fails closed and does not treat these rows as the primary site gateway
             or include them in desired-state operations.
           </Banner>
         </div>
       )}
-      {missingWAN.length > 0 && (
+      {missingWANGateways.length > 0 && (
         <div role="alert">
           <Banner tone="critical">
             No active WAN/default route was observed on{' '}
-            <strong>{missingWAN.map((gateway) => gateway.name).join(', ')}</strong>.
+            <strong>{missingWANGateways.map((gateway) => gateway.name).join(', ')}</strong>.
             {' '}The gateway is reachable, but clients may not have Internet access.
             Check its WAN cable, upstream modem, and OpenWrt interface status.
           </Banner>
@@ -1200,7 +1184,7 @@ export function Dashboard({
         <Card>
           <SummaryIcon kind="devices" />
           <Stat label="Devices online" value={`${d.online}/${d.total}`}
-            tone={d.online === d.total && d.total > 0 ? 'good' : d.offline > 0 ? 'critical' : undefined}
+            tone={deviceTone(d)}
             sub="Managed inventory" />
         </Card>
         <Card>

@@ -303,6 +303,21 @@ Engine, and Adopt a device. Insights groups Statistics, Reports, and Alerts.
 Settings, Accounts, and Logs stay at the bottom, followed by the compact
 signed-in profile shortcut to Accounts. The profile is not an account switcher.
 
+**Search.** Cmd+K on Apple platforms, Ctrl+K elsewhere, or the **Search**
+button in the top bar (icon-only at 720px and below) opens one search over
+every screen, the Settings sections the signed-in role may open, adopted
+devices, and clients seen in the last 24 hours. It behaves identically in the
+Full and Clean views. Results are grouped Screens, Devices, Clients, eight per
+group; a match in the name outranks one in a MAC, address, or group, and online
+outranks offline at equal strength. Choosing a device opens its detail panel on
+Devices; choosing a client opens its observability panel on Client Devices.
+Clients are fetched when the search opens (one page, at most 5000, reused for
+30 seconds) and matched in the browser; a larger inventory is stated, never
+silently truncated. The search is a modal dialog: Escape, the backdrop, the
+close button and the shortcut again dismiss it and return focus, and no key
+typed in it reaches a panel behind it. The shortcut does nothing while another
+modal is open, so it cannot discard an editor in progress.
+
 The larger map below is the long-term target; entries absent from v0.1.8
 remain specifications only.
 

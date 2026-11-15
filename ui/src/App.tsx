@@ -1,4 +1,4 @@
-import { Component, useCallback, useEffect, useRef, useState } from 'react'
+import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api, ApiError, isDemo, onControllerRestart, onUnauthorized } from './lib/api'
 import type { ControllerUpdateStatus, Dashboard as DashboardData, Device, SessionInfo } from './lib/api'
@@ -16,11 +16,17 @@ import type { SettingsTab } from './screens/Settings'
 import { AccountsPage } from './screens/AccountsPage'
 import { PolicyEngine } from './screens/PolicyEngine'
 import { Topology } from './screens/Topology'
+import { CleanDashboard } from './screens/clean/CleanDashboard'
+import { CleanDevices } from './screens/clean/CleanDevices'
+import { CleanClients } from './screens/clean/CleanClients'
+import { CleanAlerts } from './screens/clean/CleanAlerts'
 import { Radios } from './screens/Radios'
 import { Banner, Button } from './components/ui'
 import { NavigationIcon } from './components/icons'
 import { BrandMark } from './components/BrandMark'
 import { ControllerUpdateNotice } from './components/ControllerUpdateNotice'
+import { CommandPalette, PaletteTrigger, usePaletteShortcut } from './components/CommandPalette'
+import type { PaletteEntry, PaletteTarget } from './lib/paletteSearch'
 import type { NavigationIconName } from './components/icons'
 import { live } from './lib/live'
 import './Shell.css'
@@ -36,6 +42,18 @@ function readThemePreference(): Theme {
     return window.localStorage.getItem(themePreferenceKey) === 'light' ? 'light' : 'dark'
   } catch {
     return 'dark'
+  }
+}
+
+type View = 'full' | 'clean'
+
+const viewPreferenceKey = 'oonfeewrt:view'
+
+function readViewPreference(): View {
+  try {
+    return window.localStorage.getItem(viewPreferenceKey) === 'clean' ? 'clean' : 'full'
+  } catch {
+    return 'full'
   }
 }
 
@@ -56,6 +74,7 @@ const NAV: { id: Screen; label: string; icon: NavigationIconName }[] = [
 ]
 
 const insightScreens: Screen[] = ['statistics', 'reports', 'alerts']
+const cleanScreens: Screen[] = ['dashboard', 'devices', 'clients', 'alerts']
 const controllerScreens: Screen[] = ['settings', 'accounts', 'logs']
 const settingsLabels: Record<SettingsTab, string> = {
   network: 'Network', updates: 'Updates', firmware: 'Firmware', integrations: 'Integrations',
@@ -158,6 +177,8 @@ export function App() {
   const [settingsIntent, setSettingsIntent] = useState<SettingsIntent>(null)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(settingsTabFromLocation)
   const [theme, setTheme] = useState<Theme>(readThemePreference)
+  const [view, setView] = useState<View>(readViewPreference)
+  const clean = view === 'clean'
   const [navigationExpanded, setNavigationExpanded] = useState(false)
 
   const [dash, setDash] = useState<DashboardData | null>(null)
@@ -179,9 +200,19 @@ export function App() {
   const updateDismissals = useRef(new Set<string>())
   const updateSnoozes = useRef(new Map<string, number>())
   const mainRef = useRef<HTMLElement>(null)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  // A palette result that names one device or client: the destination screen
+  // opens it and reports back, exactly as Settings does with `settingsIntent`.
+  const [itemRequest, setItemRequest] = useState<Exclude<PaletteTarget, { type: 'screen' }> | null>(null)
+  const clearItemRequest = useCallback(() => setItemRequest(null), [])
+  // True from choosing such a result on another screen until that screen's
+  // heading-focus timer has run: the panel it opens keeps the focus instead.
+  const itemNavigation = useRef(false)
 
   const clearProtectedState = useCallback(() => {
     setMobileNavigationOpen(false)
+    setPaletteOpen(false)
+    setItemRequest(null)
     refreshGeneration.current++
     dashboardRefresh.current?.abort()
     devicesRefresh.current?.abort()
@@ -204,6 +235,7 @@ export function App() {
 
   const navigate = useCallback((next: Screen, intent: SettingsIntent = null, tab: SettingsTab = 'network', replace = false) => {
     setMobileNavigationOpen(false)
+    setItemRequest(null)
     const path = screenPath(next, tab)
     if (window.location.pathname + window.location.search !== path) {
       if (replace) window.history.replaceState(null, '', path)
@@ -217,6 +249,51 @@ export function App() {
   const prepareUpdateDialog = useCallback(() => {
     setMobileNavigationOpen(false)
   }, [])
+
+  const togglePalette = useCallback(() => {
+    setMobileNavigationOpen(false)
+    setPaletteOpen((open) => !open)
+  }, [])
+  const closePalette = useCallback(() => setPaletteOpen(false), [])
+  usePaletteShortcut(togglePalette, username !== null)
+
+  const openPaletteTarget = useCallback((target: PaletteTarget) => {
+    if (target.type === 'screen') {
+      navigate(target.screen as Screen, null, (target.tab as SettingsTab | undefined) ?? 'network')
+      return
+    }
+    const next: Screen = target.type === 'device' ? 'devices' : 'clients'
+    if (screen !== next) itemNavigation.current = true
+    navigate(next)
+    setItemRequest(target)
+  }, [navigate, screen])
+
+  const role = session?.role
+  const paletteScreens = useMemo<PaletteEntry[]>(() => {
+    // The same role rule as the tab strip in screens/Settings.tsx. A tab listed
+    // here that Settings withholds falls back to Network there, never to an error.
+    const tabs: SettingsTab[] = ['network', 'updates', 'firmware', 'integrations']
+    if (role === 'owner' || role === 'admin') tabs.push('diagnostics')
+    if (role === 'owner') tabs.push('backups')
+    return [
+      ...NAV.map((item): PaletteEntry => ({
+        key: `screen:${item.id}`,
+        group: 'screens',
+        label: item.label,
+        detail: controllerScreens.includes(item.id) ? 'Controller' : insightScreens.includes(item.id) ? 'Insights' : 'Workspace',
+        terms: [item.id],
+        target: { type: 'screen', screen: item.id },
+      })),
+      ...tabs.map((tab): PaletteEntry => ({
+        key: `settings:${tab}`,
+        group: 'screens',
+        label: settingsLabels[tab],
+        detail: 'Settings',
+        terms: [`Settings ${settingsLabels[tab]}`],
+        target: { type: 'screen', screen: 'settings', tab },
+      })),
+    ]
+  }, [role])
 
   const dropSession = useCallback(() => {
     sessionGeneration.current++
@@ -241,8 +318,22 @@ export function App() {
     }
   }, [theme])
 
+  // useLayoutEffect so toggling never paints one unstyled frame. Full mode
+  // carries no attribute, keeping its DOM identical to before Clean existed.
+  useLayoutEffect(() => {
+    if (view === 'clean') document.documentElement.dataset.view = 'clean'
+    else delete document.documentElement.dataset.view
+    try {
+      window.localStorage.setItem(viewPreferenceKey, view)
+    } catch {
+      // View switching remains available when browser storage is blocked.
+    }
+  }, [view])
+
   useEffect(() => {
     const followHistory = () => {
+      setPaletteOpen(false)
+      setItemRequest(null)
       setSettingsIntent(null)
       setSettingsTab(settingsTabFromLocation())
       setScreen(screenFromPath(window.location.pathname))
@@ -406,6 +497,13 @@ export function App() {
   }, [ready, username])
 
   const headingReady = screen !== 'dashboard' || dash != null
+  // Clean screens' "switch to Full" controls unmount themselves; a request
+  // moves focus to the Full screen's heading instead of dropping it on <body>.
+  const [headingFocusRequest, setHeadingFocusRequest] = useState(0)
+  const showFull = useCallback(() => {
+    setView('full')
+    setHeadingFocusRequest((n) => n + 1)
+  }, [])
   useEffect(() => {
     if (!username) return
     const title = screen === 'settings' && settingsTab !== 'network'
@@ -419,12 +517,16 @@ export function App() {
     if (!headingReady) return
     const timer = window.setTimeout(() => {
       if (document.querySelector('.controller-update-dialog[open]')) return
+      if (itemNavigation.current) {
+        itemNavigation.current = false
+        return
+      }
       const target = mainRef.current?.querySelector<HTMLElement>('h1') ?? mainRef.current
       if (target && target !== mainRef.current) target.tabIndex = -1
       target?.focus()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [screen, username, headingReady])
+  }, [screen, username, headingReady, headingFocusRequest])
 
   if (!ready) {
     return (
@@ -568,6 +670,12 @@ export function App() {
             <div className="app-breadcrumb"><span>{groupLabel}</span><span aria-hidden="true">/</span><strong>{currentLabel}</strong></div>
             {isDemo && <span className="app-demo-label">Demo · synthetic data · read only</span>}
             <div className="app-account-controls">
+              <PaletteTrigger onOpen={togglePalette} />
+              <button className="app-view-control" type="button"
+                aria-pressed={clean}
+                aria-label="Clean view"
+                title={clean ? 'Switch to full view' : 'Switch to clean view'}
+                onClick={() => setView((v) => (v === 'clean' ? 'full' : 'clean'))}>Clean</button>
               <button className="app-theme-control" type="button"
                 onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
                 aria-label={`${theme === 'dark' ? 'Dark' : 'Light'} theme active; switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
@@ -599,27 +707,46 @@ export function App() {
               </Banner>
             </div>
           )}
-          <ScreenBoundary key={screen} name={NAV.find((item) => item.id === screen)?.label ?? 'Screen'}>
+          <ScreenBoundary key={cleanScreens.includes(screen) ? `${screen}:${view}` : screen} name={NAV.find((item) => item.id === screen)?.label ?? 'Screen'}>
             {screen === 'dashboard' && (dash
-              ? <Dashboard data={dash} onOpenTopology={() => navigate('topology')} />
+              ? (clean
+                ? <CleanDashboard data={dash} devices={devices} devicesLoaded={devicesLoaded} onNavigate={(target) => navigate(target)} />
+                : <Dashboard data={dash} onOpenTopology={() => navigate('topology')} />)
               : !refreshErrors.dashboard && <div role="status">Loading dashboard…</div>)}
             {screen === 'statistics' && <Statistics />}
             {screen === 'reports' && <Reports />}
-            {screen === 'alerts' && session && <Alerts devices={devices} session={session} />}
+            {screen === 'alerts' && session && (clean
+              ? <CleanAlerts devices={devices} onShowFull={showFull} />
+              : <Alerts devices={devices} session={session} />)}
             {screen === 'topology' && (
               <Topology userKey={session ? `${session.admin_id}:${session.username}` : undefined} onReviewCapabilities={() => navigate('devices')} />
             )}
             {screen === 'radios' && <Radios />}
-            {screen === 'devices' && (
-              <Devices
+            {screen === 'devices' && (clean
+              ? <CleanDevices
                 devices={devices}
                 devicesLoaded={devicesLoaded}
                 devicesError={refreshErrors.devices}
                 onAdopt={() => navigate('adopt')}
                 onChanged={refresh}
+                openDeviceID={itemRequest?.type === 'device' ? itemRequest.id : null}
+                onOpenDeviceHandled={clearItemRequest}
+                uplinks={dash?.gateway_uplinks}
               />
-            )}
-            {screen === 'clients' && <Clients />}
+              : <Devices
+                devices={devices}
+                devicesLoaded={devicesLoaded}
+                devicesError={refreshErrors.devices}
+                onAdopt={() => navigate('adopt')}
+                onChanged={refresh}
+                openDeviceID={itemRequest?.type === 'device' ? itemRequest.id : null}
+                onOpenDeviceHandled={clearItemRequest}
+              />)}
+            {screen === 'clients' && (clean
+              ? <CleanClients onShowFull={showFull}
+                openClient={itemRequest?.type === 'client' ? itemRequest.client : null} onOpenClientHandled={clearItemRequest} />
+              : <Clients
+                openClient={itemRequest?.type === 'client' ? itemRequest.client : null} onOpenClientHandled={clearItemRequest} />)}
             {screen === 'policy' && (
               <PolicyEngine onReviewChanges={() => navigate('settings')} />
             )}
@@ -664,6 +791,13 @@ export function App() {
         onBeforeOpen={prepareUpdateDialog}
         memoryDismissals={updateDismissals.current}
         memorySnoozes={updateSnoozes.current}
+      />}
+      {session && <CommandPalette
+        open={paletteOpen}
+        onClose={closePalette}
+        screens={paletteScreens}
+        devices={devices}
+        onSelect={openPaletteTarget}
       />}
     </div>
   )

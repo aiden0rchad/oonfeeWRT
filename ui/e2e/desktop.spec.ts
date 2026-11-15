@@ -2117,32 +2117,36 @@ for (const viewport of [
   }
 }
 
+async function routeClientObservability(page: Page) {
+  await page.route('**/api/v1/clients/*/observability?*', async (route) => {
+    const to = Date.now()
+    await route.fulfill({ json: {
+      client_mac: clientPage.clients[0].mac, from: to - 600_000, to,
+      resolution: '5m', bucket_ms: 300_000, timestamps: [to - 600_000, to - 300_000],
+      ap_device_at: [null, null], events: [], paths: [], gaps: [],
+      metrics: [{
+        id: 'client-signal', scope: 'client', kind: 'signal_dbm', label: 'Signal',
+        unit: 'dBm', values: [-55, -53],
+        availability: { state: 'available', source: 'rollup_5m', observed_points: 2, expected_points: 2, gaps: [] },
+      }],
+      experience_formula: {
+        name: 'wifi-v1', weights: { rssi: 0.45, retry_delta: 0.35, tx_fail_delta: 0.2 },
+        missing_policy: 'Missing inputs remain unavailable',
+      },
+      data_contract: {
+        metric_source: 'rollup_5m', raw_samples_persisted: false,
+        event_time_resolution_ms: 1000, events_truncated: false,
+        topology_source: 'persisted validity intervals',
+      },
+    } })
+  })
+}
+
 for (const width of [320, 1280, 1440, 1920]) {
   test(`${width}px client investigation keeps its list and analysis usable`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     const unexpectedRequests = await installControllerFixture(page)
-    await page.route('**/api/v1/clients/*/observability?*', async (route) => {
-      const to = Date.now()
-      await route.fulfill({ json: {
-        client_mac: clientPage.clients[0].mac, from: to - 600_000, to,
-        resolution: '5m', bucket_ms: 300_000, timestamps: [to - 600_000, to - 300_000],
-        ap_device_at: [null, null], events: [], paths: [], gaps: [],
-        metrics: [{
-          id: 'client-signal', scope: 'client', kind: 'signal_dbm', label: 'Signal',
-          unit: 'dBm', values: [-55, -53],
-          availability: { state: 'available', source: 'rollup_5m', observed_points: 2, expected_points: 2, gaps: [] },
-        }],
-        experience_formula: {
-          name: 'wifi-v1', weights: { rssi: 0.45, retry_delta: 0.35, tx_fail_delta: 0.2 },
-          missing_policy: 'Missing inputs remain unavailable',
-        },
-        data_contract: {
-          metric_source: 'rollup_5m', raw_samples_persisted: false,
-          event_time_resolution_ms: 1000, events_truncated: false,
-          topology_source: 'persisted validity intervals',
-        },
-      } })
-    })
+    await routeClientObservability(page)
     await page.goto('/clients')
     if (width >= 1280) await page.getByRole('button', { name: 'Expand navigation' }).click()
     await page.getByRole('button', { name: 'Open observability for Fixture phone' }).click()
@@ -2164,3 +2168,79 @@ for (const width of [320, 1280, 1440, 1920]) {
     expect(unexpectedRequests).toEqual([])
   })
 }
+
+for (const view of ['full', 'clean'] as const) {
+  test(`${view} view command palette jumps to a screen and opens a client from the keyboard`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const unexpectedRequests = await installControllerFixture(page)
+    await routeClientObservability(page)
+    await page.addInitScript((value) => window.localStorage.setItem('oonfeewrt:view', value), view)
+    await page.goto('/')
+    await expect(page.locator('#main-content h1')).toBeFocused()
+    const palette = page.locator('dialog.command-palette')
+    const field = page.getByRole('combobox', { name: 'Search screens, devices and clients' })
+    const trigger = page.getByRole('button', { name: 'Search', exact: true })
+    await expect(trigger.locator('.app-palette-control-hint')).toBeVisible()
+
+    await page.keyboard.press('ControlOrMeta+k')
+    await expect(field).toBeFocused()
+    // Thirteen screens and the six Settings tabs an owner may open.
+    await expect(page.getByRole('option')).toHaveCount(19)
+    await field.fill('fixture')
+    await expect(page.getByRole('option', { name: /Fixture phone/ })).toHaveAttribute('aria-selected', 'true')
+    await page.keyboard.press('Enter')
+    await expect(page).toHaveURL(/\/clients$/)
+    await expect(page.locator(view === 'clean' ? '.clean-clients' : '.client-observability-workspace.is-open')).toBeVisible()
+    const closePanel = page.getByRole('button', { name: 'Close client observability' })
+    await expect(closePanel).toBeFocused()
+    // The shell focuses a new screen's heading on a timer; the opened panel keeps the focus.
+    await page.waitForTimeout(250)
+    await expect(closePanel).toBeFocused()
+
+    // Escape closes the palette alone, not the panel behind it, and focus returns.
+    await page.keyboard.press('ControlOrMeta+k')
+    await expect(palette).toHaveAttribute('open', '')
+    await page.keyboard.press('Escape')
+    await expect(palette).not.toHaveAttribute('open')
+    await expect(closePanel).toBeFocused()
+
+    await page.keyboard.press('ControlOrMeta+k')
+    await field.fill('logs')
+    await page.keyboard.press('Enter')
+    await expect(page).toHaveURL(/\/logs$/)
+    await expect(page.locator('#main-content h1')).toBeFocused()
+    expect(unexpectedRequests).toEqual([])
+  })
+}
+
+test.describe('touch command palette', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  for (const view of ['full', 'clean'] as const) {
+    test(`${view} view opens from the top bar as a sheet and opens a client`, async ({ page }) => {
+      const unexpectedRequests = await installControllerFixture(page)
+      await routeClientObservability(page)
+      await page.addInitScript((value) => window.localStorage.setItem('oonfeewrt:view', value), view)
+      await page.goto('/')
+      const trigger = page.getByRole('button', { name: 'Search', exact: true })
+      await expect(trigger.locator('.app-palette-control-hint')).toBeHidden()
+      const target = (await trigger.boundingBox())!
+      expect(target.width).toBeGreaterThanOrEqual(44)
+      expect(target.height).toBeGreaterThanOrEqual(44)
+      await trigger.tap()
+      const field = page.getByRole('combobox', { name: 'Search screens, devices and clients' })
+      await expect(field).toBeFocused()
+      const sheet = (await page.locator('dialog.command-palette').boundingBox())!
+      expect(sheet.x).toBe(0)
+      expect(sheet.y).toBe(0)
+      expect(Math.round(sheet.width)).toBe(390)
+      expect(sheet.height).toBeLessThanOrEqual(844)
+      await field.fill('fixture')
+      await page.getByRole('option', { name: /Fixture phone/ }).tap()
+      await expect(page.getByText('Client observability · Fixture phone')).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Close client observability' })).toBeFocused()
+      expect((await readOverflow(page)).document).toBeLessThanOrEqual(1)
+      expect(unexpectedRequests).toEqual([])
+    })
+  }
+})

@@ -32,7 +32,15 @@ import './Inventory.css'
  * clients overall rather than the newest N matching, and the rail counts the
  * page instead of the table.
  */
-export function Clients() {
+export function Clients({
+  openClient = null,
+  onOpenClientHandled,
+}: {
+  /** A request from outside (the command palette) to open one client's observability. */
+  openClient?: Client | null
+  /** Called once when `openClient` has been taken, so the caller can clear it. */
+  onOpenClientHandled?: () => void
+} = {}) {
   const [presence, setPresence] = useState('online')
   const [connection, setConnection] = useState('')
   // Defaults to the network this controller manages.
@@ -55,7 +63,43 @@ export function Clients() {
   // than per refresh: the client list reloads every 30s and the fleet roster
   // does not change on that timescale.
   const [devices, setDevices] = useState<Device[]>([])
-  const [selectedClient, setSelectedClient] = useState<Client | null>(null)
+  const [selectedClient, setSelectedClient] = useState<Client | null>(openClient)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const takenRequest = useRef<Client | null>(null)
+  const requestedOpen = useRef(false)
+  const shownClient = useRef<Client | null>(null)
+  const handled = useRef(onOpenClientHandled)
+  handled.current = onOpenClientHandled
+  // The panel is already present on the first render when the request is set
+  // at mount; this takes a request once, including a later change, and reports
+  // it. The requested client may not be on the loaded page: the refresh in
+  // `load` degrades it to connection 'unknown' like any client that left it.
+  useEffect(() => {
+    if (openClient == null) { takenRequest.current = null; return }
+    if (takenRequest.current === openClient) return
+    takenRequest.current = openClient
+    requestedOpen.current = true
+    setSelectedClient(openClient)
+    handled.current?.()
+  }, [openClient])
+  // A panel opened by a request had no row focused when it mounted, so it has
+  // nowhere to hand focus back to: give it to the client's own button, else the
+  // page heading, rather than leaving it on <body>.
+  useEffect(() => {
+    if (selectedClient !== null) { shownClient.current = selectedClient; return }
+    const was = shownClient.current
+    shownClient.current = null
+    if (!requestedOpen.current || was === null) return
+    requestedOpen.current = false
+    const active = document.activeElement
+    if (active && active !== document.body && active.isConnected) return
+    const label = `Open observability for ${was.name || was.mac}`
+    const buttons = pageRef.current ? Array.from(pageRef.current.querySelectorAll('button')) : []
+    const opener = buttons.find((b) => b.getAttribute('aria-label') === label)
+    if (opener) { opener.focus(); return }
+    const heading = pageRef.current?.querySelector('h1')
+    if (heading) { heading.tabIndex = -1; heading.focus() }
+  }, [selectedClient])
 
   // Bind every response to the exact page and filters that started it. A slow
   // periodic refresh must not replace a newer filtered page when it completes.
@@ -254,7 +298,7 @@ export function Clients() {
   ]
 
   return (
-    <div className="inventory-page">
+    <div ref={pageRef} className="inventory-page">
       <PageHeader
         title="Client Devices"
         purpose="Current wired and wireless clients with scoped network and access-point evidence."

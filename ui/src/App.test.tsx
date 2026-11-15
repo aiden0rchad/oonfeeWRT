@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from './lib/api'
 import { App } from './App'
 import { Auth } from './screens/Auth'
@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
     account: vi.fn(),
     accountSessions: vi.fn(),
     accounts: vi.fn(),
+    alerts: vi.fn(),
+    clients: vi.fn(),
   },
   live: { connect: vi.fn(), close: vi.fn() },
   radioCrash: false,
@@ -586,6 +588,135 @@ describe('App session boundaries', () => {
     expect(screen.getByRole('tab', { name: 'Manage accounts' })).toBeTruthy()
     expect(await screen.findByLabelText('Current password')).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+describe('Clean view mode', () => {
+  const viewKey = 'oonfeewrt:view'
+  const toggle = () => screen.getByRole('button', { name: 'Clean view' })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.localStorage.clear()
+    delete document.documentElement.dataset.view
+    window.history.replaceState(null, '', '/')
+    mocks.radioCrash = false
+    mocks.api.logout.mockResolvedValue({ ok: true })
+    mocks.api.updates.mockResolvedValue({
+      state: 'unknown', current_version: 'dev', update_available: false,
+      message: 'Development build.',
+    })
+    mocks.api.alerts.mockResolvedValue({
+      rules: [], incidents: [], evaluated_at: null,
+      delivery: { configured: false, host: '', enabled: false, last_attempt_at: null, last_success_at: null, last_error: '' },
+    })
+    mocks.api.clients.mockResolvedValue({ clients: [], total: 0, limit: 50, offset: 0 })
+  })
+
+  afterEach(() => {
+    delete document.documentElement.dataset.view
+  })
+
+  it.each([
+    ['no stored value', null],
+    ['an invalid stored value', 'banana'],
+  ])('defaults to the Full view with %s', async (_label, stored) => {
+    if (stored != null) window.localStorage.setItem(viewKey, stored)
+    signedIn()
+    render(<App />)
+
+    expect(await screen.findByText('dashboard data')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Needs attention' })).toBeNull()
+    expect(document.documentElement.hasAttribute('data-view')).toBe(false)
+    expect(toggle().getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('switches to the Clean dashboard, keeps focus on the toggle, and switches back', async () => {
+    signedIn()
+    render(<App />)
+    await screen.findByText('dashboard data')
+    // Let the delayed initial h1 focus run first, so only the toggle can hold focus afterwards.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+
+    toggle().focus()
+    fireEvent.click(toggle())
+
+    expect(await screen.findByRole('heading', { name: 'Needs attention' })).toBeTruthy()
+    expect(screen.queryByText('dashboard data')).toBeNull()
+    expect(document.documentElement.dataset.view).toBe('clean')
+    expect(window.localStorage.getItem(viewKey)).toBe('clean')
+    expect(toggle().getAttribute('aria-pressed')).toBe('true')
+    // The h1-focus effect is delayed by a timer; let it run before asserting.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(document.activeElement).toBe(toggle())
+
+    fireEvent.click(toggle())
+    expect(await screen.findByText('dashboard data')).toBeTruthy()
+    expect(document.documentElement.hasAttribute('data-view')).toBe(false)
+    expect(window.localStorage.getItem(viewKey)).toBe('full')
+    expect(toggle().getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('restores the Clean view after the app remounts', async () => {
+    signedIn()
+    const first = render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Clean view' }))
+    expect(await screen.findByRole('heading', { name: 'Needs attention' })).toBeTruthy()
+    first.unmount()
+
+    render(<App />)
+    expect(await screen.findByRole('heading', { name: 'Needs attention' })).toBeTruthy()
+    expect(toggle().getAttribute('aria-pressed')).toBe('true')
+    expect(document.documentElement.dataset.view).toBe('clean')
+  })
+
+  it('keeps the toggle on Topology and leaves that screen unchanged in Clean view', async () => {
+    window.localStorage.setItem(viewKey, 'clean')
+    signedIn()
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Topology' }))
+    expect(await screen.findByRole('heading', { name: 'Topology' })).toBeTruthy()
+    expect(toggle().getAttribute('aria-pressed')).toBe('true')
+
+    fireEvent.click(toggle())
+    expect(toggle().getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByRole('heading', { name: 'Topology' })).toBeTruthy()
+  })
+
+  it('keeps view switching usable when preference storage is blocked', async () => {
+    signedIn()
+    const get = vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => { throw new Error('blocked') })
+    const set = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => { throw new Error('blocked') })
+    try {
+      render(<App />)
+      expect(await screen.findByText('dashboard data')).toBeTruthy()
+      fireEvent.click(toggle())
+      expect(await screen.findByRole('heading', { name: 'Needs attention' })).toBeTruthy()
+      expect(document.documentElement.dataset.view).toBe('clean')
+      expect(get).toHaveBeenCalledWith(viewKey)
+      expect(set).toHaveBeenCalledWith(viewKey, 'clean')
+    } finally {
+      get.mockRestore()
+      set.mockRestore()
+    }
+  })
+
+  it('moves focus to the Full heading when a Clean screen hands over to Full', async () => {
+    window.localStorage.setItem(viewKey, 'clean')
+    signedIn()
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Alerts' }))
+    const manage = await screen.findByRole('button', { name: /manage rules/i })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    manage.focus()
+    fireEvent.click(manage)
+
+    expect(toggle().getAttribute('aria-pressed')).toBe('false')
+    expect(document.documentElement.hasAttribute('data-view')).toBe(false)
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Alerts' }))
   })
 })
 
