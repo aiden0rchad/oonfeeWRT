@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { SpeedTestJob } from '../lib/api'
 import { SpeedTestHistory, speedTestScale } from './Dashboard'
+import { dateTime } from '../lib/format'
 
 const finished = Date.UTC(2026, 7, 24, 12, 30)
 
@@ -70,8 +71,8 @@ describe('dashboard speed-test history chart', () => {
     fireEvent.focus(meter)
     const tooltip = document.getElementById(meter.getAttribute('aria-describedby') || '')
     expect(tooltip?.getAttribute('role')).toBe('tooltip')
-    expect(tooltip?.textContent).toContain('Download 125.3 Mbps')
-    expect(tooltip?.textContent).toContain(new Date(finished).toLocaleString())
+    expect(tooltip?.textContent).toContain('Download 125\u00a0Mbps')
+    expect(tooltip?.textContent).toContain(dateTime(finished / 1000, { seconds: true }))
     expect(tooltip?.textContent).toContain('Controller host/container')
   })
 

@@ -1,5 +1,6 @@
 import type { Dashboard, DashboardMetric, EventRow } from './api'
 import { eventLabel } from './eventCondition'
+import { decimal } from './format'
 
 /**
  * Rules the Full and Clean dashboards must agree on. Pure functions over the
@@ -59,8 +60,8 @@ export function monitorOnlyUplinks(uplinks: Uplinks): GatewayUplink[] {
 /** What "Devices on the LAN" leaves out, as phrases ("3 upstream"). */
 export function lanExclusions(data: Pick<Dashboard, 'upstream_devices' | 'unscoped_devices'>): string[] {
   const elsewhere: string[] = []
-  if (data.upstream_devices > 0) elsewhere.push(`${data.upstream_devices} upstream`)
-  if (data.unscoped_devices > 0) elsewhere.push(`${data.unscoped_devices} unplaced`)
+  if (data.upstream_devices > 0) elsewhere.push(`${decimal(data.upstream_devices)} upstream`)
+  if (data.unscoped_devices > 0) elsewhere.push(`${decimal(data.unscoped_devices)} unplaced`)
   return elsewhere
 }
 
@@ -101,15 +102,6 @@ export function deviceTone(devices: DeviceCounts): 'good' | 'critical' | undefin
   return devices.online === devices.total && devices.total > 0
     ? 'good'
     : devices.offline > 0 ? 'critical' : undefined
-}
-
-/** A rate as bps/Kbps/Mbps/Gbps. Unit 'B/s' is bytes per second (×8). */
-export function formatRate(value: number, unit?: string) {
-  const bitsPerSecond = unit === 'B/s' ? value * 8 : value
-  if (bitsPerSecond >= 1_000_000_000) return `${(bitsPerSecond / 1_000_000_000).toFixed(1)} Gbps`
-  if (bitsPerSecond >= 1_000_000) return `${(bitsPerSecond / 1_000_000).toFixed(1)} Mbps`
-  if (bitsPerSecond >= 1_000) return `${(bitsPerSecond / 1_000).toFixed(0)} Kbps`
-  return `${bitsPerSecond.toFixed(0)} bps`
 }
 
 /** A WAN sample is usable only when finite and non-negative (loss ≤ 100). */

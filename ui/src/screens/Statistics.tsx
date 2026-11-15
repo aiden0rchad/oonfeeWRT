@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { TimeChart, ago, fmt } from '../components/Chart'
+import { TimeChart } from '../components/Chart'
 import type { TimeChartPoint } from '../components/Chart'
 import { Banner, Button, PageHeader } from '../components/ui'
+import { Age, Quantity } from '../components/Quantity'
+import { axisPercent, dbm, decimal, latency, loadAverage, rateFromBytes, volume } from '../lib/format'
 import { api } from '../lib/api'
 import type { Dashboard, Device, Point, Series } from '../lib/api'
 
@@ -51,28 +53,28 @@ const presentations: Record<string, MetricPresentation> = {
     label: 'Download traffic',
     note: 'Bytes received per second on the selected interface',
     colour: 'var(--series-1)',
-    format: fmt.bytesPerSec,
+    format: rateFromBytes,
     bounds: [0, Number.MAX_VALUE],
   },
   iface_tx_bps: {
     label: 'Upload traffic',
     note: 'Bytes transmitted per second on the selected interface',
     colour: 'var(--series-2)',
-    format: fmt.bytesPerSec,
+    format: rateFromBytes,
     bounds: [0, Number.MAX_VALUE],
   },
   site_wan_latency_ms: {
     label: 'ICMP latency',
     note: 'Round-trip ICMP latency from the selected gateway to 1.1.1.1',
     colour: 'var(--series-7)',
-    format: (value) => `${value.toFixed(value < 10 ? 1 : 0)} ms`,
+    format: latency,
     bounds: [0, Number.MAX_VALUE],
   },
   site_wan_loss_pct: {
     label: 'ICMP loss',
     note: 'ICMP packet loss from the selected gateway to 1.1.1.1',
     colour: 'var(--series-3)',
-    format: fmt.percent,
+    format: axisPercent,
     bounds: [0, 100],
     minSpan: 1,
   },
@@ -80,14 +82,14 @@ const presentations: Record<string, MetricPresentation> = {
     label: 'Load average',
     note: 'One-minute device load average',
     colour: 'var(--series-4)',
-    format: fmt.plain,
+    format: loadAverage,
     bounds: [0, Number.MAX_VALUE],
   },
   sys_mem_pct: {
     label: 'Memory in use',
     note: 'Device memory in use, using the kernel available-memory figure when reported',
     colour: 'var(--series-5)',
-    format: fmt.percent,
+    format: axisPercent,
     bounds: [0, 100],
     minSpan: 1,
   },
@@ -95,14 +97,14 @@ const presentations: Record<string, MetricPresentation> = {
     label: 'Memory in use',
     note: 'Bytes of device memory in use',
     colour: 'var(--series-5)',
-    format: formatBytes,
+    format: volume,
     bounds: [0, Number.MAX_VALUE],
   },
   radio_utilization_pct: {
     label: 'Radio utilization',
     note: 'Stable-radio utilization reported by the device',
     colour: 'var(--series-3)',
-    format: fmt.percent,
+    format: axisPercent,
     bounds: [0, 100],
     minSpan: 1,
   },
@@ -110,7 +112,7 @@ const presentations: Record<string, MetricPresentation> = {
     label: 'Radio interference',
     note: 'Interference reported for the stable radio',
     colour: 'var(--series-7)',
-    format: fmt.percent,
+    format: axisPercent,
     bounds: [0, 100],
     minSpan: 1,
   },
@@ -118,7 +120,7 @@ const presentations: Record<string, MetricPresentation> = {
     label: 'Receive airtime',
     note: 'Receive airtime reported for the stable radio',
     colour: 'var(--series-1)',
-    format: fmt.percent,
+    format: axisPercent,
     bounds: [0, 100],
     minSpan: 1,
   },
@@ -126,7 +128,7 @@ const presentations: Record<string, MetricPresentation> = {
     label: 'Transmit airtime',
     note: 'Transmit airtime reported for the stable radio',
     colour: 'var(--series-2)',
-    format: fmt.percent,
+    format: axisPercent,
     bounds: [0, 100],
     minSpan: 1,
   },
@@ -134,7 +136,7 @@ const presentations: Record<string, MetricPresentation> = {
     label: 'Radio retries',
     note: 'Transmit retries divided by packets over each observation interval',
     colour: 'var(--series-4)',
-    format: fmt.percent,
+    format: axisPercent,
     bounds: [0, 100],
     minSpan: 1,
   },
@@ -142,7 +144,7 @@ const presentations: Record<string, MetricPresentation> = {
     label: 'Radio transmit failures',
     note: 'Transmit failures divided by packets over each observation interval',
     colour: 'var(--series-8)',
-    format: fmt.percent,
+    format: axisPercent,
     bounds: [0, 100],
     minSpan: 1,
   },
@@ -150,7 +152,7 @@ const presentations: Record<string, MetricPresentation> = {
     label: 'Average client signal',
     note: 'Mean signal of stations associated with the stable radio; absent with no measured stations',
     colour: 'var(--series-6)',
-    format: fmt.dbm,
+    format: dbm,
   },
 }
 
@@ -291,7 +293,6 @@ export function Statistics() {
   return (
     <div className="statistics-page">
       <PageHeader
-        title="Statistics"
         purpose="Historical network and device telemetry, with source coverage and missing evidence kept visible."
         actions={<Button disabled={refreshing} onClick={() => setRevision((value) => value + 1)}>
           {refreshing ? 'Refreshing…' : 'Refresh'}
@@ -375,7 +376,7 @@ export function Statistics() {
             </p>
           </div>
           {newestTimestamp(wanSeries.results) != null && (
-            <span className="statistics-freshness">Newest bucket {ago(newestTimestamp(wanSeries.results))}</span>
+            <Age className="statistics-freshness" seconds={newestTimestamp(wanSeries.results)} unknown prefix="Newest bucket " />
           )}
         </div>
 
@@ -438,7 +439,7 @@ export function Statistics() {
             <p>{selectedDevice ? `${selectedDevice.name || selectedDevice.mac} · ${selectedDevice.status}` : 'Select a device with stored telemetry'}</p>
           </div>
           {newestTimestamp(deviceSeries.results) != null && (
-            <span className="statistics-freshness">Newest bucket {ago(newestTimestamp(deviceSeries.results))}</span>
+            <Age className="statistics-freshness" seconds={newestTimestamp(deviceSeries.results)} unknown prefix="Newest bucket " />
           )}
         </div>
 
@@ -639,8 +640,8 @@ function MetricSummary({ query, loaded }: { query: SeriesQuery; loaded?: LoadedS
   return (
     <div className="statistics-summary-card">
       <span>{query.label}</span>
-      <strong className="num">{latest ? query.format(latest.avg) : 'Unavailable'}</strong>
-      <small>{latest ? `Bucket ended ${ago(latest.ts + resolutionSeconds(loaded?.data?.resolution))}` : 'No stored bucket in this range'}</small>
+      <strong className="num">{latest ? <Quantity text={query.format(latest.avg)} /> : 'Unavailable'}</strong>
+      <small>{latest ? <Age seconds={latest.ts + resolutionSeconds(loaded?.data?.resolution)} unknown prefix="Bucket ended " /> : 'No stored bucket in this range'}</small>
     </div>
   )
 }
@@ -771,9 +772,9 @@ function CoveragePill({ coverage, label }: { coverage: ReturnType<typeof seriesC
         {coverage.state === 'complete' ? 'Full history' : coverage.state === 'partial' ? 'History gaps' : 'No history'}
       </summary>
       <p>
-        {coverage.observed} of {coverage.expected} completed intervals have stored samples
+        {decimal(coverage.observed)} of {decimal(coverage.expected)} completed intervals have stored samples
         in this range. {coverage.missing > 0
-          ? `${coverage.missing} intervals are unobserved; blank space does not mean zero activity or downtime.`
+          ? `${decimal(coverage.missing)} intervals are unobserved; blank space does not mean zero activity or downtime.`
           : 'Every completed interval in this range has a stored sample.'}
       </p>
     </details>
@@ -878,20 +879,9 @@ function rangeName(id: RangeID) {
 }
 
 function bucketCount(count: number, label: string) {
-  return `${count} ${label} bucket${count === 1 ? '' : 's'}`
+  return `${decimal(count)} ${label} bucket${count === 1 ? '' : 's'}`
 }
 
 function errorText(reason: unknown) {
   return reason instanceof Error ? reason.message : String(reason)
-}
-
-function formatBytes(value: number) {
-  const units = ['B', 'kB', 'MB', 'GB', 'TB']
-  let amount = value
-  let unit = 0
-  while (amount >= 1000 && unit < units.length - 1) {
-    amount /= 1000
-    unit++
-  }
-  return `${amount.toFixed(amount < 10 && unit > 0 ? 1 : 0)} ${units[unit]}`
 }

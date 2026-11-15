@@ -34,7 +34,7 @@ vi.mock('../Devices', async (importOriginal) => {
 
 const base: Device = {
   id: 1, mac: '02:00:00:00:00:01', name: 'Gateway', host: '192.0.2.1', role: 'gateway',
-  adopted: true, adopted_at: 1, class: null, firmware: 'OpenWrt', last_seen: Math.floor(Date.now() / 1000) - 5,
+  adopted: true, adopted_at: 1, class: null, firmware: 'OpenWrt', last_seen: Math.floor(Date.now() / 1000) - 30,
   poll_state: 'ready', status: 'online',
 }
 const device = (over: Partial<Device>): Device => ({ ...base, ...over })
@@ -106,7 +106,7 @@ describe('CleanDevices', () => {
     expect(errorRow).toContain('Invalid management mode')
     const healthyRow = rowNames(section('All devices')).find((t) => t.includes('Healthy gateway'))!
     expect(healthyRow).not.toContain('Invalid management mode')
-    expect(healthyRow).toContain('5s ago')
+    expect(healthyRow).toMatch(/Seen \d+ s ago/)
   })
 
   it('shows an all-clear in Needs attention when every device is healthy', () => {
@@ -215,7 +215,7 @@ describe('CleanDevices', () => {
     expect(flagged.querySelector('.clean-row-main .clean-flag')?.textContent).toBe('Invalid management mode')
     expect(flagged.querySelector('.clean-row-meta .clean-flag')).toBeNull()
     expect(cell(rowFor(/Fresh switch/), 'seen')).toBe('Not polled yet')
-    expect(cell(flagged, 'seen')).toMatch(/^Seen \d+s ago$/)
+    expect(cell(flagged, 'seen')).toMatch(/^Seen \d+ s ago$/)
   })
 
   describe('dashboard gateway facts (uplinks)', () => {
@@ -457,6 +457,7 @@ describe('CleanDevices open request', () => {
   })
 
   it('does not leave focus on the body when a requested panel closes: the device row if listed, else the heading', () => {
+    render(<h1>Devices</h1>) // the shell provides the real page heading
     const view = render(<CleanDevices devices={all} openDeviceID={2} />)
     fireEvent.click(screen.getByRole('button', { name: 'probe close' }))
     const focused = document.activeElement as HTMLElement
@@ -472,6 +473,7 @@ describe('CleanDevices open request', () => {
   })
 
   it('falls back to the heading when the removed device was the one opened by a click', () => {
+    render(<h1>Devices</h1>) // the shell provides the real page heading
     const view = render(<CleanDevices devices={all} />)
     fireEvent.click(within(section('All devices')).getByRole('button', { name: /Dead AP/ }))
     view.rerender(<CleanDevices devices={[online]} />)
@@ -480,6 +482,7 @@ describe('CleanDevices open request', () => {
   })
 
   it('adds no attributes to the page heading when nothing was requested', () => {
+    render(<h1>Devices</h1>) // the shell provides the real page heading
     render(<CleanDevices devices={all} />)
     const row = within(section('All devices')).getByRole('button', { name: /Dead AP/ })
     fireEvent.click(row)

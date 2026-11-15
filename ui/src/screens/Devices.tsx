@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import type {
   Broadcast,
@@ -16,7 +16,10 @@ import type {
 } from '../lib/api'
 import { Card, DataGrid, SlideOver, Status, Prop, Unknown, Banner, Button, Notice, PageHeader, useColumnPrefs } from '../components/ui'
 import type { Column } from '../components/ui'
-import { TimeChart, fmt, ago, duration } from '../components/Chart'
+import { TimeChart } from '../components/Chart'
+import { axisPercent, decimal, loadAverage, percent, rateFromBytes, volume, withUnit } from '../lib/format'
+import { Age, Quantity } from '../components/Quantity'
+import { focusPageHeading, OpenDeviceContext } from '../lib/pageHeading'
 import { live } from '../lib/live'
 import { Unadopt } from './Unadopt'
 import type { LiveStats } from '../lib/live'
@@ -74,8 +77,7 @@ export function Devices({
     const buttons = pageRef.current ? Array.from(pageRef.current.querySelectorAll('button')) : []
     const opener = label === null ? undefined : buttons.find((b) => b.getAttribute('aria-label') === label)
     if (opener) { opener.focus(); return }
-    const heading = pageRef.current?.querySelector('h1')
-    if (heading) { heading.tabIndex = -1; heading.focus() }
+    focusPageHeading()
   }, [openID])
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
@@ -93,7 +95,7 @@ export function Devices({
       .some((value) => value.toLocaleLowerCase().includes(term))))
   const hasFilters = term !== '' || status !== ''
   const count = devicesLoaded
-    ? devices.length.toLocaleString()
+    ? decimal(devices.length)
     : devicesError
       ? 'Unavailable'
       : '…'
@@ -173,7 +175,7 @@ export function Devices({
       header: 'Last seen',
       numeric: true,
       render: (d) =>
-        d.last_seen ? ago(d.last_seen) : <Unknown why="this device has never been polled successfully" />,
+        d.last_seen ? <Age seconds={d.last_seen} /> : <Unknown why="this device has never been polled successfully" />,
       sortBy: (d) => d.last_seen ?? 0,
     },
   ]
@@ -181,7 +183,6 @@ export function Devices({
   return (
     <div ref={pageRef} className="inventory-page">
       <PageHeader
-        title="Devices"
         purpose="Managed OpenWrt inventory, adoption status, and live device details."
         actions={onAdopt && <Button onClick={onAdopt}>Adopt a device</Button>}
       />
@@ -240,7 +241,7 @@ export function Devices({
                 : managementModeName(device.management_mode)}</span>
               <span>Polling</span><span>{device.quiesced ? 'Paused while applying' : device.tier || device.poll_state || 'Unknown'}</span>
             </span>
-            <span className="inventory-card-footer"><span>{device.last_seen ? `Seen ${ago(device.last_seen)}` : 'Not polled yet'}</span><span>View details →</span></span>
+            <span className="inventory-card-footer"><span>{device.last_seen ? <Age seconds={device.last_seen} prefix="Seen " /> : 'Not polled yet'}</span><span>View details →</span></span>
           </button>)}
         </div> : <DataGrid
           tableLabel="Managed devices"
@@ -304,6 +305,14 @@ export function DeviceDetailPanel({
   const loadGeneration = useRef(0)
   const activeDeviceID = useRef(id)
   activeDeviceID.current = id
+  // The top bar names the open device ("Devices / <name>") and links back, which closes this.
+  const reportOpen = useContext(OpenDeviceContext)
+  const closePanel = useRef(onClose)
+  closePanel.current = onClose
+  useEffect(() => {
+    reportOpen({ id, close: () => closePanel.current() })
+    return () => reportOpen(null)
+  }, [id, reportOpen])
 
   // Provenance per INTERFACE, not per SSID.
   //
@@ -514,12 +523,12 @@ export function DeviceDetailPanel({
           {detail.quiesced ? 'paused for an apply' : (stats?.tier ?? detail.tier ?? detail.poll_state)}
         </Prop>
         <Prop label="Last seen">
-          {stats ? 'just now (live)' : detail.last_seen ? ago(detail.last_seen) : <Unknown why="never polled" />}
+          {stats ? 'just now (live)' : detail.last_seen ? <Age seconds={detail.last_seen} /> : <Unknown why="never polled" />}
         </Prop>
         {stats && (
           <>
-            <Prop label="Load average">{stats.load1.toFixed(2)}</Prop>
-            {stats.mem_pct !== undefined && <Prop label="Memory">{stats.mem_pct.toFixed(0)}%</Prop>}
+            <Prop label="Load average">{loadAverage(stats.load1)}</Prop>
+            {stats.mem_pct !== undefined && <Prop label="Memory">{percent(stats.mem_pct)}</Prop>}
             <Prop label="Clients">
               {stats.clients === null ? (
                 <Unknown why="an access point could not report its client count" />
@@ -596,7 +605,7 @@ export function DeviceDetailPanel({
                 </div>
                 {ap.airtime_pct !== undefined && (
                   <div style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
-                    channel {ap.channel} is {ap.airtime_pct.toFixed(1)}% busy
+                    channel {ap.channel} is {percent(ap.airtime_pct)} busy
                   </div>
                 )}
                 {/* Spelled out rather than hidden in a hover title. A tooltip
@@ -648,7 +657,7 @@ export function DeviceDetailPanel({
           deviceID={id}
           kind="iface_rx_bps"
           seriesKey={wanKey}
-          format={fmt.bytesPerSec}
+          format={rateFromBytes}
           colour="var(--series-1)"
         />
       )}
@@ -689,7 +698,7 @@ export function DeviceDetailPanel({
           deviceID={id}
           kind="ap_airtime_pct"
           seriesKey={iface}
-          format={fmt.percent}
+          format={axisPercent}
           colour="var(--series-3)"
           minSpan={1}
           note="BSS load, as hostapd advertises it to clients"
@@ -702,7 +711,7 @@ export function DeviceDetailPanel({
           deviceID={id}
           kind="chan_busy_pct"
           seriesKey={iface}
-          format={fmt.percent}
+          format={axisPercent}
           colour="var(--series-5)"
           minSpan={1}
           note="the driver's own busy/active ratio, read only while this panel is open"
@@ -719,7 +728,7 @@ export function DeviceDetailPanel({
         deviceID={id}
         kind="sys_load1"
         seriesKey=""
-        format={fmt.plain}
+        format={loadAverage}
         colour="var(--series-4)"
       />
 
@@ -900,17 +909,17 @@ function ManagementOverhead({
       <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Management overhead</div>
       <div style={{ display: 'grid', gap: 6 }}>
         <Prop label="Poll interval">
-          {o.quiesced ? 'paused for an apply' : `${o.interval_seconds.toFixed(0)}s (${o.tier})`}
+          {o.quiesced ? 'paused for an apply' : <><Quantity text={withUnit(o.interval_seconds, 's')} /> ({o.tier})</>}
         </Prop>
         <Prop label="Scheduled poll rate">
-          <span style={{ color: overBudget ? 'var(--warning)' : undefined }}>{o.polls_per_minute.toFixed(2)}/min</span>
+          <span style={{ color: overBudget ? 'var(--warning)' : undefined }}>{decimal(o.polls_per_minute, 2)}/min</span>
         </Prop>
-        <Prop label="HTTP request rate">{o.requests_per_minute.toFixed(2)}/min</Prop>
+        <Prop label="HTTP request rate">{decimal(o.requests_per_minute, 2)}/min</Prop>
         <Prop label="Device CPU used">
           {o.cpu_percent_of_core != null ? (
             <span title={o.cpu_basis}>
-              {o.cpu_percent_of_core < 0.01 ? '<0.01' : o.cpu_percent_of_core.toFixed(2)}% of one core
-              <span style={{ color: 'var(--text-muted)' }}> ({o.cpu_ms_per_poll?.toFixed(1)} ms/poll, derived)</span>
+              {o.cpu_percent_of_core < 0.01 ? '<0.01%' : percent(o.cpu_percent_of_core, 2)} of one core
+              <span style={{ color: 'var(--text-muted)' }}> ({withUnit(o.cpu_ms_per_poll, 'ms', 1)}/poll, derived)</span>
             </span>
           ) : (
             <Unknown why={o.cpu_basis} />
@@ -924,10 +933,10 @@ function ManagementOverhead({
         <Prop label="Packages we installed">
           {report.packages.length === 0 ? <span title={report.packages_note}>none</span> : report.packages.join(', ')}
         </Prop>
-        <Prop label="Data sent">{formatBytes(o.bytes_out)}</Prop>
+        <Prop label="Data sent"><Quantity text={volume(o.bytes_out)} /></Prop>
         <Prop label="Polls">
-          {o.polls}
-          {o.failed_polls > 0 && <span style={{ color: 'var(--warning)' }}> ({o.failed_polls} failed)</span>}
+          {decimal(o.polls)}
+          {o.failed_polls > 0 && <span style={{ color: 'var(--warning)' }}> ({decimal(o.failed_polls)} failed)</span>}
         </Prop>
       </div>
 
@@ -999,16 +1008,6 @@ function ManagementOverhead({
       </div>
     </div>
   )
-}
-
-function formatBytes(n: number): string {
-  const u = ['B', 'kB', 'MB', 'GB']
-  let i = 0
-  while (n >= 1000 && i < u.length - 1) {
-    n /= 1000
-    i++
-  }
-  return `${n.toFixed(i === 0 ? 0 : 1)} ${u[i]}`
 }
 
 /** The radio an AP interface belongs to: "phy0-ap1" → "phy0". */
@@ -1170,7 +1169,7 @@ function ChartBlock({
   )
 }
 
-export { duration, Button }
+export { Button }
 
 function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated }: {
   deviceID: number

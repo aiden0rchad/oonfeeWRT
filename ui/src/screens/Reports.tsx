@@ -4,15 +4,19 @@ import type { Dashboard, Series } from '../lib/api'
 import { summarizeSeries, reportCSV } from '../lib/reports'
 import type { ReportSummary } from '../lib/reports'
 import { Banner, Button, Card, PageHeader } from '../components/ui'
-import { fmt } from '../components/Chart'
+import { Quantity } from '../components/Quantity'
+import { dateTime, decimal, latency, percent, rateFromBytes, withUnit } from '../lib/format'
 import './Reports.css'
 
+// `format` is what the card shows; `difference` formats an absolute change in
+// the same units (percentage points for the two percentage metrics).
+const points = (scale: number) => (n: number) => withUnit(n * scale, 'pp', 2)
 const metrics = [
-  { id: 'site_wan_up', label: 'Observed reachability', unit: '%', bounds: [0, 1], format: (n: number) => `${(n * 100).toFixed(2)}%`, scale: 100 },
-  { id: 'site_wan_latency_ms', label: 'Average latency', unit: 'ms', bounds: [0, Number.MAX_VALUE], format: (n: number) => `${n.toFixed(1)} ms`, scale: 1 },
-  { id: 'site_wan_loss_pct', label: 'Average packet loss', unit: '%', bounds: [0, 100], format: (n: number) => `${n.toFixed(2)}%`, scale: 1 },
-  { id: 'iface_rx_bps', label: 'Average download', unit: 'B/s', bounds: [0, Number.MAX_VALUE], format: fmt.bytesPerSec, scale: 1 },
-  { id: 'iface_tx_bps', label: 'Average upload', unit: 'B/s', bounds: [0, Number.MAX_VALUE], format: fmt.bytesPerSec, scale: 1 },
+  { id: 'site_wan_up', label: 'Observed reachability', unit: '%', bounds: [0, 1], format: (n: number) => percent(n * 100, 2), difference: points(100), scale: 100 },
+  { id: 'site_wan_latency_ms', label: 'Average latency', unit: 'ms', bounds: [0, Number.MAX_VALUE], format: latency, difference: latency, scale: 1 },
+  { id: 'site_wan_loss_pct', label: 'Average packet loss', unit: '%', bounds: [0, 100], format: (n: number) => percent(n, 2), difference: points(1), scale: 1 },
+  { id: 'iface_rx_bps', label: 'Average download', unit: 'B/s', bounds: [0, Number.MAX_VALUE], format: rateFromBytes, difference: rateFromBytes, scale: 1 },
+  { id: 'iface_tx_bps', label: 'Average upload', unit: 'B/s', bounds: [0, Number.MAX_VALUE], format: rateFromBytes, difference: rateFromBytes, scale: 1 },
 ] as const
 
 interface Result { current?: ReportSummary; previous?: ReportSummary; error?: string; previousError?: string }
@@ -21,8 +25,6 @@ interface Report {
   from: number; to: number; previousFrom: number; gateway: Dashboard['wan']['gateway']; target: string
   results: Record<string, Result>
 }
-
-const dateTime = (seconds: number) => new Date(seconds * 1000).toLocaleString()
 
 export function Reports() {
   const [days, setDays] = useState(7)
@@ -104,13 +106,13 @@ export function Reports() {
   }
 
   return <div className="reports-page">
-    <PageHeader title="Reports" purpose="A readable review of your network, grounded in the observations you actually have."
+    <PageHeader purpose="A readable review of your network, grounded in the observations you actually have."
       actions={<><Button onClick={() => setRevision((n) => n + 1)} disabled={loading}>Refresh report</Button>
         <Button onClick={exportReport} disabled={loading || !report?.gateway || !Object.values(report?.results ?? {}).some((result) => result.current?.observed)}>Export CSV</Button></>} />
     <div className="reports-toolbar">
       <div className="reports-range" role="group" aria-label="Report period">
         {[1, 7, 30].map((value) => <Button key={value} aria-pressed={days === value} kind={days === value ? 'primary' : 'default'}
-          onClick={() => setDays(value)}>{value === 1 ? '24 hours' : `${value} days`}</Button>)}
+          onClick={() => setDays(value)}>{value === 1 ? '24 hours' : `${decimal(value)} days`}</Button>)}
       </div>
       <span>Compared with the preceding equal-length period</span>
     </div>
@@ -129,20 +131,21 @@ export function Reports() {
           const current = result?.current
           const previous = result?.previous
           const delta = current?.average != null && previous?.average != null ? current.average - previous.average : null
-          const deltaLabel = delta == null ? null : metric.id === 'site_wan_up' || metric.id === 'site_wan_loss_pct'
-            ? `${(Math.abs(delta) * metric.scale).toFixed(2)} pp` : metric.format(Math.abs(delta))
-          const comparison = delta == null || deltaLabel == null ? 'No comparable prior observations'
-            : Number.parseFloat(deltaLabel) === 0 ? 'No change at displayed precision'
-              : `${delta > 0 ? '+' : '−'}${deltaLabel} vs. prior observations`
+          // "No change" is decided on what the reader sees: equal displayed averages, whatever the raw delta.
+          const shownCurrent = current?.average == null ? null : metric.format(current.average)
+          const shownPrevious = previous?.average == null ? null : metric.format(previous.average)
+          const comparison = delta == null ? 'No comparable prior observations'
+            : shownCurrent === shownPrevious ? 'No change at displayed precision'
+              : `${delta > 0 ? '+' : '−'}${metric.difference(Math.abs(delta))} vs. prior observations`
           return <article className="report-metric" key={metric.id}>
             <h3>{metric.label}</h3>
-            <div className="report-value">{current?.average == null ? '—' : metric.format(current.average)}</div>
+            <div className="report-value">{shownCurrent == null ? '—' : <Quantity text={shownCurrent} />}</div>
             <p className="report-comparison">{comparison}</p>
             <div className="report-coverage-track" aria-hidden="true"><span style={{ width: `${(current?.coverage ?? 0) * 100}%` }} /></div>
-            <p className="report-coverage">{current ? `${current.observed} / ${current.expected} intervals observed` : metric.id.startsWith('iface_') && !report.gateway?.series_key ? 'No verified WAN interface series' : 'No report data'}</p>
+            <p className="report-coverage">{current ? `${decimal(current.observed)} / ${decimal(current.expected)} intervals observed` : metric.id.startsWith('iface_') && !report.gateway?.series_key ? 'No verified WAN interface series' : 'No report data'}</p>
             {result?.error && <p role="alert">Could not load: {result.error}</p>}
             {result?.previousError && <p role="alert">Prior period unavailable: {result.previousError}</p>}
-            {previous && <p className="report-prior-coverage">Prior coverage: {previous.observed} / {previous.expected} intervals</p>}
+            {previous && <p className="report-prior-coverage">Prior coverage: {decimal(previous.observed)} / {decimal(previous.expected)} intervals</p>}
           </article>
         })}
       </div>

@@ -57,6 +57,34 @@ describe('searchPalette', () => {
     expect(searchPalette(entries, 'CAM')[0].matches[0].range).toEqual([8, 11])
   })
 
+  it('marks the query in the detail line too, wherever it occurs, independently of the name', () => {
+    const entries = clientEntries([
+      client('02:aa:bb:cc:dd:ee', 'Kitchen camera', { ipv4: '192.0.2.77', group: 'cameras' }),
+      client('02:11:22:33:44:55', 'Hall 192 sensor', { ipv4: '192.0.2.8' }),
+    ])
+    // Only in the detail line ('192.0.2.77 · cameras · Online').
+    const addressOnly = searchPalette(entries, '192.0.2.77')[0].matches[0]
+    expect(addressOnly.range).toBeNull()
+    expect(addressOnly.detailRange).toEqual([0, 10])
+    // Only in the name.
+    const nameOnly = searchPalette(entries, 'kitchen')[0].matches[0]
+    expect(nameOnly.range).toEqual([0, 7])
+    expect(nameOnly.detailRange).toBeNull()
+    // In both, case-insensitively.
+    const both = searchPalette(entries, 'CAM')[0].matches[0]
+    expect(both.range).toEqual([8, 11])
+    expect(both.detailRange).toEqual([13, 16])
+    const name = searchPalette(entries, '192')[0].matches.find((match) => match.entry.label === 'Hall 192 sensor')!
+    expect(name.range).toEqual([5, 8])
+    expect(name.detailRange).toEqual([0, 3])
+    // A MAC typed without its colons matches, and has nothing to mark.
+    const mac = searchPalette(entries, 'aabb')[0].matches[0]
+    expect(mac.entry.label).toBe('Kitchen camera')
+    expect(mac.detailRange).toBeNull()
+    // The empty query marks nothing.
+    expect(searchPalette([screen('Settings')], '')[0].matches[0]).toMatchObject({ range: null, detailRange: null })
+  })
+
   it('matches a MAC typed with any separators or none, and not a non-MAC term by its digits', () => {
     const entries = clientEntries([
       client('02:aa:bb:cc:dd:ee', 'Camera'),

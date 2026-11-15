@@ -3,7 +3,8 @@ import { api } from '../../lib/api'
 import type { Device } from '../../lib/api'
 import type { AlertCondition, AlertResponse } from '../../lib/alerts'
 import { Banner, Button, PageHeader, Status, Unknown } from '../../components/ui'
-import { ago } from '../../components/Chart'
+import { decimal, measure } from '../../lib/format'
+import { Age } from '../../components/Quantity'
 import './clean.css'
 
 const conditionLabel: Record<AlertCondition, string> = {
@@ -52,7 +53,7 @@ export function CleanAlerts({ devices, onShowFull }: { devices: Device[]; onShow
   const deviceName = (id: number) => devices.find((device) => device.id === id)?.name || `Device ${id}`
 
   return <div className="clean-page clean-alerts">
-    <PageHeader title="Alerts" purpose="What needs attention right now."
+    <PageHeader purpose="What needs attention right now."
       actions={<Button onClick={onShowFull}>Manage rules</Button>} />
     {loadError && <div role="alert"><Banner tone="critical">Alerts could not refresh: {loadError}{data && '. Last successful state remains visible.'}</Banner></div>}
     {!data && !loadError && <div className="clean-empty" role="status">Loading alerts…</div>}
@@ -64,7 +65,7 @@ export function CleanAlerts({ devices, onShowFull }: { devices: Device[]; onShow
 
       <div className="clean-alerts-grid">
       <section className="clean-section" aria-labelledby="clean-alerts-firing">
-        <h2 id="clean-alerts-firing">Firing now ({firing.length})</h2>
+        <h2 id="clean-alerts-firing">Firing now ({decimal(firing.length)})</h2>
         {firing.length === 0 ? <p className="clean-empty">No rules are firing</p> : <ul className="clean-list">
           {firing.map((rule) => <li className="clean-item" key={rule.id}>
             <div className="clean-row">
@@ -75,8 +76,8 @@ export function CleanAlerts({ devices, onShowFull }: { devices: Device[]; onShow
               <span className="clean-row-meta">
                 <span>{deviceName(rule.device_id)}</span>{' '}
                 <span>{conditionLabel[rule.condition] ?? rule.condition}</span>{' '}
-                <span>Since {ago(rule.since)}</span>
-                {rule.condition !== 'device_offline' && <>{' '}<span>Value {rule.value == null ? <Unknown why="No measurement is recorded for this rule" /> : `${rule.value} ${unit[rule.condition]}`}</span></>}
+                <span><Age seconds={rule.since} prefix="Since " /></span>
+                {rule.condition !== 'device_offline' && <>{' '}<span>Value {rule.value == null ? <Unknown why="No measurement is recorded for this rule" /> : measure(rule.value, unit[rule.condition])}</span></>}
               </span>
             </div>
           </li>)}
@@ -84,9 +85,9 @@ export function CleanAlerts({ devices, onShowFull }: { devices: Device[]; onShow
       </section>
 
       <section className="clean-section" aria-labelledby="clean-alerts-incidents">
-        <h2 id="clean-alerts-incidents">Open incidents ({openTotal})</h2>
+        <h2 id="clean-alerts-incidents">Open incidents ({decimal(openTotal)})</h2>
         {hiddenOpen > 0 && <p className="clean-hint" role="status">
-          {hiddenOpen} more open incident{hiddenOpen === 1 ? ' is' : 's are'} not in the newest 100 shown here.
+          {decimal(hiddenOpen)} more open incident{hiddenOpen === 1 ? ' is' : 's are'} not in the newest 100 shown here.
           Use Manage rules to see the full incident history.
         </p>}
         {open.length === 0 ? (hiddenOpen === 0 && <p className="clean-empty">No open incidents</p>) : <ul className="clean-list">
@@ -98,7 +99,7 @@ export function CleanAlerts({ devices, onShowFull }: { devices: Device[]; onShow
               </span>{' '}
               <span className="clean-row-meta">
                 <span>{incident.device_name}</span>{' '}
-                <span>Started {ago(incident.started_at)}</span>{' '}
+                <span><Age seconds={incident.started_at} prefix="Started " /></span>{' '}
                 <span>Delivery: {incident.delivery_state.replaceAll('_', ' ')}</span>
                 {incident.delivery_error && <>{' '}<span>{incident.delivery_error}</span></>}
               </span>
@@ -112,7 +113,7 @@ export function CleanAlerts({ devices, onShowFull }: { devices: Device[]; onShow
         <dl className="clean-summary">
           <div><dt>Configured</dt><dd>{data.delivery.configured ? 'Yes' : 'No'}</dd></div>
           <div><dt>Destination</dt><dd>{data.delivery.configured && data.delivery.host ? data.delivery.host : 'Not configured'}</dd></div>
-          <div><dt>Last successful delivery</dt><dd>{ago(data.delivery.last_success_at)}</dd></div>
+          <div><dt>Last successful delivery</dt><dd><Age seconds={data.delivery.last_success_at} /></dd></div>
         </dl>
       </section>
       </div>

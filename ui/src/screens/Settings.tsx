@@ -23,7 +23,7 @@ import type {
 import {
   Banner, Button, Card, DataGrid, Field, Notice, PageHeader, Prop, SlideOver, Toggle, Unknown,
 } from '../components/ui'
-import { ago } from '../components/Chart'
+import { Age } from '../components/Quantity'
 import { Diagnostics } from './Diagnostics'
 import { Backups } from './Backups'
 import { Firmware } from './Firmware'
@@ -181,7 +181,6 @@ export function Settings({
 
   return <div className="settings-page">
     <PageHeader
-      title="Settings"
       purpose={purposes[tab]}
     />
     <div className="settings-tabs" role="tablist" aria-label="Settings sections">
@@ -2683,7 +2682,7 @@ function PreviewDeviceDetails({ d }: { d: PreviewDevice }) {
       {d.capability_cause && (
         <div>
           <strong>
-            This device&apos;s capabilities changed {ago(d.capability_cause.at)},
+            This device&apos;s capabilities changed <Age seconds={d.capability_cause.at} />,
             which may explain what is missing
           </strong>
           <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
@@ -3125,8 +3124,8 @@ function Neighbours({ site }: { site: Site }) {
                   // on the network, answering, and refusing one ubus call —
                   // where the actual remedy is to re-adopt so its ACL is
                   // rewritten.
-                  `Last automatic run ${ago(last.at ?? 0)}, but ${last.devices_failed} device${last.devices_failed === 1 ? '' : 's'} reported an error.`
-                : `Last automatic run ${ago(last.at ?? 0)}, with no errors.`}
+                  <><Age seconds={last.at} prefix="Last automatic run " />, but {last.devices_failed} device{last.devices_failed === 1 ? '' : 's'} reported an error.</>
+                : <><Age seconds={last.at} prefix="Last automatic run " />, with no errors.</>}
         </div>
       )}
 

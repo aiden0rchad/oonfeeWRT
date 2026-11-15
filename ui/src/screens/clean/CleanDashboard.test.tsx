@@ -246,11 +246,11 @@ describe('CleanDashboard', () => {
       const at = Date.now() - 5 * 60_000
       const fresh = renderClean({ data: { ...base, wan: { ...base.wan, as_of: at, freshness: 'fresh' } } })
       await act(async () => {})
-      expect(fresh.tile('Internet').textContent).toMatch(/updated 5m ago/)
+      expect(fresh.tile('Internet').textContent).toMatch(/updated 5 min ago/)
       cleanup()
       const stale = renderClean({ data: { ...base, wan: { ...base.wan, as_of: at, freshness: 'last_observed' } } })
       await act(async () => {})
-      expect(stale.tile('Internet').textContent).toMatch(/last observed 5m ago/)
+      expect(stale.tile('Internet').textContent).toMatch(/last observed 5 min ago/)
       expect(stale.tile('Internet').textContent).not.toMatch(/updated/)
       cleanup()
       const gone = renderClean({ data: { ...base, wan: { ...base.wan, as_of: null, freshness: 'unavailable', gateway: null } } })
@@ -374,10 +374,10 @@ describe('CleanDashboard', () => {
         ),
       })
       await act(async () => {})
-      expect(row(container, 'download').querySelector('.clean-traffic-value')?.textContent).toBe('10.0 Mbps')
-      expect(row(container, 'download').querySelector('.clean-traffic-note')?.textContent).toBe('Updated 5m ago')
-      expect(row(container, 'upload').querySelector('.clean-traffic-value')?.textContent).toBe('1 Kbps')
-      expect(row(container, 'upload').querySelector('.clean-traffic-note')?.textContent).toBe('Last observed 5m ago')
+      expect(row(container, 'download').querySelector('.clean-traffic-value')?.textContent).toBe('10\u00a0Mbps')
+      expect(row(container, 'download').querySelector('.clean-traffic-note')?.textContent).toBe('Updated 5 min ago')
+      expect(row(container, 'upload').querySelector('.clean-traffic-value')?.textContent).toBe('1\u00a0kbps')
+      expect(row(container, 'upload').querySelector('.clean-traffic-note')?.textContent).toBe('Last observed 5 min ago')
     })
 
     it('shows Unknown, never zero, for a null value and for an unavailable metric that still carries a value', async () => {
@@ -421,7 +421,7 @@ describe('CleanDashboard', () => {
       await act(async () => {})
       const svg = row(container, 'download').querySelector('svg.clean-spark') as SVGElement
       expect(svg.getAttribute('aria-label')).toBe(
-        'Download, past six hours in five-minute averages: 3 available and 3 unavailable samples; zero-based scale to 20 Kbps',
+        'Download, past six hours in five-minute averages: 3 available and 3 unavailable samples; zero-based scale to 20\u00a0kbps',
       )
       // Six 40-unit slots: gaps cover slot 1 and slots 4–5.
       const gaps = Array.from(svg.querySelectorAll('.clean-spark-gap'))

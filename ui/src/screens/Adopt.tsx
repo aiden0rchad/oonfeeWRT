@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../lib/api'
+import { decimal } from '../lib/format'
 import type {
   AdoptResult,
   CompatibilityReport,
@@ -266,7 +267,6 @@ export function Adopt({ onAdopted }: { onAdopted: () => void }) {
     return (
       <div className="adopt-page adopt-result">
         <PageHeader
-          title="Adopt a device"
           purpose="Connect OpenWrt hardware for managed configuration or read-only monitoring."
           actions={<Button onClick={adoptAnother}>Adopt another device</Button>}
         />
@@ -328,7 +328,6 @@ export function Adopt({ onAdopted }: { onAdopted: () => void }) {
   return (
     <div className="adopt-page">
       <PageHeader
-        title="Adopt a device"
         purpose="Connect OpenWrt hardware for managed configuration or read-only monitoring."
       />
       <div className="adopt-layout">
@@ -860,7 +859,7 @@ function managementModeName(mode: ManagementMode): string {
 
 function lanLayoutText(result: InspectResult): string {
   if (result.lan_ports.length > 0) {
-    return `${result.lan_ports.length} switch ports: ${result.lan_ports.join(', ')}`
+    return `${decimal(result.lan_ports.length)} switch ports: ${result.lan_ports.join(', ')}`
   }
   if (!result.lan_device) return 'Unknown — board did not report a LAN layout'
   switch (result.switch_mode) {

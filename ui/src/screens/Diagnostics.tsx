@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api } from '../lib/api'
 import type { DiagnosticDescriptor, DiagnosticJob, DiagnosticJobState } from '../lib/api'
-import { ago } from '../components/Chart'
-import { Banner, Button, Card, Notice } from '../components/ui'
+import { dateTimeMs, decimal, duration, percent, volume } from '../lib/format'
+import { Banner, Button, Card, Notice, Unknown } from '../components/ui'
+import { Age } from '../components/Quantity'
 
 const activeStates = new Set<DiagnosticJobState>(['queued', 'collecting', 'generating'])
 const terminalStates = new Set<DiagnosticJobState>(['completed', 'failed', 'cancelled'])
@@ -104,18 +105,6 @@ function errorText(error: unknown) {
     return error.body.message
   }
   return error instanceof Error ? error.message : String(error)
-}
-
-function agoMilliseconds(timestamp: number | undefined) {
-  return timestamp ? ago(Math.floor(timestamp / 1_000)) : 'never'
-}
-
-function formatBytes(value: number | undefined) {
-  if (value == null) return 'Size unavailable'
-  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1)} GB`
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} MB`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(0)} KB`
-  return `${value} B`
 }
 
 function mergeJob(current: DiagnosticDescriptor | null, job: DiagnosticJob) {
@@ -308,7 +297,7 @@ export function Diagnostics() {
             <div><strong>Excluded secret classes</strong></div>
             <ul>{descriptor.excluded_secret_classes.map((secret) => <li key={secret}>{secret}</li>)}</ul>
             <div className="diagnostics-limit-note">
-              Limits: {descriptor.limits.devices} devices, {descriptor.limits.sources} sources, {descriptor.limits.events} events, {formatBytes(descriptor.limits.archive_bytes)} archive, {descriptor.limits.collection_timeout_seconds}s collection timeout, {descriptor.limits.retention_seconds}s retention.
+              Limits: {decimal(descriptor.limits.devices)} devices, {decimal(descriptor.limits.sources)} sources, {decimal(descriptor.limits.events)} events, {volume(descriptor.limits.archive_bytes)} archive, {duration(descriptor.limits.collection_timeout_seconds)} collection timeout, {duration(descriptor.limits.retention_seconds)} retention.
             </div>
             <div>
               Controller log: {descriptor.controller_log.available ? 'available' : 'unavailable'}.
@@ -327,7 +316,7 @@ export function Diagnostics() {
           <div className="diagnostics-active-heading">
             <div>
               <strong>Bundle in progress</strong>
-              <div>{active.phase || active.state} · started {agoMilliseconds(active.started_at ?? active.created_at)}</div>
+              <div>{active.phase || active.state} · started <Age ms={active.started_at ?? active.created_at} /></div>
             </div>
             <Button disabled={busy !== ''} onClick={() => void cancel()}>{busy === 'cancel' ? 'Cancelling…' : 'Cancel generation'}</Button>
           </div>
@@ -338,7 +327,7 @@ export function Diagnostics() {
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={progress}
-            aria-valuetext={`${active.phase || active.state}, ${progress}%`}
+            aria-valuetext={`${active.phase || active.state}, ${percent(progress)}`}
           ><span style={{ width: `${progress}%` }} /></div>
         </div>}
       </>}
@@ -356,8 +345,8 @@ export function Diagnostics() {
           <div>
             <div className="diagnostics-job-title"><strong>{job.state}</strong><span>{job.phase || 'No phase reported'}</span></div>
             <div className="diagnostics-job-detail">
-              {agoMilliseconds(job.finished_at ?? job.created_at)} · {formatBytes(job.size_bytes)}
-              {job.expires_at ? ` · expires ${new Date(job.expires_at).toLocaleString()}` : ''}
+              <Age ms={job.finished_at ?? job.created_at} /> · {job.size_bytes == null ? <Unknown why="the controller did not report a size for this archive" /> : volume(job.size_bytes)}
+              {job.expires_at ? ` · expires ${dateTimeMs(job.expires_at)}` : ''}
               {job.error ? ` · ${job.error}` : ''}
             </div>
           </div>

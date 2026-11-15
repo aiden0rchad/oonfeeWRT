@@ -317,12 +317,13 @@ for (const width of [320, 1280]) {
     await page.setViewportSize({ width, height: 800 })
     const unexpected = await installControllerFixture(page, topology, { statistics: true })
     await page.goto('/reports')
-    await expect(page.getByRole('heading', { name: 'Reports', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Insights' })).toBeVisible()
+    await expect(page.getByRole('tab', { name: 'Reports', exact: true })).toHaveAttribute('aria-selected', 'true')
     await expect(page.locator('.report-metric')).toHaveCount(5)
     await expect(page.getByText('Unknown is not downtime', { exact: true })).toBeVisible()
     for (const metric of await page.locator('.report-metric').all()) {
       await expectWithinMain(page, metric)
-      await expect(metric.locator('.report-coverage')).toContainText(/\d+ \/ \d+ intervals observed/)
+      await expect(metric.locator('.report-coverage')).toContainText(/^\d{1,3}(,\d{3})* \/ \d{1,3}(,\d{3})* intervals observed$/)
       await expect(metric.locator('.report-value')).not.toHaveText('—')
     }
     await page.getByRole('button', { name: '30 days', exact: true }).click()
@@ -386,7 +387,8 @@ test('firmware catalogue checks are explicit and a failed retry removes stale su
       : { status: 503, json: { error: 'Catalogue unavailable' } })
   })
   await page.goto('/firmware')
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Settings')
+  // Old: h1 "Settings". New: "Settings / Firmware", Firmware being the h1.
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Firmware')
   await expect(page.getByRole('tab', { name: 'Firmware', exact: true })).toHaveAttribute('aria-selected', 'true')
   const check = page.getByRole('button', { name: 'Check OpenWrt catalogue' })
   await expect(check).toBeVisible()
@@ -408,48 +410,64 @@ test('mobile navigation traps focus, supports Escape, and reaches the new worksp
   const open = page.getByRole('button', { name: 'Open navigation', exact: true })
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
   await open.click()
-  const close = nav.getByRole('button', { name: 'Close navigation ×' })
-  await expect(close).toBeFocused()
+  const close = nav.getByRole('button', { name: 'Close navigation', exact: true })
+  // The drawer opens on the current destination; the rail is one tab stop, so
+  // the close button and that destination are the whole focus loop.
+  const current = nav.getByRole('button', { name: 'Dashboard', exact: true })
+  await expect(current).toBeFocused()
   await expect(page.getByRole('main', { includeHidden: true })).toHaveAttribute('inert', '')
   await page.keyboard.press('Shift+Tab')
-  const profile = nav.getByRole('button', { name: 'My account: operator, Owner', exact: true })
-  await expect(profile).toBeFocused()
+  await expect(close).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(current).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(close).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(open).toBeFocused()
   await expect(page.getByRole('main')).not.toHaveAttribute('inert')
-  for (const name of ['Reports', 'Alerts', 'Settings', 'Accounts', 'Logs']) {
+  for (const name of ['Devices', 'Clients', 'Insights', 'Settings']) {
     await open.click()
     await nav.getByRole('button', { name, exact: true }).click()
     await expect(open).toHaveAttribute('aria-expanded', 'false')
     await expect(page.getByRole('heading', { name, exact: true, level: 1 })).toBeVisible()
     expect((await readOverflow(page)).document).toBeLessThanOrEqual(1)
   }
+  // Reports, Alerts and Logs are Insights tabs, each its own URL.
+  await open.click()
+  await nav.getByRole('button', { name: 'Insights', exact: true }).click()
+  for (const name of ['Reports', 'Alerts', 'Logs']) {
+    await page.getByRole('tab', { name, exact: true }).click()
+    await expect(page).toHaveURL(new RegExp(`/${name.toLowerCase()}$`))
+    await expect(page.getByRole('heading', { name: 'Insights', exact: true, level: 1 })).toBeVisible()
+    expect((await readOverflow(page)).document).toBeLessThanOrEqual(1)
+  }
   await open.click()
   await expect(nav.getByRole('button', { name: 'Firmware', exact: true })).toHaveCount(0)
   await expect(nav.getByRole('button', { name: 'Integrations', exact: true })).toHaveCount(0)
+  await expect(nav.getByRole('button', { name: 'Accounts', exact: true })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(open).toBeFocused()
   for (const theme of ['dark', 'light'] as const) {
-    if (theme === 'light') {
-      await close.click()
-      await page.getByRole('button', { name: /switch to light theme/i }).click()
-      await open.click()
-    }
-    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-    for (const control of [profile, nav.getByRole('button', { name: 'Settings', exact: true }), nav.getByRole('button', { name: 'Accounts', exact: true }), nav.getByRole('button', { name: 'Logs', exact: true })]) {
+    await chooseTheme(page, theme)
+    await open.click()
+    for (const control of [nav.getByRole('button', { name: 'Settings', exact: true }), nav.getByRole('button', { name: 'Insights', exact: true }), close]) {
       const box = await control.boundingBox()
-      expect(box!.height).toBeGreaterThanOrEqual(44)
-      expect(box!.width).toBeGreaterThanOrEqual(44)
+      expect(box!.height).toBeGreaterThanOrEqual(40)
+      expect(box!.width).toBeGreaterThanOrEqual(40)
     }
+    await page.keyboard.press('Escape')
+    await expect(open).toBeFocused()
   }
-  await profile.click()
-  await expect(open).toHaveAttribute('aria-expanded', 'false')
+  await openAccounts(page)
+  await expect(page).toHaveURL(/\/accounts$/)
   await expect(page.getByRole('heading', { name: 'Accounts', exact: true, level: 1 })).toBeVisible()
   expect(unexpected).toEqual([])
 })
 
 test('controller update modal traps focus, survives delayed dashboard data, snoozes on Escape, and deep-links in both themes', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 })
+  // System preference: the shell follows it until a person chooses.
+  await page.emulateMedia({ colorScheme: 'dark' })
   let releaseDashboard!: () => void
   const dashboardGate = new Promise<void>((resolve) => { releaseDashboard = resolve })
   const unexpected = await installControllerFixture(page, topology, {
@@ -489,14 +507,18 @@ test('controller update modal traps focus, survives delayed dashboard data, snoo
   expect(snooze.skipped).toBeNull()
   const settings = page.getByRole('button', { name: 'Settings', exact: true })
   await expect(settings).toHaveAttribute('aria-describedby', 'controller-update-navigation-status')
-  await expect(settings.locator('.controller-update-nav-dot')).toHaveText('1')
+  const dot = settings.locator('.controller-update-nav-dot')
+  // A 6 px dot with no digit: the spoken text is the description above.
+  await expect(dot).toBeVisible()
+  await expect(dot).toHaveText('')
   await page.getByRole('button', { name: 'Expand navigation' }).click()
-  await expect(settings.locator('.controller-update-nav-pill')).toHaveText('Update')
+  await expect(settings).toContainText('Settings')
+  await expect(dot).toBeVisible()
 
   await page.reload()
   await expect(dialog).toBeHidden()
   await expect(settings).toHaveAttribute('aria-describedby', 'controller-update-navigation-status')
-  await page.getByRole('button', { name: /switch to light theme/i }).click()
+  await chooseTheme(page, 'light')
   await page.evaluate(() => {
     for (let index = localStorage.length - 1; index >= 0; index--) {
       const key = localStorage.key(index)
@@ -515,7 +537,8 @@ test('controller update modal traps focus, survives delayed dashboard data, snoo
   await instructions.click()
   await expect(dialog).toBeHidden()
   await expect(page).toHaveURL(/\/settings\?section=updates$/)
-  await expect(page.getByRole('heading', { level: 1, name: 'Settings', exact: true })).toBeFocused()
+  // Old: h1 "Settings". New: "Settings / Updates", Updates being the h1.
+  await expect(page.getByRole('heading', { level: 1, name: 'Updates', exact: true })).toBeFocused()
   await expect(page.getByRole('tab', { name: 'Updates', exact: true })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByText('OONFEE_VERSION=v0.1.9', { exact: true })).toBeVisible()
   await expect(page.getByText(/docker compose pull oonfeewrt/)).toBeVisible()
@@ -574,7 +597,7 @@ test('an arriving controller update closes the mobile drawer before opening its 
   const navigation = page.getByRole('navigation', { name: 'Main navigation', includeHidden: true })
   await open.click()
   await expect(navigation).toHaveAttribute('data-mobile-open', 'true')
-  await expect(navigation.getByRole('button', { name: 'Close navigation ×' })).toBeFocused()
+  await expect(navigation.getByRole('button', { name: 'Dashboard', exact: true })).toBeFocused()
   releaseUpdate()
 
   const dialog = page.getByRole('dialog', { name: 'A newer oonfeeWRT version is available' })
@@ -593,7 +616,7 @@ test('an arriving controller update closes the mobile drawer before opening its 
   await expect(navigation).toHaveAttribute('data-mobile-open', 'false')
   await expect(page.getByRole('main')).not.toHaveAttribute('inert')
   await open.click()
-  await expect(page.getByRole('button', { name: 'Settings', exact: true }).locator('.controller-update-nav-pill')).toHaveText('Update')
+  await expect(page.getByRole('button', { name: 'Settings', exact: true }).locator('.controller-update-nav-dot')).toBeVisible()
   expect(unexpected).toEqual([])
 })
 
@@ -627,7 +650,7 @@ test('an arriving controller update waits for an existing editor and Escape clos
   await expect(closeEditor).toBeFocused()
   const settings = page.getByRole('button', { name: 'Settings', exact: true })
   await expect(settings).toHaveAttribute('aria-describedby', 'controller-update-navigation-status')
-  await expect(settings.locator('.controller-update-nav-dot')).toHaveText('1')
+  await expect(settings.locator('.controller-update-nav-dot')).toBeVisible()
 
   await page.keyboard.press('Escape')
   await expect(editor).toBeHidden()
@@ -677,7 +700,8 @@ test('Settings preserves firmware and integration deep links, history, and expli
     ['/settings?section=firmware', 'Firmware'], ['/settings?section=integrations', 'Integrations'],
   ]) {
     await page.goto(path)
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Settings')
+    // Old: h1 "Settings". New: "Settings / <label>", the label being the h1.
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(label)
     await expect(page.getByRole('tab', { name: label, exact: true })).toHaveAttribute('aria-selected', 'true')
     await expect(page).toHaveTitle(`${label} · Settings — oonfeeWRT`)
     await expect(navigation.getByRole('button', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'page')
@@ -748,50 +772,51 @@ test('denied Settings links replace history so Back does not trap viewers', asyn
 })
 
 for (const theme of ['dark', 'light'] as const) {
-  test(`${theme} Precision navigation keeps a compact profile, orbit brand, and persistent collapse`, async ({ page }) => {
+  test(`${theme} rail keeps eight destinations in order, the brand mark, and a persistent collapse`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 })
     const unexpected = await installControllerFixture(page)
     await page.goto('/topology')
-    if (theme === 'light') await page.getByRole('button', { name: /switch to light theme/i }).click()
-    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await chooseTheme(page, theme)
     const navigation = page.getByRole('navigation', { name: 'Main navigation' })
-    const profile = navigation.getByRole('button', { name: 'My account: operator, Owner', exact: true })
-    const mark = navigation.locator('.app-brand > svg')
+    const avatar = page.getByRole('button', { name: 'Account menu: operator, Owner', exact: true })
+    const mark = navigation.locator('.app-brand-link > svg')
     await expect(mark).toBeVisible()
     await expect(mark).toHaveAttribute('viewBox', '0 0 24 24')
     await expect(mark).toHaveAttribute('aria-hidden', 'true')
     await expect(mark.locator('circle')).toHaveCount(3)
     await expect(navigation).toHaveAttribute('data-expanded', 'false')
     expect((await navigation.boundingBox())!.width).toBe(56)
-    expect((await profile.boundingBox())!.height).toBe(42)
+    const destinations = navigation.locator('.app-nav-item:not(.app-nav-toggle)')
+    await expect(destinations).toHaveCount(8)
+    await expect(destinations.getByText(/./)).toHaveCount(0)
+    expect(await destinations.evaluateAll((items) => items.map((item) => item.getAttribute('aria-label'))))
+      .toEqual(['Dashboard', 'Devices', 'Clients', 'Topology', 'Radios', 'Policy', 'Insights', 'Settings'])
+    await expect(navigation.getByRole('button', { name: 'Topology', exact: true })).toHaveAttribute('aria-current', 'page')
 
     await navigation.getByRole('button', { name: 'Expand navigation' }).click()
     await expect(navigation).toHaveAttribute('data-expanded', 'true')
     expect((await navigation.boundingBox())!.width).toBe(184)
-    await expect(navigation.locator('.app-brand')).toHaveText('oonfeeWRT')
-    await expect(profile.locator('.app-account-name')).toHaveText('operator')
-    await expect(profile.locator('.app-profile-role')).toHaveText('Owner')
-    expect((await profile.boundingBox())!.height).toBe(42)
-    const insights = navigation.getByRole('group', { name: 'Insights', exact: true })
-    await expect(insights.getByRole('separator', { name: 'Insights', exact: true })).toBeVisible()
-    expect(await insights.getByRole('button').allTextContents()).toEqual(['Statistics', 'Reports', 'Alerts'])
-    const workspace = navigation.getByRole('group', { name: 'Workspace', exact: true })
-    expect(await workspace.getByRole('button').allTextContents()).toEqual(['Dashboard', 'Devices', 'Client Devices', 'Topology', 'Radios', 'Policy Engine', 'Adopt a device'])
-    expect((await workspace.getByRole('button', { name: 'Topology', exact: true }).boundingBox())!.height).toBe(34)
+    await expect(navigation.locator('.app-brand-name')).toHaveText('oonfeeWRT')
+    expect(await destinations.allTextContents()).toEqual(['Dashboard', 'Devices', 'Clients', 'Topology', 'Radios', 'Policy', 'Insights', 'Settings'])
+    expect((await navigation.getByRole('button', { name: 'Topology', exact: true }).boundingBox())!.height).toBe(40)
     await page.reload()
     await expect(navigation).toHaveAttribute('data-expanded', 'true')
     await navigation.getByRole('button', { name: 'Collapse navigation' }).click()
     await page.reload()
     await expect(navigation).toHaveAttribute('data-expanded', 'false')
-    await expect(profile).toHaveAccessibleName('My account: operator, Owner')
-    await profile.click()
+    await expect(avatar).toHaveAccessibleName('Account menu: operator, Owner')
+    await avatar.click()
+    const menu = page.getByRole('dialog', { name: 'Account', exact: true })
+    await expect(menu.getByText('operator', { exact: true })).toBeVisible()
+    await expect(menu.getByText('Owner', { exact: true })).toBeVisible()
+    await menu.getByRole('link', { name: 'Account', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Accounts', exact: true, level: 1 })).toBeVisible()
     expect((await readOverflow(page)).document).toBeLessThanOrEqual(1)
     expect(unexpected).toEqual([])
   })
 }
 
-test.describe('coarse-pointer Precision shell', () => {
+test.describe('coarse-pointer shell', () => {
   test.use({ hasTouch: true, viewport: { width: 1280, height: 720 } })
 
   test('collapsed navigation and profile retain 44px touch targets', async ({ page }) => {
@@ -803,7 +828,7 @@ test.describe('coarse-pointer Precision shell', () => {
     for (const control of [
       navigation.getByRole('button', { name: 'Expand navigation', exact: true }),
       navigation.getByRole('button', { name: 'Settings', exact: true }),
-      navigation.getByRole('button', { name: 'My account: operator, Owner', exact: true }),
+      page.getByRole('button', { name: 'Account menu: operator, Owner', exact: true }),
     ]) {
       const box = await control.boundingBox()
       expect(box!.height).toBeGreaterThanOrEqual(44)
@@ -1079,6 +1104,22 @@ async function readOverflow(page: Page) {
   })
 }
 
+/** Switches the theme through the real avatar menu, as a person does. */
+async function chooseTheme(page: Page, theme: 'light' | 'dark') {
+  await page.getByRole('button', { name: /^Account menu:/ }).click()
+  const menu = page.getByRole('dialog', { name: 'Account', exact: true })
+  await menu.getByRole('radio', { name: theme === 'light' ? 'Light' : 'Dark', exact: true }).check()
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+  await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+}
+
+/** Opens Accounts from the avatar menu: it has no rail destination. */
+async function openAccounts(page: Page) {
+  await page.getByRole('button', { name: /^Account menu:/ }).click()
+  await page.getByRole('dialog', { name: 'Account', exact: true }).getByRole('link', { name: 'Account', exact: true }).click()
+}
+
 async function expectWithinMain(page: Page, locator: Locator) {
   await locator.scrollIntoViewIfNeeded()
   const [main, element] = await Promise.all([
@@ -1156,7 +1197,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
 
       await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible()
       await page.getByRole('button', { name: 'Expand navigation' }).click()
-      if (theme === 'light') await page.getByRole('button', { name: /switch to light theme/i }).click()
+      await chooseTheme(page, theme)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
       await expect(page.getByText('fixture.warning')).toBeVisible()
       await expect(page.getByText('Complete coverage')).toBeVisible()
@@ -1249,7 +1290,7 @@ for (const [width, columns] of [[320, 1], [768, 2], [1280, 5]]) {
     const cards = strip.locator(':scope > .ui-card')
     await expect(cards).toHaveCount(5)
     for (const theme of ['dark', 'light'] as const) {
-      if (theme === 'light') await page.getByRole('button', { name: /switch to light theme/i }).click()
+      await chooseTheme(page, theme)
       await expect(strip).toHaveCSS('border-top-width', '1px')
       await expect(strip).toHaveCSS('border-bottom-width', '1px')
       expect(await strip.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)).toBe(columns)
@@ -1278,12 +1319,13 @@ for (const width of [320, 1280]) {
     const cards = page.locator('.dashboard-stat-grid > .ui-card')
     const wireless = cards.filter({ hasText: 'Wireless clients' })
     const unknown = wireless.getByRole('button', { name: 'Unknown: one or more devices did not report their current station set' })
-    const missing = wireless.getByText('123456 matching rows identified; full total unavailable', { exact: true })
-    const excluded = cards.filter({ hasText: 'Devices on the LAN' }).getByText('123456 upstream, 789012 unplaced not counted', { exact: true })
+    // 4.9: one grouping convention ("1,240") for every count.
+    const missing = wireless.getByText('123,456 matching rows identified; full total unavailable', { exact: true })
+    const excluded = cards.filter({ hasText: 'Devices on the LAN' }).getByText('123,456 upstream, 789,012 unplaced not counted', { exact: true })
     for (const theme of ['dark', 'light'] as const) {
-      if (theme === 'light') await page.getByRole('button', { name: /switch to light theme/i }).click()
+      await chooseTheme(page, theme)
       await expect(unknown).toBeVisible()
-      await expect(cards.filter({ hasText: 'Series collected' }).locator('.ui-stat-value')).toHaveText('1234567')
+      await expect(cards.filter({ hasText: 'Series collected' }).locator('.ui-stat-value')).toHaveText('1,234,567')
       await expectFleetValuesOnRight(cards)
       for (const detail of [missing, excluded]) {
         await expect(detail).toBeVisible()
@@ -1336,7 +1378,7 @@ for (const viewport of [
     const impact = speed.getByRole('button', { name: 'Impact & consent' })
     await expect(run).toBeVisible()
     await expect(run).toHaveAttribute('aria-describedby', /.+/)
-    await expect(speed).toContainText(/15 MB \+ overhead.*30 seconds.*no router calls or changes.*public IP/i)
+    await expect(speed).toContainText(/15\sMB \+ overhead.*30 seconds.*no router calls or changes.*public IP/i)
     await expect(speed.getByRole('checkbox')).toHaveCount(0)
     await impact.click()
     const impactDialog = page.getByRole('dialog', { name: 'Speed test impact & consent' })
@@ -1507,51 +1549,44 @@ test('Topology keeps review actions visible while technical detail is collapsed'
   expect(unexpectedRequests).toEqual([])
 })
 
-test('Controller tools sit at the sidebar foot and remain reachable when navigation scrolls', async ({ page }) => {
+test('Settings sits at the rail foot and stays reachable when the rail scrolls', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 })
   const unexpectedRequests = await installControllerFixture(page)
   await page.goto('/')
   await page.getByRole('button', { name: 'Expand navigation' }).click()
 
   const navigation = page.getByRole('navigation', { name: 'Main navigation' })
-  const divider = navigation.getByRole('separator', { name: 'Controller tools' })
-  const adopt = navigation.getByRole('button', { name: 'Adopt a device' })
-  const logs = navigation.getByRole('button', { name: 'Logs' })
-  const profile = navigation.getByRole('button', { name: 'My account: operator, Owner', exact: true })
-  await expect(divider).toBeVisible()
-  await expect(navigation.getByRole('button', { name: 'Settings' })).toBeVisible()
-  await expect(navigation.getByRole('button', { name: 'Accounts' })).toBeVisible()
-  await expect(adopt).toBeVisible()
-  await expect(logs).toBeVisible()
-  expect(await divider.evaluate((element) =>
-    element.parentElement?.classList.contains('app-nav-controller'))).toBe(true)
-  expect(await adopt.evaluate((element) =>
-    element.closest('.app-nav-primary') !== null)).toBe(true)
-  expect(await divider.evaluate((element) =>
-    element.nextElementSibling?.getAttribute('aria-label'))).toBe('Settings')
-  expect(await divider.evaluate((element) =>
-    element.nextElementSibling?.nextElementSibling?.getAttribute('aria-label'))).toBe('Accounts')
-  expect(await navigation.getByRole('button', { name: 'Accounts' }).evaluate((element) =>
-    element.nextElementSibling?.getAttribute('aria-label'))).toBe('Logs')
+  const settings = navigation.getByRole('button', { name: 'Settings', exact: true })
+  const insights = navigation.getByRole('button', { name: 'Insights', exact: true })
+  const toggle = navigation.getByRole('button', { name: 'Collapse navigation', exact: true })
+  await expect(settings).toBeVisible()
+  await expect(insights).toBeVisible()
+  // Settings starts the bottom group; the expand control closes it.
+  expect(await settings.evaluate((element) => element.parentElement?.classList.contains('app-rail-end'))).toBe(true)
+  expect(await insights.evaluate((element) => element.closest('.app-rail-list') !== null)).toBe(true)
+  expect(await settings.evaluate((element) => element.nextElementSibling === document.querySelector('.app-nav-toggle'))).toBe(true)
+  await expect(navigation.getByRole('button', { name: 'Accounts', exact: true })).toHaveCount(0)
+  await expect(navigation.getByRole('button', { name: 'Adopt a device', exact: true })).toHaveCount(0)
 
-  const [navigationBox, logsBox, profileBox] = await Promise.all([
+  const [navigationBox, insightsBox, settingsBox, toggleBox] = await Promise.all([
     navigation.boundingBox(),
-    logs.boundingBox(),
-    profile.boundingBox(),
+    insights.boundingBox(),
+    settings.boundingBox(),
+    toggle.boundingBox(),
   ])
   expect(navigationBox).not.toBeNull()
-  expect(logsBox).not.toBeNull()
-  expect(profileBox).not.toBeNull()
-  expect(profileBox!.y).toBeGreaterThanOrEqual(logsBox!.y + logsBox!.height)
-  expect(navigationBox!.y + navigationBox!.height - profileBox!.y - profileBox!.height)
-    .toBeLessThanOrEqual(12)
+  expect(insightsBox).not.toBeNull()
+  expect(settingsBox).not.toBeNull()
+  expect(toggleBox).not.toBeNull()
+  expect(settingsBox!.y).toBeGreaterThanOrEqual(insightsBox!.y + insightsBox!.height)
+  expect(navigationBox!.y + navigationBox!.height - toggleBox!.y - toggleBox!.height).toBeLessThanOrEqual(16)
 
   await page.setViewportSize({ width: 1280, height: 420 })
-  expect(await navigation.locator('.app-nav-primary').evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
-  await logs.scrollIntoViewIfNeeded()
-  await expect(logs).toBeVisible()
-  await logs.click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Logs' })).toBeVisible()
+  expect(await navigation.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
+  await settings.scrollIntoViewIfNeeded()
+  await expect(settings).toBeVisible()
+  await settings.click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible()
   expect(unexpectedRequests).toEqual([])
 })
 
@@ -1564,8 +1599,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 320, height: 568 
     const form = page.locator('.account-create-form')
     const role = form.getByRole('combobox', { name: 'Role', exact: true })
 
-    for (const theme of ['dark', 'light']) {
-      if (theme === 'light') await page.getByRole('button', { name: /switch to light theme/i }).click()
+    for (const theme of ['dark', 'light'] as const) {
+      await chooseTheme(page, theme)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
       await role.scrollIntoViewIfNeeded()
       await role.focus()
@@ -1635,9 +1670,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 320, height: 568 
       await expect(heading).toBeFocused()
       await expect(page).toHaveTitle('Accounts — oonfeeWRT')
       const navigation = page.getByRole('navigation', { name: 'Main navigation' })
-      if (viewport.width <= 720) await page.getByRole('button', { name: 'Open navigation', exact: true }).click()
-      await expect(navigation.getByRole('button', { name: 'Accounts', exact: true })).toHaveAttribute('aria-current', 'page')
-      if (viewport.width <= 720) await page.getByRole('button', { name: 'Close navigation ×', exact: true }).click()
+      // Accounts is reached from the avatar menu, so no rail destination is current.
+      await expect(navigation.locator('[aria-current="page"]')).toHaveCount(0)
       const accountTab = page.getByRole('tab', { name: 'My account', exact: true })
       await expect(accountTab).toHaveAttribute('aria-selected', 'true')
       for (const label of ['Current password', 'New password', 'Repeat new password']) {
@@ -1666,7 +1700,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 320, height: 568 
         expect(managementRequests).toEqual([])
       }
 
-      await page.getByRole('button', { name: /switch to light theme/i }).click()
+      await chooseTheme(page, 'light')
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
       await expectWithinMain(page, page.getByLabel('Current password', { exact: true }))
       const overflow = await readOverflow(page)
@@ -1698,7 +1732,8 @@ test('Statistics renders gap-aware stored history in dark and light themes and s
 
   await page.goto('/statistics')
 
-  await expect(page.getByRole('heading', { level: 1, name: 'Statistics' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Insights' })).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Statistics', exact: true })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByRole('group', { name: 'Statistics time range' })).toBeVisible()
   await expect(page.getByLabel('Device detail')).toHaveValue('1')
   await expect(page.getByLabel('Network interface')).toHaveValue('wan')
@@ -1722,11 +1757,11 @@ test('Statistics renders gap-aware stored history in dark and light themes and s
     url.searchParams.get('device_id') === '1' &&
     url.searchParams.get('key') === 'wan')).toBe(true)
 
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await chooseTheme(page, 'dark')
   let overflow = await readOverflow(page)
   expect(overflow.document).toBeLessThanOrEqual(1)
   expect(overflow.main).toBeLessThanOrEqual(1)
-  await page.getByRole('button', { name: /switch to light theme/i }).click()
+  await chooseTheme(page, 'light')
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
   overflow = await readOverflow(page)
   expect(overflow.document).toBeLessThanOrEqual(1)
@@ -1758,8 +1793,8 @@ test('sparse Statistics keeps recent trends readable in both themes', async ({ p
   await expect(page.getByRole('button', { name: '6 hours', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByRole('img', { name: /^Download traffic: 17 observed rollup buckets/ })).toBeVisible()
   const grid = page.locator('.statistics-chart-grid').first()
-  for (const theme of ['dark', 'light']) {
-    if (theme === 'light') await page.getByRole('button', { name: /switch to light theme/ }).click()
+  for (const theme of ['dark', 'light'] as const) {
+    await chooseTheme(page, theme)
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
     await expectWithinMain(page, grid)
     await grid.screenshot({ path: testInfo.outputPath(`recent-history-${theme}.png`) })
@@ -1772,7 +1807,7 @@ test('320px Statistics controls and charts stay within the content viewport', as
   const unexpectedRequests = await installControllerFixture(page, topology, { statistics: true })
 
   await page.goto('/statistics')
-  await expect(page.getByRole('heading', { level: 1, name: 'Statistics' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Insights' })).toBeVisible()
   await expect(page.getByText('History gaps', { exact: true }).first()).toBeVisible()
   const coverageDetail = page.getByLabel('Download traffic history coverage')
   await coverageDetail.click()
@@ -1818,8 +1853,8 @@ test.describe('Statistics axis-label gutters', () => {
       })
       await page.goto('/statistics')
       await expect(page.getByRole('img', { name: /^Download traffic:/ })).toBeVisible()
-      for (const theme of ['dark', 'light']) {
-        if (theme === 'light') await page.getByRole('button', { name: /switch to light theme/ }).click()
+      for (const theme of ['dark', 'light'] as const) {
+        await chooseTheme(page, theme)
         const canvases = page.locator('.statistics-chart-card canvas')
         await expect.poll(() => canvases.evaluateAll((elements) => elements.filter((element) => (element as HTMLCanvasElement).dataset.axisLabelMinLeft != null).length)).toBeGreaterThan(0)
         const leftEdges = await canvases.evaluateAll((elements) => elements.map((element) => Number((element as HTMLCanvasElement).dataset.axisLabelMinLeft)))
@@ -1841,7 +1876,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
       const unexpectedRequests = await installControllerFixture(page)
       await page.goto('/devices')
       await page.getByRole('button', { name: 'Expand navigation' }).click()
-      if (theme === 'light') await page.getByRole('button', { name: /switch to light theme/i }).click()
+      await chooseTheme(page, theme)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
 
       await expect(page.getByRole('heading', { level: 1, name: 'Devices' })).toHaveCount(1)
@@ -1850,15 +1885,16 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
       expect(overflow.document).toBeLessThanOrEqual(1)
       expect(overflow.main).toBeLessThanOrEqual(1)
 
-      await page.getByRole('button', { name: 'Client Devices' }).click()
-      await expect(page.getByRole('heading', { level: 1, name: 'Client Devices' })).toHaveCount(1)
+      await page.getByRole('button', { name: 'Clients', exact: true }).click()
+      await expect(page.getByRole('heading', { level: 1, name: 'Clients' })).toHaveCount(1)
       await expect(page.getByRole('region', { name: 'Client filters' })).toBeVisible()
       overflow = await readOverflow(page)
       expect(overflow.document).toBeLessThanOrEqual(1)
       expect(overflow.main).toBeLessThanOrEqual(1)
 
-      await page.getByRole('button', { name: 'Logs' }).click()
-      await expect(page.getByRole('heading', { level: 1, name: 'Logs' })).toHaveCount(1)
+      await page.getByRole('button', { name: 'Insights', exact: true }).click()
+      await page.getByRole('tab', { name: 'Logs', exact: true }).click()
+      await expect(page.getByRole('heading', { level: 1, name: 'Insights' })).toHaveCount(1)
       const eventView = page.getByRole('group', { name: 'Event view' })
       await expect(eventView).toBeVisible()
       await expect(eventView.getByRole('button', { name: 'General' })).toHaveAttribute('aria-pressed', 'true')
@@ -1868,27 +1904,32 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
 
       for (const route of [
         { name: 'Dashboard', control: 'Live controller view' },
-        { name: 'Statistics', control: '24h' },
+        { name: 'Insights', control: '24h' },
         { name: 'Topology', control: 'Current' },
-        { name: 'Radios', heading: 'Radios & Channel Plan', control: 'Refresh' },
-        { name: 'Policy Engine', control: 'Zone Matrix' },
+        { name: 'Radios', control: 'Refresh' },
+        { name: 'Policy', control: 'Zone Matrix' },
         { name: 'Settings', control: 'Network' },
-        { name: 'Accounts', control: 'My account' },
-        { name: 'Adopt a device', control: 'Inspect capabilities' },
       ]) {
         await page.getByRole('button', { name: route.name, exact: true }).click()
-        const heading = page.getByRole('heading', {
-          level: 1,
-          name: route.heading ?? route.name,
-          exact: true,
-        })
+        const heading = page.getByRole('heading', { level: 1, name: route.name, exact: true })
         await expect(heading).toHaveCount(1)
-        await expect(heading.locator('..').locator('..')).toHaveClass(/page-header/)
+        await expect(heading.locator('xpath=ancestor::header')).toHaveClass(/app-topbar/)
         await expect(page.locator('#main-content').getByText(route.control, { exact: true }).first()).toBeVisible()
         overflow = await readOverflow(page)
         expect(overflow.document).toBeLessThanOrEqual(1)
         expect(overflow.main).toBeLessThanOrEqual(1)
       }
+      // Accounts (avatar menu) and Adopt (button on Devices) have no rail item.
+      await openAccounts(page)
+      await expect(page.getByRole('heading', { level: 1, name: 'Accounts', exact: true })).toHaveCount(1)
+      await expect(page.locator('#main-content').getByText('My account', { exact: true }).first()).toBeVisible()
+      await page.getByRole('button', { name: 'Devices', exact: true }).click()
+      await page.locator('#main-content').getByRole('button', { name: 'Adopt a device' }).click()
+      await expect(page.getByRole('heading', { level: 1, name: 'Adopt a device', exact: true })).toHaveCount(1)
+      await expect(page.locator('#main-content').getByText('Inspect capabilities', { exact: true }).first()).toBeVisible()
+      overflow = await readOverflow(page)
+      expect(overflow.document).toBeLessThanOrEqual(1)
+      expect(overflow.main).toBeLessThanOrEqual(1)
       expect(unexpectedRequests).toEqual([])
     })
   }
@@ -1899,7 +1940,8 @@ test('390x844 responsive routes keep controls and state in view', async ({ page 
   const unexpectedRequests = await installControllerFixture(page)
 
   await page.goto('/logs')
-  await expect(page.getByRole('heading', { level: 1, name: 'Logs' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Insights' })).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Logs', exact: true })).toHaveAttribute('aria-selected', 'true')
   expect(await page.locator('.logs-page').evaluate((element) =>
     getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)).toBe(1)
   await expectWithinMain(page, page.getByRole('group', { name: 'Event view' }))
@@ -1914,7 +1956,7 @@ test('390x844 responsive routes keep controls and state in view', async ({ page 
   await expectWithinMain(page, page.getByRole('combobox', { name: /^Role/ }))
 
   await page.goto('/radios')
-  await expect(page.getByRole('heading', { level: 1, name: 'Radios & Channel Plan' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Radios' })).toBeVisible()
   expect(await page.locator('.radio-stat-grid').evaluate((element) =>
     getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)).toBe(1)
   expect(await page.locator('.radio-plan-row').evaluate((element) =>
@@ -1957,7 +1999,7 @@ test('390x844 responsive routes keep controls and state in view', async ({ page 
     getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)).toBe(1)
 
   await page.goto('/clients')
-  await expect(page.getByRole('heading', { level: 1, name: 'Client Devices' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Clients' })).toBeVisible()
   await expectWithinMain(page, page.locator('.pager').getByRole('button', { name: 'Next' }))
 
   const overflow = await readOverflow(page)
@@ -1984,7 +2026,7 @@ test('320px narrow dashboard, Logs pager, and Channel Plan do not clip', async (
   await expectWithinMain(page, speedChart)
   const downloadBar = page.getByRole('meter', { name: 'Download throughput' }).first()
   await downloadBar.focus()
-  await expect(page.getByRole('tooltip').filter({ hasText: 'Download 125.3 Mbps' })).toBeVisible()
+  await expect(page.getByRole('tooltip').filter({ hasText: /Download 125\sMbps/ })).toBeVisible()
   const [trackBox, scaleBox] = await Promise.all([
     downloadBar.boundingBox(),
     page.locator('.speedtest-chart-scale').boundingBox(),
@@ -1993,7 +2035,7 @@ test('320px narrow dashboard, Logs pager, and Channel Plan do not clip', async (
   expect(Math.abs(trackBox!.x + trackBox!.width - scaleBox!.x - scaleBox!.width)).toBeLessThanOrEqual(1)
   const lastUpload = page.getByRole('meter', { name: 'Upload throughput' }).last()
   await lastUpload.focus()
-  const lastTooltip = page.getByRole('tooltip').filter({ hasText: 'Upload 105.5 Mbps' })
+  const lastTooltip = page.getByRole('tooltip').filter({ hasText: /Upload 106\sMbps/ })
   await expect(lastTooltip).toBeVisible()
   await expectWithinMain(page, lastTooltip)
   const speedView = page.getByRole('group', { name: 'Speed test history view' })
@@ -2042,7 +2084,7 @@ for (const theme of ['dark', 'light'] as const) {
     const unexpectedRequests = await installControllerFixture(page)
 
     await page.goto('/logs')
-    if (theme === 'light') await page.getByRole('button', { name: /switch to light theme/i }).click()
+    await chooseTheme(page, theme)
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
     expect(await contrastRatio(page.getByRole('button', { name: 'General' }))).toBeGreaterThanOrEqual(4.5)
 
@@ -2080,7 +2122,7 @@ for (const viewport of [
       const unexpectedRequests = await installControllerFixture(page)
       await page.goto('/adopt')
       await expect(page.getByRole('heading', { level: 1, name: 'Adopt a device' })).toBeVisible()
-      if (theme === 'light') await page.getByRole('button', { name: /switch to light theme/i }).click()
+      await chooseTheme(page, theme)
       for (const label of ['Address', 'Name (optional)', 'Management port (optional)', 'Device username', 'Device password (for ubus)']) {
         await expectWithinMain(page, page.getByLabel(label, { exact: true }))
       }
@@ -2176,7 +2218,7 @@ for (const view of ['full', 'clean'] as const) {
     await routeClientObservability(page)
     await page.addInitScript((value) => window.localStorage.setItem('oonfeewrt:view', value), view)
     await page.goto('/')
-    await expect(page.locator('#main-content h1')).toBeFocused()
+    await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
     const palette = page.locator('dialog.command-palette')
     const field = page.getByRole('combobox', { name: 'Search screens, devices and clients' })
     const trigger = page.getByRole('button', { name: 'Search', exact: true })
@@ -2184,8 +2226,9 @@ for (const view of ['full', 'clean'] as const) {
 
     await page.keyboard.press('ControlOrMeta+k')
     await expect(field).toBeFocused()
-    // Thirteen screens and the six Settings tabs an owner may open.
-    await expect(page.getByRole('option')).toHaveCount(19)
+    // Fourteen screens (the eight destinations, the four Insights tabs, Adopt and
+    // Accounts) and the six Settings tabs an owner may open.
+    await expect(page.getByRole('option')).toHaveCount(20)
     await field.fill('fixture')
     await expect(page.getByRole('option', { name: /Fixture phone/ })).toHaveAttribute('aria-selected', 'true')
     await page.keyboard.press('Enter')
@@ -2208,7 +2251,7 @@ for (const view of ['full', 'clean'] as const) {
     await field.fill('logs')
     await page.keyboard.press('Enter')
     await expect(page).toHaveURL(/\/logs$/)
-    await expect(page.locator('#main-content h1')).toBeFocused()
+    await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
     expect(unexpectedRequests).toEqual([])
   })
 }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, ApiError } from '../lib/api'
 import type { Discovered, ScanPlan, ScanResult } from '../lib/api'
 import { Button, Banner, Card } from '../components/ui'
+import { decimal, measure } from '../lib/format'
 
 /**
  * Look for OpenWrt devices on the local network.
@@ -62,7 +63,7 @@ export function Discover({
           <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
             {plan.networks.length > 0 ? (
               <>
-                Will probe <strong>{plan.hosts}</strong> address
+                Will probe <strong>{decimal(plan.hosts)}</strong> address
                 {plan.hosts === 1 ? '' : 'es'} on{' '}
                 {/* Comma-separated, not margin-separated. A gap made only of
                     CSS disappears in copied text and in a screen reader, so two
@@ -123,9 +124,9 @@ function Results({
           was found. "Probed 508, 12 answered, none was OpenWrt" is a result;
           an empty list on its own could equally be a broken scanner. */}
       <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-        Probed {result.swept} address{result.swept === 1 ? '' : 'es'} in{' '}
-        {(result.elapsed_ms / 1000).toFixed(1)}s · {result.answered} answered ·{' '}
-        {result.found.length} running OpenWrt
+        Probed {decimal(result.swept)} address{result.swept === 1 ? '' : 'es'} in{' '}
+        {measure(result.elapsed_ms / 1000, 's', 1)} · {decimal(result.answered)} answered ·{' '}
+        {decimal(result.found.length)} running OpenWrt
       </div>
 
       {result.failures && result.failures.length > 0 && (
@@ -244,7 +245,7 @@ function Skipped({ items }: { items: string[] }) {
   return (
     <details style={{ fontSize: 11, color: 'var(--text-muted)' }}>
       <summary style={{ cursor: 'pointer' }}>
-        {items.length} thing{items.length === 1 ? '' : 's'} not scanned
+        {decimal(items.length)} thing{items.length === 1 ? '' : 's'} not scanned
       </summary>
       <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
         {items.map((s) => (

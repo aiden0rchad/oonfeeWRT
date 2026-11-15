@@ -46,7 +46,7 @@ describe('CleanAlerts', () => {
     expect(within(section).getByText('Slow WAN')).toBeTruthy()
     expect(within(section).getByText('Gateway')).toBeTruthy()
     expect(within(section).getByText('Device 99')).toBeTruthy()
-    expect(within(section).getByText('Since 2m ago')).toBeTruthy()
+    expect(within(section).getByText('Since 2 min ago')).toBeTruthy()
     expect(within(section).getByText(/Value 250 ms/)).toBeTruthy()
     for (const hidden of ['Pending rule', 'Quiet rule', 'Off rule']) expect(screen.queryByText(hidden)).toBeNull()
   })

@@ -9,7 +9,6 @@ import {
   deviceStateMismatch,
   deviceTone,
   eventText,
-  formatRate,
   invalidGatewayReasons,
   invalidGateways,
   lanExclusions,
@@ -18,7 +17,8 @@ import {
   validWANValue,
 } from '../../lib/dashboardFacts'
 import { Banner, PageHeader, Status, Unknown } from '../../components/ui'
-import { ago } from '../../components/Chart'
+import { decimal, latency, percent, rate } from '../../lib/format'
+import { Age, Quantity } from '../../components/Quantity'
 import { CleanSparkline, hasObservedSamples } from './CleanSparkline'
 import './clean.css'
 
@@ -33,7 +33,7 @@ interface AttentionItem {
   status: string
   text: string
   target: CleanTarget
-  meta?: string[]
+  meta?: ReactNode[]
   /** How many named things the row stands for: 1, except a summary row
    *  ("2 devices offline", "5 more open incidents …") which stands for its n. */
   weight: number
@@ -52,11 +52,11 @@ const groups: Array<{ target: 'alerts' | 'devices' | 'logs'; title: (n: number) 
   { target: 'logs', title: (n) => `Recent warnings and errors (${n})` },
 ]
 
-const plural = (n: number, singular: string, many = `${singular}s`) => `${n} ${n === 1 ? singular : many}`
+const plural = (n: number, singular: string, many = `${singular}s`) => `${decimal(n)} ${n === 1 ? singular : many}`
 
 const deviceName = (device: Pick<Device, 'name' | 'host'>) => device.name || device.host || 'Unnamed device'
 
-function metricValue(metric: DashboardMetric | undefined, format: (value: number) => string): ReactNode {
+function metricValue(metric: DashboardMetric | undefined, format: (value: number) => ReactNode): ReactNode {
   // A metric flagged unavailable is unknown even if it still carries a number.
   if (!metric || metric.value == null || metric.status === 'unavailable') {
     return <Unknown why={metric?.meaning || 'no current measurement'} />
@@ -76,20 +76,20 @@ function Tile({ label, tone, children }: { label: string; tone?: 'critical' | 'w
 
 function TrafficRow({ tone, label, metric }: { tone: 'download' | 'upload'; label: string; metric: DashboardMetric | undefined }) {
   const available = validWANValue(metric?.kind ?? '', metric?.value) && metric?.status !== 'unavailable'
-  const note = [
-    metric?.status === 'fresh' && metric.as_of ? `Updated ${ago(Math.floor(metric.as_of / 1_000))}` : '',
-    metric?.status === 'last_observed' && metric.as_of ? `Last observed ${ago(Math.floor(metric.as_of / 1_000))}` : '',
-    !metric || metric.status === 'unavailable' ? 'Current value unavailable' : '',
-  ].filter(Boolean).join(' · ')
+  const note: ReactNode[] = [
+    metric?.status === 'fresh' && metric.as_of ? <Age key="age" ms={metric.as_of} prefix="Updated " /> : null,
+    metric?.status === 'last_observed' && metric.as_of ? <Age key="age" ms={metric.as_of} prefix="Last observed " /> : null,
+    !metric || metric.status === 'unavailable' ? 'Current value unavailable' : null,
+  ].filter((part) => part !== null).flatMap((part, index) => (index === 0 ? [part] : [' · ', part]))
   return (
     <li className="clean-traffic-row" data-tone={tone}>
       <span className="clean-traffic-label">{label}</span>
       <span className="clean-traffic-value num">
         {available
-          ? formatRate(metric!.value!, metric!.unit)
+          ? <Quantity text={rate(metric!.value!, metric!.unit)} />
           : <Unknown why={metric?.meaning || 'the controller has no matching WAN telemetry'} />}
       </span>
-      {note !== '' && <span className="clean-traffic-note">{note}</span>}
+      {note.length > 0 && <span className="clean-traffic-note">{note}</span>}
       <CleanSparkline label={label} metric={metric} />
     </li>
   )
@@ -194,7 +194,7 @@ export function CleanDashboard({ data, devices, devicesLoaded, onNavigate }: {
       status: 'open',
       text: `Open incident “${incident.rule_name}” on ${incident.device_name}`,
       target: 'alerts',
-      meta: [ago(incident.started_at)],
+      meta: [<Age key="age" seconds={incident.started_at} />],
       weight: 1,
     })
   }
@@ -240,10 +240,10 @@ export function CleanDashboard({ data, devices, devicesLoaded, onNavigate }: {
   for (const event of feed.rows) {
     const named = devices.find((device) => device.id === event.DeviceID)
     const condition = ipv6RACondition(event)
-    const meta: string[] = []
+    const meta: ReactNode[] = []
     if (named) meta.push(deviceName(named))
-    if (condition) meta.push(`${condition.occurrences.toLocaleString()} occurrence${condition.occurrences === 1 ? '' : 's'}`)
-    meta.push(ago(event.TS))
+    if (condition) meta.push(`${decimal(condition.occurrences)} occurrence${condition.occurrences === 1 ? '' : 's'}`)
+    meta.push(<Age key="age" seconds={event.TS} />)
     items.push({ key: `event:${event.ID}`, status: event.Severity, text: eventText(event), target: 'logs', meta, weight: 1 })
   }
 
@@ -282,9 +282,9 @@ export function CleanDashboard({ data, devices, devicesLoaded, onNavigate }: {
   const wan = data.wan
   const reach = reachability(wan?.metrics?.reachable)
   const freshness = wan?.as_of && wan.freshness === 'fresh'
-    ? `updated ${ago(Math.floor(wan.as_of / 1_000))}`
+    ? <Age ms={wan.as_of} prefix="updated " />
     : wan?.as_of && wan.freshness === 'last_observed'
-      ? `last observed ${ago(Math.floor(wan.as_of / 1_000))}`
+      ? <Age ms={wan.as_of} prefix="last observed " />
       : 'evidence time unavailable'
 
   const download = wan?.metrics?.download_bps
@@ -292,7 +292,7 @@ export function CleanDashboard({ data, devices, devicesLoaded, onNavigate }: {
 
   return (
     <div className="clean-page clean-dashboard">
-      <PageHeader title="Dashboard" purpose="Is the network working, and what needs you?" />
+      <PageHeader purpose="Is the network working, and what needs you?" />
 
       {invalid.length > 0 && (
         <div role="alert">
@@ -322,7 +322,7 @@ export function CleanDashboard({ data, devices, devicesLoaded, onNavigate }: {
             {wirelessUnknownOn.length > 0 ? wirelessUnknownOn.join(', ') : 'one or more managed devices'}
           </strong>{' '}
           did not report a current station set. Client Devices still identifies{' '}
-          {data.wireless_clients} matching row{data.wireless_clients === 1 ? '' : 's'}, but presenting
+          {decimal(data.wireless_clients)} matching row{data.wireless_clients === 1 ? '' : 's'}, but presenting
           that partial evidence as the fleet total would show a false zero or dip.
         </Banner>
       )}
@@ -354,8 +354,8 @@ export function CleanDashboard({ data, devices, devicesLoaded, onNavigate }: {
           </div>
           <div className="clean-tile-sub">Default route: {wan?.gateway?.route_interface ?? 'unavailable'}</div>
           <div className="clean-tile-sub">
-            Latency {metricValue(wan?.metrics?.latency_ms, (value) => `${value.toFixed(1)} ms`)}
-            {' · '}Loss {metricValue(wan?.metrics?.loss_pct, (value) => `${value.toFixed(1)}%`)}
+            Latency {metricValue(wan?.metrics?.latency_ms, (value) => <Quantity text={latency(value)} />)}
+            {' · '}Loss {metricValue(wan?.metrics?.loss_pct, (value) => <Quantity text={percent(value, 1)} />)}
           </div>
           <div className="clean-tile-sub">{freshness}</div>
         </Tile>
@@ -364,7 +364,7 @@ export function CleanDashboard({ data, devices, devicesLoaded, onNavigate }: {
           <div className="clean-tile-value">
             {mismatch
               ? <Unknown why="the reported state counts do not match the inventory total" />
-              : `${d.online}/${d.total} online`}
+              : `${decimal(d.online)}/${decimal(d.total)} online`}
           </div>
           {mismatch ? (
             <div className="clean-tile-sub">
@@ -375,7 +375,7 @@ export function CleanDashboard({ data, devices, devicesLoaded, onNavigate }: {
           ) : (
             <div className="clean-tile-sub clean-tile-counts">
               {(['offline', 'pending', 'unknown'] as const).map((state) => (
-                <span className="clean-count" key={state}><Status value={state} /> <span className="num">{d[state]}</span>{' '}</span>
+                <span className="clean-count" key={state}><Status value={state} /> <span className="num">{decimal(d[state])}</span>{' '}</span>
               ))}
             </div>
           )}
@@ -384,7 +384,7 @@ export function CleanDashboard({ data, devices, devicesLoaded, onNavigate }: {
 
         <Tile label="Needs attention" tone={count > 0 ? 'warning' : undefined}>
           <div className="clean-tile-value">
-            {incomplete ? `≥ ${count}` : count}
+            {incomplete ? `≥ ${decimal(count)}` : decimal(count)}
           </div>
           {incomplete && (
             <div className="clean-tile-sub">{`Incomplete: ${unavailable.join(', ')} unavailable`}</div>
@@ -406,15 +406,15 @@ export function CleanDashboard({ data, devices, devicesLoaded, onNavigate }: {
         <Tile label="Clients">
           <div className="clean-tile-value">
             {data.wireless_clients_complete
-              ? `${data.wireless_clients} wireless`
+              ? `${decimal(data.wireless_clients)} wireless`
               : <Unknown why="one or more devices did not report their current station set" />}
           </div>
           {!data.wireless_clients_complete && (
             <div className="clean-tile-sub">
-              {data.wireless_clients} matching row{data.wireless_clients === 1 ? '' : 's'} identified; full total unavailable
+              {decimal(data.wireless_clients)} matching row{data.wireless_clients === 1 ? '' : 's'} identified; full total unavailable
             </div>
           )}
-          <div className="clean-tile-sub">{data.active_devices} on the LAN</div>
+          <div className="clean-tile-sub">{decimal(data.active_devices)} on the LAN</div>
           {elsewhere.length > 0 && <div className="clean-tile-sub">{elsewhere.join(', ')} not counted</div>}
           <button type="button" className="clean-tile-link" onClick={() => onNavigate('clients')}>View clients</button>
         </Tile>

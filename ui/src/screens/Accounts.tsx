@@ -7,7 +7,8 @@ import type {
   AccountSession,
   SessionInfo,
 } from '../lib/api'
-import { ago } from '../components/Chart'
+import { Age } from '../components/Quantity'
+import { dateTime, decimal } from '../lib/format'
 import { Banner, Button, Card, Field, Notice } from '../components/ui'
 
 type PendingOperation =
@@ -333,7 +334,7 @@ export function Accounts({
                     {!account.enabled && <span className="account-pill account-pill-muted">Disabled</span>}
                   </div>
                   <div className="account-row-detail">
-                    {account.role_label} · {account.active_session_count} active {account.active_session_count === 1 ? 'session' : 'sessions'} · last sign-in {ago(account.last_login_at)}
+                    {account.role_label} · {decimal(account.active_session_count)} active {account.active_session_count === 1 ? 'session' : 'sessions'} · last sign-in <Age seconds={account.last_login_at} />
                   </div>
                 </div>
                 <div className="account-row-actions">
@@ -413,7 +414,7 @@ function AccountActionPanel({
         {sessions.map((item) => <div className="account-list-row" key={item.id}>
           <div>
             <div className="account-row-title">{item.peer_address || 'Unknown peer'}{item.current && <span className="account-pill">Current</span>}</div>
-            <div className="account-row-detail">Last active {ago(item.last_seen_at)} · expires {new Date(item.expires_at * 1000).toLocaleString()}</div>
+            <div className="account-row-detail">Last active <Age seconds={item.last_seen_at} /> · expires {dateTime(item.expires_at)}</div>
           </div>
           <Button disabled={busy !== '' || Boolean(pending)} onClick={() => setConfirmation({ type: 'revoke-session', accountID: account.id, username: account.username, sessionID: item.id, peer: item.peer_address || 'unknown session' })}>
             Revoke {item.current ? 'current session' : item.peer_address || 'session'}

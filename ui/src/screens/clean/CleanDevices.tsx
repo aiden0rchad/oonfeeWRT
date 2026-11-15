@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import type { Dashboard, Device, DeviceFunction } from '../../lib/api'
 import { Banner, Button, Field, PageHeader, Status } from '../../components/ui'
-import { ago } from '../../components/Chart'
+import { decimal } from '../../lib/format'
+import { Age } from '../../components/Quantity'
+import { focusPageHeading } from '../../lib/pageHeading'
 import { invalidGatewayReasons, invalidGateways, missingWAN } from '../../lib/dashboardFacts'
 import { DeviceDetailPanel } from '../Devices'
 import './clean.css'
@@ -153,8 +155,7 @@ export function CleanDevices({
     if (active && active !== document.body && active.isConnected) return
     const own = rows.current.get(was)
     if (own?.isConnected) { own.focus(); return }
-    const heading = pageRef.current?.querySelector('h1')
-    if (heading) { heading.tabIndex = -1; heading.focus() }
+    focusPageHeading()
   }, [openID])
 
   // The panel is already present on the first render when the request is set
@@ -220,7 +221,7 @@ export function CleanDevices({
             <span data-col="functions">{functionNames(deviceFunctions(device))}</span>{' '}
             {device.firmware && <><span data-col="firmware">{device.firmware}</span>{' '}</>}
             {clients >= 1 && <><span data-col="clients">{clients} wireless client{clients === 1 ? '' : 's'}</span>{' '}</>}
-            <span data-col="seen">{device.last_seen ? `Seen ${ago(device.last_seen)}` : 'Not polled yet'}</span>
+            <span data-col="seen">{device.last_seen ? <Age seconds={device.last_seen} prefix="Seen " /> : 'Not polled yet'}</span>
           </span>
         </button>
       </li>
@@ -234,7 +235,6 @@ export function CleanDevices({
   return (
     <div ref={pageRef} className="clean-page clean-devices">
       <PageHeader
-        title="Devices"
         purpose="Which devices need attention, and the full inventory."
         actions={onAdopt && <Button onClick={onAdopt}>Adopt a device</Button>}
       />
@@ -278,7 +278,7 @@ export function CleanDevices({
             <p className="clean-empty">No devices match your search.</p>
           ) : (
             <section className="clean-section" aria-labelledby="clean-devices-all">
-              <h2 id="clean-devices-all">All devices ({matches.length})</h2>
+              <h2 id="clean-devices-all">All devices ({decimal(matches.length)})</h2>
               <ul className="clean-list" data-columns="devices">{matches.map(row)}</ul>
             </section>
           )}

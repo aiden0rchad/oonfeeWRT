@@ -1,5 +1,5 @@
-import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { Component, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { api, ApiError, isDemo, onControllerRestart, onUnauthorized } from './lib/api'
 import type { ControllerUpdateStatus, Dashboard as DashboardData, Device, SessionInfo } from './lib/api'
 import { Auth } from './screens/Auth'
@@ -26,23 +26,38 @@ import { NavigationIcon } from './components/icons'
 import { BrandMark } from './components/BrandMark'
 import { ControllerUpdateNotice } from './components/ControllerUpdateNotice'
 import { CommandPalette, PaletteTrigger, usePaletteShortcut } from './components/CommandPalette'
+import { PageTabs } from './components/PageTabs'
+import type { PageTab } from './components/PageTabs'
 import type { PaletteEntry, PaletteTarget } from './lib/paletteSearch'
 import type { NavigationIconName } from './components/icons'
 import { live } from './lib/live'
+import { focusPageHeading, OpenDeviceContext } from './lib/pageHeading'
+import type { OpenDevice } from './lib/pageHeading'
 import './Shell.css'
 
-type Screen = 'dashboard' | 'statistics' | 'reports' | 'alerts' | 'topology' | 'radios' | 'devices' | 'clients' | 'policy' | 'adopt' | 'settings' | 'accounts' | 'logs'
+/** Every routable screen. The four Insights tabs keep their own paths. */
+type Screen = 'dashboard' | 'devices' | 'clients' | 'topology' | 'radios' | 'policy' | 'statistics' | 'reports' | 'alerts' | 'logs' | 'settings' | 'adopt' | 'accounts'
+/** What the rail offers: eight destinations; Insights hosts four screens. */
+type Destination = 'dashboard' | 'devices' | 'clients' | 'topology' | 'radios' | 'policy' | 'insights' | 'settings'
 type SettingsIntent = 'ipv6' | null
-type Theme = 'dark' | 'light'
+type ThemePreference = 'system' | 'light' | 'dark'
 
 const themePreferenceKey = 'oonfeewrt:theme'
 
-function readThemePreference(): Theme {
+function readThemePreference(): ThemePreference {
   try {
-    return window.localStorage.getItem(themePreferenceKey) === 'light' ? 'light' : 'dark'
+    const stored = window.localStorage.getItem(themePreferenceKey)
+    return stored === 'light' || stored === 'dark' ? stored : 'system'
   } catch {
-    return 'dark'
+    return 'system'
   }
+}
+
+const darkSchemeQuery = '(prefers-color-scheme: dark)'
+
+/** Without matchMedia the app keeps the dark theme it always started in. */
+function systemPrefersDark(): boolean {
+  return typeof window.matchMedia === 'function' ? window.matchMedia(darkSchemeQuery).matches : true
 }
 
 type View = 'full' | 'clean'
@@ -57,25 +72,57 @@ function readViewPreference(): View {
   }
 }
 
-const NAV: { id: Screen; label: string; icon: NavigationIconName }[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
-  { id: 'devices', label: 'Devices', icon: 'devices' },
-  { id: 'clients', label: 'Client Devices', icon: 'clients' },
-  { id: 'topology', label: 'Topology', icon: 'topology' },
-  { id: 'radios', label: 'Radios', icon: 'radios' },
-  { id: 'policy', label: 'Policy Engine', icon: 'policy' },
-  { id: 'adopt', label: 'Adopt a device', icon: 'adopt' },
-  { id: 'statistics', label: 'Statistics', icon: 'statistics' },
-  { id: 'reports', label: 'Reports', icon: 'reports' },
-  { id: 'alerts', label: 'Alerts', icon: 'alerts' },
-  { id: 'settings', label: 'Settings', icon: 'settings' },
-  { id: 'accounts', label: 'Accounts', icon: 'accounts' },
-  { id: 'logs', label: 'Logs', icon: 'logs' },
+const screenNames: Record<Screen, string> = {
+  dashboard: 'Dashboard',
+  devices: 'Devices',
+  clients: 'Clients',
+  topology: 'Topology',
+  radios: 'Radios',
+  policy: 'Policy',
+  statistics: 'Statistics',
+  reports: 'Reports',
+  alerts: 'Alerts',
+  logs: 'Logs',
+  settings: 'Settings',
+  adopt: 'Adopt a device',
+  accounts: 'Accounts',
+}
+const screenIds = Object.keys(screenNames)
+
+const insightScreens: Screen[] = ['statistics', 'reports', 'alerts', 'logs']
+const insightTabs: PageTab[] = insightScreens.map((id) => ({ id, label: screenNames[id], href: `/${id}` }))
+const cleanScreens: Screen[] = ['dashboard', 'devices', 'clients', 'alerts']
+
+const RAIL: { id: Destination; label: string; icon: NavigationIconName; screen: Screen }[] = [
+  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', screen: 'dashboard' },
+  { id: 'devices', label: 'Devices', icon: 'devices', screen: 'devices' },
+  { id: 'clients', label: 'Clients', icon: 'clients', screen: 'clients' },
+  { id: 'topology', label: 'Topology', icon: 'topology', screen: 'topology' },
+  { id: 'radios', label: 'Radios', icon: 'radios', screen: 'radios' },
+  { id: 'policy', label: 'Policy', icon: 'policy', screen: 'policy' },
+  { id: 'insights', label: 'Insights', icon: 'insights', screen: 'statistics' },
+  { id: 'settings', label: 'Settings', icon: 'settings', screen: 'settings' },
 ]
 
-const insightScreens: Screen[] = ['statistics', 'reports', 'alerts']
-const cleanScreens: Screen[] = ['dashboard', 'devices', 'clients', 'alerts']
-const controllerScreens: Screen[] = ['settings', 'accounts', 'logs']
+/** The rail destination a screen belongs to; Adopt and Accounts have none. */
+function destinationOf(screen: Screen): Destination | null {
+  if (insightScreens.includes(screen)) return 'insights'
+  if (screen === 'adopt' || screen === 'accounts') return null
+  return screen as Destination
+}
+
+/** The page's one <h1>: the destination, not the Insights tab. */
+function pageTitle(screen: Screen): string {
+  return insightScreens.includes(screen) ? 'Insights' : screenNames[screen]
+}
+
+/** document.title without the product suffix. */
+function documentTitle(screen: Screen, settingsTab: SettingsTab): string {
+  if (insightScreens.includes(screen)) return `${screenNames[screen]} · Insights`
+  if (screen === 'settings' && settingsTab !== 'network') return `${settingsLabels[settingsTab]} · Settings`
+  return screenNames[screen]
+}
+
 const settingsLabels: Record<SettingsTab, string> = {
   network: 'Network', updates: 'Updates', firmware: 'Firmware', integrations: 'Integrations',
   diagnostics: 'Diagnostics', backups: 'Backup & Restore',
@@ -108,15 +155,30 @@ function writeNavigationPreference(username: string, expanded: boolean) {
   }
 }
 
+function trimmedPath(pathname: string) {
+  return pathname.replace(/^\/+|\/+$/g, '')
+}
+
 function screenFromPath(pathname: string): Screen {
-  const id = pathname.replace(/^\/+|\/+$/g, '')
+  const id = trimmedPath(pathname)
   if (id === 'firmware' || id === 'integrations') return 'settings'
-  return NAV.some((item) => item.id === id) ? id as Screen : 'dashboard'
+  if (id === 'insights') return 'statistics'
+  return screenIds.includes(id) ? id as Screen : 'dashboard'
+}
+
+/** /insights is not a page of its own: it lands on the first tab. */
+function canonicalizeInsightsPath() {
+  if (trimmedPath(window.location.pathname) === 'insights') window.history.replaceState(null, '', '/statistics')
 }
 
 function screenPath(screen: Screen, tab: SettingsTab = 'network') {
   if (screen === 'settings' && tab !== 'network') return `/settings?section=${tab}`
   return screen === 'dashboard' ? '/' : `/${screen}`
+}
+
+/** A click the page should handle itself; modified and middle clicks belong to the browser. */
+function isPlainClick(event: ReactMouseEvent) {
+  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
 }
 
 class ScreenBoundary extends Component<{ name: string; children: ReactNode }, { error: string }> {
@@ -130,7 +192,7 @@ class ScreenBoundary extends Component<{ name: string; children: ReactNode }, { 
     if (!this.state.error) return this.props.children
     return (
       <div style={{ display: 'grid', gap: 12 }}>
-        <h1 style={{ margin: 0, fontSize: 20 }}>{this.props.name} unavailable</h1>
+        <h2 style={{ margin: 0, fontSize: 20 }}>{this.props.name} unavailable</h2>
         <div role="alert"><Banner tone="critical">
           This screen could not render: {this.state.error}. Other controller screens remain available.
         </Banner></div>
@@ -140,33 +202,147 @@ class ScreenBoundary extends Component<{ name: string; children: ReactNode }, { 
   }
 }
 
+const themeChoices: { id: ThemePreference; label: string }[] = [
+  { id: 'system', label: 'System' },
+  { id: 'light', label: 'Light' },
+  { id: 'dark', label: 'Dark' },
+]
+
+/**
+ * The avatar and its popover: who is signed in, Account, Theme, the Clean/Full
+ * toggle and Sign out. A disclosure, not a menu: the Clean toggle stays a
+ * button with aria-pressed, the theme choices a radio group, and Tab walks
+ * through them in order. Escape and an outside click close it; Escape returns
+ * focus to the avatar.
+ */
+function AvatarMenu({ username, roleLabel, themePreference, onThemeChange, clean, onToggleClean, onAccount, canSignOut, signingOut, onSignOut }: {
+  username: string
+  roleLabel: string
+  themePreference: ThemePreference
+  onThemeChange: (next: ThemePreference) => void
+  clean: boolean
+  onToggleClean: () => void
+  onAccount: () => void
+  canSignOut: boolean
+  signingOut: boolean
+  onSignOut: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const id = useId()
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return
+      // Innermost first: a detail panel under the menu sees a handled key and stays open.
+      event.preventDefault()
+      setOpen(false)
+      button.current?.focus()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  return (
+    <div className="app-avatar-menu" ref={root}
+      onKeyDown={(event) => {
+        // A modal detail panel traps Tab on window and would pull focus out of
+        // the open menu; while focus is inside it, Tab belongs to the menu.
+        if (open && event.key === 'Tab') event.stopPropagation()
+      }}
+      onBlur={(event) => {
+        // Tabbing past the last control closes it; a click on its own padding
+        // (no related target) does not.
+        const next = event.relatedTarget as Node | null
+        if (next && !event.currentTarget.contains(next)) setOpen(false)
+      }}>
+      <button ref={button} className="app-avatar-button" type="button"
+        aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
+        aria-label={`Account menu: ${username}, ${roleLabel}`}
+        onClick={() => setOpen((value) => !value)}>
+        <span className="app-avatar" aria-hidden="true">{Array.from(username)[0]?.toUpperCase()}</span>
+      </button>
+      {open && (
+        <div id={id} className="app-popover" role="dialog" aria-label="Account">
+          <div className="app-popover-who">
+            <span className="app-account-name">{username}</span>
+            <span className="app-popover-role">{roleLabel}</span>
+          </div>
+          <div className="app-popover-section">
+            <a className="app-popover-row" href="/accounts" onClick={(event) => {
+              if (!isPlainClick(event)) return
+              event.preventDefault()
+              setOpen(false)
+              onAccount()
+            }}>Account</a>
+          </div>
+          <fieldset className="app-popover-section">
+            <legend>Theme</legend>
+            {themeChoices.map((choice) => (
+              <label className="app-popover-choice" key={choice.id}>
+                <input type="radio" name={`${id}-theme`} value={choice.id}
+                  checked={themePreference === choice.id} onChange={() => onThemeChange(choice.id)} />
+                {choice.label}
+              </label>
+            ))}
+          </fieldset>
+          <div className="app-popover-section">
+            <button className="app-popover-row app-view-control" type="button"
+              aria-pressed={clean}
+              aria-label="Clean view"
+              title={clean ? 'Switch to full view' : 'Switch to clean view'}
+              onClick={onToggleClean}>Clean</button>
+          </div>
+          {canSignOut && (
+            <div className="app-popover-section">
+              <button className="app-popover-row app-signout-control" type="button" disabled={signingOut} onClick={onSignOut}>
+                {signingOut ? 'Signing out…' : 'Sign out'}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function App() {
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
   const navigationRef = useRef<HTMLElement | null>(null)
   const menuButtonRef = useRef<HTMLButtonElement | null>(null)
+  const closeNavigation = useCallback(() => {
+    setMobileNavigationOpen(false)
+    requestAnimationFrame(() => menuButtonRef.current?.focus())
+  }, [])
   useEffect(() => {
     if (!mobileNavigationOpen) return
-    const nav = navigationRef.current
-    const focusable = () => Array.from(nav?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [])
-      .filter((el) => getComputedStyle(el).display !== 'none')
-    focusable()[0]?.focus()
+    const rail = navigationRef.current
+    const tabbable = () => Array.from(rail?.querySelectorAll<HTMLElement>('a[href], button:not(:disabled)') ?? [])
+      .filter((el) => el.getAttribute('tabindex') !== '-1' && getComputedStyle(el).display !== 'none')
+    rail?.querySelector<HTMLElement>('[data-rail-item][tabindex="0"]')?.focus()
     const onKey = (event: KeyboardEvent) => {
       if (document.querySelector('.controller-update-dialog[open]')) return
-      if (event.key === 'Escape') {
-        setMobileNavigationOpen(false)
-        requestAnimationFrame(() => menuButtonRef.current?.focus())
-      }
+      if (event.key === 'Escape') { event.preventDefault(); closeNavigation() }
       if (event.key !== 'Tab') return
-      const items = focusable()
+      const items = tabbable()
       const first = items[0], last = items.at(-1)
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
       if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
     }
-    const onResize = () => { if (window.innerWidth > 720) setMobileNavigationOpen(false) }
+    const onResize = () => { if (window.innerWidth >= 720) setMobileNavigationOpen(false) }
     document.addEventListener('keydown', onKey)
     window.addEventListener('resize', onResize)
     return () => { document.removeEventListener('keydown', onKey); window.removeEventListener('resize', onResize) }
-  }, [mobileNavigationOpen])
+  }, [mobileNavigationOpen, closeNavigation])
   const [ready, setReady] = useState(false)
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0)
   const [bootstrapErr, setBootstrapErr] = useState('')
@@ -176,10 +352,16 @@ export function App() {
   const [screen, setScreen] = useState<Screen>(() => screenFromPath(window.location.pathname))
   const [settingsIntent, setSettingsIntent] = useState<SettingsIntent>(null)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(settingsTabFromLocation)
-  const [theme, setTheme] = useState<Theme>(readThemePreference)
+  const [themePreference, setThemePreference] = useState<ThemePreference>(readThemePreference)
+  const [systemDark, setSystemDark] = useState(systemPrefersDark)
   const [view, setView] = useState<View>(readViewPreference)
   const clean = view === 'clean'
   const [navigationExpanded, setNavigationExpanded] = useState(false)
+  // The rail is one tab stop: the id of the item that holds it (null = the current page's).
+  const [railStop, setRailStop] = useState<string | null>(null)
+  const [tooltip, setTooltip] = useState<{ label: string; top: number; left: number } | null>(null)
+  const tooltipTimer = useRef<number | undefined>(undefined)
+  const [liveDown, setLiveDown] = useState(false)
 
   const [dash, setDash] = useState<DashboardData | null>(null)
   const [devices, setDevices] = useState<Device[]>([])
@@ -201,6 +383,8 @@ export function App() {
   const updateSnoozes = useRef(new Map<string, number>())
   const mainRef = useRef<HTMLElement>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  // The device panel that is open on this screen, reported by the panel itself.
+  const [openDevice, setOpenDevice] = useState<OpenDevice | null>(null)
   // A palette result that names one device or client: the destination screen
   // opens it and reports back, exactly as Settings does with `settingsIntent`.
   const [itemRequest, setItemRequest] = useState<Exclude<PaletteTarget, { type: 'screen' }> | null>(null)
@@ -212,6 +396,7 @@ export function App() {
   const clearProtectedState = useCallback(() => {
     setMobileNavigationOpen(false)
     setPaletteOpen(false)
+    setOpenDevice(null)
     setItemRequest(null)
     refreshGeneration.current++
     dashboardRefresh.current?.abort()
@@ -254,8 +439,28 @@ export function App() {
     setMobileNavigationOpen(false)
     setPaletteOpen((open) => !open)
   }, [])
+  const openPalette = useCallback(() => {
+    setMobileNavigationOpen(false)
+    setPaletteOpen(true)
+  }, [])
   const closePalette = useCallback(() => setPaletteOpen(false), [])
-  usePaletteShortcut(togglePalette, username !== null)
+  usePaletteShortcut(togglePalette, username !== null, paletteOpen)
+
+  // Below 720 px the top bar grows when its title wraps. The device panel and
+  // its backdrop start at the bar's real bottom edge, which the bar publishes
+  // on the shell. A callback ref: the bar mounts only once the app is ready,
+  // and React calls it with null on unmount, which stops the observer.
+  const topbarObserver = useRef<ResizeObserver | null>(null)
+  const topbarRef = useCallback((topbar: HTMLElement | null) => {
+    topbarObserver.current?.disconnect()
+    topbarObserver.current = null
+    const shell = topbar?.closest<HTMLElement>('.app-shell')
+    if (!topbar || !shell || typeof ResizeObserver === 'undefined') return
+    const publish = () => shell.style.setProperty('--app-topbar-offset', `${topbar.getBoundingClientRect().bottom}px`)
+    publish()
+    topbarObserver.current = new ResizeObserver(publish)
+    topbarObserver.current.observe(topbar)
+  }, [])
 
   const openPaletteTarget = useCallback((target: PaletteTarget) => {
     if (target.type === 'screen') {
@@ -275,15 +480,29 @@ export function App() {
     const tabs: SettingsTab[] = ['network', 'updates', 'firmware', 'integrations']
     if (role === 'owner' || role === 'admin') tabs.push('diagnostics')
     if (role === 'owner') tabs.push('backups')
+    const entry = (id: Screen, label: string, detail: string, terms: string[], key: string = id): PaletteEntry => ({
+      key: `screen:${key}`,
+      group: 'screens',
+      label,
+      detail,
+      terms,
+      target: { type: 'screen', screen: id },
+    })
     return [
-      ...NAV.map((item): PaletteEntry => ({
-        key: `screen:${item.id}`,
-        group: 'screens',
-        label: item.label,
-        detail: controllerScreens.includes(item.id) ? 'Controller' : insightScreens.includes(item.id) ? 'Insights' : 'Workspace',
-        terms: [item.id],
-        target: { type: 'screen', screen: item.id },
-      })),
+      entry('dashboard', 'Dashboard', 'Screen', ['dashboard']),
+      entry('devices', 'Devices', 'Screen', ['devices']),
+      entry('clients', 'Clients', 'Screen', ['clients', 'Client devices']),
+      entry('topology', 'Topology', 'Screen', ['topology']),
+      entry('radios', 'Radios', 'Screen', ['radios']),
+      entry('policy', 'Policy', 'Screen', ['policy', 'Policy engine']),
+      entry('statistics', 'Insights', 'Screen', ['insights'], 'insights'),
+      entry('settings', 'Settings', 'Screen', ['settings']),
+      entry('statistics', 'Statistics', 'Insights', ['statistics']),
+      entry('reports', 'Reports', 'Insights', ['reports']),
+      entry('alerts', 'Alerts', 'Insights', ['alerts']),
+      entry('logs', 'Logs', 'Insights', ['logs']),
+      entry('adopt', 'Adopt a device', 'Devices', ['adopt']),
+      entry('accounts', 'Accounts', 'Controller', ['accounts']),
       ...tabs.map((tab): PaletteEntry => ({
         key: `settings:${tab}`,
         group: 'screens',
@@ -309,14 +528,27 @@ export function App() {
     setNavigationExpanded(readNavigationPreference(nextSession.username))
   }, [clearProtectedState])
 
+  // "System" follows the operating system live; the page carries the resolved
+  // light or dark, which is what the stylesheet and the charts read.
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia(darkSchemeQuery)
+    const onChange = () => setSystemDark(query.matches)
+    onChange()
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  }, [])
+  const theme = themePreference === 'system' ? (systemDark ? 'dark' : 'light') : themePreference
   useEffect(() => {
     document.documentElement.dataset.theme = theme
+  }, [theme])
+  useEffect(() => {
     try {
-      window.localStorage.setItem(themePreferenceKey, theme)
+      window.localStorage.setItem(themePreferenceKey, themePreference)
     } catch {
       // Theme switching remains available when browser storage is blocked.
     }
-  }, [theme])
+  }, [themePreference])
 
   // useLayoutEffect so toggling never paints one unstyled frame. Full mode
   // carries no attribute, keeping its DOM identical to before Clean existed.
@@ -331,7 +563,9 @@ export function App() {
   }, [view])
 
   useEffect(() => {
+    canonicalizeInsightsPath()
     const followHistory = () => {
+      canonicalizeInsightsPath()
       setPaletteOpen(false)
       setItemRequest(null)
       setSettingsIntent(null)
@@ -496,6 +730,16 @@ export function App() {
     live.close()
   }, [ready, username])
 
+  // The top bar names the live socket only while it is down.
+  useEffect(() => {
+    if (!username) return
+    live.onState = (up) => setLiveDown(!up)
+    return () => {
+      live.onState = null
+      setLiveDown(false)
+    }
+  }, [username])
+
   const headingReady = screen !== 'dashboard' || dash != null
   // Clean screens' "switch to Full" controls unmount themselves; a request
   // moves focus to the Full screen's heading instead of dropping it on <body>.
@@ -506,12 +750,13 @@ export function App() {
   }, [])
   useEffect(() => {
     if (!username) return
-    const title = screen === 'settings' && settingsTab !== 'network'
-      ? `${settingsLabels[settingsTab]} · Settings`
-      : NAV.find((item) => item.id === screen)?.label ?? 'oonfeeWRT'
-    document.title = `${title} — oonfeeWRT`
+    document.title = `${documentTitle(screen, settingsTab)} — oonfeeWRT`
   }, [screen, settingsTab, username])
 
+  // Moving between the tabs of one destination keeps focus on the tab strip;
+  // every other navigation moves it to the page's <h1> in the top bar.
+  const focusKey = destinationOf(screen) ?? screen
+  useEffect(() => setRailStop(null), [focusKey])
   useEffect(() => {
     if (!username) return
     if (!headingReady) return
@@ -521,12 +766,10 @@ export function App() {
         itemNavigation.current = false
         return
       }
-      const target = mainRef.current?.querySelector<HTMLElement>('h1') ?? mainRef.current
-      if (target && target !== mainRef.current) target.tabIndex = -1
-      target?.focus()
+      if (!focusPageHeading()) mainRef.current?.focus()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [screen, username, headingReady, headingFocusRequest])
+  }, [focusKey, username, headingReady, headingFocusRequest])
 
   if (!ready) {
     return (
@@ -557,26 +800,66 @@ export function App() {
 
   const showNavigationLabels = navigationExpanded || mobileNavigationOpen
   const updateAvailable = updateStatus?.state === 'available' && updateStatus.update_available
-  const navigationWidth = showNavigationLabels ? 184 : 56
-  const currentLabel = screen === 'settings' && settingsTab !== 'network'
-    ? settingsLabels[settingsTab]
-    : NAV.find((item) => item.id === screen)?.label
-  const groupLabel = controllerScreens.includes(screen) ? 'Controller' : insightScreens.includes(screen) ? 'Insights' : 'Workspace'
-  const navButton = (item: typeof NAV[number]) => <button
+  const currentDestination = destinationOf(screen)
+  const railStopId = railStop ?? currentDestination ?? RAIL[0].id
+  const hideTooltip = () => {
+    window.clearTimeout(tooltipTimer.current)
+    setTooltip(null)
+  }
+  const showTooltip = (element: HTMLElement, label: string, delay: number) => {
+    window.clearTimeout(tooltipTimer.current)
+    if (showNavigationLabels) return
+    const open = () => {
+      const box = element.getBoundingClientRect()
+      setTooltip({ label, top: box.top + box.height / 2, left: box.right + 8 })
+    }
+    if (delay === 0) open()
+    else tooltipTimer.current = window.setTimeout(open, delay)
+  }
+  const keyboardFocused = (element: HTMLElement) => {
+    try {
+      return element.matches(':focus-visible')
+    } catch {
+      return true
+    }
+  }
+  // Up/Down/Home/End move between the rail's items; the rail is one tab stop.
+  const onRailKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[data-rail-item]'))
+    const index = items.indexOf(document.activeElement as HTMLElement)
+    if (index < 0) return
+    event.preventDefault()
+    let next = index
+    if (event.key === 'ArrowDown') next = (index + 1) % items.length
+    else if (event.key === 'ArrowUp') next = (index - 1 + items.length) % items.length
+    else if (event.key === 'Home') next = 0
+    else next = items.length - 1
+    setRailStop(items[next].dataset.railItem ?? null)
+    items[next].focus()
+  }
+  const railItem = (item: typeof RAIL[number]) => <button
     key={item.id}
     className="app-nav-item"
     type="button"
-    title={item.label}
+    data-rail-item={item.id}
+    tabIndex={railStopId === item.id ? 0 : -1}
     aria-label={item.label}
     aria-describedby={item.id === 'settings' && updateAvailable ? 'controller-update-navigation-status' : undefined}
-    aria-current={screen === item.id ? 'page' : undefined}
-    onClick={() => navigate(item.id)}
+    aria-current={currentDestination === item.id ? 'page' : undefined}
+    onClick={() => {
+      hideTooltip()
+      setRailStop(null)
+      navigate(item.screen)
+    }}
+    onPointerEnter={(event) => { if (event.pointerType === 'mouse') showTooltip(event.currentTarget, item.label, 400) }}
+    onPointerLeave={hideTooltip}
+    onFocus={(event) => { if (keyboardFocused(event.currentTarget)) showTooltip(event.currentTarget, item.label, 0) }}
+    onBlur={hideTooltip}
   >
     <NavigationIcon name={item.icon} />
     {showNavigationLabels && <span>{item.label}</span>}
-    {item.id === 'settings' && updateAvailable && (showNavigationLabels
-      ? <span className="controller-update-nav-pill" aria-hidden="true">Update</span>
-      : <span className="controller-update-nav-dot" aria-hidden="true">1</span>)}
+    {item.id === 'settings' && updateAvailable && <span className="controller-update-nav-dot" aria-hidden="true" />}
     {item.id === 'settings' && updateAvailable && <span id="controller-update-navigation-status" className="controller-update-sr-only">
       Controller update available: {updateStatus.latest_tag}
     </span>}
@@ -598,93 +881,129 @@ export function App() {
     }
   }
 
+  const title = pageTitle(screen)
+  const roleLabel = session?.role_label ?? session?.role ?? ''
+  const inInsights = insightScreens.includes(screen)
+  const settingsItem = RAIL.find((item) => item.id === 'settings')!
+  const insightsPanel = (content: ReactNode) => (
+    <div role="tabpanel" id="insights-panel" aria-labelledby={`insights-tab-${screen}`}>{content}</div>
+  )
+  // When something is open inside the page, the title is a trail of real links
+  // with the current level last: an open device, or a Settings section.
+  const openDeviceRecord = openDevice ? devices.find((d) => d.id === openDevice.id) : undefined
+  const trail: { parent: { label: string; href: string; go: () => void }; current: string } | null =
+    screen === 'adopt'
+      ? { parent: { label: screenNames.devices, href: screenPath('devices'), go: () => navigate('devices') }, current: title }
+    : openDevice && (screen === 'devices' || screen === 'topology')
+      ? { parent: { label: title, href: screenPath(screen), go: openDevice.close }, current: openDeviceRecord?.name || openDeviceRecord?.mac || 'Device' }
+    : screen === 'settings' && settingsTab !== 'network'
+      ? { parent: { label: title, href: screenPath('settings'), go: () => navigate('settings') }, current: settingsLabels[settingsTab] }
+    : null
+
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <div className="app-layout">
-        {mobileNavigationOpen && <button className="mobile-nav-backdrop" type="button" tabIndex={-1} aria-label="Dismiss navigation"
-          onClick={() => { setMobileNavigationOpen(false); requestAnimationFrame(() => menuButtonRef.current?.focus()) }} />}
+        {mobileNavigationOpen && <button className="app-nav-scrim" type="button" tabIndex={-1} aria-label="Dismiss navigation"
+          onClick={closeNavigation} />}
         <nav
           id="app-navigation"
           ref={navigationRef}
-          className="app-navigation"
+          className="app-rail"
           data-mobile-open={mobileNavigationOpen}
           data-expanded={showNavigationLabels}
           aria-label="Main navigation"
-          style={{
-            width: navigationWidth,
-            flex: `0 0 ${navigationWidth}px`,
-          }}
+          onKeyDown={onRailKeyDown}
         >
-          <button className="mobile-close-button" type="button"
-            onClick={() => { setMobileNavigationOpen(false); requestAnimationFrame(() => menuButtonRef.current?.focus()) }}>Close navigation ×</button>
-          <div className="app-nav-brand">
-            <span className="app-brand" aria-label="oonfeeWRT" title="oonfeeWRT">
-              <BrandMark size={22} />
-              {showNavigationLabels && <span>oonfee<span className="app-brand-suffix">WRT</span></span>}
-            </span>
-            <button
-            className="app-nav-control"
-            type="button"
-            aria-label={navigationExpanded ? 'Collapse navigation' : 'Expand navigation'}
-            aria-expanded={navigationExpanded}
-            title={navigationExpanded ? 'Collapse navigation' : 'Expand navigation'}
-            onClick={() => {
-              const next = !navigationExpanded
-              setNavigationExpanded(next)
-              writeNavigationPreference(username, next)
-            }}
-          >
-            <NavigationIcon name={navigationExpanded ? 'collapse' : 'expand'} />
+          <button className="app-rail-close" type="button" aria-label="Close navigation" onClick={closeNavigation}>
+            <NavigationIcon name="close" />
           </button>
+          <div className="app-rail-brand">
+            <a className="app-brand-link" href="/" tabIndex={-1} aria-label="oonfeeWRT"
+              onClick={(event) => {
+                if (!isPlainClick(event)) return
+                event.preventDefault()
+                navigate('dashboard')
+              }}>
+              <BrandMark size={24} />
+              {showNavigationLabels && <span className="app-brand-name">oonfee<span className="app-brand-suffix">WRT</span></span>}
+            </a>
           </div>
-          <div className="app-nav-primary">
-            {[false, true].map((insights) => <div key={String(insights)} className="app-nav-section" role="group" aria-label={insights ? 'Insights' : 'Workspace'}>
-                <div className="app-nav-divider" data-expanded={showNavigationLabels} role="separator" aria-label={insights ? 'Insights' : 'Workspace'}>
-                  {showNavigationLabels && <span>{insights ? 'Insights' : 'Workspace'}</span>}
-                </div>
-                {NAV.filter((item) => !controllerScreens.includes(item.id) && insightScreens.includes(item.id) === insights).map(navButton)}
-              </div>)}
+          <div className="app-rail-nav">
+            <div className="app-rail-list">
+              {RAIL.filter((item) => item.id !== 'settings').map(railItem)}
+            </div>
+            <div className="app-rail-end">
+              {railItem(settingsItem)}
+              <button
+                className="app-nav-item app-nav-toggle"
+                type="button"
+                aria-label={navigationExpanded ? 'Collapse navigation' : 'Expand navigation'}
+                aria-expanded={navigationExpanded}
+                onClick={() => {
+                  const next = !navigationExpanded
+                  setNavigationExpanded(next)
+                  writeNavigationPreference(username, next)
+                }}
+                onPointerEnter={(event) => { if (event.pointerType === 'mouse') showTooltip(event.currentTarget, navigationExpanded ? 'Collapse navigation' : 'Expand navigation', 400) }}
+                onPointerLeave={hideTooltip}
+                onFocus={(event) => { if (keyboardFocused(event.currentTarget)) showTooltip(event.currentTarget, navigationExpanded ? 'Collapse navigation' : 'Expand navigation', 0) }}
+                onBlur={hideTooltip}
+              >
+                <NavigationIcon name={navigationExpanded ? 'collapse' : 'expand'} />
+              </button>
+            </div>
           </div>
-          <div className="app-nav-section app-nav-controller">
-            <div className="app-nav-divider" role="separator" aria-label="Controller tools" />
-            {NAV.filter((item) => controllerScreens.includes(item.id)).map(navButton)}
-          </div>
-          <button type="button" className="app-profile" onClick={() => navigate('accounts')}
-            aria-label={`My account: ${username}, ${session?.role_label ?? session?.role}`} title={`${username} · ${session?.role_label ?? session?.role}`}>
-            <span className="app-profile-avatar" aria-hidden="true">{Array.from(username)[0]?.toUpperCase()}</span>
-            <span className="app-profile-copy">
-              <span className="app-account-name">{username}</span>
-              <span className="app-profile-role">{session?.role_label ?? session?.role}</span>
-            </span>
-          </button>
         </nav>
 
         <div className="app-workspace">
-          <header className="app-topbar" inert={mobileNavigationOpen || undefined}>
-            <button ref={menuButtonRef} className="mobile-menu-button" type="button" aria-label="Open navigation"
+          <header className="app-topbar" ref={topbarRef} inert={mobileNavigationOpen || undefined}>
+            <button ref={menuButtonRef} className="app-menu-button" type="button" aria-label="Open navigation"
               aria-expanded={mobileNavigationOpen} aria-controls="app-navigation" onClick={() => setMobileNavigationOpen(true)}>
-              <NavigationIcon name="expand" />
+              <NavigationIcon name="menu" />
             </button>
-            <span className="app-mobile-brand"><BrandMark size={22} /></span>
-            <div className="app-breadcrumb"><span>{groupLabel}</span><span aria-hidden="true">/</span><strong>{currentLabel}</strong></div>
-            {isDemo && <span className="app-demo-label">Demo · synthetic data · read only</span>}
-            <div className="app-account-controls">
-              <PaletteTrigger onOpen={togglePalette} />
-              <button className="app-view-control" type="button"
-                aria-pressed={clean}
-                aria-label="Clean view"
-                title={clean ? 'Switch to full view' : 'Switch to clean view'}
-                onClick={() => setView((v) => (v === 'clean' ? 'full' : 'clean'))}>Clean</button>
-              <button className="app-theme-control" type="button"
-                onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-                aria-label={`${theme === 'dark' ? 'Dark' : 'Light'} theme active; switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-                title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}>◐</button>
-              {!isDemo && <button className="app-signout-control" type="button" disabled={signingOut} onClick={signOut}>
-                {signingOut ? 'Signing out…' : 'Sign out'}
-              </button>}
+            <div className="app-title">
+              {trail
+                ? <nav className="app-breadcrumb" aria-label="Breadcrumb">
+                  <a href={trail.parent.href} onClick={(event) => {
+                    if (!isPlainClick(event)) return
+                    event.preventDefault()
+                    trail.parent.go()
+                    setHeadingFocusRequest((n) => n + 1)
+                  }}>
+                    <svg className="app-breadcrumb-back" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m10 3-5 5 5 5" /></svg>
+                    <span className="app-breadcrumb-parent">{trail.parent.label}</span>
+                  </a>
+                  <span className="app-breadcrumb-separator" aria-hidden="true">/</span>
+                  <h1 aria-current="page">{trail.current}</h1>
+                </nav>
+                : <h1>{title}</h1>}
+              {isDemo && <span className="app-demo-label">Demo data</span>}
+            </div>
+            <PaletteTrigger open={paletteOpen} onOpen={openPalette} />
+            <div className="app-topbar-end">
+              {liveDown && <span className="app-connection" role="status">Reconnecting…</span>}
+              <AvatarMenu
+                username={username}
+                roleLabel={roleLabel}
+                themePreference={themePreference}
+                onThemeChange={setThemePreference}
+                clean={clean}
+                onToggleClean={() => setView((v) => (v === 'clean' ? 'full' : 'clean'))}
+                onAccount={() => navigate('accounts')}
+                canSignOut={!isDemo}
+                signingOut={signingOut}
+                onSignOut={signOut}
+              />
             </div>
           </header>
+          {inInsights && (
+            <div className="app-page-tabs" inert={mobileNavigationOpen || undefined}>
+              <PageTabs label="Insights sections" tabs={insightTabs} current={screen} idPrefix="insights"
+                onSelect={(id) => navigate(id as Screen)} />
+            </div>
+          )}
         <main ref={mainRef} id="main-content" className="app-main" tabIndex={-1} inert={mobileNavigationOpen || undefined}>
           {accountErr && (
             <div style={{ marginBottom: 12 }}>
@@ -707,15 +1026,16 @@ export function App() {
               </Banner>
             </div>
           )}
-          <ScreenBoundary key={cleanScreens.includes(screen) ? `${screen}:${view}` : screen} name={NAV.find((item) => item.id === screen)?.label ?? 'Screen'}>
+          <OpenDeviceContext.Provider value={setOpenDevice}>
+          <ScreenBoundary key={cleanScreens.includes(screen) ? `${screen}:${view}` : screen} name={title}>
             {screen === 'dashboard' && (dash
               ? (clean
                 ? <CleanDashboard data={dash} devices={devices} devicesLoaded={devicesLoaded} onNavigate={(target) => navigate(target)} />
                 : <Dashboard data={dash} onOpenTopology={() => navigate('topology')} />)
               : !refreshErrors.dashboard && <div role="status">Loading dashboard…</div>)}
-            {screen === 'statistics' && <Statistics />}
-            {screen === 'reports' && <Reports />}
-            {screen === 'alerts' && session && (clean
+            {screen === 'statistics' && insightsPanel(<Statistics />)}
+            {screen === 'reports' && insightsPanel(<Reports />)}
+            {screen === 'alerts' && session && insightsPanel(clean
               ? <CleanAlerts devices={devices} onShowFull={showFull} />
               : <Alerts devices={devices} session={session} />)}
             {screen === 'topology' && (
@@ -775,12 +1095,13 @@ export function App() {
               />
             )}
             {screen === 'adopt' && <Adopt onAdopted={refresh} />}
-            {screen === 'logs' && (
+            {screen === 'logs' && insightsPanel(
               <Logs onConfigureIPv6={() => {
                 navigate('settings', 'ipv6')
-              }} />
+              }} />,
             )}
           </ScreenBoundary>
+          </OpenDeviceContext.Provider>
         </main>
         </div>
       </div>
@@ -799,6 +1120,7 @@ export function App() {
         devices={devices}
         onSelect={openPaletteTarget}
       />}
+      {tooltip && <div className="app-tooltip" aria-hidden="true" style={{ top: tooltip.top, left: tooltip.left }}>{tooltip.label}</div>}
     </div>
   )
 }

@@ -6,6 +6,8 @@ import { App } from './App'
 
 // The shell with the real palette. The four screens it can open an item on are
 // probes that show the request they were handed and take it, as the real ones do.
+// No screen renders a heading: the top bar's <h1> is the page's only one, so the
+// probes print plain text and the heading queries below find the shell's.
 const mocks = vi.hoisted(() => ({
   api: {
     setupState: vi.fn(), session: vi.fn(), updates: vi.fn(), checkUpdates: vi.fn(), dashboard: vi.fn(),
@@ -19,12 +21,15 @@ vi.mock('./lib/api', async (importOriginal) => ({
   api: mocks.api,
 }))
 vi.mock('./lib/live', () => ({ live: mocks.live }))
-vi.mock('./screens/Dashboard', () => ({ Dashboard: () => <h1>Dashboard</h1> }))
-vi.mock('./screens/clean/CleanDashboard', () => ({ CleanDashboard: () => <h1>Clean dashboard</h1> }))
-vi.mock('./screens/Statistics', () => ({ Statistics: () => <h1>Statistics</h1> }))
+vi.mock('./screens/Dashboard', () => ({ Dashboard: () => <p>Dashboard screen</p> }))
+vi.mock('./screens/clean/CleanDashboard', () => ({ CleanDashboard: () => <p>Clean dashboard</p> }))
+vi.mock('./screens/Statistics', () => ({ Statistics: () => <p>Statistics screen</p> }))
+vi.mock('./screens/Logs', () => ({ Logs: () => <p>Logs screen</p> }))
 vi.mock('./screens/Settings', () => ({
-  Settings: ({ initialTab }: { initialTab: string }) => <h1>Settings: {initialTab}</h1>,
+  Settings: ({ initialTab }: { initialTab: string }) => <p>Settings: {initialTab}</p>,
 }))
+vi.mock('./screens/Adopt', () => ({ Adopt: () => <p>Adopt screen</p> }))
+vi.mock('./screens/AccountsPage', () => ({ AccountsPage: () => <p>Accounts screen</p> }))
 vi.mock('./screens/Devices', async () => {
   const { useEffect, useState } = await import('react')
   function Probe({ name, openDeviceID, onOpenDeviceHandled }: { name: string; openDeviceID?: number | null; onOpenDeviceHandled?: () => void }) {
@@ -35,7 +40,7 @@ vi.mock('./screens/Devices', async () => {
       onOpenDeviceHandled?.()
     }, [openDeviceID, onOpenDeviceHandled])
     return <div>
-      <h1>{name}</h1>
+      <p>{name}</p>
       {open !== null && <div role="dialog" aria-modal="true" aria-label={`device ${open}`}>
         <button autoFocus ref={(el) => { el?.focus() }} onClick={() => setOpen(null)}>close device</button>
       </div>}
@@ -57,7 +62,7 @@ vi.mock('./screens/Clients', async () => {
       onOpenClientHandled?.()
     }, [openClient, onOpenClientHandled])
     return <div>
-      <h1>{name}</h1>
+      <p>{name}</p>
       {open && <section aria-label={`client ${open.mac}`}>
         <button ref={(el) => { el?.focus() }} onClick={() => setOpen(null)}>close client</button>
       </section>}
@@ -146,15 +151,38 @@ describe('App command palette', () => {
     await choose('statis')
     expect(paletteOpen()).toBe(false)
     expect(window.location.pathname).toBe('/statistics')
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Statistics' })))
-    expect(document.title).toBe('Statistics — oonfeeWRT')
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Insights' })))
+    expect(document.title).toBe('Statistics · Insights — oonfeeWRT')
+  })
+
+  it('jumps to an Insights tab by name and to Insights itself, landing on the right tab', async () => {
+    await start()
+    await choose('logs')
+    expect(window.location.pathname).toBe('/logs')
+    expect(screen.getByRole('tab', { name: 'Logs' }).getAttribute('aria-selected')).toBe('true')
+    expect(document.title).toBe('Logs · Insights — oonfeeWRT')
+    await choose('insights')
+    expect(window.location.pathname).toBe('/statistics')
+    expect(screen.getByRole('tab', { name: 'Statistics' }).getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('jumps to Adopt a device and to Accounts, which have no rail destination', async () => {
+    await start()
+    await choose('adopt')
+    expect(window.location.pathname).toBe('/adopt')
+    expect(screen.getByRole('heading', { level: 1, name: 'Adopt a device' })).toBeTruthy()
+    await choose('accounts')
+    expect(window.location.pathname).toBe('/accounts')
+    expect(screen.getByRole('heading', { level: 1, name: 'Accounts' })).toBeTruthy()
   })
 
   it('jumps straight to a Settings tab', async () => {
     await start()
     await choose('firmware')
     expect(window.location.pathname + window.location.search).toBe('/settings?section=firmware')
-    expect(screen.getByRole('heading', { level: 1, name: 'Settings: firmware' })).toBeTruthy()
+    // Old: h1 "Settings". New: "Settings / Firmware", Firmware being the h1.
+    expect(within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('heading', { level: 1, name: 'Firmware' })).toBeTruthy()
+    expect(screen.getByText('Settings: firmware')).toBeTruthy()
   })
 
   it.each([
@@ -167,7 +195,7 @@ describe('App command palette', () => {
     chord()
     await flush()
     const names = screen.getAllByRole('option').map((row) => row.querySelector('.command-palette-option-label')?.textContent)
-    for (const name of ['Dashboard', 'Logs', 'Network', 'Updates', 'Firmware', 'Integrations', ...listed]) expect(names).toContain(name)
+    for (const name of ['Dashboard', 'Clients', 'Insights', 'Statistics', 'Logs', 'Adopt a device', 'Accounts', 'Network', 'Updates', 'Firmware', 'Integrations', ...listed]) expect(names).toContain(name)
     for (const name of withheld) expect(names).not.toContain(name)
   })
 
@@ -179,26 +207,28 @@ describe('App command palette', () => {
     await start()
     await choose('office')
     expect(window.location.pathname).toBe('/devices')
-    expect(screen.getByRole('heading', { level: 1, name: heading })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: 'Devices' })).toBeTruthy()
+    expect(screen.getByText(heading)).toBeTruthy()
     expect(screen.getByRole('dialog', { name: 'device 4' })).toBeTruthy()
     // Past the shell's heading-focus timer: it must not pull focus out of the panel.
     await flush()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'close device' }))
     // The next plain navigation focuses its heading as before.
     fireEvent.click(screen.getByRole('button', { name: 'close device' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Statistics' }))
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Statistics' })))
+    fireEvent.click(screen.getByRole('button', { name: 'Insights' }))
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Insights' })))
   })
 
   it.each([
     ['full', 'Full clients'],
     ['clean', 'Clean clients'],
-  ])('opens a client on the Client Devices screen of the %s view', async (view, heading) => {
+  ])('opens a client on the Clients screen of the %s view', async (view, heading) => {
     window.localStorage.setItem('oonfeewrt:view', view)
     await start()
     await choose('laptop')
     expect(window.location.pathname).toBe('/clients')
-    expect(screen.getByRole('heading', { level: 1, name: heading })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: 'Clients' })).toBeTruthy()
+    expect(screen.getByText(heading)).toBeTruthy()
     expect(screen.getByRole('region', { name: `client ${laptop.mac}` })).toBeTruthy()
     await flush()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'close client' }))

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { api, isDemo } from '../lib/api'
 import type {
   Dashboard as DashboardData,
@@ -11,12 +12,12 @@ import type {
 } from '../lib/api'
 import { eventLabel, ipv6RACondition } from '../lib/eventCondition'
 import { Banner, Button, Card, Notice, PageHeader, Stat, Status, Unknown } from '../components/ui'
-import { ago } from '../components/Chart'
+import { dateTime, decimal, latency, percent, rate, volume } from '../lib/format'
+import { Age, Quantity } from '../components/Quantity'
 import {
   alertRows,
   deviceStateMismatch,
   deviceTone,
-  formatRate,
   invalidGatewayReasons,
   invalidGateways,
   lanExclusions,
@@ -69,7 +70,7 @@ export function FleetStatus({ devices }: { devices: DashboardData['devices'] }) 
           })}
         </svg>
         <div className="dashboard-fleet-total" aria-hidden="true">
-          <strong>{validCount(devices.total) ? devices.total : '—'}</strong>
+          <strong>{validCount(devices.total) ? decimal(devices.total) : '—'}</strong>
           <span>{devices.total === 1 ? 'device' : 'devices'}</span>
         </div>
       </div>
@@ -77,7 +78,7 @@ export function FleetStatus({ devices }: { devices: DashboardData['devices'] }) 
         {states.map((state) => (
           <div key={state}>
             <dt><Status value={state} /></dt>
-            <dd className="num">{validCount(devices[state]) ? devices[state] : '—'}</dd>
+            <dd className="num">{validCount(devices[state]) ? decimal(devices[state]) : '—'}</dd>
           </div>
         ))}
       </dl>
@@ -90,23 +91,16 @@ export function FleetStatus({ devices }: { devices: DashboardData['devices'] }) 
   )
 }
 
-function formatBytes(value: number) {
-  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1)} GB`
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(0)} MB`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(0)} KB`
-  return `${value} B`
-}
-
 function validTestValue(value: number | null | undefined): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
 
 function formatTestRate(value: number | null | undefined) {
-  return validTestValue(value) ? `${value.toFixed(1)} Mbps` : '—'
+  return validTestValue(value) ? rate(value * 1_000_000) : '—'
 }
 
 function formatMilliseconds(value: number | null | undefined) {
-  return validTestValue(value) ? `${value.toFixed(1)} ms` : '—'
+  return validTestValue(value) ? latency(value) : '—'
 }
 
 export function speedTestScale(jobs: SpeedTestJob[]) {
@@ -125,10 +119,6 @@ export function speedTestScale(jobs: SpeedTestJob[]) {
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error)
-}
-
-function agoMilliseconds(timestamp: number | null | undefined) {
-  return timestamp ? ago(Math.floor(timestamp / 1_000)) : 'never'
 }
 
 function speedTestProvenance(value: string | null | undefined) {
@@ -172,7 +162,7 @@ export function Trend({
   kind = 'download_bps',
   unit = 'bps',
   tone = 'download',
-  format = formatRate,
+  format = rate,
 }: {
   label: string
   points: DashboardMetricPoint[]
@@ -203,14 +193,14 @@ export function Trend({
   return (
     <figure className="dashboard-trend-figure" data-tone={tone}>
       <div className="dashboard-trend-scale" aria-hidden>
-        <span>{format(ceiling, unit)}</span>
+        <span><Quantity text={format(ceiling, unit)} /></span>
         <span>0</span>
       </div>
       <svg
         className="dashboard-trend"
         viewBox={`0 0 ${width} 90`}
         role="img"
-        aria-label={`${label}, past six hours in five-minute averages: ${observed.length} available and ${missing} unavailable samples; zero-based scale to ${format(ceiling, unit)}`}
+        aria-label={`${label}, past six hours in five-minute averages: ${decimal(observed.length)} available and ${decimal(missing)} unavailable samples; zero-based scale to ${format(ceiling, unit)}`}
         preserveAspectRatio="none"
       >
         <line className="dashboard-trend-guide" x1="0" x2={width} y1={plotTop} y2={plotTop} />
@@ -246,7 +236,7 @@ export function Trend({
       </svg>
       <figcaption className="dashboard-trend-caption">
         <span>6h ago</span>
-        <span>{observed.length}/{points.length} samples</span>
+        <span>{decimal(observed.length)}/{decimal(points.length)} samples</span>
         <span>Now</span>
       </figcaption>
     </figure>
@@ -265,11 +255,11 @@ export function WANMetric({
   tone: WANTrendTone
 }) {
   const available = validWANValue(metric?.kind ?? '', metric?.value) && metric?.status !== 'unavailable'
-  const note = [
-    metric?.status === 'fresh' && metric.as_of ? `Updated ${agoMilliseconds(metric.as_of)}` : '',
-    metric?.status === 'last_observed' && metric.as_of ? `Last observed ${agoMilliseconds(metric.as_of)}` : '',
-    !metric || metric.status === 'unavailable' ? 'Current value unavailable' : '',
-  ].filter(Boolean).join(' · ')
+  const note: ReactNode[] = [
+    metric?.status === 'fresh' && metric.as_of ? <Age key="age" ms={metric.as_of} prefix="Updated " /> : null,
+    metric?.status === 'last_observed' && metric.as_of ? <Age key="age" ms={metric.as_of} prefix="Last observed " /> : null,
+    !metric || metric.status === 'unavailable' ? 'Current value unavailable' : null,
+  ].filter((part) => part !== null).flatMap((part, index) => (index === 0 ? [part] : [' · ', part]))
   return (
     <div className="dashboard-metric" data-tone={tone}>
       <div className="dashboard-metric-heading">
@@ -278,7 +268,7 @@ export function WANMetric({
       </div>
       <div className="dashboard-metric-value num">
         {available
-          ? format(metric.value!, metric.unit)
+          ? <Quantity text={format(metric.value!, metric.unit)} />
           : <Unknown why={metric?.meaning || 'the controller has no matching WAN telemetry'} />}
       </div>
       {metric && (
@@ -317,7 +307,7 @@ function SpeedTestRateBar({
 }) {
   const available = validTestValue(value)
   const tooltipID = `speedtest-${job.id}-${series}`
-  const time = new Date(job.finished_at ?? job.created_at).toLocaleString()
+  const time = dateTime((job.finished_at ?? job.created_at) / 1000, { seconds: true })
   return (
     <div className="speedtest-bar-row">
       <span className="speedtest-bar-label">{label}</span>
@@ -331,7 +321,7 @@ function SpeedTestRateBar({
             aria-valuemin={0}
             aria-valuemax={scale}
             aria-valuenow={value}
-            aria-valuetext={`${value.toFixed(1)} Mbps`}
+            aria-valuetext={rate(value * 1_000_000)}
             aria-describedby={tooltipID}
           >
             <span
@@ -345,11 +335,11 @@ function SpeedTestRateBar({
         )}
         {available && (
           <span className="speedtest-bar-tooltip" id={tooltipID} role="tooltip">
-            {label} {value.toFixed(1)} Mbps · {time} · {job.provider} · {speedTestProvenance(job.provenance)}
+            {label} <Quantity text={rate(value * 1_000_000)} /> · {time} · {job.provider} · {speedTestProvenance(job.provenance)}
           </span>
         )}
       </span>
-      <span className="speedtest-bar-value num">{formatTestRate(value)}</span>
+      <span className="speedtest-bar-value num"><Quantity text={formatTestRate(value)} /></span>
     </div>
   )
 }
@@ -361,12 +351,12 @@ function SpeedTestResponsiveness({ job }: { job: SpeedTestJob }) {
     <div className="speedtest-responsiveness">
       <span>
         Idle {idleAvailable
-          ? `${formatMilliseconds(job.idle_latency_ms)} latency · ${formatMilliseconds(job.idle_jitter_ms)} jitter`
+          ? <><Quantity text={formatMilliseconds(job.idle_latency_ms)} /> latency · <Quantity text={formatMilliseconds(job.idle_jitter_ms)} /> jitter</>
           : 'unavailable'}
       </span>
       <span>
         Loaded {loadedAvailable
-          ? `${formatMilliseconds(job.loaded_latency_ms)} latency · ${formatMilliseconds(job.loaded_jitter_ms)} jitter`
+          ? <><Quantity text={formatMilliseconds(job.loaded_latency_ms)} /> latency · <Quantity text={formatMilliseconds(job.loaded_jitter_ms)} /> jitter</>
           : 'unavailable'}
       </span>
     </div>
@@ -406,7 +396,7 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
         ) : (
           <figure
             className="speedtest-chart"
-            aria-label={`Throughput history for ${charted.length} completed test${charted.length === 1 ? '' : 's'}, shared scale zero to ${scale} megabits per second`}
+            aria-label={`Throughput history for ${charted.length} completed test${charted.length === 1 ? '' : 's'}, shared scale zero to ${rate(scale * 1_000_000)}`}
           >
             <div className="speedtest-chart-legend" aria-label="Throughput series legend">
               <span><i data-series="download" aria-hidden />Download</span>
@@ -414,13 +404,13 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
             </div>
             <div className="speedtest-chart-scale" aria-hidden>
               <span>0</span>
-              <span>{scale.toFixed(scale < 10 ? 1 : 0)} Mbps</span>
+              <span><Quantity text={rate(scale * 1_000_000)} /></span>
             </div>
             <div className="speedtest-chart-runs">
               {charted.map((job) => (
-                <section className="speedtest-chart-run" key={job.id} aria-label={`Completed test from ${new Date(job.finished_at ?? job.created_at).toLocaleString()}`}>
+                <section className="speedtest-chart-run" key={job.id} aria-label={`Completed test from ${dateTime((job.finished_at ?? job.created_at) / 1000, { seconds: true })}`}>
                   <header>
-                    <strong>{agoMilliseconds(job.finished_at ?? job.created_at)}</strong>
+                    <strong><Age ms={job.finished_at ?? job.created_at} /></strong>
                     <span>{job.provider} · {job.method}</span>
                   </header>
                   <SpeedTestRateBar job={job} label="Download" series="download" value={job.download_mbps} scale={scale} />
@@ -451,17 +441,17 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
                 <tr key={job.id}>
                   <td>
                     <time dateTime={new Date(job.finished_at ?? job.created_at).toISOString()}>
-                      {new Date(job.finished_at ?? job.created_at).toLocaleString()}
+                      {dateTime((job.finished_at ?? job.created_at) / 1000, { seconds: true })}
                     </time>
                     <small>{job.provider} · {job.method} · {speedTestProvenance(job.provenance)}</small>
                   </td>
                   <td>{job.state}{job.error ? <small>{job.error}</small> : null}</td>
-                  <td className="num">{formatTestRate(job.download_mbps)}</td>
-                  <td className="num">{formatTestRate(job.upload_mbps)}</td>
-                  <td className="num">{formatMilliseconds(job.idle_latency_ms)}</td>
-                  <td className="num">{formatMilliseconds(job.idle_jitter_ms)}</td>
-                  <td className="num">{formatMilliseconds(job.loaded_latency_ms)}</td>
-                  <td className="num">{formatMilliseconds(job.loaded_jitter_ms)}</td>
+                  <td className="num"><Quantity text={formatTestRate(job.download_mbps)} /></td>
+                  <td className="num"><Quantity text={formatTestRate(job.upload_mbps)} /></td>
+                  <td className="num"><Quantity text={formatMilliseconds(job.idle_latency_ms)} /></td>
+                  <td className="num"><Quantity text={formatMilliseconds(job.idle_jitter_ms)} /></td>
+                  <td className="num"><Quantity text={formatMilliseconds(job.loaded_latency_ms)} /></td>
+                  <td className="num"><Quantity text={formatMilliseconds(job.loaded_jitter_ms)} /></td>
                 </tr>
               ))}
             </tbody>
@@ -472,7 +462,7 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
       {view === 'chart' && uncharted.map((job) => (
         <div className="speedtest-uncharted" key={job.id}>
           <Status value={job.state} />
-          <span>{job.error || 'Throughput result unavailable'} · {agoMilliseconds(job.finished_at ?? job.created_at)}</span>
+          <span>{job.error || 'Throughput result unavailable'} · <Age ms={job.finished_at ?? job.created_at} /></span>
         </div>
       ))}
     </div>
@@ -542,7 +532,7 @@ function SpeedTestImpact({
   }, [close, open, plan?.plan_id])
 
   const data = plan?.estimated_bytes && plan.estimated_bytes > 0
-    ? `About ${formatBytes(plan.estimated_bytes)} plus protocol overhead`
+    ? <>About <Quantity text={volume(plan.estimated_bytes)} /> plus protocol overhead</>
     : 'Data estimate unavailable'
   const duration = plan?.max_duration_seconds && plan.max_duration_seconds > 0
     ? `Up to ${plan.max_duration_seconds} seconds`
@@ -731,7 +721,7 @@ function SpeedTestCard() {
     ? 'controller host'
     : 'vantage point unavailable'
   const data = estimatedBytes && estimatedBytes > 0
-    ? `~${formatBytes(estimatedBytes)} + overhead`
+    ? <>~<Quantity text={volume(estimatedBytes)} /> + overhead</>
     : 'data estimate unavailable'
   const duration = maxDuration && maxDuration > 0
     ? `up to ${maxDuration} seconds`
@@ -773,21 +763,22 @@ function SpeedTestCard() {
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={activeProgress}
-            aria-valuetext={`${active.phase || active.state}, ${activeProgress}%`}
+            aria-valuetext={`${active.phase || active.state}, ${percent(activeProgress)}`}
             data-determinate={activeProgress > 0}
           >
             <span style={activeProgress > 0 ? { width: `${activeProgress}%` } : undefined} />
           </div>
+          {activeProgress === 0 && <div className="speedtest-progress-label">Working…</div>}
           <div className="speedtest-live-metrics">
-            <Stat label="Download" value={formatTestRate(active.download_mbps)} />
-            <Stat label="Upload" value={formatTestRate(active.upload_mbps)} />
-            <Stat label="Idle latency" value={formatMilliseconds(active.idle_latency_ms)} />
-            <Stat label="Idle jitter" value={formatMilliseconds(active.idle_jitter_ms)} />
-            <Stat label="Loaded latency" value={formatMilliseconds(active.loaded_latency_ms)} />
-            <Stat label="Loaded jitter" value={formatMilliseconds(active.loaded_jitter_ms)} />
+            <Stat label="Download" value={<Quantity text={formatTestRate(active.download_mbps)} />} />
+            <Stat label="Upload" value={<Quantity text={formatTestRate(active.upload_mbps)} />} />
+            <Stat label="Idle latency" value={<Quantity text={formatMilliseconds(active.idle_latency_ms)} />} />
+            <Stat label="Idle jitter" value={<Quantity text={formatMilliseconds(active.idle_jitter_ms)} />} />
+            <Stat label="Loaded latency" value={<Quantity text={formatMilliseconds(active.loaded_latency_ms)} />} />
+            <Stat label="Loaded jitter" value={<Quantity text={formatMilliseconds(active.loaded_jitter_ms)} />} />
           </div>
           <div className="dashboard-metric-note">
-            {formatBytes(active.bytes_downloaded + active.bytes_uploaded)} transferred
+            <Quantity text={volume(active.bytes_downloaded + active.bytes_uploaded)} /> transferred
           </div>
         </div>
       ) : (
@@ -844,7 +835,7 @@ function WANHistoryTable({ wan }: { wan: DashboardWAN }) {
     .sort((left, right) => left - right)
   const values = metrics.map((metric) => new Map(metric.points.map((point) => [point.ts, point.value])))
   const cell = (metric: DashboardMetric, value: number | null | undefined, format: (value: number, unit?: string) => string) =>
-    validWANValue(metric.kind, value) ? format(value, metric.unit) : 'Unavailable'
+    <Quantity text={validWANValue(metric.kind, value) ? format(value, metric.unit) : 'Unavailable'} />
 
   return (
     <div className="dashboard-wan-table-wrap" role="region" aria-label="Internet health history table" tabIndex={0}>
@@ -862,12 +853,12 @@ function WANHistoryTable({ wan }: { wan: DashboardWAN }) {
           {timestamps.map((timestamp) => (
             <tr key={timestamp}>
               <td>
-                <time dateTime={new Date(timestamp).toISOString()}>{new Date(timestamp).toLocaleString()}</time>
+                <time dateTime={new Date(timestamp).toISOString()}>{dateTime(timestamp / 1000, { seconds: true })}</time>
               </td>
-              <td className="num">{cell(wan.metrics.download_bps, values[0].get(timestamp), formatRate)}</td>
-              <td className="num">{cell(wan.metrics.upload_bps, values[1].get(timestamp), formatRate)}</td>
-              <td className="num">{cell(wan.metrics.latency_ms, values[2].get(timestamp), (value) => `${value.toFixed(1)} ms`)}</td>
-              <td className="num">{cell(wan.metrics.loss_pct, values[3].get(timestamp), (value) => `${value.toFixed(1)}%`)}</td>
+              <td className="num">{cell(wan.metrics.download_bps, values[0].get(timestamp), rate)}</td>
+              <td className="num">{cell(wan.metrics.upload_bps, values[1].get(timestamp), rate)}</td>
+              <td className="num">{cell(wan.metrics.latency_ms, values[2].get(timestamp), latency)}</td>
+              <td className="num">{cell(wan.metrics.loss_pct, values[3].get(timestamp), (value) => percent(value, 1))}</td>
             </tr>
           ))}
         </tbody>
@@ -952,10 +943,10 @@ function InternetHealth({ data }: { data: DashboardData }) {
 
         {view === 'chart' ? (
           <div className="dashboard-wan-metrics">
-            <WANMetric label="Download traffic" metric={wan?.metrics.download_bps} format={formatRate} tone="download" />
-            <WANMetric label="Upload traffic" metric={wan?.metrics.upload_bps} format={formatRate} tone="upload" />
-            <WANMetric label="ICMP latency" metric={wan?.metrics.latency_ms} format={(value) => `${value.toFixed(1)} ms`} tone="latency" />
-            <WANMetric label="ICMP loss" metric={wan?.metrics.loss_pct} format={(value) => `${value.toFixed(1)}%`} tone="loss" />
+            <WANMetric label="Download traffic" metric={wan?.metrics.download_bps} format={rate} tone="download" />
+            <WANMetric label="Upload traffic" metric={wan?.metrics.upload_bps} format={rate} tone="upload" />
+            <WANMetric label="ICMP latency" metric={wan?.metrics.latency_ms} format={latency} tone="latency" />
+            <WANMetric label="ICMP loss" metric={wan?.metrics.loss_pct} format={(value) => percent(value, 1)} tone="loss" />
           </div>
         ) : wan ? <WANHistoryTable wan={wan} /> : (
           <div className="dashboard-trend-empty">Internet health history is unavailable.</div>
@@ -963,7 +954,7 @@ function InternetHealth({ data }: { data: DashboardData }) {
 
         <div className="dashboard-wan-footnote">
           Traffic uses the active default-route interface. ICMP measures target reachability from the gateway, not gateway or ISP uptime.
-          {wan?.as_of ? ` Evidence ${wan.freshness === 'fresh' ? 'updated' : 'last observed'} ${agoMilliseconds(wan.as_of)}.` : ''}
+          {wan?.as_of ? <> <Age ms={wan.as_of} prefix={`Evidence ${wan.freshness === 'fresh' ? 'updated' : 'last observed'} `} suffix="." /></> : ''}
         </div>
       </div>
     </Card>
@@ -1065,15 +1056,15 @@ function TopologySummary({ onOpenTopology }: { onOpenTopology?: () => void }) {
                 {snapshot.complete
                   ? 'Complete coverage'
                   : snapshot.gaps.length > 0
-                    ? `Partial · ${snapshot.gaps.length} coverage issue${snapshot.gaps.length === 1 ? '' : 's'}`
+                    ? `Partial · ${decimal(snapshot.gaps.length)} coverage issue${snapshot.gaps.length === 1 ? '' : 's'}`
                     : 'Partial coverage'}
               </span>
-              <span>Snapshot {agoMilliseconds(snapshot.at)}</span>
+              <span><Age ms={snapshot.at} prefix="Snapshot " /></span>
             </div>
             <div className="dashboard-topology-stats">
-              <div><span>Managed devices</span><strong className="num">{managedDevices}</strong></div>
-              <div><span>Active links</span><strong className="num">{edges.length}</strong></div>
-              <div><span>Placed clients</span><strong className="num">{placedClients}</strong></div>
+              <div><span>Managed devices</span><strong className="num">{decimal(managedDevices)}</strong></div>
+              <div><span>Active links</span><strong className="num">{decimal(edges.length)}</strong></div>
+              <div><span>Placed clients</span><strong className="num">{decimal(placedClients)}</strong></div>
             </div>
             {relations.length > 0 ? (
               <ul className="dashboard-topology-links" aria-label="Active infrastructure links">
@@ -1099,14 +1090,14 @@ function TopologySummary({ onOpenTopology }: { onOpenTopology?: () => void }) {
             )}
             {infrastructureRelations.length > relations.length && (
               <div className="dashboard-topology-note">
-                Showing {relations.length} of {infrastructureRelations.length} infrastructure links; open Topology for the complete graph.
+                Showing {decimal(relations.length)} of {decimal(infrastructureRelations.length)} infrastructure links; open Topology for the complete graph.
               </div>
             )}
             {(ambiguousLinks > 0 || lastKnown > 0) && (
               <div className="dashboard-topology-note">
-                {ambiguousLinks > 0 && `${ambiguousLinks} active link${ambiguousLinks === 1 ? '' : 's'} ${ambiguousLinks === 1 ? 'has' : 'have'} ambiguous evidence.`}
+                {ambiguousLinks > 0 && `${decimal(ambiguousLinks)} active link${ambiguousLinks === 1 ? '' : 's'} ${ambiguousLinks === 1 ? 'has' : 'have'} ambiguous evidence.`}
                 {ambiguousLinks > 0 && lastKnown > 0 && ' '}
-                {lastKnown > 0 && `${lastKnown} last-known placement${lastKnown === 1 ? ' is' : 's are'} excluded from active links.`}
+                {lastKnown > 0 && `${decimal(lastKnown)} last-known placement${lastKnown === 1 ? ' is' : 's are'} excluded from active links.`}
               </div>
             )}
           </>
@@ -1149,7 +1140,6 @@ export function Dashboard({
   return (
     <div className="dashboard-page">
       <PageHeader
-        title="Dashboard"
         purpose="Internet health, fleet status and recent controller activity."
         actions={<span className="dashboard-freshness">{isDemo ? 'Synthetic preview' : 'Live controller view'}</span>}
       />
@@ -1183,7 +1173,7 @@ export function Dashboard({
         <div className="dashboard-stat-grid">
         <Card>
           <SummaryIcon kind="devices" />
-          <Stat label="Devices online" value={`${d.online}/${d.total}`}
+          <Stat label="Devices online" value={`${decimal(d.online)}/${decimal(d.total)}`}
             tone={deviceTone(d)}
             sub="Managed inventory" />
         </Card>
@@ -1193,7 +1183,7 @@ export function Dashboard({
             label="Wireless clients"
             value={
               data.wireless_clients_complete ? (
-                data.wireless_clients
+                decimal(data.wireless_clients)
               ) : (
                 <Unknown why="one or more devices did not report their current station set" />
               )
@@ -1202,7 +1192,7 @@ export function Dashboard({
             sub={
               data.wireless_clients_complete
                 ? undefined
-                : `${data.wireless_clients} matching row${data.wireless_clients === 1 ? '' : 's'} identified; full total unavailable`
+                : `${decimal(data.wireless_clients)} matching row${data.wireless_clients === 1 ? '' : 's'} identified; full total unavailable`
             }
           />
         </Card>
@@ -1210,7 +1200,7 @@ export function Dashboard({
           <SummaryIcon kind="network" />
           <Stat
             label="Devices on the LAN"
-            value={data.active_devices}
+            value={decimal(data.active_devices)}
             sub={elsewhere.length > 0 ? `${elsewhere.join(', ')} not counted` : undefined}
           />
         </Card>
@@ -1228,13 +1218,13 @@ export function Dashboard({
               permanent zero is not mistaken for a stuck counter. */}
           <Stat
             label="Devices in focus"
-            value={data.focused_devices}
+            value={decimal(data.focused_devices)}
             sub={data.focused_devices === 0 ? 'no panel is open' : undefined}
           />
         </Card>
         <Card>
           <SummaryIcon kind="history" />
-          <Stat label="Series collected" value={data.series_count} sub="Recorded telemetry streams" />
+          <Stat label="Series collected" value={decimal(data.series_count)} sub="Recorded telemetry streams" />
         </Card>
         </div>
       </section>
@@ -1334,11 +1324,11 @@ export function Dashboard({
                     <span className="dashboard-activity-copy">
                       {eventLabel(e)}
                       {condition && (
-                        <> · {condition.occurrences.toLocaleString()} occurrence
+                        <> · {decimal(condition.occurrences)} occurrence
                           {condition.occurrences === 1 ? '' : 's'}</>
                       )}
                     </span>
-                    <span className="dashboard-activity-time">{ago(e.TS)}</span>
+                    <span className="dashboard-activity-time"><Age seconds={e.TS} /></span>
                   </div>
                 )
               })}

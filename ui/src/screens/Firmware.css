@@ -1,18 +1,18 @@
 .firmware-page { display: grid; gap: 22px; max-width: 1500px; margin: 0 auto; }
 .firmware-intro { display: flex; justify-content: space-between; align-items: center; gap: 32px; border: 1px solid var(--border); border-radius: 16px; background: linear-gradient(120deg, var(--surface-1), var(--surface-2)); padding: 28px; }
-.firmware-eyebrow { color: var(--accent-text); font-size: 10px; letter-spacing: .14em; font-weight: 700; }
+.firmware-eyebrow { color: var(--accent-text); font-size: var(--text-xs); letter-spacing: .14em; font-weight: 600; }
 .firmware-intro h2 { font-size: 24px; letter-spacing: -.03em; margin: 8px 0; }
 .firmware-intro p { color: var(--text-secondary); line-height: 1.7; max-width: 78ch; margin-bottom: 0; }
 .firmware-boundary { color: var(--text-muted); font-size: 12px; line-height: 1.9; flex-shrink: 0; }
-.firmware-boundary strong { color: var(--text-secondary); font-weight: 550; }
+.firmware-boundary strong { color: var(--text-secondary); font-weight: 500; }
 .firmware-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr)); gap: 18px; }
 .firmware-device { border: 1px solid var(--border); border-radius: 15px; background: var(--surface-1); padding: 24px; min-width: 0; }
 .firmware-device > header { display: flex; gap: 12px; align-items: center; }
 .firmware-device > header > div { flex: 1; min-width: 0; }
 .firmware-device h2 { font-size: 15px; margin: 0; overflow-wrap: anywhere; }
-.firmware-device header p { color: var(--text-muted); margin: 5px 0 0; font-size: 11px; }
+.firmware-device header p { color: var(--text-muted); margin: 5px 0 0; font-size: var(--text-xs); }
 .firmware-device-icon { color: var(--accent-text); background: var(--accent-soft); border-radius: 12px; padding: 10px; display: flex; }
-.firmware-version { font-size: 19px; margin: 24px 0 18px; font-weight: 550; }
+.firmware-version { font-size: 19px; margin: 24px 0 18px; font-weight: 500; }
 .firmware-device dl { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 9px 15px; font-size: 12px; }
 .firmware-device dt { color: var(--text-muted); }
 .firmware-device dd { margin: 0; overflow-wrap: anywhere; }

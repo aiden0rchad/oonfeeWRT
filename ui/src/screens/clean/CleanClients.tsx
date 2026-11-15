@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import type { Client, ClientPage, Facet } from '../../lib/api'
 import { Banner, Button, PageHeader, Status, Unknown } from '../../components/ui'
-import { ago } from '../../components/Chart'
+import { dbm, decimal } from '../../lib/format'
+import { Age, Quantity } from '../../components/Quantity'
+import { focusPageHeading } from '../../lib/pageHeading'
 import { ClientObservability } from '../ClientObservability'
 import './clean.css'
 
@@ -117,8 +119,7 @@ export function CleanClients({ onShowFull, openClient = null, onOpenClientHandle
     if (active && active !== document.body && active.isConnected) return
     const own = row?.isConnected ? row : rows.current.get(was)
     if (own?.isConnected) { own.focus(); return }
-    const heading = pageRef.current?.querySelector('h1')
-    if (heading) { heading.tabIndex = -1; heading.focus() }
+    focusPageHeading()
   }, [selected])
 
   const open = (client: Client, row: HTMLElement) => {
@@ -147,11 +148,11 @@ export function CleanClients({ onShowFull, openClient = null, onOpenClientHandle
 
   return (
     <div ref={pageRef} className="clean-page clean-clients">
-      <PageHeader title="Client Devices" purpose="Clients online on this network right now." />
+      <PageHeader purpose="Clients online on this network right now." />
       <p className="clean-counts" aria-label="Client counts">
-        <span>{page ? page.total.toLocaleString() : '—'} online</span>
-        {wireless !== undefined && <span> · {wireless.toLocaleString()} wireless</span>}
-        {unknown !== undefined && <span> · {unknown.toLocaleString()} connection unknown</span>}
+        <span>{page ? decimal(page.total) : '—'} online</span>
+        {wireless !== undefined && <span> · {decimal(wireless)} wireless</span>}
+        {unknown !== undefined && <span> · {decimal(unknown)} connection unknown</span>}
       </p>
       {error && <div role="alert"><Banner tone="critical">{error}</Banner></div>}
       {(page?.note || page?.scope_note) && (
@@ -191,8 +192,8 @@ export function CleanClients({ onShowFull, openClient = null, onOpenClientHandle
                   <span className="clean-row-meta">
                     <span data-col="address">{c.ipv4 || <Unknown why="no address seen for this client" />}</span>{' '}
                     <span data-col="connection">{c.connection === 'wireless' ? <Status value="wireless" /> : 'connection unknown'}</span>{' '}
-                    {typeof c.signal === 'number' && <><span data-col="signal" className="num">{c.signal} dBm</span>{' '}</>}
-                    <span data-col="seen">{ago(c.last_seen)}</span>
+                    {typeof c.signal === 'number' && <><span data-col="signal" className="num"><Quantity text={dbm(c.signal)} /></span>{' '}</>}
+                    <span data-col="seen"><Age seconds={c.last_seen} /></span>
                   </span>
                 </button>
               </li>
@@ -201,8 +202,8 @@ export function CleanClients({ onShowFull, openClient = null, onOpenClientHandle
         )}
       </section>
       <div className="clean-footer">
-        {page && <span className="clean-footer-note" role="status">Showing {clients.length.toLocaleString()} of {page.total.toLocaleString()}</span>}
-        {offline > 0 && <span className="clean-footer-hint">{offline.toLocaleString()} offline client{offline === 1 ? '' : 's'} not listed</span>}
+        {page && <span className="clean-footer-note" role="status">Showing {decimal(clients.length)} of {decimal(page.total)}</span>}
+        {offline > 0 && <span className="clean-footer-hint">{decimal(offline)} offline client{offline === 1 ? '' : 's'} not listed</span>}
         <Button onClick={onShowFull}>Show all filters</Button>
       </div>
       {selected && (

@@ -9,6 +9,7 @@ import type {
   ClientObservabilityPathInterval,
 } from '../lib/api'
 import { Banner, Card } from '../components/ui'
+import { dateTimeMs, dbm, decimal, latency, measure, percent, rate } from '../lib/format'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const ROLLUP_MS = 5 * 60 * 1000
@@ -128,7 +129,7 @@ export function ClientObservability({ client, onClose }: { client: Client; onClo
                 Investigation time
               </label>
               <div aria-live="polite" style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
-                {new Date(cursorTs).toLocaleString()} · one cursor controls every chart, event and path below
+                {dateTimeMs(cursorTs)} · one cursor controls every chart, event and path below
               </div>
             </div>
             <input
@@ -252,7 +253,7 @@ function EventSpine({ events, selected, cursorTs, onSelect, truncated }: {
                 >
                   <span style={{ display: 'block', fontSize: 11, fontWeight: 600 }}>{event.event}</span>
                   <span style={{ display: 'block', fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>
-                    {new Date(event.ts).toLocaleTimeString()} · {event.source}
+                    {dateTimeMs(event.ts)} · {event.source}
                     {event.source_id ? ` #${event.source_id}` : ''}
                   </span>
                 </button>
@@ -277,7 +278,7 @@ function PathSummary({ interval, cursorTs }: { interval?: ClientObservabilityPat
   return (
     <Card title="Path at cursor">
       {!interval ? (
-        <div style={mutedStyle}>No persisted topology interval contains {new Date(cursorTs).toLocaleTimeString()}.</div>
+        <div style={mutedStyle}>No persisted topology interval contains {dateTimeMs(cursorTs)}.</div>
       ) : (
         <div style={{ display: 'grid', gap: 7 }}>
           {(interval.paths ?? []).map((path, index) => {
@@ -320,8 +321,8 @@ function MetricGroup({ title, subtitle, metrics, timestamps, bucketMs, index, cu
       {subtitle && <div style={{ ...mutedStyle, marginBottom: 8 }}>{subtitle}</div>}
       {formula && (
         <div role="note" style={{ ...mutedStyle, marginBottom: 8 }}>
-          {formula.name}: RSSI {formula.weights.rssi * 100}% · retry delta {formula.weights.retry_delta * 100}% ·
-          TX failure delta {formula.weights.tx_fail_delta * 100}%. {formula.missing_policy}.
+          {formula.name}: RSSI {percent(formula.weights.rssi * 100)} · retry delta {percent(formula.weights.retry_delta * 100)} ·
+          TX failure delta {percent(formula.weights.tx_fail_delta * 100)}. {formula.missing_policy}.
         </div>
       )}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: 10 }}>
@@ -425,7 +426,7 @@ function MetricChart({ metric, timestamps, bucketMs, index, cursorTs, onCursor }
             ? `${formatMetric(Math.min(selectedMin, selectedMax), metric.unit)} – ${formatMetric(Math.max(selectedMin, selectedMax), metric.unit)}`
             : 'Unavailable'}
         </span>
-        <span>{selectedCount == null ? 'Source sample count: Unavailable' : `Source samples: ${selectedCount}`}</span>
+        <span>{selectedCount == null ? 'Source sample count: Unavailable' : `Source samples: ${decimal(selectedCount)}`}</span>
       </div>
       {view === 'chart' && (averages.length === 0 ? (
         <div style={{ ...emptyChartStyle, height: 86 }}>{metric.availability.reason || 'Unavailable'}</div>
@@ -436,7 +437,7 @@ function MetricChart({ metric, timestamps, bucketMs, index, cursorTs, onCursor }
           height="86"
           role="img"
           aria-describedby={tooltipID}
-          aria-label={`${metric.label} rollup averages with stored minimum and maximum bands at ${new Date(cursorTs).toLocaleString()}`}
+          aria-label={`${metric.label} rollup averages with stored minimum and maximum bands at ${dateTimeMs(cursorTs)}`}
           onPointerMove={(event) => {
             const box = event.currentTarget.getBoundingClientRect()
             if (box.width <= 0 || timestamps.length === 0) return
@@ -495,7 +496,7 @@ function MetricChart({ metric, timestamps, bucketMs, index, cursorTs, onCursor }
       <div style={mutedStyle}>
         {metric.availability.state} · {metric.availability.observed_points}/{metric.availability.expected_points} buckets ·
         {' '}{metric.availability.source.replace('_', ' ')}
-        {metric.availability.gaps.length > 0 && ` · ${metric.availability.gaps.length} gap${metric.availability.gaps.length === 1 ? '' : 's'}`}
+        {metric.availability.gaps.length > 0 && ` · ${decimal(metric.availability.gaps.length)} gap${metric.availability.gaps.length === 1 ? '' : 's'}`}
       </div>
     </section>
   )
@@ -530,14 +531,17 @@ function isFiniteNumber(value: number | null | undefined): value is number {
 }
 
 function formatBucketWindow(timestamp: number, bucketMs: number): string {
-  return `${new Date(timestamp).toLocaleString()} – ${new Date(timestamp + bucketMs).toLocaleString()}`
+  return `${dateTimeMs(timestamp)} – ${dateTimeMs(timestamp + bucketMs)}`
 }
 
 function formatMetric(value: number | null | undefined, unit: string): string {
   if (value == null || !Number.isFinite(value)) return 'Unavailable'
   if (unit === 'state') return value >= .5 ? 'Up' : 'Down'
-  const rendered = Math.abs(value) >= 100 || Number.isInteger(value) ? value.toFixed(0) : value.toFixed(1)
-  return unit === 'score' ? `${rendered}/100` : `${rendered} ${unit}`
+  if (unit === 'dBm') return dbm(value)
+  if (unit === 'ms') return latency(value)
+  if (unit === 'bps') return rate(value)
+  if (unit === 'score') return `${decimal(value)}/100`
+  return measure(value, unit, Math.abs(value) >= 100 ? 0 : 1)
 }
 
 const closeStyle = {

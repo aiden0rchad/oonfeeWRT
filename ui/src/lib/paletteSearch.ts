@@ -26,6 +26,10 @@ export interface PaletteMatch {
   /** [start, end) of the query inside `entry.label`, or null when the label
    *  does not contain it (the match came from a term or from scattered letters). */
   range: [number, number] | null
+  /** [start, end) of the query inside `entry.detail`, or null when the detail
+   *  line does not contain it. Independent of `range`: a query can occur in
+   *  both, in either, or in neither (a MAC typed without its colons). */
+  detailRange: [number, number] | null
 }
 
 export interface PaletteGroup {
@@ -128,7 +132,7 @@ export function searchPalette(entries: PaletteEntry[], query: string, limit = PA
   const needle = query.trim().toLowerCase()
   if (needle === '') {
     const screens = entries.filter((entry) => entry.group === 'screens')
-    return screens.length === 0 ? [] : [{ id: 'screens', matches: screens.map((entry) => ({ entry, range: null })), total: screens.length }]
+    return screens.length === 0 ? [] : [{ id: 'screens', matches: screens.map((entry) => ({ entry, range: null, detailRange: null })), total: screens.length }]
   }
   const digits = HEX_QUERY.test(needle) ? hexDigits(needle) : ''
   const scored: { match: PaletteMatch; score: number; order: number }[] = []
@@ -143,8 +147,14 @@ export function searchPalette(entries: PaletteEntry[], query: string, limit = PA
     if (score === 0 && needle.length >= 3 && inOrder(entry.label, needle)) score = SUBSEQUENCE
     if (score === 0) return
     const at = entry.label.toLowerCase().indexOf(needle)
+    const detailAt = entry.detail.toLowerCase().indexOf(needle)
+    const match: PaletteMatch = {
+      entry,
+      range: at === -1 ? null : [at, at + needle.length],
+      detailRange: detailAt === -1 ? null : [detailAt, detailAt + needle.length],
+    }
     // Doubled so that, at one strength, the name outranks any other field.
-    scored.push({ match: { entry, range: at === -1 ? null : [at, at + needle.length] }, score: score * 2 + Number(named === score), order })
+    scored.push({ match, score: score * 2 + Number(named === score), order })
   })
   return GROUP_ORDER.flatMap((id) => {
     const found = scored.filter((item) => item.match.entry.group === id)

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { CompatibilityReport } from '../lib/api'
+import { dateTimeMs } from '../lib/format'
 
 /**
  * Screen-level tests.
@@ -147,10 +148,19 @@ beforeEach(() => {
   live.watch.mockImplementation(() => () => {})
 })
 
-function expectSinglePageHeading(name: string) {
-  const headings = screen.getAllByRole('heading', { level: 1 })
-  expect(headings).toHaveLength(1)
-  expect(headings[0].textContent).toBe(name)
+/** The shell owns the page's one h1; a screen renders none and keeps its purpose text in `.page-header`. */
+function expectNoScreenHeading(purpose: RegExp) {
+  expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0)
+  expect(screen.getByText(purpose).closest('.page-header')).toBeTruthy()
+}
+
+/**
+ * Quantity renders value and unit in separate spans, so a text node no longer
+ * holds "8 Mbps". Match the element whose whole text is exactly `text`
+ * (including the no-break space), optionally restricted to a selector.
+ */
+function wholeText(text: string, selector = '.quantity') {
+  return (_content: string, element: Element | null) => element?.matches(selector) === true && element.textContent === text
 }
 
 describe('Discover', () => {
@@ -295,9 +305,7 @@ describe('Adopt', () => {
     })
 
     render(<Adopt onAdopted={vi.fn()} />)
-    expectSinglePageHeading('Adopt a device')
-    expect(screen.getByRole('heading', { level: 1, name: 'Adopt a device' })
-      .closest('.page-header')).toBeTruthy()
+    expectNoScreenHeading(/Connect OpenWrt hardware/)
     await screen.findByText(/found no eligible local addresses/i)
     await screen.findByText(/Starting a new device ecosystem/i)
     const protocol = screen.getByRole('group', { name: 'Protocol' })
@@ -1043,8 +1051,7 @@ describe('Clients', () => {
       }),
     )
     render(<Clients />)
-    expectSinglePageHeading('Client Devices')
-    expect(screen.getByText(/Current wired and wireless clients/)).toBeTruthy()
+    expectNoScreenHeading(/Current wired and wireless clients/)
     await waitFor(() => expect(api.clients).toHaveBeenCalled())
 
     // Turn a page, then change a filter.
@@ -1510,11 +1517,11 @@ describe('Clients', () => {
     const signal = within(analysis).getByRole('region', {
       name: 'Signal metric',
     })
-    expect(within(signal).getByText('Avg -70 dBm')).toBeTruthy()
+    expect(within(signal).getByText('Avg −70 dBm')).toBeTruthy()
     const tooltip = within(signal).getByRole('tooltip')
-    expect(tooltip.textContent).toContain(new Date(base).toLocaleString())
-    expect(tooltip.textContent).toContain(new Date(base + 300_000).toLocaleString())
-    expect(tooltip.textContent).toMatch(/Stored range: -74 dBm – -66 dBm/)
+    expect(tooltip.textContent).toContain(dateTimeMs(base))
+    expect(tooltip.textContent).toContain(dateTimeMs(base + 300_000))
+    expect(tooltip.textContent).toMatch(/Stored range: −74\sdBm – −66\sdBm/)
     expect(tooltip.textContent).toMatch(/Source samples: 4/)
     expect(signal.querySelector('[data-rollup-band="true"]')).toBeTruthy()
     fireEvent.click(within(signal).getByRole('button', { name: 'Table' }))
@@ -1522,7 +1529,7 @@ describe('Clients', () => {
       name: 'Signal rollup table',
     })
     expect(within(table).getByRole('columnheader', { name: 'Minimum' })).toBeTruthy()
-    expect(within(table).getByText('-74 dBm')).toBeTruthy()
+    expect(within(table).getByText('−74 dBm')).toBeTruthy()
     const unavailableRadio = within(analysis).getByRole('region', {
       name: 'Channel utilization metric',
     })
@@ -1703,9 +1710,7 @@ describe('Settings — mesh editor', () => {
   // strip encryption from a backhaul during a rename.
   it('does not warn about an open mesh when editing an encrypted one', async () => {
     render(<Settings devices={[]} />)
-    expectSinglePageHeading('Settings')
-    expect(screen.getByRole('heading', { level: 1, name: 'Settings' })
-      .closest('.page-header')).toBeTruthy()
+    expectNoScreenHeading(/Desired network state and controller operations/)
     await waitFor(() => expect(screen.getByText('backhaul')).toBeTruthy())
 
     fireEvent.click(screen.getAllByText('Edit')[0])
@@ -2192,8 +2197,7 @@ describe('Devices — re-probe panel', () => {
 
   it('shows assigned functions in both the fleet row and device detail', async () => {
     await openPanel()
-    expectSinglePageHeading('Devices')
-    expect(screen.getByText(/Managed OpenWrt inventory/)).toBeTruthy()
+    expectNoScreenHeading(/Managed OpenWrt inventory/)
     expect(screen.getByRole('button', { name: 'Adopt a device' })
       .closest('.page-header-actions')).toBeTruthy()
     expect(screen.getAllByText('AP · Switch').length).toBeGreaterThanOrEqual(2)
@@ -4985,8 +4989,7 @@ describe('Logs', () => {
       },
     })
     const { unmount } = render(<Logs />)
-    expectSinglePageHeading('Logs')
-    expect(screen.getByText(/Controller, router, and audit events/)).toBeTruthy()
+    expectNoScreenHeading(/Controller, router, and audit events/)
     const sourceNotice = screen.getByRole('group', { name: 'Information: General event sources' })
     expect(sourceNotice.getAttribute('data-compact')).toBe('true')
     const coverageNotice = await screen.findByRole('group', { name: 'Warning: Router log coverage' })
@@ -5114,7 +5117,7 @@ describe('Logs', () => {
 
     const clockNotice = await screen.findByRole('group', { name: 'Warning: Router clock' })
     expect(within(clockNotice).getByRole('status').textContent ?? '').toMatch(
-      /1 router clock differs.*Gateway is ahead by about 24 hours.*ordered by router source time/i,
+      /1 router clock differs.*Gateway is ahead by about 1 d.*ordered by router source time/i,
     )
     const toggle = within(clockNotice).getByText('More information about event time')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
@@ -5151,7 +5154,7 @@ describe('Logs', () => {
 
     const notice = await screen.findByRole('group', { name: 'Warning: Router clock' })
     expect(within(notice).getByRole('status').textContent ?? '').toMatch(
-      /2 router clocks differ.*Gateway is ahead by about 6 minutes.*Office AP is behind by about 11 minutes/i,
+      /2 router clocks differ.*Gateway is ahead by about 6 min.*Office AP is behind by about 11 min/i,
     )
   })
 
@@ -5821,9 +5824,7 @@ describe('Dashboard', () => {
   it('labels the focus stat for what it counts', async () => {
     const { Dashboard } = await import('./Dashboard')
     render(<Dashboard data={data as never} />)
-    expectSinglePageHeading('Dashboard')
-    expect(screen.getByRole('heading', { level: 1, name: 'Dashboard' })
-      .closest('.page-header')).toBeTruthy()
+    expectNoScreenHeading(/Internet health, fleet status and recent controller activity/)
     expect(screen.getByText('Live controller view').closest('.page-header-actions')).toBeTruthy()
 
     expect(screen.getByText('Devices in focus')).toBeTruthy()
@@ -5973,10 +5974,10 @@ describe('Dashboard', () => {
     expect(within(path).getByText('wan')).toBeTruthy()
     expect(within(path).getByText('External ICMP target · from gateway')).toBeTruthy()
     expect(within(path).getByText('1.1.1.1 · Reachable')).toBeTruthy()
-    expect(within(health).getByText('8.0 Mbps')).toBeTruthy()
-    expect(within(health).getByText(/Last observed 2m ago/)).toBeTruthy()
-    expect(within(health).getByText('12.4 ms')).toBeTruthy()
-    expect(within(health).getByText('0.0%')).toBeTruthy()
+    expect(within(health).getByText(wholeText('8\u00a0Mbps'))).toBeTruthy()
+    expect(within(health).getByText(/Last observed 2 min ago/)).toBeTruthy()
+    expect(within(health).getByText(wholeText('12.4\u00a0ms'))).toBeTruthy()
+    expect(within(health).getByText('0%')).toBeTruthy()
     expect(within(health).getByText('Download traffic').closest('.dashboard-metric')?.textContent).not.toContain('0 bps')
     expect(within(health).getAllByRole('img')).toHaveLength(4)
     expect(within(health).getByText(/target reachability from the gateway, not gateway or ISP uptime/)).toBeTruthy()
@@ -5987,8 +5988,8 @@ describe('Dashboard', () => {
     const tableRegion = within(health).getByRole('region', { name: 'Internet health history table' })
     expect(within(tableRegion).getAllByRole('row')).toHaveLength(3)
     expect(within(tableRegion).getAllByText('Unavailable')).toHaveLength(2)
-    expect(within(tableRegion).getAllByText('0.0%')).toHaveLength(2)
-    expect(within(tableRegion).getByText('8.0 Mbps')).toBeTruthy()
+    expect(within(tableRegion).getAllByText('0%')).toHaveLength(2)
+    expect(within(tableRegion).getByText(wholeText('8\u00a0Mbps'))).toBeTruthy()
   })
 
   it('aligns sparse WAN history by timestamp and distinguishes unavailable samples from zero', async () => {
@@ -6038,9 +6039,9 @@ describe('Dashboard', () => {
       'Time', 'Download', 'Upload', 'Latency', 'Loss',
     ])
     expect(rows.slice(1).map((row) => within(row).getAllByRole('cell').slice(1).map((cell) => cell.textContent))).toEqual([
-      ['0 bps', 'Unavailable', 'Unavailable', 'Unavailable'],
-      ['Unavailable', '1.0 Mbps', '0.0 ms', 'Unavailable'],
-      ['Unavailable', '0 bps', 'Unavailable', '0.0%'],
+      ['0\u00a0bps', 'Unavailable', 'Unavailable', 'Unavailable'],
+      ['Unavailable', '1\u00a0Mbps', '0.0\u00a0ms', 'Unavailable'],
+      ['Unavailable', '0\u00a0bps', 'Unavailable', '0%'],
     ])
   })
 
@@ -6163,7 +6164,7 @@ describe('Dashboard', () => {
     expect(screen.queryByRole('button', { name: 'Review speed test' })).toBeNull()
     const consequence = document.getElementById(run.getAttribute('aria-describedby') || '')
     expect(consequence?.textContent).toMatch(
-      /librespeed via https:\/\/speed\.example.*controller host.*500 MB \+ overhead.*up to 90 seconds.*no router calls or changes.*saturate WAN.*public IP/i,
+      /librespeed via https:\/\/speed\.example.*controller host.*500\u00a0MB \+ overhead.*up to 90 seconds.*no router calls or changes.*saturate WAN.*public IP/i,
     )
 
     const impact = within(speed).getByRole('button', { name: 'Impact & consent' })
@@ -6177,7 +6178,7 @@ describe('Dashboard', () => {
     expect(within(dialog).getByText('https://speed.example/up')).toBeTruthy()
     expect(within(dialog).getByText('embedded HTTP')).toBeTruthy()
     expect(within(dialog).getByText(/public IP are visible to the provider/)).toBeTruthy()
-    expect(within(dialog).getByText('About 500 MB plus protocol overhead')).toBeTruthy()
+    expect(within(dialog).getByText(wholeText('About 500\u00a0MB plus protocol overhead', 'dd'))).toBeTruthy()
     expect(within(dialog).getAllByText('false')).toHaveLength(2)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close speed test impact and consent' }))
     await waitFor(() => expect(document.activeElement).toBe(impact))
@@ -6332,9 +6333,9 @@ describe('Dashboard', () => {
     expect(progress.getAttribute('aria-valuenow')).toBe('42')
     expect(screen.getByText(/librespeed.*embedded.*controller-host.*download.*speed\.example/)).toBeTruthy()
     expect(screen.getByText('Loaded latency')).toBeTruthy()
-    expect(screen.getByRole('meter', { name: 'Download throughput' }).getAttribute('aria-valuetext')).toBe('200.0 Mbps')
-    expect(screen.getByRole('meter', { name: 'Upload throughput' }).getAttribute('aria-valuetext')).toBe('40.0 Mbps')
-    expect(screen.getByText(/Idle 9\.0 ms latency · 1\.5 ms jitter/)).toBeTruthy()
+    expect(screen.getByRole('meter', { name: 'Download throughput' }).getAttribute('aria-valuetext')).toBe('200\u00a0Mbps')
+    expect(screen.getByRole('meter', { name: 'Upload throughput' }).getAttribute('aria-valuetext')).toBe('40\u00a0Mbps')
+    expect(screen.getByText(wholeText('Idle 9.0\u00a0ms latency · 1.5\u00a0ms jitter', '.speedtest-responsiveness > span'))).toBeTruthy()
     expect(screen.getByText('Loaded unavailable')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(api.cancelSpeedTest).toHaveBeenCalledWith(active.id))

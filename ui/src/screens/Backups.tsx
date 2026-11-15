@@ -13,8 +13,9 @@ import type {
   RestoreUpload,
   SessionInfo,
 } from '../lib/api'
-import { ago } from '../components/Chart'
-import { Banner, Button, Card, Field, Notice } from '../components/ui'
+import { dateTimeIso, dateTimeMs, decimal, duration, percent, volume } from '../lib/format'
+import { Banner, Button, Card, Field, Notice, Unknown } from '../components/ui'
+import { Age } from '../components/Quantity'
 
 const planID = 'controller-backup-export-v1'
 const activeStates = new Set<BackupJobState>(['queued', 'snapshotting', 'encrypting'])
@@ -110,14 +111,14 @@ function descriptorProblem(value: unknown) {
 function passphraseProblem(passphrase: string, confirmation: string, descriptor: BackupDescriptor) {
   if (passphrase.length > descriptor.limits.max_export_passphrase_bytes ||
     confirmation.length > descriptor.limits.max_export_passphrase_bytes) {
-    return `The export passphrase exceeds ${descriptor.limits.max_export_passphrase_bytes} UTF-8 bytes. Nothing has run.`
+    return `The export passphrase exceeds ${decimal(descriptor.limits.max_export_passphrase_bytes)} UTF-8 bytes. Nothing has run.`
   }
   if (passphrase !== confirmation) return 'The export passphrases do not match. Nothing has run.'
   if ([...passphrase].length < descriptor.limits.min_export_passphrase_characters) {
-    return `Use at least ${descriptor.limits.min_export_passphrase_characters} characters. Nothing has run.`
+    return `Use at least ${decimal(descriptor.limits.min_export_passphrase_characters)} characters. Nothing has run.`
   }
   if (new TextEncoder().encode(passphrase).byteLength > descriptor.limits.max_export_passphrase_bytes) {
-    return `The export passphrase exceeds ${descriptor.limits.max_export_passphrase_bytes} UTF-8 bytes. Nothing has run.`
+    return `The export passphrase exceeds ${decimal(descriptor.limits.max_export_passphrase_bytes)} UTF-8 bytes. Nothing has run.`
   }
   return ''
 }
@@ -125,14 +126,6 @@ function passphraseProblem(passphrase: string, confirmation: string, descriptor:
 function errorText(error: unknown) {
   if (error instanceof ApiError && record(error.body) && typeof error.body.error === 'string') return error.body.error
   return error instanceof Error ? error.message : String(error)
-}
-
-function formatBytes(value: number | undefined) {
-  if (value == null) return 'Size unavailable'
-  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1)} GB`
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} MB`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(0)} KB`
-  return `${value} B`
 }
 
 function mergeJob(current: BackupDescriptor | null, job: BackupJob) {
@@ -374,7 +367,7 @@ function BackupExport({ session }: { session: SessionInfo }) {
             <ul>{descriptor.descriptor.excludes.map((item) => <li key={item}>{item}</li>)}</ul>
             <div>{descriptor.descriptor.snapshot}</div>
             <div>{descriptor.descriptor.encryption}</div>
-            <div>Completed artifacts remain downloadable for {descriptor.limits.retention_seconds} seconds.</div>
+            <div>Completed artifacts remain downloadable for {duration(descriptor.limits.retention_seconds)}.</div>
           </div>}
           actions={<>
             <Button kind="primary" disabled={busy !== '' || Boolean(active) || Boolean(error)} onClick={() => {
@@ -427,7 +420,7 @@ function BackupExport({ session }: { session: SessionInfo }) {
             <Button disabled={busy !== ''} onClick={() => void cancel()}>{busy === 'cancel' ? 'Cancelling…' : 'Cancel export'}</Button>
           </div>
           <div className="diagnostics-progress" role="progressbar" aria-label="Controller backup export progress"
-            aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} aria-valuetext={`${active.phase}, ${progress}%`}>
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} aria-valuetext={`${active.phase}, ${percent(progress)}`}>
             <span style={{ width: `${progress}%` }} />
           </div>
         </div>}
@@ -443,10 +436,10 @@ function BackupExport({ session }: { session: SessionInfo }) {
         : <div className="diagnostics-history">{history.map((job) => <div className="diagnostics-history-row" key={job.id}>
           <div><div className="diagnostics-job-title"><strong>{job.state}</strong><span>{job.phase}</span></div>
             <div className="diagnostics-job-detail">
-              {ago(Math.floor((job.finished_at ?? job.created_at) / 1_000))} · {formatBytes(job.size_bytes)}
+              <Age ms={job.finished_at ?? job.created_at} /> · {job.size_bytes == null ? <Unknown why="the controller did not report a size for this artifact" /> : volume(job.size_bytes)}
               {job.schema_version ? ` · schema ${job.schema_version}` : ''}
               {job.controller_version ? ` · ${job.controller_version}` : ''}
-              {job.expires_at ? ` · expires ${new Date(job.expires_at).toLocaleString()}` : ''}
+              {job.expires_at ? ` · expires ${dateTimeMs(job.expires_at)}` : ''}
               {job.error ? ` · ${job.error}` : ''}
             </div>
           </div>
@@ -630,10 +623,10 @@ function restoreDescriptorProblem(value: unknown) {
 function restorePassphraseProblem(passphrase: string, descriptor: RestoreDescriptor, runtime = false) {
   const bytes = new TextEncoder().encode(passphrase).byteLength
   if (bytes > descriptor.limits.max_export_passphrase_bytes) {
-    return `The passphrase exceeds ${descriptor.limits.max_export_passphrase_bytes} UTF-8 bytes. Nothing has run.`
+    return `The passphrase exceeds ${decimal(descriptor.limits.max_export_passphrase_bytes)} UTF-8 bytes. Nothing has run.`
   }
   if (!runtime && [...passphrase].length < descriptor.limits.min_export_passphrase_characters) {
-    return `Use at least ${descriptor.limits.min_export_passphrase_characters} characters. Nothing has run.`
+    return `Use at least ${decimal(descriptor.limits.min_export_passphrase_characters)} characters. Nothing has run.`
   }
   if (runtime && !passphrase) return 'Enter the destination controller runtime passphrase. Nothing has run.'
   return ''
@@ -866,7 +859,7 @@ function ControllerRestore({ session, onAccepted }: {
     const file = artifact
     clearSecrets()
     if (!file.name.endsWith('.oowrtbak') || file.size <= 0 || file.size > descriptor.limits.max_upload_bytes) {
-      setFormIssue(`Choose a non-empty .oowrtbak file no larger than ${formatBytes(descriptor.limits.max_upload_bytes)}.`)
+      setFormIssue(`Choose a non-empty .oowrtbak file no larger than ${volume(descriptor.limits.max_upload_bytes)}.`)
       return
     }
     setBusy('upload')
@@ -1113,7 +1106,7 @@ function ControllerRestore({ session, onAccepted }: {
           : 'No restore-based router-write suppression is active.'}
         details={suppression.active ? <div className="diagnostics-disclosure">
           <div><code>restore_id={suppression.restore_id}</code></div>
-          <div>Recorded {new Date(suppression.created_at).toLocaleString()} · {suppression.reason}</div>
+          <div>Recorded {dateTimeIso(suppression.created_at)} · {suppression.reason}</div>
           <div>Resuming immediately re-enables automatic 802.11k neighbour maintenance. The reconciler may write hostapd RRM neighbour state; restored desired configuration is still not automatically Applied.</div>
         </div> : 'This status comes from the controller restore-suppression endpoint.'}
         actions={suppression.active ? <Button kind="primary" disabled={busy !== ''} onClick={openResume}>
@@ -1160,7 +1153,7 @@ function ControllerRestore({ session, onAccepted }: {
                 <div><dt>Router management calls</dt><dd><code>{String(descriptor.disclosure.router_management_calls)}</code></dd></div>
                 <div><dt>Automatic router Apply</dt><dd><code>{String(descriptor.disclosure.automatic_router_apply)}</code></dd></div>
               </dl>
-              <div>Maximum artifact: {formatBytes(descriptor.limits.max_upload_bytes)}. Preview expires after {descriptor.limits.retention_seconds} seconds; confirmation has a {descriptor.limits.confirmation_timeout_seconds}-second limit.</div>
+              <div>Maximum artifact: {volume(descriptor.limits.max_upload_bytes)}. Preview expires after {decimal(descriptor.limits.retention_seconds)} seconds; confirmation has a {decimal(descriptor.limits.confirmation_timeout_seconds)}-second limit.</div>
             </div>}
             actions={<Button disabled={busy !== ''} onClick={() => void load()}>Refresh restore state</Button>}
           />
@@ -1180,7 +1173,7 @@ function ControllerRestore({ session, onAccepted }: {
           </form>
           {upload && <Notice
             component="Stored encrypted upload"
-            summary={`${formatBytes(upload.size_bytes)} encrypted artifact · expires ${new Date(upload.expires_at).toLocaleString()}`}
+            summary={`${volume(upload.size_bytes)} encrypted artifact · expires ${dateTimeMs(upload.expires_at)}`}
             details={<div className="diagnostics-disclosure">
               <div><code>sha256={upload.sha256}</code></div>
               <div>Uploading does not decrypt the artifact or change live controller state.</div>
@@ -1222,7 +1215,7 @@ function ControllerRestore({ session, onAccepted }: {
             </div>
             <div className="diagnostics-progress" role="progressbar" aria-label="Controller restore preview progress"
               aria-valuemin={0} aria-valuemax={100} aria-valuenow={preview.progress_percent}
-              aria-valuetext={`${preview.phase}, ${preview.progress_percent}%`}>
+              aria-valuetext={`${preview.phase}, ${percent(preview.progress_percent)}`}>
               <span style={{ width: `${preview.progress_percent}%` }} />
             </div>
             {pollStopped && <div className="diagnostics-limit-note">Automatic status polling stopped after an error. Refresh explicitly; no retry ran.</div>}
@@ -1238,16 +1231,16 @@ function ControllerRestore({ session, onAccepted }: {
           {completed && completed.manifest && completed.counts && <Notice
             tone="accent"
             component="Authenticated restore preview"
-            summary={`${completed.manifest.controller_version} · schema ${completed.source_schema} → ${completed.target_schema} · ${completed.counts.devices} devices`}
+            summary={`${completed.manifest.controller_version} · schema ${completed.source_schema} → ${completed.target_schema} · ${decimal(completed.counts.devices)} devices`}
             details={<div className="diagnostics-disclosure">
               <dl className="restore-preview-counts">
-                <div><dt>Devices</dt><dd>{completed.counts.devices}</dd></div>
-                <div><dt>Credentials</dt><dd>{completed.counts.credentials}</dd></div>
-                <div><dt>Owned sections</dt><dd>{completed.counts.owned_sections}</dd></div>
-                <div><dt>WLANs</dt><dd>{completed.counts.wlans}</dd></div>
-                <div><dt>Meshes</dt><dd>{completed.counts.meshes}</dd></div>
+                <div><dt>Devices</dt><dd>{decimal(completed.counts.devices)}</dd></div>
+                <div><dt>Credentials</dt><dd>{decimal(completed.counts.credentials)}</dd></div>
+                <div><dt>Owned sections</dt><dd>{decimal(completed.counts.owned_sections)}</dd></div>
+                <div><dt>WLANs</dt><dd>{decimal(completed.counts.wlans)}</dd></div>
+                <div><dt>Meshes</dt><dd>{decimal(completed.counts.meshes)}</dd></div>
               </dl>
-              <div>Created {new Date(completed.manifest.created_at).toLocaleString()} · database {formatBytes(completed.manifest.database_size_bytes)}</div>
+              <div>Created {dateTimeIso(completed.manifest.created_at)} · database {volume(completed.manifest.database_size_bytes)}</div>
               <div><code>plan_id={completed.plan_id}</code></div>
               <div>This is an authenticated disposable preview. Live controller state is still unchanged.</div>
               {suppression?.active && <div>Confirmation is blocked by the prior restore safety gate. Resume router writes, or keep the gate and do not restore.</div>}

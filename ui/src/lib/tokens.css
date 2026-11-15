@@ -1,4 +1,10 @@
-/* Design tokens — copied from docs/UI-SPEC.md §3.
+/* Design tokens: values from design-direction.md section 3 (UI redesign).
+ *
+ * Contrast numbers (text >= 4.5:1 on every surface it can sit on, control
+ * boundaries and graphics >= 3:1) were computed with the WCAG 2.x relative
+ * luminance formula for design-direction.md section 3; see the tables there
+ * for each pair. --serious is retired: states are good, warning, critical,
+ * and the neutral/unknown dot.
  *
  * The categorical palette is validated (lightness band, chroma floor,
  * adjacent-pair CVD deltaE 8.4, normal-vision deltaE 19.3, contrast >=3:1
@@ -8,26 +14,30 @@
  *
  * Status colours are RESERVED. They never appear as a series colour, because a
  * line that happens to be red must not read as "critical".
+ *
+ * Breakpoints for new work are 720, 1024, 1280 and 1600 px and nothing else.
+ * CSS custom properties cannot be used in media queries, so the numbers are
+ * written out where they are needed. Existing media queries are not rewritten
+ * in this phase.
+ *
+ * The shell (rail, top bar, page header) is styled in src/Shell.css.
  */
 
 :root,
 [data-theme='dark'] {
   color-scheme: dark;
-  --app-topbar-height: 48px;
-  --radius-card: 6px;
-  --shadow-card: none;
-  --shadow-raised: 0 8px 28px #00000029;
   --surface-0: #0f1114;
   --surface-1: #16181c;
   --surface-2: #1e2126;
-  --border: #2a2e35;
+  --border: #272b31;
   /* Interactive boundaries stay >=3:1 against every dark surface. */
   --border-strong: #666d78;
+  --scrim: rgb(0 0 0 / 0.5);
 
   --text-primary: #f2f4f7;
   --text-secondary: #a0a6b0;
   /* Small muted copy stays >=4.5:1 against every dark surface. */
-  --text-muted: #808894;
+  --text-muted: #8a919d;
 
   --accent: #3987e5;
   --accent-soft: #1d3b63;
@@ -35,11 +45,11 @@
   --accent-text: #78b6ff;
   /* White text on the ordinary accent misses 4.5:1; filled controls use this. */
   --control-accent: #1f6fc8;
-  --selection-border: #3987e5;
+  /* Destructive filled button fill; white label is 5.60:1. */
+  --control-critical: #b83c3c;
 
   --good: #199e70;
   --warning: #c98500;
-  --serious: #d95926;
   --critical: #e66767;
 
   --series-1: #3987e5;
@@ -50,20 +60,63 @@
   --series-6: #008300;
   --series-7: #9085e9;
   --series-8: #e66767;
+
+  --shadow-card: none;
+  --shadow-raised: 0 8px 28px rgb(0 0 0 / 0.45);
+}
+
+:root {
+  /* Type: one system stack, 12/13/15/20/24 px, weights 400/500/600. */
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 20px;
+  --text-xl: 24px;
+  --leading-xs: 16px;
+  --leading-sm: 20px;
+  --leading-md: 20px;
+  --leading-lg: 28px;
+  --leading-xl: 32px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* Space, radius, layout. */
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 48px;
+  --radius-1: 2px;
+  --radius-2: 4px;
+  --radius-card: 6px;
+  --app-topbar-height: 48px;
+  --rail-width: 56px;
+  --panel-width: 440px;
+  --row-height: 36px;
+
+  /* Motion. One reduced-motion rule below sets the three durations to 0ms. */
+  --motion-fast: 120ms;
+  --motion-base: 160ms;
+  --motion-slow: 180ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
 }
 
 /* Light is SELECTED, not an inverted flip: every series colour is the
  * separately validated light-surface variant from UI-SPEC §3. */
 [data-theme='light'] {
   color-scheme: light;
-  --shadow-card: none;
-  --shadow-raised: 0 8px 28px #14171c0d;
-  --surface-0: #f5f6f8;
+  --surface-0: #ffffff;
   --surface-1: #ffffff;
-  --surface-2: #eef0f4;
-  --border: #dcdfe5;
+  --surface-2: #f4f5f7;
+  --border: #e3e6ea;
   /* Interactive boundaries stay >=3:1 against every light surface. */
   --border-strong: #848b97;
+  --scrim: rgb(20 23 28 / 0.32);
 
   --text-primary: #14171c;
   --text-secondary: #545b66;
@@ -74,12 +127,12 @@
   --accent-soft: #d7e6fa;
   --accent-text: #1d5fae;
   --control-accent: #246bc0;
-  --selection-border: #2a78d6;
+  /* Destructive filled button fill; white label is 5.63:1. */
+  --control-critical: #b93a3a;
 
-  --good: #14805b;
-  --warning: #a06a00;
-  --serious: #c04a1c;
-  --critical: #cf4747;
+  --good: #0f7a55;
+  --warning: #8f5e00;
+  --critical: #b93a3a;
 
   --series-1: #2a78d6;
   --series-2: #eb6834;
@@ -89,6 +142,9 @@
   --series-6: #008300;
   --series-7: #4a3aa7;
   --series-8: #e34948;
+
+  --shadow-card: none;
+  --shadow-raised: 0 8px 28px rgb(20 23 28 / 0.12);
 }
 
 .skip-link {
@@ -97,7 +153,7 @@
   top: -80px;
   left: 12px;
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-card);
   background: var(--control-accent);
   color: #fff;
   font-weight: 600;
@@ -105,56 +161,6 @@
 
 .skip-link:focus {
   top: 8px;
-}
-
-.app-nav-control,
-.app-nav-item {
-  background: transparent;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.app-nav-item {
-  color: var(--text-secondary);
-  letter-spacing: -0.01em;
-}
-
-.app-nav-control:hover:not(:disabled),
-.app-nav-item:hover:not([aria-current='page']) {
-  background: var(--surface-2);
-  color: var(--text-primary);
-}
-
-.app-nav-item[aria-current='page'] {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-
-.app-nav-divider {
-  display: flex;
-  width: calc(100% - 16px);
-  height: 1px;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 7px;
-  margin: 10px 0 6px;
-  background: var(--border);
-}
-
-.app-nav-divider[data-expanded='true'] {
-  height: 24px;
-  padding-left: 7px;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 400;
-  letter-spacing: 0.015em;
-}
-
-.app-nav-divider[data-expanded='true']::after {
-  height: 1px;
-  flex: 1;
-  background: var(--border);
-  content: '';
 }
 
 * {
@@ -175,7 +181,8 @@ body {
   font-family:
     ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica,
     Arial, sans-serif;
-  font-size: 13px;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
@@ -225,77 +232,6 @@ textarea::placeholder {
   opacity: 1;
 }
 
-.app-topbar {
-  display: flex;
-  flex: 0 0 var(--app-topbar-height);
-  min-height: var(--app-topbar-height);
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 0 22px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-1);
-}
-
-.app-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 14px;
-  font-weight: 500;
-  letter-spacing: -0.025em;
-}
-
-.app-account-controls {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-}
-
-.app-account-name {
-  max-width: 160px;
-  overflow: hidden;
-  color: var(--text-secondary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.app-theme-control,
-.app-signout-control {
-  min-height: 32px;
-  flex-shrink: 0;
-  padding: 4px 8px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--accent-text);
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.app-theme-control {
-  width: 32px;
-  color: var(--text-secondary);
-  font-size: 17px;
-}
-
-.app-theme-control:hover,
-.app-signout-control:hover:not(:disabled) {
-  background: var(--surface-2);
-  border-color: var(--border);
-}
-
-.app-main {
-  flex: 1;
-  min-width: 0;
-  overflow: auto;
-  padding: 22px 26px;
-  outline: none;
-  scrollbar-color: var(--border-strong) transparent;
-}
-
 .ui-card {
   min-width: 0;
   overflow: hidden;
@@ -313,9 +249,8 @@ textarea::placeholder {
   gap: 12px;
   padding: 11px 14px;
   border-bottom: 1px solid var(--border);
-  font-size: 13px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
 }
 
 .ui-card-body {
@@ -326,22 +261,22 @@ textarea::placeholder {
   padding: 14px;
 }
 
-.ui-stat-label { font-size: 12px; color: var(--text-secondary); }
-.ui-stat-value { font-size: 30px; font-weight: 600; text-align: left; line-height: 1.15; }
-.ui-stat-note { font-size: 11px; color: var(--text-muted); margin-top: 3px; overflow-wrap: anywhere; }
+.ui-stat-label { font-size: var(--text-xs); color: var(--text-secondary); }
+.ui-stat-value { font-size: var(--text-lg); font-weight: var(--weight-semibold); text-align: left; line-height: var(--leading-lg); }
+.ui-stat-note { font-size: var(--text-xs); color: var(--text-muted); margin-top: 3px; overflow-wrap: anywhere; }
 
 .ui-button {
   min-height: 32px;
   padding: 5px 11px;
   border: 1px solid var(--border-strong);
-  border-radius: 5px;
+  border-radius: var(--radius-2);
   background: var(--surface-2);
   color: var(--text-primary);
   cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
   line-height: 1.35;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease);
 }
 
 .ui-button[data-kind='primary'] {
@@ -365,108 +300,15 @@ textarea::placeholder {
 }
 
 @media (max-width: 720px) {
-  .app-main {
-    padding: 14px;
-  }
-
-  .app-topbar {
-    padding-inline: 12px;
-    gap: 8px;
-  }
-
-  .app-account-controls {
-    gap: 4px;
-  }
-
-  .app-account-name {
-    max-width: 80px;
-  }
-
   .ui-card-header,
   .ui-card-body[data-padded='true'] {
     padding: 12px;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .ui-button,
-  .app-nav-control,
-  .app-nav-item {
-    transition: none;
-  }
-}
-
-@media (max-width: 420px) {
-  .app-brand {
-    gap: 7px;
-    font-size: 14px;
-  }
-
-  .app-brand::before {
-    display: none;
-  }
-
-  .app-account-name {
-    max-width: 50px;
-  }
-}
-
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-
-.page-header {
-  display: flex;
-  min-width: 0;
-  align-items: flex-end;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 14px;
-  padding-bottom: 8px;
-}
-
-.page-header-copy {
-  flex: 1 1 280px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.page-header h1 {
-  width: fit-content;
-  max-width: 100%;
-  margin: 0;
-  font-size: clamp(24px, 2vw, 28px);
-  font-weight: 500;
-  letter-spacing: -0.035em;
-  line-height: 1.2;
-}
-
-.page-header-purpose {
-  min-width: 0;
-  margin-top: 7px;
-  overflow-wrap: anywhere;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.page-header-actions {
-  display: flex;
-  flex: 0 1 auto;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-
-.page-header-actions button,
-.page-header-actions a,
-.page-header-actions [role='button'] {
-  max-width: 100%;
-  min-height: 32px;
-  overflow-wrap: anywhere;
-  white-space: normal;
 }
 
 /* Unknown evidence has to be recoverable without hover. The reason is fixed
@@ -639,7 +481,7 @@ textarea::placeholder {
   display: flex;
   gap: 5px;
   color: var(--notice-tone-text);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 
@@ -815,7 +657,7 @@ textarea::placeholder {
 .account-empty,
 .account-picker small {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .settings-tabs {
@@ -919,7 +761,7 @@ textarea::placeholder {
 
 .ipv6-mode-choice[data-selected='true'],
 .management-mode-choice[data-selected='true'] {
-  border-color: var(--selection-border);
+  border-color: var(--accent);
   background: var(--accent-soft);
 }
 
@@ -943,7 +785,7 @@ textarea::placeholder {
 .management-mode-choice > span > span {
   margin-top: 2px;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 1.4;
 }
 
@@ -957,7 +799,7 @@ textarea::placeholder {
 .ipv6-assignment-field > span {
   padding-bottom: 2px;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: var(--text-xs);
   line-height: 1.35;
 }
 
@@ -967,7 +809,7 @@ textarea::placeholder {
   border-radius: 4px;
   background: var(--accent-soft);
   color: var(--text-primary);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .ipv6-warning-details > p:first-child {
@@ -996,7 +838,7 @@ textarea::placeholder {
 
 .ipv6-warning-solutions span {
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .radio-stat-grid,
@@ -1013,7 +855,7 @@ textarea::placeholder {
   min-width: 0;
   max-width: 100%;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .radio-plan-filters {
@@ -1052,9 +894,9 @@ textarea::placeholder {
   border-radius: 3px;
   background: var(--surface-2);
   color: var(--text-primary);
-  font-size: 9px;
+  font-size: var(--text-xs);
   font-style: normal;
-  font-weight: 800;
+  font-weight: 600;
   line-height: 1;
 }
 
@@ -1103,7 +945,7 @@ textarea::placeholder {
   border-radius: 4px;
   background: var(--surface-2);
   color: var(--text-primary);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 
@@ -1150,7 +992,7 @@ textarea::placeholder {
   padding: 6px 12px;
   border-top: 1px solid var(--border);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .pager-spacer {
@@ -1191,7 +1033,7 @@ textarea::placeholder {
   padding-left: 18px;
   overflow: auto;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .policy-set-member-picker {
@@ -1229,10 +1071,8 @@ textarea::placeholder {
 
 .account-facts dt {
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: var(--text-xs);
   font-weight: 600;
-  letter-spacing: .04em;
-  text-transform: uppercase;
 }
 
 .account-facts dd {
@@ -1294,7 +1134,7 @@ textarea::placeholder {
   align-items: center;
   flex-wrap: wrap;
   gap: 7px;
-  font-weight: 650;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 
@@ -1313,9 +1153,9 @@ textarea::placeholder {
 .account-pill {
   padding: 1px 6px;
   border: 1px solid var(--accent);
-  border-radius: 999px;
+  border-radius: var(--radius-2);
   color: var(--accent-text);
-  font-size: 10px;
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 
@@ -1358,7 +1198,7 @@ textarea::placeholder {
 
 .account-inline-error {
   color: var(--critical);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .diagnostics-page,
@@ -1376,9 +1216,9 @@ textarea::placeholder {
 .diagnostics-mode {
   padding: 2px 7px;
   border: 1px solid var(--accent);
-  border-radius: 999px;
+  border-radius: var(--radius-2);
   color: var(--accent-text);
-  font-size: 10px;
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 
@@ -1483,7 +1323,7 @@ textarea::placeholder {
 
 .restore-preview-counts dt {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .restore-preview-counts dd {
@@ -1509,7 +1349,7 @@ textarea::placeholder {
 .diagnostics-empty,
 .diagnostics-active-heading > div > div {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .diagnostics-flags dd {
@@ -1543,7 +1383,7 @@ textarea::placeholder {
 .diagnostics-progress {
   height: 7px;
   overflow: hidden;
-  border-radius: 999px;
+  border-radius: var(--radius-2);
   background: var(--surface-0);
 }
 
@@ -1552,7 +1392,7 @@ textarea::placeholder {
   height: 100%;
   border-radius: inherit;
   background: var(--accent);
-  transition: width 250ms ease;
+  transition: width var(--motion-base) var(--ease);
 }
 
 .diagnostics-history {
@@ -1579,7 +1419,7 @@ textarea::placeholder {
 
 .diagnostics-job-title span {
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .diagnostics-job-detail {
@@ -1589,12 +1429,6 @@ textarea::placeholder {
 
 .diagnostics-empty {
   padding: 14px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .diagnostics-progress span {
-    transition: none;
-  }
 }
 
 @media (max-width: 720px) {
@@ -1686,10 +1520,6 @@ textarea::placeholder {
   max-width: 1800px;
 }
 
-.dashboard-page > .page-header { padding-bottom: 0; }
-.dashboard-page > .page-header h1 { font-size: 24px; }
-.dashboard-page > .page-header .page-header-purpose { margin-top: 5px; }
-
 .statistics-page {
   display: grid;
   gap: 14px;
@@ -1713,10 +1543,8 @@ textarea::placeholder {
   display: block;
   margin-bottom: 4px;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: var(--text-xs);
   font-weight: 600;
-  letter-spacing: .04em;
-  text-transform: uppercase;
 }
 
 .statistics-range-control {
@@ -1738,7 +1566,7 @@ textarea::placeholder {
   color: var(--text-secondary);
   cursor: pointer;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 
@@ -1777,7 +1605,7 @@ textarea::placeholder {
   justify-self: end;
   max-width: 520px;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
   text-align: right;
 }
 
@@ -1811,7 +1639,7 @@ textarea::placeholder {
 .statistics-reachability-card header p {
   margin: 2px 0 0;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .statistics-freshness,
@@ -1819,9 +1647,9 @@ textarea::placeholder {
   flex: 0 0 auto;
   padding: 3px 8px;
   border: 1px solid var(--border-strong);
-  border-radius: 999px;
+  border-radius: var(--radius-2);
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: var(--text-xs);
   white-space: nowrap;
 }
 
@@ -1843,7 +1671,7 @@ textarea::placeholder {
 .statistics-history-help p {
   margin: 8px 0 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 1.6;
 }
 
@@ -1858,7 +1686,7 @@ textarea::placeholder {
   width: fit-content;
   max-width: 100%;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
   cursor: pointer;
 }
 
@@ -1900,7 +1728,7 @@ textarea::placeholder {
 
 .statistics-summary-card > span {
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .statistics-summary-card > strong {
@@ -1914,7 +1742,7 @@ textarea::placeholder {
 .statistics-summary-card > small {
   margin-top: 2px;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: var(--text-xs);
 }
 
 .statistics-chart-grid {
@@ -1958,7 +1786,7 @@ textarea::placeholder {
   margin-top: 2px;
   overflow: hidden;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: var(--text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1966,7 +1794,7 @@ textarea::placeholder {
 .statistics-series-warning,
 .statistics-series-loading {
   margin-bottom: 6px;
-  font-size: 10px;
+  font-size: var(--text-xs);
 }
 
 .statistics-series-warning {
@@ -1983,7 +1811,7 @@ textarea::placeholder {
   border-left: 3px solid var(--accent);
   background: var(--surface-1);
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .statistics-dimension-controls {
@@ -2013,7 +1841,7 @@ textarea::placeholder {
   min-height: 34px;
   place-items: center;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .statistics-reachability-figure svg {
@@ -2048,7 +1876,7 @@ textarea::placeholder {
   gap: 12px;
   margin-top: 6px;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: var(--text-xs);
 }
 
 .statistics-reachability-legend span::before {
@@ -2150,7 +1978,7 @@ textarea::placeholder {
 .dashboard-metric-note,
 .dashboard-wan-footnote {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .dashboard-freshness,
@@ -2158,7 +1986,7 @@ textarea::placeholder {
 .dashboard-health-state {
   padding: 5px 10px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-2);
   white-space: nowrap;
 }
 
@@ -2220,7 +2048,7 @@ textarea::placeholder {
   justify-content: space-between;
   gap: 10px;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .dashboard-topology-coverage {
@@ -2249,7 +2077,7 @@ textarea::placeholder {
   border-radius: 10px;
   background: var(--surface-0);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .dashboard-topology-stats strong {
@@ -2296,7 +2124,7 @@ textarea::placeholder {
 .dashboard-topology-empty,
 .dashboard-topology-note {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .dashboard-section {
@@ -2440,7 +2268,7 @@ textarea::placeholder {
 .dashboard-fleet-total span,
 .dashboard-fleet-note {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .dashboard-fleet-legend {
@@ -2468,7 +2296,7 @@ textarea::placeholder {
 
 .dashboard-fleet-legend dd {
   margin: 0;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .dashboard-fleet-note {
@@ -2492,13 +2320,13 @@ textarea::placeholder {
 
 .dashboard-activity-empty strong {
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 500;
 }
 
 .dashboard-activity-empty span:not(.dashboard-summary-icon) {
   margin-top: 4px;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .dashboard-activity-list {
@@ -2529,7 +2357,7 @@ textarea::placeholder {
   border-radius: 5px;
   background: color-mix(in srgb, var(--warning) 10%, transparent);
   color: var(--warning);
-  font-size: 10px;
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 
@@ -2547,12 +2375,12 @@ textarea::placeholder {
 .dashboard-activity-time {
   flex-shrink: 0;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: var(--text-xs);
 }
 
 .dashboard-health-state {
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 
@@ -2618,7 +2446,7 @@ textarea::placeholder {
 .dashboard-wan-path-node > span {
   overflow: hidden;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: var(--text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2661,7 +2489,7 @@ textarea::placeholder {
 .dashboard-wan-coverage-key {
   gap: 8px;
   color: var(--text-muted);
-  font-size: 9px;
+  font-size: var(--text-xs);
 }
 
 .dashboard-wan-coverage-key span {
@@ -2726,14 +2554,14 @@ textarea::placeholder {
   min-width: 0;
   overflow: hidden;
   color: var(--text-muted);
-  font-size: 9px;
+  font-size: var(--text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .dashboard-metric-label {
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .dashboard-metric-value {
@@ -2762,7 +2590,7 @@ textarea::placeholder {
   flex-direction: column;
   padding: 8px 0 12px;
   color: var(--text-muted);
-  font-size: 9px;
+  font-size: var(--text-xs);
   text-align: right;
   white-space: nowrap;
 }
@@ -2816,7 +2644,7 @@ textarea::placeholder {
   grid-template-columns: 1fr auto 1fr;
   gap: 6px;
   color: var(--text-muted);
-  font-size: 9px;
+  font-size: var(--text-xs);
 }
 
 .dashboard-trend-caption > span:nth-child(2) {
@@ -2836,7 +2664,7 @@ textarea::placeholder {
   border: 1px dashed var(--border);
   border-radius: 5px;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
   text-align: center;
 }
 
@@ -2869,7 +2697,7 @@ textarea::placeholder {
 .speedtest-progress {
   height: 6px;
   overflow: hidden;
-  border-radius: 999px;
+  border-radius: var(--radius-2);
   background: var(--surface-2);
 }
 
@@ -2885,7 +2713,7 @@ textarea::placeholder {
 .speedtest-progress[data-determinate='true'] > span {
   animation: none;
   transform: none;
-  transition: width 250ms ease;
+  transition: width var(--motion-base) var(--ease);
 }
 
 .speedtest-live-metrics {
@@ -2913,7 +2741,7 @@ textarea::placeholder {
 .speedtest-launch-consequence {
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -3014,9 +2842,7 @@ textarea::placeholder {
 
 .speedtest-plan dt {
   color: var(--text-muted);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: .04em;
+  font-size: var(--text-xs);
 }
 
 .speedtest-plan dd {
@@ -3064,10 +2890,8 @@ textarea::placeholder {
 
 .speedtest-history-heading {
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: .04em;
 }
 
 .speedtest-chart {
@@ -3079,7 +2903,7 @@ textarea::placeholder {
 
 .speedtest-chart-legend {
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .speedtest-chart-legend > span {
@@ -3107,7 +2931,7 @@ textarea::placeholder {
   margin-right: 89px;
   margin-left: 81px;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: var(--text-xs);
 }
 
 .speedtest-chart-runs {
@@ -3133,7 +2957,7 @@ textarea::placeholder {
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .speedtest-chart-run > header > span {
@@ -3156,7 +2980,7 @@ textarea::placeholder {
 .speedtest-bar-value,
 .speedtest-responsiveness {
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .speedtest-bar-value {
@@ -3205,7 +3029,7 @@ textarea::placeholder {
   visibility: hidden;
   color: var(--text-primary);
   background: var(--surface-2);
-  font-size: 10px;
+  font-size: var(--text-xs);
   line-height: 1.35;
   pointer-events: none;
   transform: translateX(-50%);
@@ -3242,7 +3066,7 @@ textarea::placeholder {
   border: 1px solid var(--border);
   border-radius: 6px;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .speedtest-table-wrap {
@@ -3255,7 +3079,7 @@ textarea::placeholder {
 .speedtest-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 11px;
+  font-size: var(--text-xs);
   white-space: nowrap;
 }
 
@@ -3269,7 +3093,7 @@ textarea::placeholder {
 
 .speedtest-table th {
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: var(--text-xs);
 }
 
 .speedtest-table tbody tr:last-child td {
@@ -3290,10 +3114,27 @@ textarea::placeholder {
   to { transform: translateX(165%); }
 }
 
+.speedtest-progress-label {
+  display: none;
+  color: var(--text-secondary);
+}
+
+/* The one reduced-motion rule. All durations come from the --motion-* tokens;
+ * the indeterminate progress bar is the only looping animation, so under
+ * reduced motion it is replaced by the static "Working…" label. */
 @media (prefers-reduced-motion: reduce) {
-  .speedtest-progress > span {
-    animation: none;
-    transform: none;
+  :root {
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-slow: 0ms;
+  }
+
+  .speedtest-progress:not([data-determinate='true']) {
+    display: none;
+  }
+
+  .speedtest-progress-label {
+    display: block;
   }
 }
 

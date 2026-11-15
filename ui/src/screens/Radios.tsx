@@ -4,6 +4,7 @@ import { api } from '../lib/api'
 import { live } from '../lib/live'
 import type { RadioChannel, RadiosResponse, RadioView } from '../lib/api'
 import { Banner, Button, Card, Notice, PageHeader, Stat } from '../components/ui'
+import { age as ageText, dateTimeMs, dbm, decimal, percent, plainNumber, withUnit } from '../lib/format'
 
 const metricKinds = [
   'radio_utilization_pct',
@@ -187,7 +188,6 @@ export function Radios() {
     <>
     <div inert={scanTarget != null} aria-hidden={scanTarget != null} style={{ display: 'grid', gap: 12 }}>
       <PageHeader
-        title="Radios & Channel Plan"
         purpose="Stable UCI radios, measured channel occupancy, and explicit RF scans."
         actions={<Button onClick={() => void load()} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</Button>}
       />
@@ -205,7 +205,7 @@ export function Radios() {
           component="Radio coverage"
           summary={(
             <div role="status">
-              Radio coverage is partial. {data.gaps.length}{' '}
+              Radio coverage is partial. {decimal(data.gaps.length)}{' '}
               {data.gaps.length === 1 ? 'source gap is' : 'source gaps are'} recorded.
             </div>
           )}
@@ -258,9 +258,9 @@ export function Radios() {
       />
 
       <div className="radio-stat-grid">
-        <Card><Stat label="Radios" value={data == null ? '—' : rows.length} /></Card>
-        <Card><Stat label="Known channel plans" value={data == null ? '—' : `${knownPlans}/${rows.length}`} tone={data != null && knownPlans === rows.length ? 'good' : 'warning'} /></Card>
-        <Card><Stat label="Reported channels" value={data == null ? '—' : channels} sub="DFS status is not inferred." /></Card>
+        <Card><Stat label="Radios" value={decimal(data == null ? null : rows.length)} /></Card>
+        <Card><Stat label="Known channel plans" value={data == null ? '—' : `${decimal(knownPlans)}/${decimal(rows.length)}`} tone={data != null && knownPlans === rows.length ? 'good' : 'warning'} /></Card>
+        <Card><Stat label="Reported channels" value={decimal(data == null ? null : channels)} sub="DFS status is not inferred." /></Card>
       </div>
 
       <Card title="Channel Plan" actions={(
@@ -289,7 +289,7 @@ export function Radios() {
           </label>
         </div>
         {rows.length > 0 ? (
-          <div role="list" aria-label={`Channel plan for ${rows.length} radios`} style={{ display: 'grid', gap: 10 }}>
+          <div role="list" aria-label={`Channel plan for ${decimal(rows.length)} radios`} style={{ display: 'grid', gap: 10 }}>
             {rows.map((row) => (
               <div role="listitem" className="radio-plan-row" key={radioID(row.deviceID, row.radio.radio_key)}>
                 <div style={{ fontSize: 12 }}>
@@ -344,13 +344,13 @@ export function Radios() {
                   </div>}</td><td style={cell}><code>{row.radio.radio_key}</code></td>
                   <td style={cell}>{bandName(row.radio.band)}</td>
                   <td style={cell}>{row.radio.current_ambiguous ? 'Ambiguous' : row.radio.current_channel ?? 'Unknown'}{row.radio.htmode ? ` · ${row.radio.htmode}` : ''}</td>
-                  <td style={cell}>{metric(values.radio_utilization_pct, '%')}</td>
-                  <td style={cell}>{metric(values.radio_interference_pct, '%')}</td>
-                  <td style={cell}>{metric(values.radio_rx_airtime_pct, '%')} / {metric(values.radio_tx_airtime_pct, '%')}</td>
-                  <td style={cell}>{metric(values.radio_retry_delta_pct, '%')} / {metric(values.radio_tx_fail_delta_pct, '%')}</td>
-                  <td style={cell}>{metric(values.radio_signal_avg_dbm, ' dBm')}</td>
+                  <td style={cell}>{metric(values.radio_utilization_pct, airtimePercent)}</td>
+                  <td style={cell}>{metric(values.radio_interference_pct, airtimePercent)}</td>
+                  <td style={cell}>{metric(values.radio_rx_airtime_pct, airtimePercent)} / {metric(values.radio_tx_airtime_pct, airtimePercent)}</td>
+                  <td style={cell}>{metric(values.radio_retry_delta_pct, retryPercent)} / {metric(values.radio_tx_fail_delta_pct, retryPercent)}</td>
+                  <td style={cell}>{metric(values.radio_signal_avg_dbm, dbm)}</td>
                   <td style={cell}>{row.radio.suggested ? <>
-                    <div>Ch {row.radio.suggested.channel} · {row.radio.suggested.score.toFixed(1)}</div>
+                    <div>Ch {row.radio.suggested.channel} · {plainNumber(row.radio.suggested.score, 1)}</div>
                     <div style={{ color: 'var(--text-muted)', fontSize: 10, whiteSpace: 'normal', maxWidth: 260 }}>
                       Based on scan {when(row.radio.suggested.observed_at)}. {row.radio.suggested.basis}
                     </div>
@@ -362,7 +362,7 @@ export function Radios() {
                         setScanTarget({ deviceID: row.deviceID, name: row.deviceName, radio: row.radio }); setAcknowledged(false); setScanError(''); setNotice('')
                       }}>Scan…</Button>
                     ) : <span title={`Capability: ${row.radio.scan_capability}`}><Unknown /></span>}
-                    {row.radio.latest_scan && <div style={{ color: 'var(--text-muted)', fontSize: 10, marginTop: 3 }}>{row.radio.latest_scan.status} · {row.radio.latest_observations.length} BSS · {when(row.radio.latest_scan.finished_at ?? row.radio.latest_scan.started_at)}</div>}
+                    {row.radio.latest_scan && <div style={{ color: 'var(--text-muted)', fontSize: 10, marginTop: 3 }}>{row.radio.latest_scan.status} · {decimal(row.radio.latest_observations.length)} BSS · {when(row.radio.latest_scan.finished_at ?? row.radio.latest_scan.started_at)}</div>}
                   </td>
                 </tr>
               )
@@ -404,7 +404,10 @@ function Unknown() {
   return <span title="The required source or capability is unavailable" style={{ color: 'var(--text-muted)' }}>Unavailable</span>
 }
 
-function metric(point: MetricValue | undefined, suffix: string) {
+const airtimePercent = (value: number) => percent(value, 0)
+const retryPercent = (value: number) => percent(value, 1)
+
+function metric(point: MetricValue | undefined, format: (value: number) => string) {
   if (point == null) return <Unknown />
   if (point.value == null || point.ts == null) {
     return point.refreshFailed
@@ -413,12 +416,12 @@ function metric(point: MetricValue | undefined, suffix: string) {
   }
   const age = Math.floor(Date.now() / 1000) - point.ts
   const stale = age > metricFreshnessSeconds || age < -60
-  const formatted = `${point.value.toFixed(1)}${suffix}`
+  const formatted = format(point.value)
   if (!stale && !point.refreshFailed) return formatted
   const label = [stale ? 'Stale' : 'Last known', point.refreshFailed ? 'refresh failed' : '']
     .filter(Boolean).join(' · ')
   return (
-    <span title={`Last metric sample was ${Math.max(0, age)} seconds ago${point.refreshFailed ? '; the latest refresh failed' : ''}`}>
+    <span title={`Last metric sample was ${ageText(point.ts)}${point.refreshFailed ? '; the latest refresh failed' : ''}`}>
       <span>{formatted}</span><br />
       <span style={{ color: 'var(--warning)', fontSize: 10 }}>{label}</span>
     </span>
@@ -440,11 +443,11 @@ function bandName(band?: string) {
 }
 
 function when(ts?: number) {
-  return ts ? new Date(ts).toLocaleString() : 'time unavailable'
+  return ts ? dateTimeMs(ts) : 'time unavailable'
 }
 
 function channelLabel(channel: RadioChannel, includeMHz: boolean) {
-  const location = `Channel ${channel.channel}${includeMHz ? ` · ${channel.mhz} MHz` : ''}`
+  const location = `Channel ${channel.channel}${includeMHz ? ` · ${withUnit(channel.mhz, 'MHz')}` : ''}`
   const state = channel.in_use
     ? `in use, availability ${channel.availability}`
     : channel.availability

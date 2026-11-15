@@ -5,7 +5,6 @@ import {
   deviceStateMismatch,
   deviceTone,
   eventText,
-  formatRate,
   invalidGatewayReasons,
   invalidGateways,
   lanExclusions,
@@ -132,16 +131,7 @@ describe('device facts', () => {
   })
 })
 
-describe('WAN formatting and validity', () => {
-  it('converts bytes per second to bits per second and picks the unit', () => {
-    expect(formatRate(125, 'B/s')).toBe('1 Kbps')
-    expect(formatRate(1_250_000, 'B/s')).toBe('10.0 Mbps')
-    expect(formatRate(250_000_000, 'B/s')).toBe('2.0 Gbps')
-    expect(formatRate(999, 'bps')).toBe('999 bps')
-    expect(formatRate(1_500_000)).toBe('1.5 Mbps')
-    expect(formatRate(0, 'B/s')).toBe('0 bps')
-  })
-
+describe('WAN sample validity', () => {
   it('accepts only finite, non-negative samples, and loss only up to 100', () => {
     expect(validWANValue('download_bps', 0)).toBe(true)
     expect(validWANValue('download_bps', 12.5)).toBe(true)

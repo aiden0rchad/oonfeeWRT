@@ -1,9 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { api } from '../lib/api'
 import type { Client, Device } from '../lib/api'
 import { clientEntries, deviceEntries, searchPalette } from '../lib/paletteSearch'
 import type { PaletteEntry, PaletteGroupID, PaletteMatch, PaletteTarget } from '../lib/paletteSearch'
+import { decimal } from '../lib/format'
 import './CommandPalette.css'
 
 const CLIENT_CACHE_MS = 30_000
@@ -11,6 +12,8 @@ const CLIENT_CACHE_MS = 30_000
 // is the whole searchable set; a larger inventory is reported, not hidden.
 const CLIENT_LIMIT = 5000
 const GROUP_LABELS: Record<PaletteGroupID, string> = { screens: 'Screens', devices: 'Devices', clients: 'Clients' }
+// Space between the search field and the palette opened under it.
+const ANCHOR_GAP = 4
 
 // The same rule ControllerUpdateNotice uses to decide a dialog owns the page.
 const blockingModalSelector = [
@@ -41,17 +44,21 @@ export function paletteShortcutLabel(): string {
 
 /**
  * Cmd+K (Apple) or Ctrl+K (elsewhere) toggles the palette from anywhere,
- * including a text field. While another modal owns the page the chord is left
- * alone, so it can never discard a half-filled editor by navigating away.
+ * including a text field. While another modal owns the page the chord does not
+ * open the palette, so it can never discard a half-filled editor by navigating
+ * away. An open palette is the exception: the chord always closes it, because
+ * the palette sits above whatever else is open and owns the keyboard.
  */
-export function usePaletteShortcut(onToggle: () => void, enabled: boolean): void {
+export function usePaletteShortcut(onToggle: () => void, enabled: boolean, paletteOpen: boolean): void {
   const toggle = useRef(onToggle)
   toggle.current = onToggle
+  const isOpen = useRef(paletteOpen)
+  isOpen.current = paletteOpen
   useEffect(() => {
     if (!enabled) return
     const onKey = (event: KeyboardEvent) => {
       if (event.repeat || event.isComposing || !isPaletteChord(event)) return
-      if (hasBlockingModal()) return
+      if (!isOpen.current && hasBlockingModal()) return
       event.preventDefault()
       toggle.current()
     }
@@ -63,23 +70,62 @@ export function usePaletteShortcut(onToggle: () => void, enabled: boolean): void
 }
 
 function SearchIcon() {
-  return <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+  return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
     <circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" />
   </svg>
 }
 
-/** The top-bar button: the only way in on a device without a keyboard. */
-export function PaletteTrigger({ onOpen }: { onOpen: () => void }) {
-  const shortcut = paletteShortcutLabel()
-  return <button className="app-palette-control" type="button"
+/** The query inside `text`, marked, when `range` says where it is. */
+function Marked({ text, range }: { text: string; range: [number, number] | null }) {
+  if (!range) return <>{text}</>
+  return <>{text.slice(0, range[0])}<mark>{text.slice(range[0], range[1])}</mark>{text.slice(range[1])}</>
+}
+
+/** Below 720 px the field is a 44 px icon button; the same query as CommandPalette.css and Shell.css. */
+const NARROW_QUERY = '(max-width: 719.98px)'
+
+/**
+ * The top-bar search field, on every screen. Focusing it (Tab), clicking it or
+ * pressing Enter or Space opens the palette. The palette hands focus back here
+ * when it closes, and that return must not open it again: after a close the
+ * field ignores focus until focus has left it once. Below 720 px it is an icon
+ * button, which opens on activation only.
+ */
+export function PaletteTrigger({ open, onOpen }: { open: boolean; onOpen: () => void }) {
+  const id = useId()
+  const button = useRef<HTMLButtonElement>(null)
+  // False from a close until focus leaves the field (or never came back to it).
+  const armed = useRef(true)
+  const wasOpen = useRef(open)
+  // A layout effect: it runs before the dialog's own effect closes it and
+  // returns focus, wherever the two sit in the tree.
+  useLayoutEffect(() => {
+    const closed = wasOpen.current && !open
+    wasOpen.current = open
+    if (!closed) return
+    armed.current = false
+    // The dialog restores focus while it closes, within the same task. If focus
+    // did not come back here, there is nothing to ignore.
+    const timer = window.setTimeout(() => {
+      if (document.activeElement !== button.current) armed.current = true
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [open])
+  return <button ref={button} className="app-palette-control" data-palette-anchor="" type="button"
     aria-label="Search"
+    aria-describedby={`${id}-text ${id}-hint`}
     aria-haspopup="dialog"
     aria-keyshortcuts={applePlatform() ? 'Meta+K' : 'Control+K'}
-    title={`Search screens, devices and clients (${shortcut})`}
-    onClick={onOpen}>
+    onFocus={() => {
+      if (!armed.current || open) return
+      if (typeof window.matchMedia === 'function' && window.matchMedia(NARROW_QUERY).matches) return
+      onOpen()
+    }}
+    onBlur={() => { armed.current = true }}
+    onClick={() => { if (!open) onOpen() }}>
     <SearchIcon />
-    <span className="app-palette-control-text">Search</span>
-    <kbd className="app-palette-control-hint">{shortcut}</kbd>
+    <span id={`${id}-text`} className="app-palette-control-text">Search devices, clients and screens</span>
+    <kbd id={`${id}-hint`} className="app-palette-control-hint">{paletteShortcutLabel()}</kbd>
   </button>
 }
 
@@ -109,6 +155,7 @@ export function CommandPalette({ open, onClose, screens, devices, onSelect }: {
   const dialog = useRef<HTMLDialogElement>(null)
   const [inventory, setInventory] = useState<ClientInventory>({ rows: null, total: 0, loading: false, error: '' })
   const fetchedAt = useRef(0)
+  const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null)
   const request = useRef(0)
   const isOpen = useRef(open)
   isOpen.current = open
@@ -143,6 +190,23 @@ export function CommandPalette({ open, onClose, screens, devices, onSelect }: {
   }, [open])
   useEffect(() => () => { request.current++ }, [])
 
+  // Where the search field is, measured as the palette opens and whenever the
+  // window changes size. The stylesheet uses it from 720 px up; with no field on
+  // the page the palette keeps its own position.
+  useLayoutEffect(() => {
+    if (!open) return
+    const measure = () => {
+      const rect = document.querySelector('[data-palette-anchor]')?.getBoundingClientRect()
+      if (!rect || (rect.width === 0 && rect.height === 0)) { setAnchor(null); return }
+      const top = Math.round(rect.bottom + ANCHOR_GAP)
+      const right = Math.max(0, Math.round(document.documentElement.clientWidth - rect.right))
+      setAnchor((previous) => previous && previous.top === top && previous.right === right ? previous : { top, right })
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [open])
+
   // Closing here, before the caller navigates, matters twice over: the page is
   // no longer inert when the destination takes focus, and the dialog's own
   // focus restore has already run so it cannot take that focus back.
@@ -162,6 +226,8 @@ export function CommandPalette({ open, onClose, screens, devices, onSelect }: {
     ref={dialog}
     className="command-palette"
     aria-label="Search"
+    data-anchored={anchor ? '' : undefined}
+    style={anchor ? { '--palette-top': `${anchor.top}px`, '--palette-right': `${anchor.right}px` } as CSSProperties : undefined}
     onCancel={(event) => { event.preventDefault(); onClose() }}
     // The close event arrives a task after close(). By then the palette may
     // have been opened again, and that event must not close the new one.
@@ -252,7 +318,7 @@ function PaletteBody({ screens, devices, inventory, onClose, onChoose }: {
   const option = (match: PaletteMatch) => {
     index++
     const at = index
-    const { entry, range } = match
+    const { entry, range, detailRange } = match
     return <div key={entry.key} id={optionID(at)} role="option" aria-selected={at === highlighted}
       className="command-palette-option"
       onMouseMove={() => { if (at !== highlighted) setActive(at) }}
@@ -260,12 +326,8 @@ function PaletteBody({ screens, devices, inventory, onClose, onChoose }: {
       onClick={() => onChoose(entry.target)}>
       <span className="command-palette-presence" data-online={entry.online === undefined ? undefined : String(entry.online)} aria-hidden="true" />
       <span className="command-palette-option-copy">
-        <span className="command-palette-option-label">
-          {range
-            ? <>{entry.label.slice(0, range[0])}<mark>{entry.label.slice(range[0], range[1])}</mark>{entry.label.slice(range[1])}</>
-            : entry.label}
-        </span>
-        {entry.detail && <span className="command-palette-option-detail">{entry.detail}</span>}
+        <span className="command-palette-option-label"><Marked text={entry.label} range={range} /></span>
+        {entry.detail && <span className="command-palette-option-detail"><Marked text={entry.detail} range={detailRange} /></span>}
       </span>
     </div>
   }
@@ -300,7 +362,7 @@ function PaletteBody({ screens, devices, inventory, onClose, onChoose }: {
           <div id={`${id}-${group.id}`} className="command-palette-group-label" role="presentation">{GROUP_LABELS[group.id]}</div>
           {group.matches.map(option)}
           {group.total > group.matches.length && <div className="command-palette-more" role="presentation">
-            {(group.total - group.matches.length).toLocaleString()} more — keep typing
+            {decimal(group.total - group.matches.length)} more — keep typing
           </div>}
         </div>)}
       </div>
@@ -308,7 +370,7 @@ function PaletteBody({ screens, devices, inventory, onClose, onChoose }: {
       {inventory.rows === null && inventory.loading && <p className="command-palette-note" role="status">Loading clients…</p>}
       {inventory.error && <p className="command-palette-note" data-tone="critical" role="alert">Clients could not load: {inventory.error}</p>}
       {unsearched && <p className="command-palette-note">
-        Only the first {inventory.rows!.length.toLocaleString()} of {inventory.total.toLocaleString()} clients are searchable here.
+        Only the first {decimal(inventory.rows!.length)} of {decimal(inventory.total)} clients are searchable here.
       </p>}
     </div>
     <div className="command-palette-hints" aria-hidden="true">

@@ -1,5 +1,6 @@
 import type { DashboardMetric } from '../../lib/api'
-import { formatRate, validWANValue } from '../../lib/dashboardFacts'
+import { validWANValue } from '../../lib/dashboardFacts'
+import { decimal, rate } from '../../lib/format'
 import { wanTrendCeiling } from '../Dashboard'
 
 const WIDTH = 240
@@ -55,7 +56,7 @@ export function CleanSparkline({ label, metric }: { label: string; metric: Dashb
       viewBox={`0 0 ${WIDTH} 32`}
       preserveAspectRatio="none"
       role="img"
-      aria-label={`${label}, past six hours in five-minute averages: ${observed.length} available and ${missing} unavailable samples; zero-based scale to ${formatRate(ceiling, metric.unit)}`}
+      aria-label={`${label}, past six hours in five-minute averages: ${decimal(observed.length)} available and ${decimal(missing)} unavailable samples; zero-based scale to ${rate(ceiling, metric.unit)}`}
     >
       <line className="clean-spark-baseline" x1={0} x2={WIDTH} y1={BASE} y2={BASE} />
       {runs(valid, true).map(([from, to]) => {

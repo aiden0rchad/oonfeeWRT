@@ -199,6 +199,7 @@ describe('Opening an item on request', () => {
     })
 
     it('does not leave focus on the body when a requested panel closes: the device button if listed, else the heading', () => {
+      render(<h1>Devices</h1>) // the shell provides the real page heading
       const view = render(<Devices devices={[gateway, accessPoint]} openDeviceID={2} />)
       fireEvent.click(screen.getByRole('button', { name: 'Close' }))
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open device Studio access point' }))
@@ -211,6 +212,7 @@ describe('Opening an item on request', () => {
     })
 
     it('leaves a panel opened by a click to hand focus back itself, and adds no attributes without a request', () => {
+      render(<h1>Devices</h1>) // the shell provides the real page heading
       render(<Devices devices={[gateway]} />)
       const card = screen.getByRole('button', { name: 'Open device Office gateway' })
       card.focus()
@@ -256,6 +258,7 @@ describe('Opening an item on request', () => {
     })
 
     it('does not leave focus on the body when a requested panel closes: the client button if listed, else the heading', async () => {
+      render(<h1>Client Devices</h1>) // the shell provides the real page heading
       const view = render(<Clients openClient={found} />)
       await waitFor(() => expect(screen.getByRole('button', { name: 'Open observability for Kitchen sensor' })).toBeTruthy())
       fireEvent.click(screen.getByRole('button', { name: 'Close client observability' }))

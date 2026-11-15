@@ -2,6 +2,7 @@ import { Children, isValidElement, useCallback, useEffect, useId, useRef, useSta
 import type { CSSProperties, MouseEventHandler, ReactNode, RefObject } from 'react'
 import { moveColumn, orderColumns, parsePrefs } from '../lib/columns'
 import type { ColumnPrefs } from '../lib/columns'
+import { decimal, range } from '../lib/format'
 
 export type { ColumnPrefs }
 export { orderColumns, moveColumn }
@@ -41,50 +42,41 @@ export function CopyButton({ target, label }: { target: RefObject<HTMLElement | 
   </div>
 }
 
-/** Status pill. The dot is never the only signal — UI-SPEC §3 calls colour-only
- *  status a genuine accessibility flaw and says not to inherit it, so the text
- *  always ships alongside. */
+/** State as a dot and a word (design direction 3.1). The dot is never the only
+ *  signal: the word always ships alongside, and the dot's shape differs for
+ *  unknown (hollow ring) so colour is not the only cue either.
+ *  Non-healthy states colour both dot and word; healthy states print the word
+ *  in the primary text colour with a neutral dot (no green: `--good` is kept for
+ *  "recovered" and passed verification). */
+type StatusTone = 'accent' | 'neutral' | 'warning' | 'critical' | 'unknown'
+
+function statusTone(value: string): StatusTone {
+  if (value === 'measured') return 'accent'
+  if (value === 'online' || value === 'wireless') return 'neutral'
+  if (value === 'offline' || value === 'blocked') return 'critical'
+  if (value === 'pending' || value === 'ambiguous') return 'warning'
+  return 'unknown'
+}
+
 export function Status({ value }: { value: string }) {
-  const colour =
-    value === 'measured'
-      ? 'var(--accent)'
-      : value === 'online' || value === 'wireless'
-      ? 'var(--good)'
-      : value === 'offline' || value === 'blocked'
-        ? 'var(--critical)'
-        : value === 'pending' || value === 'ambiguous'
-          ? 'var(--warning)'
-          : 'var(--text-muted)'
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-      <span
-        aria-hidden
-        style={{
-          width: 7,
-          height: 7,
-          borderRadius: '50%',
-          background: colour,
-          flex: '0 0 auto',
-        }}
-      />
-      <span>{value}</span>
+    <span className="ui-status" data-tone={statusTone(value)}>
+      <span className="ui-status-dot" aria-hidden />
+      <span className="ui-status-word">{value}</span>
     </span>
   )
 }
 
 export function PageHeader({
-  title,
   purpose,
   actions,
 }: {
-  title: string
   purpose: string
   actions?: ReactNode
 }) {
   return (
     <header className="page-header">
       <div className="page-header-copy">
-        <h1>{title}</h1>
         <div className="page-header-purpose">{purpose}</div>
       </div>
       {actions != null && <div className="page-header-actions">{actions}</div>}
@@ -1058,11 +1050,11 @@ function ColumnPicker<T>({
           cursor: 'pointer',
         }}
       >
-        Customize columns{nHidden > 0 ? ` (${nHidden} hidden)` : ''}
+        Customize columns{nHidden > 0 ? ` (${decimal(nHidden)} hidden)` : ''}
       </button>
       {virtualized && (
         <span title="Find-in-page only searches rendered rows.">
-          {rowCount.toLocaleString()} rows, drawn as you scroll — ⌘F searches
+          {decimal(rowCount)} rows, drawn as you scroll — ⌘F searches
           only what is on screen
         </span>
       )}
@@ -1234,6 +1226,11 @@ export function SlideOver({
       'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
     ) ?? []).filter((el) => !el.hidden && el.getAttribute('aria-hidden') !== 'true')
     const onKey = (e: KeyboardEvent) => {
+      // Escape closes the innermost open thing only. A disclosure opened over
+      // the panel (the account menu, the navigation drawer) handles its key
+      // first and calls preventDefault; the panel then leaves that key alone.
+      // Likewise nothing is trapped while the panel's own page is inert.
+      if (e.defaultPrevented || panel?.closest('[inert]')) return
       if (e.key === 'Escape') {
         e.preventDefault()
         close.current()
@@ -1275,9 +1272,11 @@ export function SlideOver({
         onMouseDown={() => close.current()}
         style={{
           position: 'fixed',
-          inset: 0,
+          // Below the top bar, like the panel: the breadcrumb ("Devices / name") stays a working link while the panel is open.
+          // The shell publishes the bar's real bottom edge; it is taller than 48 px when a narrow title wraps.
+          inset: 'var(--app-topbar-offset, var(--app-topbar-height)) 0 0 0',
           zIndex: 19,
-          background: 'rgb(0 0 0 / 32%)',
+          background: 'var(--scrim)',
         }}
       />
       <div
@@ -1288,7 +1287,7 @@ export function SlideOver({
         aria-labelledby={titleID}
         style={{
           position: 'fixed',
-          top: 'var(--app-topbar-height)',
+          top: 'var(--app-topbar-offset, var(--app-topbar-height))',
           right: 0,
           bottom: 0,
           width: 'min(370px, 100vw)',
@@ -1312,6 +1311,7 @@ export function SlideOver({
         >
           <strong id={titleID} style={{ fontSize: 13 }}>{title}</strong>
           <button
+            className="ui-slideover-close"
             onClick={() => close.current()}
             aria-label="Close"
             style={{
@@ -1458,7 +1458,7 @@ function FilterOption({
         alignItems: 'center',
         padding: '3px 7px',
         borderRadius: 4,
-        border: `1px solid ${active ? 'var(--selection-border)' : 'transparent'}`,
+        border: `1px solid ${active ? 'var(--accent)' : 'transparent'}`,
         cursor: 'pointer',
         fontSize: 12,
         fontWeight: active ? 600 : 400,
@@ -1468,7 +1468,7 @@ function FilterOption({
     >
       <span>{label}</span>
       <span className="num" style={{ color: 'var(--text-secondary)' }}>
-        {count.toLocaleString()}
+        {decimal(count)}
       </span>
     </button>
   )
@@ -1491,7 +1491,7 @@ export function Pager({
   return (
     <div className="pager">
       <span className="num">
-        {from.toLocaleString()}–{to.toLocaleString()} of {total.toLocaleString()}
+        {range(from, to, total)}
       </span>
       <div className="pager-spacer" />
       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>

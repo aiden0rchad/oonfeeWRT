@@ -4,6 +4,8 @@ import type { SessionInfo } from '../lib/api'
 import type { FirmwareInventory, FirmwareResult } from '../lib/firmware'
 import { Banner, Button, Card, PageHeader, Status } from '../components/ui'
 import { DeviceGlyph } from '../components/DeviceGlyph'
+import { Quantity } from '../components/Quantity'
+import { dateTimeMs, volume } from '../lib/format'
 import './Firmware.css'
 
 const stateNames: Record<FirmwareResult['state'], string> = {
@@ -51,7 +53,7 @@ export function Firmware({ session, embedded = false }: { session: SessionInfo; 
   return <div className="firmware-page">
     {embedded
       ? <div className="page-header-actions"><Button disabled={checking != null} onClick={() => setRevision((value) => value + 1)}>Refresh inventory</Button></div>
-      : <PageHeader title="Firmware" purpose="Know what your routers run and review official maintenance updates."
+      : <PageHeader purpose="Know what your routers run and review official maintenance updates."
           actions={<Button disabled={checking != null} onClick={() => setRevision((value) => value + 1)}>Refresh inventory</Button>} />}
     {error && <div role="alert"><Banner tone="critical">Firmware inventory unavailable: {error}</Banner></div>}
     {!inventory && !error && <div role="status">Loading stored firmware identity…</div>}
@@ -72,9 +74,9 @@ export function Firmware({ session, embedded = false }: { session: SessionInfo; 
             {result && <section className="firmware-result" aria-label={`Firmware result for ${device.name}`}>
               <strong>{stateNames[result.state] ?? 'Unrecognized catalogue response'}</strong>
               {result.latest_version && <p>Latest listed in branch: <b>{result.latest_version}</b></p>}
-              <p>{result.message}</p><small>Checked {new Date(result.checked_at).toLocaleString()}</small>
+              <p>{result.message}</p><small>Checked {dateTimeMs(result.checked_at)}</small>
               {result.image && <details><summary>Image metadata and limitations</summary>
-                <p className="firmware-image-name">{result.image.name}</p><dl><dt>Size</dt><dd>{(result.image.size / 1048576).toFixed(1)} MiB</dd><dt>SHA-256</dt><dd><code>{result.image.sha256}</code></dd></dl>
+                <p className="firmware-image-name">{result.image.name}</p><dl><dt>Size</dt><dd><Quantity text={volume(result.image.size)} /></dd><dt>SHA-256</dt><dd><code>{result.image.sha256}</code></dd></dl>
                 <p>This is published catalogue metadata, not verification of downloaded bytes or permission to flash.</p>
                 {officialFirmwareURL(result.image.url) && <a href={officialFirmwareURL(result.image.url)} target="_blank" rel="noopener noreferrer">Open official image link ↗</a>}
                 <ul>{(result.limitations ?? []).map((item) => <li key={item}>{item}</li>)}</ul>

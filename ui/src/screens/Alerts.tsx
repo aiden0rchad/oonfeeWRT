@@ -3,6 +3,7 @@ import { api } from '../lib/api'
 import type { Device, SessionInfo } from '../lib/api'
 import type { AlertCondition, AlertResponse, AlertRule, AlertRuleInput } from '../lib/alerts'
 import { Banner, Button, Card, Field, PageHeader } from '../components/ui'
+import { dateTime, decimal, duration, measure } from '../lib/format'
 import './Alerts.css'
 
 const conditions: Record<AlertCondition, { label: string; unit: string; remedy: string }> = {
@@ -11,7 +12,7 @@ const conditions: Record<AlertCondition, { label: string; unit: string; remedy: 
   wan_loss: { label: 'WAN packet loss', unit: '%', remedy: 'Check the WAN cable, modem and provider status. The probe target may also limit ICMP; packet loss is not a diagnosis on its own.' },
 }
 const newRule = (): AlertRuleInput => ({ name: '', condition: 'device_offline', device_id: 0, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600, enabled: false })
-const when = (value: number | null) => value == null ? 'Not yet' : new Date(value * 1000).toLocaleString()
+const when = (value: number | null) => value == null ? 'Not yet' : dateTime(value)
 
 export function Alerts({ devices, session }: { devices: Device[]; session: SessionInfo }) {
   const owner = session.role === 'owner'
@@ -79,7 +80,7 @@ export function Alerts({ devices, session }: { devices: Device[]; session: Sessi
   const evaluationStale = data?.evaluated_at != null && (now - data.evaluated_at > 180 || data.evaluated_at - now > 60)
 
   return <div className="alerts-page">
-    <PageHeader title="Alerts" purpose="Know what needs attention, why it matters, and what to check next."
+    <PageHeader purpose="Know what needs attention, why it matters, and what to check next."
       actions={<><Button onClick={() => void refresh()} disabled={busy}>Refresh</Button>{owner && <Button kind="primary" onClick={() => edit()} disabled={busy || !data}>Create rule</Button>}</>} />
     {loadError && <div role="alert"><Banner tone="critical">Alerts could not refresh: {loadError}{data && '. Last successful state remains visible.'}</Banner></div>}
     {error && <div role="alert"><Banner tone="critical">{error}</Banner></div>}
@@ -87,8 +88,8 @@ export function Alerts({ devices, session }: { devices: Device[]; session: Sessi
     {!data && !loadError && <div role="status">Loading alert rules…</div>}
     {data && <>
       <div className="alerts-summary">
-        <div><span>Rules</span><strong>{rules.length}</strong><small>{rules.filter((rule) => rule.enabled).length} enabled</small></div>
-        <div><span>Need attention</span><strong>{data.counts?.open_incidents ?? incidents.filter((incident) => incident.state === 'firing').length}</strong><small>{data.counts ? 'Open retained incidents' : 'Open incidents shown'}</small></div>
+        <div><span>Rules</span><strong>{decimal(rules.length)}</strong><small>{decimal(rules.filter((rule) => rule.enabled).length)} enabled</small></div>
+        <div><span>Need attention</span><strong>{decimal(data.counts?.open_incidents ?? incidents.filter((incident) => incident.state === 'firing').length)}</strong><small>{data.counts ? 'Open retained incidents' : 'Open incidents shown'}</small></div>
         <div><span>Delivery</span><strong className="alerts-summary-word">{data.delivery.enabled && data.delivery.configured ? 'Webhook' : 'In app'}</strong><small>{data.delivery.enabled && data.delivery.configured ? data.delivery.host : 'No external notifications enabled'}</small></div>
       </div>
       {(data.evaluated_at == null || evaluationStale) && <p className="alerts-hint" role="status">{data.evaluated_at == null
@@ -127,7 +128,7 @@ export function Alerts({ devices, session }: { devices: Device[]; session: Sessi
           <div className="alert-rule-heading"><div><h2>{rule.name}</h2><p>{devices.find((device) => device.id === rule.device_id)?.name || `Device ${rule.device_id}`} · {conditions[rule.condition]?.label ?? rule.condition}</p></div>
             <span className="alert-state" data-state={rule.state}>{rule.state === 'clear' ? 'Clear' : rule.state === 'unknown' ? 'Awaiting evidence' : rule.state === 'pending' ? 'Observing' : rule.state === 'firing' ? 'Needs attention' : 'Disabled'}</span></div>
           <p className="alert-rule-reason">{rule.reason || (rule.enabled ? 'Waiting for evaluation.' : 'Enable this rule to begin evaluation.')}</p>
-          <div className="alert-rule-facts"><span>Sustained {rule.hold_seconds / 60} min</span><span>Cooldown {rule.cooldown_seconds / 60} min</span>{rule.condition !== 'device_offline' && <span>Threshold &gt; {rule.threshold} {conditions[rule.condition].unit}</span>}</div>
+          <div className="alert-rule-facts"><span>Sustained {duration(rule.hold_seconds)}</span><span>Cooldown {duration(rule.cooldown_seconds)}</span>{rule.condition !== 'device_offline' && <span>Threshold &gt; {measure(rule.threshold, conditions[rule.condition].unit)}</span>}</div>
           <details><summary>What to check</summary><p>{conditions[rule.condition]?.remedy}</p><p>Last evidence: {when(rule.observed_at)}. Missing evidence never confirms that an incident has recovered.</p></details>
           {owner && <div className="alerts-actions">
             <Button disabled={busy} onClick={() => edit(rule)}>Edit</Button>

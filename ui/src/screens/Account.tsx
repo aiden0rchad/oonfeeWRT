@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import type { Account as AccountDTO, AccountSession, SessionInfo } from '../lib/api'
-import { ago } from '../components/Chart'
+import { Age } from '../components/Quantity'
+import { dateTime } from '../lib/format'
 import { Banner, Button, Card, Field, Notice } from '../components/ui'
 
 export function Account({
@@ -169,7 +170,7 @@ export function Account({
                     {item.current && <span className="account-pill">Current</span>}
                   </div>
                   <div className="account-row-detail">
-                    {item.peer_address || 'Peer address unavailable'} · last active {ago(item.last_seen_at)} · expires {new Date(item.expires_at * 1000).toLocaleString()}
+                    {item.peer_address || 'Peer address unavailable'} · last active <Age seconds={item.last_seen_at} /> · expires {dateTime(item.expires_at)}
                   </div>
                 </div>
                 <Button

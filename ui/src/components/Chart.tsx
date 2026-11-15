@@ -2,8 +2,9 @@ import { useEffect, useRef } from 'react'
 import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
 import type { Point } from '../lib/api'
+import { axisTimes, dateTime, decimal } from '../lib/format'
 
-const axisFont = '11px ui-sans-serif, system-ui, sans-serif'
+const axisFont = '12px ui-sans-serif, system-ui, sans-serif'
 
 export type TimeChartPoint = Pick<Point, 'ts' | 'cnt'> & {
   avg: number | null
@@ -122,6 +123,7 @@ export function TimeChart({
           grid: { show: false },
           ticks: { stroke: grid },
           font: axisFont,
+          values: (_u, ticks) => axisTimes(ticks),
         },
         {
           stroke: ink,
@@ -144,7 +146,7 @@ export function TimeChart({
         },
       ],
       series: [
-        { value: (_u, v) => (v == null ? '' : new Date(v * 1000).toLocaleString()) },
+        { value: (_u, v) => (v == null ? '' : dateTime(v, { seconds: true })) },
         // The band, drawn first so the average sits on top of it.
         { stroke: 'transparent', fill: hexWithAlpha(stroke, 0.10), points: { show: false } },
         { stroke: 'transparent', fill: 'transparent', points: { show: false } },
@@ -183,7 +185,7 @@ export function TimeChart({
   // matters most — "why is this one blank and the one above it not?" is a
   // question only the note answers.
   const footnote = (resolution || note) && (
-    <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
+    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', marginTop: 4 }}>
       {note}
       {note && resolution && observed.length > 0 && ' · '}
       {resolution && observed.length > 0 && (
@@ -196,7 +198,7 @@ export function TimeChart({
   )
 
   const chartSummary = observed.length > 0
-    ? `${label}: ${observed.length} observed rollup bucket${observed.length === 1 ? '' : 's'} from ${new Date(observed[0].ts * 1000).toLocaleString()} to ${new Date(observed.at(-1)!.ts * 1000).toLocaleString()}. Latest average ${format(observed.at(-1)!.avg)}; observed range ${format(Math.min(...observed.map((point) => point.min)))} to ${format(Math.max(...observed.map((point) => point.max)))}.`
+    ? `${label}: ${decimal(observed.length)} observed rollup bucket${observed.length === 1 ? '' : 's'} from ${dateTime(observed[0].ts, { seconds: true })} to ${dateTime(observed.at(-1)!.ts, { seconds: true })}. Latest average ${format(observed.at(-1)!.avg)}; observed range ${format(Math.min(...observed.map((point) => point.min)))} to ${format(Math.max(...observed.map((point) => point.max)))}.`
     : `${label}: ${emptyNote ?? 'No data yet — telemetry is written every five minutes'}.`
 
   if (observed.length === 0) {
@@ -210,7 +212,7 @@ export function TimeChart({
             display: 'grid',
             placeItems: 'center',
             color: 'var(--text-muted)',
-            fontSize: 12,
+            fontSize: 'var(--text-xs)',
             border: '1px dashed var(--border)',
             borderRadius: 6,
             padding: '0 12px',
@@ -280,64 +282,4 @@ export function axisLabels(
 ): string[] {
   const step = vals.length > 1 ? Math.abs(vals[1] - vals[0]) : 0
   return vals.map((v) => format(v, step))
-}
-
-// ---- value formatters ----
-
-/**
- * Decimals needed for two ticks `step` apart to render differently.
- *
- * Capped at three: past that the labels are wider than the information in them,
- * and an axis that needs four decimals to separate its ticks is telling you the
- * series is flat, which is better said by a flat line than by a precise one.
- */
-function decimalsFor(step: number): number {
-  return Math.min(3, Math.max(0, Math.ceil(-Math.log10(step))))
-}
-
-export const fmt = {
-  bytesPerSec(v: number): string {
-    const units = ['B/s', 'kB/s', 'MB/s', 'GB/s']
-    let i = 0
-    while (v >= 1000 && i < units.length - 1) {
-      v /= 1000
-      i++
-    }
-    return `${v.toFixed(v < 10 && i > 0 ? 1 : 0)} ${units[i]}`
-  },
-  /**
-   * A percentage, with enough decimals that neighbouring ticks differ.
-   *
-   * `step` is the spacing between axis ticks when the caller knows it. Without
-   * it the decimals were chosen from the VALUE's magnitude, which is the wrong
-   * input: an axis spanning 0.6 points around 63 wants a decimal just as much
-   * as one spanning 0.6 around 6, and rendered every tick as "63%" instead.
-   * The magnitude rule stays as the fallback for callers with no axis — a
-   * tooltip or a table cell, where one reading stands alone.
-   */
-  percent: (v: number, step?: number) =>
-    `${v.toFixed(step === undefined || step <= 0 ? (v < 10 ? 1 : 0) : decimalsFor(step))}%`,
-  dbm: (v: number) => `${v.toFixed(0)} dBm`,
-  plain: (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(2)),
-  count: (v: number) => v.toFixed(0),
-}
-
-/** Relative time, for "last seen" columns. */
-export function ago(ts: number | null | undefined): string {
-  if (!ts) return 'never'
-  const s = Math.max(0, Math.floor(Date.now() / 1000) - ts)
-  if (s < 60) return `${s}s ago`
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
-  return `${Math.floor(s / 86400)}d ago`
-}
-
-/** Uptime as a human duration. */
-export function duration(sec: number): string {
-  const d = Math.floor(sec / 86400)
-  const h = Math.floor((sec % 86400) / 3600)
-  const m = Math.floor((sec % 3600) / 60)
-  if (d > 0) return `${d}d ${h}h`
-  if (h > 0) return `${h}h ${m}m`
-  return `${m}m`
 }

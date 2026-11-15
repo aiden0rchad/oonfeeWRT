@@ -32,7 +32,8 @@ describe('Accounts workspace', () => {
       const props = propsFor({ ...owner, role })
       render(<AccountsPage {...props} />)
 
-      expect(screen.getByRole('heading', { level: 1, name: 'Accounts' })).toBeTruthy()
+      expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0) // the shell owns the page's h1
+      expect(screen.getByText('Your profile, password, sessions, and controller access.').closest('.page-header')).toBeTruthy()
       const account = screen.getByRole('tab', { name: 'My account' })
       expect(account.getAttribute('aria-selected')).toBe('true')
       expect(account.tabIndex).toBe(0)

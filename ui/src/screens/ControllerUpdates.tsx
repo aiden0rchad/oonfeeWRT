@@ -1,13 +1,14 @@
 import { useRef } from 'react'
 import type { SessionInfo, ControllerUpdateStatus } from '../lib/api'
 import { Banner, Button, Card, CopyButton } from '../components/ui'
+import { dateTimeIso, UNKNOWN } from '../lib/format'
 
 const upgradeGuide = 'https://aiden0rchad.github.io/oonfeeWRT/installation/upgrades'
 
 function displayTime(value?: string) {
   if (!value) return 'Not checked'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? 'Unavailable' : date.toLocaleString()
+  const text = dateTimeIso(value)
+  return text === UNKNOWN ? 'Unavailable' : text
 }
 
 function stateLabel(status: ControllerUpdateStatus | null, error: string) {

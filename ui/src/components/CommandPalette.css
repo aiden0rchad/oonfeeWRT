@@ -1,68 +1,76 @@
-/* Top-bar trigger. Sits first in .app-account-controls, left of the Clean toggle. */
-.app-palette-control { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; flex-shrink: 0; padding: 4px 8px; border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--text-secondary); cursor: pointer; font-size: 12px; }
-.app-palette-control:hover { background: var(--surface-2); border-color: var(--border-strong); color: var(--text-primary); }
-.app-palette-control svg { flex: 0 0 auto; }
-.app-palette-control-hint { padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--text-muted); font: inherit; font-size: 11px; line-height: 1.3; white-space: nowrap; }
+/* The top-bar search field: a button styled as a field. Its text and shortcut hint
+   are muted; the boundary is --border-strong so the control is findable. */
+.app-palette-control { display: flex; align-items: center; gap: var(--space-3); flex: 0 1 320px; box-sizing: border-box; width: 320px; min-width: 240px; max-width: 100%; height: 32px; padding: 0 var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-2); background: var(--surface-0); color: var(--text-muted); cursor: pointer; font: inherit; font-size: var(--text-sm); line-height: var(--leading-sm); text-align: left; transition: background-color var(--motion-fast) var(--ease); }
+.app-palette-control:hover { background: var(--surface-2); }
+.app-palette-control:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.app-palette-control svg { flex: 0 0 auto; color: var(--text-secondary); }
+.app-palette-control-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-palette-control-hint { flex: 0 0 auto; font: inherit; font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--text-muted); white-space: nowrap; }
 
 /* The palette. `display` is set only while open: a closed <dialog> stays hidden. */
-.command-palette { width: min(560px, calc(100vw - 32px)); max-width: none; max-height: min(540px, calc(100dvh - 12vh - 24px)); margin: 12vh auto auto; padding: 0; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface-1); color: var(--text-primary); box-shadow: 0 24px 80px #0009; }
+.command-palette { width: min(560px, calc(100vw - 32px)); max-width: none; max-height: min(540px, calc(100dvh - 12vh - 24px)); margin: 12vh auto auto; padding: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-1); color: var(--text-primary); box-shadow: var(--shadow-raised); }
 .command-palette[open] { display: flex; }
-.command-palette::backdrop { background: #05070bcc; backdrop-filter: blur(2px); }
+.command-palette::backdrop { background: var(--scrim); }
 .command-palette-panel { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 
-.command-palette-field { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--border); }
+.command-palette-field { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5); border-bottom: 1px solid var(--border); }
 .command-palette-field:focus-within { box-shadow: inset 0 -2px 0 var(--accent); }
-.command-palette-field-icon { display: grid; place-items: center; flex: 0 0 auto; color: var(--text-muted); }
-.command-palette-input { flex: 1; min-width: 0; min-height: 36px; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text-primary); font: inherit; font-size: 15px; }
+.command-palette-field-icon { display: grid; place-items: center; flex: 0 0 auto; color: var(--text-secondary); }
+.command-palette-input { flex: 1; min-width: 0; min-height: 36px; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text-primary); font: inherit; font-size: var(--text-md); line-height: var(--leading-md); }
 .command-palette-input::placeholder { color: var(--text-muted); opacity: 1; }
 .command-palette-input::-webkit-search-cancel-button { display: none; }
-.command-palette-close { display: grid; place-items: center; flex: 0 0 auto; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-secondary); cursor: pointer; font-size: 22px; line-height: 1; }
+.command-palette-close { display: grid; place-items: center; flex: 0 0 auto; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-2); background: transparent; color: var(--text-secondary); cursor: pointer; font-size: var(--text-lg); line-height: 1; transition: background-color var(--motion-fast) var(--ease); }
 .command-palette-close:hover { background: var(--surface-2); color: var(--text-primary); }
-.command-palette-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.command-palette-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.command-palette-results { flex: 1; min-height: 0; padding: 6px; overflow-y: auto; overscroll-behavior: contain; }
-.command-palette-group + .command-palette-group { margin-top: 6px; }
-.command-palette-group-label { padding: 8px 10px 4px; color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
-.command-palette-option { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 5px 10px; border: 1px solid transparent; border-radius: 6px; cursor: pointer; }
-.command-palette-option[aria-selected='true'] { border-color: var(--selection-border); background: var(--accent-soft); }
-.command-palette-option-copy { display: grid; flex: 1; min-width: 0; gap: 1px; }
+.command-palette-results { flex: 1; min-height: 0; padding: var(--space-2); overflow-y: auto; overscroll-behavior: contain; }
+.command-palette-group + .command-palette-group { margin-top: var(--space-2); }
+.command-palette-group-label { padding: var(--space-3) var(--space-3) var(--space-2); color: var(--text-muted); font-size: var(--text-xs); font-weight: var(--weight-semibold); line-height: var(--leading-xs); }
+.command-palette-option { display: flex; align-items: center; gap: var(--space-3); min-height: 40px; padding: var(--space-1) var(--space-3); border-radius: var(--radius-2); cursor: pointer; }
+.command-palette-option[aria-selected='true'] { background: var(--surface-2); }
+.command-palette-option-copy { display: grid; flex: 1; min-width: 0; }
 .command-palette-option-label, .command-palette-option-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.command-palette-option-label { font-size: 13px; }
-.command-palette-option-label mark { background: transparent; color: var(--accent-text); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
-.command-palette-option-detail { color: var(--text-muted); font-size: 11px; }
+.command-palette-option-label { font-size: var(--text-sm); line-height: var(--leading-sm); }
+/* The matched letters, in the name and in the detail line alike. */
+.command-palette-option mark { background: transparent; color: var(--accent-text); font-weight: var(--weight-semibold); text-decoration: underline; text-underline-offset: 2px; }
+.command-palette-option-detail { color: var(--text-muted); font-size: var(--text-xs); line-height: var(--leading-xs); }
 .command-palette-option[aria-selected='true'] .command-palette-option-detail { color: var(--text-secondary); }
 /* Online is a filled dot and offline a hollow one; the detail line says which in words. */
 .command-palette-presence { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; }
 .command-palette-presence[data-online='true'] { background: var(--good); }
 .command-palette-presence[data-online='false'] { border: 1.5px solid var(--text-muted); }
-.command-palette-more, .command-palette-empty, .command-palette-note { margin: 0; padding: 6px 10px 6px 28px; color: var(--text-muted); font-size: 11px; }
-.command-palette-empty { padding: 18px 10px; font-size: 13px; text-align: center; }
-.command-palette-note { padding-left: 10px; }
+.command-palette-more, .command-palette-empty, .command-palette-note { margin: 0; padding: var(--space-2) var(--space-3) var(--space-2) 28px; color: var(--text-muted); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.command-palette-empty { padding: var(--space-6) var(--space-3); font-size: var(--text-sm); line-height: var(--leading-sm); text-align: center; }
+.command-palette-note { padding-left: var(--space-3); }
 .command-palette-note[data-tone='critical'] { color: var(--critical); }
 
-.command-palette-hints { display: flex; flex: 0 0 auto; gap: 14px; padding: 7px 14px; border-top: 1px solid var(--border); color: var(--text-muted); font-size: 11px; }
-.command-palette-hints kbd { margin-right: 3px; padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; font: inherit; }
+.command-palette-hints { display: flex; flex: 0 0 auto; gap: var(--space-5); padding: var(--space-3) var(--space-5); border-top: 1px solid var(--border); color: var(--text-muted); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.command-palette-hints kbd { margin-right: var(--space-1); padding: 0 var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-1); font: inherit; }
 .command-palette-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
+/* From 720 px the palette opens under the search field, right edges aligned, at
+   the same width: the field appears to expand. The offsets are measured from the
+   field by CommandPalette; without a field the palette keeps its default place. */
+@media (min-width: 720px) {
+  .command-palette[data-anchored] { top: var(--palette-top); right: var(--palette-right); bottom: auto; left: auto; margin: 0; max-height: min(540px, calc(100dvh - var(--palette-top) - var(--space-5))); }
+}
+
 @media (pointer: coarse) {
-  .app-palette-control { min-width: 44px; min-height: 44px; justify-content: center; }
-  .app-palette-control-hint, .command-palette-hints { display: none; }
+  .app-palette-control { min-height: 44px; }
+  .command-palette-hints { display: none; }
   .command-palette-close { width: 44px; height: 44px; }
   .command-palette-option { min-height: 44px; }
 }
-@media (max-width: 720px) {
-  /* Icon only; the accessible name stays "Search". */
-  .app-palette-control { width: 32px; padding: 0; justify-content: center; border-color: transparent; }
+@media (max-width: 719.98px) {
+  /* A 44 px icon button; the accessible name stays "Search". */
+  .app-palette-control { flex: 0 0 44px; width: 44px; min-width: 44px; height: 44px; padding: 0; justify-content: center; border-color: transparent; background: transparent; color: var(--text-secondary); }
   .app-palette-control-text, .app-palette-control-hint { display: none; }
   /* A sheet pinned to the top, short enough to stay clear of an on-screen keyboard. */
-  .command-palette { width: 100vw; max-height: min(100dvh, max(260px, 58dvh)); margin: 0; padding-top: env(safe-area-inset-top); border-width: 0 0 1px; border-radius: 0 0 12px 12px; }
-  .command-palette-field { padding-left: max(14px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
+  .command-palette { width: 100vw; max-height: min(100dvh, max(260px, 58dvh)); margin: 0; padding-top: env(safe-area-inset-top); border-width: 0 0 1px; border-radius: 0 0 var(--radius-card) var(--radius-card); }
+  .command-palette-field { padding-left: max(var(--space-5), env(safe-area-inset-left)); padding-right: max(var(--space-3), env(safe-area-inset-right)); }
   /* 16px stops iOS zooming the page when the field takes focus. */
   .command-palette-input { min-height: 44px; font-size: 16px; }
   .command-palette-close { width: 44px; height: 44px; }
   .command-palette-option { min-height: 44px; }
   .command-palette-hints { display: none; }
-}
-@media (max-width: 720px) and (pointer: coarse) {
-  .app-palette-control { width: 44px; }
 }

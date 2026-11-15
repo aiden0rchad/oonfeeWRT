@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerE
 import { api } from '../lib/api'
 import type { TopologyEdge, TopologyNode, TopologySnapshot } from '../lib/api'
 import { Banner, Button, Card, Notice, PageHeader, Stat, Status } from '../components/ui'
+import { dateTimeMs, decimal, percent } from '../lib/format'
 import { DeviceDetailPanel } from './Devices'
 import { DeviceGlyph } from '../components/DeviceGlyph'
 import { constrainTopologyPosition, readTopologyPositions, topologyLayoutKey, type Position, type SavedPositions } from './Topology.layout'
@@ -191,7 +192,7 @@ export function topologyLastKnownRoute(parent: Position, child: Position, divide
 
 function when(ms?: number) {
   if (ms == null) return 'Active'
-  return new Date(ms).toLocaleString()
+  return dateTimeMs(ms)
 }
 
 function datetimeLocalValue(ms: number) {
@@ -590,7 +591,6 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
   return (
     <div className="topology-screen" style={{ display: 'grid', gap: 12 }}>
       <PageHeader
-        title="Topology"
         purpose="Infrastructure links with source provenance and historical intervals."
         actions={(
           <>
@@ -677,7 +677,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
           component="Bridge and neighbor sources"
           summary={(
             <div role="status">
-              Topology evidence is unavailable on {capabilityDeviceCount}{' '}
+              Topology evidence is unavailable on {decimal(capabilityDeviceCount)}{' '}
               {capabilityDeviceCount === 1 ? 'router' : 'routers'}.
             </div>
           )}
@@ -695,7 +695,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
           component="LLDP source"
           summary={(
             <div role="status">
-              Wired peer and port evidence is unavailable on {lldpDeviceCount}{' '}
+              Wired peer and port evidence is unavailable on {decimal(lldpDeviceCount)}{' '}
               {lldpDeviceCount === 1 ? 'router' : 'routers'}.
             </div>
           )}
@@ -719,7 +719,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
             <div role="status">
               <strong>Topology is partial.</strong>{' '}
               {data.gaps.length > 0
-                ? `${data.gaps.length} coverage ${data.gaps.length === 1 ? 'issue is' : 'issues are'} recorded; `
+                ? `${decimal(data.gaps.length)} coverage ${data.gaps.length === 1 ? 'issue is' : 'issues are'} recorded; `
                 : 'Source coverage is incomplete; '}
               missing evidence is not treated as an empty network.
             </div>
@@ -744,8 +744,8 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
       )}
 
       <div className="topology-stat-grid">
-        <Card><Stat label="Nodes" value={data?.nodes.length ?? '—'} /></Card>
-        <Card><Stat label={mode === 'current' ? 'Active links' : 'Link intervals'} value={data?.edges.length ?? '—'} /></Card>
+        <Card><Stat label="Nodes" value={decimal(data?.nodes.length)} /></Card>
+        <Card><Stat label={mode === 'current' ? 'Active links' : 'Link intervals'} value={decimal(data?.edges.length)} /></Card>
         <Card>
           <Stat
             label="Evidence coverage"
@@ -798,7 +798,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
                 ))}
                 {unknownVLANCount > 0 && (
                   <div role="note" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
-                    {unknownVLANCount} of {intervalEdges.length} links {unknownVLANCount === 1 ? 'has' : 'have'} no VLAN metadata. Use the Unknown filter to isolate {unknownVLANCount === 1 ? 'it' : 'them'}.
+                    {decimal(unknownVLANCount)} of {decimal(intervalEdges.length)} links {unknownVLANCount === 1 ? 'has' : 'have'} no VLAN metadata. Use the Unknown filter to isolate {unknownVLANCount === 1 ? 'it' : 'them'}.
                   </div>
                 )}
               </div>
@@ -898,7 +898,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
             }}
           >
             <svg
-              aria-label={`${visibleNodes.length} topology nodes and ${visibleEdges.length} links${visibleLastKnown.length ? `, plus ${visibleLastKnown.length} last-known placement` : ''}`}
+              aria-label={`${decimal(visibleNodes.length)} topology nodes and ${decimal(visibleEdges.length)} links${visibleLastKnown.length ? `, plus ${decimal(visibleLastKnown.length)} last-known placement` : ''}`}
               role="group"
               className="topology-graph"
               viewBox={`0 0 ${layout.width} ${layout.height}`}
@@ -1088,7 +1088,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
             </svg>
             <div aria-label="Topology zoom controls" className="topology-zoom-controls">
               <Button aria-label="Zoom out topology" onClick={() => setZoom((value) => Math.max(.75, value - .25))}>−</Button>
-              <Button aria-label="Reset topology zoom" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</Button>
+              <Button aria-label="Reset topology zoom" onClick={() => setZoom(1)}>{percent(zoom * 100)}</Button>
               <Button aria-label="Zoom in topology" onClick={() => setZoom((value) => Math.min(2, value + .25))}>+</Button>
               <span style={{ alignSelf: 'center', color: 'var(--text-muted)', fontSize: 11 }}>Drag background to pan</span>
             </div>
@@ -1117,7 +1117,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
           <div role="region" aria-label={`Topology details for ${selectedNode.name}`} style={{ display: 'grid', gap: 6 }}>
             <div>{selectedNode.kind}{selectedNode.online === false ? ' · offline' : selectedNode.online ? ' · online' : ' · status unknown'}</div>
             <div style={{ color: 'var(--text-secondary)' }}>{selectedNode.id}</div>
-            <div>{selectedNodeEdges.length} observed link interval{selectedNodeEdges.length === 1 ? '' : 's'}</div>
+            <div>{decimal(selectedNodeEdges.length)} observed link interval{selectedNodeEdges.length === 1 ? '' : 's'}</div>
           </div>
         </Card>
       )}
@@ -1179,7 +1179,7 @@ function TopologyEdgeTable({ edges, nodes, caption, empty }: {
               </td>
               <td style={{ padding: '8px 10px', minWidth: 220 }}>
                 <details>
-                  <summary>{edge.evidence.length} source{edge.evidence.length === 1 ? '' : 's'}{edge.ambiguities.length ? ` · ${edge.ambiguities.length} ${edge.ambiguities.length === 1 ? 'ambiguity' : 'ambiguities'}` : ''}</summary>
+                  <summary>{decimal(edge.evidence.length)} source{edge.evidence.length === 1 ? '' : 's'}{edge.ambiguities.length ? ` · ${decimal(edge.ambiguities.length)} ${edge.ambiguities.length === 1 ? 'ambiguity' : 'ambiguities'}` : ''}</summary>
                   <ul style={{ margin: '6px 0', paddingLeft: 18 }}>
                     {edge.evidence.map((evidence, index) => (
                       <li key={`${evidence.source}-${evidence.kind}-${index}`}>

@@ -64,7 +64,7 @@ describe('TimeChart presentation', () => {
     const plot = { ctx } as unknown as uPlot
     expect(size(plot, null as unknown as string[], 1, 0)).toBe(58)
     expect(size(plot, ['0 B/s', '200 kB/s'], 1, 1)).toBe(114)
-    expect(ctx.font).toBe('11px ui-sans-serif, system-ui, sans-serif')
+    expect(ctx.font).toBe('12px ui-sans-serif, system-ui, sans-serif')
     expect(ctx.save).toHaveBeenCalledOnce()
     expect(ctx.restore).toHaveBeenCalledOnce()
     expect(size(plot, ['0 B/s'], 1, 2)).toBe(58)

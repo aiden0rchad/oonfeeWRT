@@ -3,15 +3,11 @@ import { api, isDemo } from '../lib/api'
 import type { Device, SessionInfo } from '../lib/api'
 import type { AdGuardConfig, AdGuardResult, WireGuardResult } from '../lib/integrations'
 import { Banner, Button, Card, Field, PageHeader } from '../components/ui'
+import { dateTimeMs, decimal, latency, volume } from '../lib/format'
+import { Quantity } from '../components/Quantity'
 import './Integrations.css'
 
-const bytes = (value: number | null) => {
-  if (value == null || !Number.isFinite(value) || value < 0) return 'Unavailable'
-  if (value < 1024) return `${value} B`
-  if (value < 1048576) return `${(value / 1024).toFixed(1)} KiB`
-  if (value < 1073741824) return `${(value / 1048576).toFixed(1)} MiB`
-  return `${(value / 1073741824).toFixed(2)} GiB`
-}
+const bytes = (value: number | null) => (value == null || !Number.isFinite(value) || value < 0 ? 'Unavailable' : volume(value))
 const flag = (value: boolean | null) => value === true ? 'Enabled' : value === false ? 'Disabled' : 'Unavailable'
 
 export function Integrations({ devices, session, embedded = false }: { devices: Device[]; session: SessionInfo; embedded?: boolean }) {
@@ -89,7 +85,7 @@ export function Integrations({ devices, session, embedded = false }: { devices: 
   }
 
   return <div className="integrations-page">
-    {!embedded && <PageHeader title="Integrations" purpose="A clear view of adjacent services, with explicit connections and read-only checks." />}
+    {!embedded && <PageHeader purpose="A clear view of adjacent services, with explicit connections and read-only checks." />}
     <div className="integrations-intro"><strong>Visibility without service changes</strong><p>These checks do not create VPN tunnels, change DNS protection, install packages, or alter your network. Nothing is polled automatically.</p></div>
     <div className="integration-grid">
       <Card title="AdGuard Home">
@@ -131,13 +127,13 @@ export function Integrations({ devices, session, embedded = false }: { devices: 
         </form>}
         {result && <section className="integration-result" aria-label="AdGuard observations">
           <h3>{result.state === 'observed' ? 'Service observations' : result.state === 'partial' ? 'Some observations unavailable' : 'Service unavailable'}</h3>
-          <p className="integration-footnote">{result.source_url} · Checked {new Date(result.checked_at).toLocaleString()}{result.version && ` · ${result.version}`}</p>
+          <p className="integration-footnote">{result.source_url} · Checked {dateTimeMs(result.checked_at)}{result.version && ` · ${result.version}`}</p>
           <div className="integration-metrics">
             <div><span>Service</span><strong>{result.running === true ? 'Running' : result.running === false ? 'Stopped' : 'Unavailable'}</strong></div>
             <div><span>Protection</span><strong>{flag(result.protection_enabled)}</strong></div>
-            <div><span>DNS queries</span><strong>{result.dns_queries?.toLocaleString() ?? '—'}</strong></div>
-            <div><span>Filtered queries</span><strong>{result.blocked_filtering?.toLocaleString() ?? '—'}</strong></div>
-            <div><span>Average processing</span><strong>{result.avg_processing_ms == null ? '—' : `${result.avg_processing_ms.toFixed(2)} ms`}</strong></div>
+            <div><span>DNS queries</span><strong>{decimal(result.dns_queries)}</strong></div>
+            <div><span>Filtered queries</span><strong>{decimal(result.blocked_filtering)}</strong></div>
+            <div><span>Average processing</span><strong><Quantity text={latency(result.avg_processing_ms)} /></strong></div>
           </div>
           <p className="integration-footnote">Counts cover the statistics window configured by AdGuard Home; they are not lifetime totals or a controller-selected reporting window.</p>
           {result.notes?.length > 0 && <ul className="integration-notes">{result.notes.map((note) => <li key={note}>{note}</li>)}</ul>}
@@ -154,14 +150,14 @@ export function Integrations({ devices, session, embedded = false }: { devices: 
         {wgError && <p role="alert" className="integration-error">WireGuard check unavailable: {wgError}</p>}
         {wireguard && <section className="integration-result" aria-label="WireGuard observations">
           <h3>{wireguard.state === 'observed' ? 'Peer observations' : wireguard.state === 'partial' ? 'Partial peer observations' : 'WireGuard unavailable'}</h3>
-          <p className="integration-footnote">Checked {new Date(wireguard.checked_at).toLocaleString()}. Counters are cumulative, not rates.</p>
+          <p className="integration-footnote">Checked {dateTimeMs(wireguard.checked_at)}. Counters are cumulative, not rates.</p>
           {wireguard.state === 'observed' && wireguard.interfaces.length === 0 && <p>No WireGuard interfaces were reported.</p>}
           {wireguard.interfaces.map((iface) => <div className="wireguard-interface" key={iface.name}>
             <h4>{iface.name}</h4>{iface.peers.length === 0 && <p>No peers reported for this interface.</p>}
             {iface.peers.map((peer) => <article className="wireguard-peer" key={peer.public_key}>
               <code title={peer.public_key}>{peer.public_key.slice(0, 14)}…</code>
-              <dl><dt>Last handshake</dt><dd>{peer.handshake_state === 'never' ? 'No handshake yet' : peer.last_handshake == null ? 'Unavailable' : new Date(peer.last_handshake).toLocaleString()}</dd>
-                <dt>Received</dt><dd>{bytes(peer.rx_bytes)}</dd><dt>Sent</dt><dd>{bytes(peer.tx_bytes)}</dd></dl>
+              <dl><dt>Last handshake</dt><dd>{peer.handshake_state === 'never' ? 'No handshake yet' : peer.last_handshake == null ? 'Unavailable' : dateTimeMs(peer.last_handshake)}</dd>
+                <dt>Received</dt><dd><Quantity text={bytes(peer.rx_bytes)} /></dd><dt>Sent</dt><dd><Quantity text={bytes(peer.tx_bytes)} /></dd></dl>
             </article>)}
           </div>)}
           {wireguard.notes?.length > 0 && <ul className="integration-notes">{wireguard.notes.map((note) => <li key={note}>{note}</li>)}</ul>}

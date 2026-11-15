@@ -222,7 +222,7 @@ describe('CleanClients', () => {
     ]))
     await mount()
     const [phone, printer] = names()
-    expect(phone).toContain('-57 dBm')
+    expect(phone).toContain('−57 dBm')
     expect(phone).toContain('wireless')
     expect(phone).toContain('198.51.100.7')
     expect(phone).not.toContain('blocked')
@@ -283,7 +283,7 @@ describe('CleanClients observability panel', () => {
     expect(panel()).toBeNull()
     expect(screen.getAllByRole('button', { name: /^Open observability for / }).map((b) => b.getAttribute('aria-label')))
       .toEqual(['Open observability for Laptop', 'Open observability for Phone'])
-    expect(names()[0]).toContain('-50 dBm')
+    expect(names()[0]).toContain('−50 dBm')
     expect(apiMocks.clientObservability).not.toHaveBeenCalled()
   })
 
@@ -350,6 +350,7 @@ describe('CleanClients observability panel', () => {
   })
 
   it('falls back to the heading when the opener row left the page and the panel closes', async () => {
+    render(<h1>Client Devices</h1>) // the shell provides the real page heading
     apiMocks.clients
       .mockResolvedValueOnce(page([laptop, phone]))
       .mockResolvedValueOnce(page([phone]))
@@ -408,6 +409,7 @@ describe('CleanClients observability panel', () => {
     })
 
     it('does not leave focus on the body when a requested panel closes: the client row if listed, else the heading', async () => {
+      render(<h1>Client Devices</h1>) // the shell provides the real page heading
       const view = render(<CleanClients onShowFull={vi.fn()} openClient={laptop} />)
       await act(async () => {})
       fireEvent.click(closeButton())

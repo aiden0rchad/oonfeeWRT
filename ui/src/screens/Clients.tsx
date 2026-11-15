@@ -13,7 +13,9 @@ import {
   useColumnPrefs,
 } from '../components/ui'
 import type { Column } from '../components/ui'
-import { ago } from '../components/Chart'
+import { dbm, decimal, percent } from '../lib/format'
+import { Age, Quantity } from '../components/Quantity'
+import { focusPageHeading } from '../lib/pageHeading'
 import { ClientObservability } from './ClientObservability'
 import { DeviceGlyph } from '../components/DeviceGlyph'
 import './Inventory.css'
@@ -97,8 +99,7 @@ export function Clients({
     const buttons = pageRef.current ? Array.from(pageRef.current.querySelectorAll('button')) : []
     const opener = buttons.find((b) => b.getAttribute('aria-label') === label)
     if (opener) { opener.focus(); return }
-    const heading = pageRef.current?.querySelector('h1')
-    if (heading) { heading.tabIndex = -1; heading.focus() }
+    focusPageHeading()
   }, [selectedClient])
 
   // Bind every response to the exact page and filters that started it. A slow
@@ -170,7 +171,7 @@ export function Clients({
   const loading = page === null && err === ''
   const rows = page?.clients ?? []
   const withRF = rows.filter((c) => c.signal != null).length
-  const count = page ? page.total.toLocaleString() : err ? 'Unavailable' : '…'
+  const count = page ? decimal(page.total) : err ? 'Unavailable' : '…'
 
   const columns: Column<Client>[] = [
     {
@@ -231,7 +232,7 @@ export function Clients({
           <span className="inventory-signal" style={{ color: signalTone(c.signal) }}>
             <span className="inventory-signal-bars" aria-hidden="true">{[-90, -80, -70, -60].map((threshold, index) =>
               <i key={threshold} data-active={c.signal! >= threshold} style={{ height: 4 + index * 4 }} />)}</span>
-            {c.signal} dBm
+            <Quantity text={dbm(c.signal)} />
           </span>
         ),
       sortBy: (c) => c.signal ?? -999,
@@ -265,7 +266,7 @@ export function Clients({
         c.tx_retry_pct == null ? (
           <Unknown why="the retry rate is the one radio figure hostapd does not report, so it comes from the focused poll tier. Open this client's access point from the Devices screen to start one; the figure appears after the next five-minute flush." />
         ) : (
-          `${c.tx_retry_pct.toFixed(1)}%`
+          percent(c.tx_retry_pct, 1)
         ),
       sortBy: (c) => c.tx_retry_pct ?? -1,
     },
@@ -292,7 +293,7 @@ export function Clients({
       key: 'seen',
       header: 'Last seen',
       numeric: true,
-      render: (c) => ago(c.last_seen),
+      render: (c) => <Age seconds={c.last_seen} />,
       sortBy: (c) => c.last_seen ?? 0,
     },
   ]
@@ -300,13 +301,12 @@ export function Clients({
   return (
     <div ref={pageRef} className="inventory-page">
       <PageHeader
-        title="Client Devices"
         purpose="Current wired and wireless clients with scoped network and access-point evidence."
       />
       <div className="inventory-summary inventory-client-summary" aria-label="Client inventory summary">
-        <div className="inventory-summary-item"><span>Matching clients</span><strong>{page ? page.total.toLocaleString() : '—'}</strong><small>All pages · current filters</small></div>
-        <div className="inventory-summary-item"><span>On this page</span><strong>{page ? rows.length.toLocaleString() : '—'}</strong><small>Inventory records loaded</small></div>
-        <div className="inventory-summary-item"><span>Signal readings</span><strong>{page ? withRF.toLocaleString() : '—'}</strong><small>On this page · measured RSSI</small></div>
+        <div className="inventory-summary-item"><span>Matching clients</span><strong>{page ? decimal(page.total) : '—'}</strong><small>All pages · current filters</small></div>
+        <div className="inventory-summary-item"><span>On this page</span><strong>{page ? decimal(rows.length) : '—'}</strong><small>Inventory records loaded</small></div>
+        <div className="inventory-summary-item"><span>Signal readings</span><strong>{page ? decimal(withRF) : '—'}</strong><small>On this page · measured RSSI</small></div>
       </div>
       {/* The server decides what this says: the remedy differs by cause, and
           "Open a device to populate them" used to be appended to all of them.
@@ -404,5 +404,5 @@ export function Clients({
 function signalTone(dbm: number): string {
   if (dbm >= -60) return 'var(--good)'
   if (dbm >= -70) return 'var(--warning)'
-  return 'var(--serious)'
+  return 'var(--critical)'
 }

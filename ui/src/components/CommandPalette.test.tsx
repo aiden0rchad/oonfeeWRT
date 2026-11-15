@@ -86,6 +86,107 @@ describe('CommandPalette', () => {
     expect(input().getAttribute('aria-expanded')).toBe('false')
   })
 
+  it('marks the match in the detail line as well as in the name', async () => {
+    apiMocks.clients.mockResolvedValue(page([client('02:aa:bb:cc:dd:03', 'Camera one', { ipv4: '192.0.2.50', group: 'cameras' })]))
+    mount()
+    await settle()
+    const marks = () => screen.getAllByRole('option')[0].querySelectorAll('mark')
+    // In both the name and the detail line.
+    type('cam')
+    expect(optionNames()).toEqual(['Camera one'])
+    const option = screen.getByRole('option')
+    expect(option.querySelector('.command-palette-option-label mark')?.textContent).toBe('Cam')
+    expect(option.querySelector('.command-palette-option-detail')?.textContent).toBe('192.0.2.50 · cameras · Online')
+    expect(option.querySelector('.command-palette-option-detail mark')?.textContent).toBe('cam')
+    // Only in the detail line: the name has no mark, the address does.
+    type('192.0.2.50')
+    expect(option.querySelector('.command-palette-option-label mark')).toBeNull()
+    expect(option.querySelector('.command-palette-option-detail mark')?.textContent).toBe('192.0.2.50')
+    expect(marks()).toHaveLength(1)
+    // Only in the name.
+    type('one')
+    expect(option.querySelector('.command-palette-option-label mark')?.textContent).toBe('one')
+    expect(option.querySelector('.command-palette-option-detail mark')).toBeNull()
+    // The text around a mark is kept whole.
+    expect(option.querySelector('.command-palette-option-label')?.textContent).toBe('Camera one')
+  })
+
+  it('is a modal dialog with a combobox that controls a named listbox, and shows the key hints', async () => {
+    const showModal = vi.fn(function (this: HTMLDialogElement) { this.setAttribute('open', '') })
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, writable: true, value: showModal })
+    try {
+      const { view } = mount()
+      await settle()
+      expect(showModal).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('dialog', { name: 'Search' })).toBe(view.container.querySelector('dialog'))
+      const list = screen.getByRole('listbox', { name: 'Search results' })
+      expect(input().getAttribute('aria-controls')).toBe(list.id)
+      expect(input().getAttribute('aria-autocomplete')).toBe('list')
+      expect(view.container.querySelector('.command-palette-hints')?.textContent).toBe('↑↓ moveEnter openEsc close')
+    } finally {
+      delete (HTMLDialogElement.prototype as { showModal?: unknown }).showModal
+    }
+  })
+
+  it('lists the groups in the order Screens, Devices, Clients', async () => {
+    mount()
+    await settle()
+    type('e')
+    expect(screen.getAllByRole('group').map((group) => group.getAttribute('aria-labelledby')).map((id) => document.getElementById(id!)?.textContent))
+      .toEqual(['Screens', 'Devices', 'Clients'])
+  })
+
+  describe('anchoring under the search field', () => {
+    const dialog = (view: { container: HTMLElement }) => view.container.querySelector('dialog')!
+    const field = (rect: Partial<DOMRect>) => {
+      const anchor = document.createElement('div')
+      anchor.setAttribute('data-palette-anchor', '')
+      anchor.getBoundingClientRect = () => ({ top: 8, bottom: 40, left: 680, right: 1000, width: 320, height: 32, x: 680, y: 8, toJSON: () => ({}), ...rect })
+      document.body.append(anchor)
+      return anchor
+    }
+    beforeEach(() => { Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1280 }) })
+    afterEach(() => {
+      document.querySelectorAll('[data-palette-anchor]').forEach((node) => node.remove())
+      delete (document.documentElement as { clientWidth?: unknown }).clientWidth
+    })
+
+    it('opens under the field with the right edges aligned, and follows it when the window resizes', async () => {
+      const anchor = field({})
+      const { view } = mount()
+      await settle()
+      expect(dialog(view).hasAttribute('data-anchored')).toBe(true)
+      expect(dialog(view).style.getPropertyValue('--palette-top')).toBe('44px')
+      expect(dialog(view).style.getPropertyValue('--palette-right')).toBe('280px')
+      anchor.getBoundingClientRect = () => ({ top: 8, bottom: 40, left: 360, right: 680, width: 320, height: 32, x: 360, y: 8, toJSON: () => ({}) })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(dialog(view).style.getPropertyValue('--palette-right')).toBe('600px')
+    })
+
+    it('measures again each time it opens', async () => {
+      const anchor = field({})
+      const props = { onClose: vi.fn(), screens, devices, onSelect: vi.fn() }
+      const view = render(<CommandPalette open {...props} />)
+      await settle()
+      view.rerender(<CommandPalette open={false} {...props} />)
+      anchor.getBoundingClientRect = () => ({ top: 20, bottom: 52, left: 680, right: 1000, width: 320, height: 32, x: 680, y: 20, toJSON: () => ({}) })
+      view.rerender(<CommandPalette open {...props} />)
+      await settle()
+      expect(dialog(view).style.getPropertyValue('--palette-top')).toBe('56px')
+    })
+
+    it('keeps its own position when there is no field, or the field is not laid out', async () => {
+      const first = mount()
+      await settle()
+      expect(dialog(first.view).hasAttribute('data-anchored')).toBe(false)
+      first.view.unmount()
+      field({ width: 0, height: 0 })
+      const second = mount()
+      await settle()
+      expect(dialog(second.view).hasAttribute('data-anchored')).toBe(false)
+    })
+  })
+
   it('says how many more a capped group holds', async () => {
     apiMocks.clients.mockResolvedValue(page(Array.from({ length: 11 }, (_, index) => client(`02:00:00:00:01:${String(index).padStart(2, '0')}`, `Sensor ${index}`))))
     mount()
@@ -279,9 +380,10 @@ describe('palette shortcut', () => {
   const platform = (value: string) => vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue(value)
   function Host({ enabled = true }: { enabled?: boolean }) {
     const [open, setOpen] = useState(false)
-    usePaletteShortcut(() => setOpen((value) => !value), enabled)
+    usePaletteShortcut(() => setOpen((value) => !value), enabled, open)
     return <>
       <input aria-label="A text field" />
+      <button onClick={() => setOpen(true)}>Open search</button>
       <output>{open ? 'open' : 'closed'}</output>
       <CommandPalette open={open} onClose={() => setOpen(false)} screens={screens} devices={[]} onSelect={vi.fn()} />
     </>
@@ -357,19 +459,144 @@ describe('palette shortcut', () => {
     await settle()
     expect(state()).toBe('open')
   })
+
+  it('closes an open palette with the chord although another modal is open, then suppresses the chord again', async () => {
+    platform('Win32')
+    render(<>
+      <div role="dialog" aria-modal="true" aria-label="Existing editor"><button>Close editor</button></div>
+      <Host />
+    </>)
+    // Closed: the other modal still holds the chord back.
+    expect(press(document.body, { ctrlKey: true })).toBe(true)
+    expect(state()).toBe('closed')
+    // Opened some other way (the top-bar field), the palette owns the chord.
+    fireEvent.click(screen.getByRole('button', { name: 'Open search' }))
+    await settle()
+    expect(state()).toBe('open')
+    expect(document.querySelector('dialog.command-palette')?.hasAttribute('open')).toBe(true)
+    expect(press(input(), { ctrlKey: true })).toBe(false)
+    await settle()
+    expect(state()).toBe('closed')
+    expect(document.querySelector('dialog.command-palette')?.hasAttribute('open')).toBe(false)
+    // Closed again: suppressed again, and the other modal is untouched.
+    expect(press(document.body, { ctrlKey: true })).toBe(true)
+    expect(state()).toBe('closed')
+    expect(screen.getByRole('dialog', { name: 'Existing editor' })).toBeTruthy()
+  })
 })
 
 describe('PaletteTrigger', () => {
   afterEach(() => vi.restoreAllMocks())
 
-  it('is a button named Search that shows the shortcut and opens the palette', () => {
+  /** The trigger beside the palette, as App mounts them. */
+  function Beside({ onOpened }: { onOpened: () => void }) {
+    const [open, setOpen] = useState(false)
+    return <>
+      <PaletteTrigger open={open} onOpen={() => { onOpened(); setOpen(true) }} />
+      <CommandPalette open={open} onClose={() => setOpen(false)} screens={screens} devices={devices} onSelect={vi.fn()} />
+    </>
+  }
+  const trigger = () => screen.getByRole('button', { name: 'Search' })
+  const isOpen = () => document.querySelector('dialog')?.hasAttribute('open')
+
+  it('is a button named Search, described by its text and shortcut, that opens the palette', () => {
     vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
     const onOpen = vi.fn()
-    render(<PaletteTrigger onOpen={onOpen} />)
+    render(<PaletteTrigger open={false} onOpen={onOpen} />)
     const button = screen.getByRole('button', { name: 'Search' })
     expect(button.getAttribute('aria-keyshortcuts')).toBe('Control+K')
+    expect(button.hasAttribute('data-palette-anchor')).toBe(true)
+    expect(button.textContent).toContain('Search devices, clients and screens')
     expect(button.textContent).toContain('Ctrl K')
+    expect(paletteShortcutLabel()).toBe('Ctrl K')
+    const description = button.getAttribute('aria-describedby')!.split(' ').map((id) => document.getElementById(id)?.textContent).join(' ')
+    expect(description).toBe('Search devices, clients and screens Ctrl K')
     fireEvent.click(button)
+    expect(onOpen).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the Apple shortcut on Apple platforms', () => {
+    vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    render(<PaletteTrigger open={false} onOpen={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Search' }).getAttribute('aria-keyshortcuts')).toBe('Meta+K')
+    expect(screen.getByRole('button', { name: 'Search' }).textContent).toContain('⌘K')
+  })
+
+  // Design 4.1: focusing the field opens the palette.
+  it('opens when focus lands on it', () => {
+    const onOpen = vi.fn()
+    render(<PaletteTrigger open={false} onOpen={onOpen} />)
+    act(() => trigger().focus())
+    expect(onOpen).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not reopen when the palette closes with Escape and focus returns to it', async () => {
+    const onOpened = vi.fn()
+    render(<Beside onOpened={onOpened} />)
+    act(() => trigger().focus())
+    await settle()
+    expect(isOpen()).toBe(true)
+    expect(onOpened).toHaveBeenCalledTimes(1)
+
+    // Escape closes; the dialog gives focus back to the field in the same task.
+    act(() => {
+      fireEvent.keyDown(input(), { key: 'Escape' })
+    })
+    act(() => trigger().focus())
+    await settle()
+    expect(isOpen()).toBe(false)
+    expect(onOpened).toHaveBeenCalledTimes(1)
+
+    // Still ignored while focus stays on the field; leaving and coming back opens it.
+    await settle()
+    expect(isOpen()).toBe(false)
+    act(() => trigger().blur())
+    act(() => trigger().focus())
+    await settle()
+    expect(isOpen()).toBe(true)
+    expect(onOpened).toHaveBeenCalledTimes(2)
+  })
+
+  it('opens on focus again after a close that left focus elsewhere', async () => {
+    const onOpened = vi.fn()
+    render(<Beside onOpened={onOpened} />)
+    act(() => trigger().focus())
+    await settle()
+    act(() => {
+      fireEvent.keyDown(input(), { key: 'Escape' })
+    })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)) })
+    expect(isOpen()).toBe(false)
+    act(() => trigger().focus())
+    await settle()
+    expect(isOpen()).toBe(true)
+    expect(onOpened).toHaveBeenCalledTimes(2)
+  })
+
+  it('still opens on a click after an Escape close left focus on it', async () => {
+    const onOpened = vi.fn()
+    render(<Beside onOpened={onOpened} />)
+    act(() => trigger().focus())
+    await settle()
+    act(() => {
+      fireEvent.keyDown(input(), { key: 'Escape' })
+    })
+    act(() => trigger().focus())
+    await settle()
+    expect(isOpen()).toBe(false)
+    fireEvent.click(trigger())
+    await settle()
+    expect(isOpen()).toBe(true)
+    expect(onOpened).toHaveBeenCalledTimes(2)
+  })
+
+  it('is an icon button below 720 px: focus alone does not open it, a click does', () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({ matches: query === '(max-width: 719.98px)' }) as MediaQueryList)
+    const onOpen = vi.fn()
+    render(<PaletteTrigger open={false} onOpen={onOpen} />)
+    act(() => trigger().focus())
+    expect(onOpen).not.toHaveBeenCalled()
+    fireEvent.click(trigger())
     expect(onOpen).toHaveBeenCalledTimes(1)
   })
 })

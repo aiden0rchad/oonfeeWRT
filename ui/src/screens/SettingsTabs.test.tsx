@@ -145,7 +145,8 @@ describe('Settings sections', () => {
     render(<Settings devices={[]} devicesLoaded={false} session={owner} initialTab="firmware" />)
 
     await screen.findByRole('heading', { name: 'Gateway' })
-    expect(screen.getAllByRole('heading', { level: 1 }).map((heading) => heading.textContent)).toEqual(['Settings'])
+    expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0) // the shell owns the page's h1
+    expect(screen.getByText(/Stored firmware identity and official maintenance updates/).closest('.page-header')).toBeTruthy()
     expect(screen.getByRole('tab', { name: 'Firmware' }).getAttribute('aria-selected')).toBe('true')
     expect(screen.getByRole('button', { name: 'Refresh inventory' })).toBeTruthy()
     expect(mocks.site).not.toHaveBeenCalled()
@@ -161,7 +162,7 @@ describe('Settings sections', () => {
     view.rerender(<Settings devices={[]} session={owner} initialTab="integrations" onTabChange={onTabChange} />)
 
     await screen.findByText('https://dns.example')
-    expect(screen.getAllByRole('heading', { level: 1 }).map((heading) => heading.textContent)).toEqual(['Settings'])
+    expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0) // the shell owns the page's h1
     expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe('settings-tab-integrations')
     expect(mocks.site).not.toHaveBeenCalled()
     expect(mocks.checkAdguard).not.toHaveBeenCalled()

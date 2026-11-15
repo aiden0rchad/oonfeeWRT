@@ -250,7 +250,7 @@ describe('Backups', () => {
   it.each([
     ['mismatched', 'separate export passphrase', 'different export passphrase', /do not match/i],
     ['too short in Unicode code points', '💾'.repeat(8), '💾'.repeat(8), /at least 16 characters/i],
-    ['too large in UTF-8 bytes', '💾'.repeat(1_025), '💾'.repeat(1_025), /exceeds 4096 UTF-8 bytes/i],
+    ['too large in UTF-8 bytes', '💾'.repeat(1_025), '💾'.repeat(1_025), /exceeds 4,096 UTF-8 bytes/i],
   ])('clears a %s passphrase pair without sending it', async (_case, passphrase, confirmation, problem) => {
     render(<Backups session={session} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Review encrypted export' }))

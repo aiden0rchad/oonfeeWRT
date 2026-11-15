@@ -23,7 +23,7 @@ describe('Reports', () => {
     expect(mocks.stats).toHaveBeenCalledTimes(10)
     expect(mocks.stats).toHaveBeenCalledWith('iface_rx_bps', 7, 'observed-wan', expect.any(Number), expect.any(Number))
     expect(screen.getByText('100.00%')).toBeTruthy()
-    expect(screen.getAllByText('1 / 2016 intervals observed')).toHaveLength(5)
+    expect(screen.getAllByText('1 / 2,016 intervals observed')).toHaveLength(5)
     expect(screen.getByRole('button', { name: 'Export CSV' }).hasAttribute('disabled')).toBe(false)
   })
   it('does not invent traffic sources or query without a gateway', async () => {
@@ -58,8 +58,8 @@ describe('Reports', () => {
     await waitFor(() => expect(screen.queryByText('No gateway evidence yet')).toBeNull())
   })
   it.each([
-    ['30 days', 30], ['Refresh report', 7],
-  ] as const)('invalidates the previous report immediately after %s until fresh data is ready', async (selection, expectedDays) => {
+    ['30 days', 30, '8,640'], ['Refresh report', 7, '2,016'],
+  ] as const)('invalidates the previous report immediately after %s until fresh data is ready', async (selection, expectedDays, expectedIntervals) => {
     const createURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fixture-report')
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     try {
@@ -77,7 +77,7 @@ describe('Reports', () => {
 
       await act(async () => { resolveNext(dashboard()) })
       await screen.findByRole('heading', { name: 'Gateway' })
-      expect(screen.getAllByText(`1 / ${expectedDays * 288} intervals observed`)).toHaveLength(5)
+      expect(screen.getAllByText(`1 / ${expectedIntervals} intervals observed`)).toHaveLength(5)
       expect(exportButton.hasAttribute('disabled')).toBe(false)
       fireEvent.click(exportButton)
       const csv = await (createURL.mock.calls[0][0] as Blob).text()
@@ -88,7 +88,7 @@ describe('Reports', () => {
   it('replaces positive, negative, and exact zero comparisons at display precision without rounding CSV values', async () => {
     const values: Record<string, [number, number]> = {
       site_wan_up: [0.900001, 0.9], site_wan_latency_ms: [9.999, 10], site_wan_loss_pct: [0.9999, 1],
-      iface_rx_bps: [100.1, 100], iface_tx_bps: [100, 100],
+      iface_rx_bps: [100.01, 100], iface_tx_bps: [100, 100],
     }
     const calls = new Map<string, number>()
     mocks.stats.mockImplementation((kind, device_id, key, from) => {
@@ -102,12 +102,13 @@ describe('Reports', () => {
     try {
       render(<Reports />)
       await screen.findByRole('heading', { name: 'Gateway' })
+      // 100.01 B/s and 100 B/s are both "800 bps" at three significant figures: no change, however small the raw delta.
       expect(screen.getAllByText('No change at displayed precision')).toHaveLength(5)
       fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }))
       const csv = await (createURL.mock.calls[0][0] as Blob).text()
       expect(csv).toContain('"9.999","1","2016","1","10"')
       expect(csv).toContain('"0.9999","1","2016","1","1"')
-      expect(csv).toContain('"100.1","1","2016","1","100"')
+      expect(csv).toContain('"100.01","1","2016","1","100"')
     } finally { createURL.mockRestore(); click.mockRestore() }
   })
   it('keeps meaningful positive and negative comparison signs', async () => {
@@ -124,7 +125,7 @@ describe('Reports', () => {
     })
     render(<Reports />)
     await screen.findByRole('heading', { name: 'Gateway' })
-    for (const change of ['+1.00 pp', '−0.1 ms', '+0.01 pp', '+2 B/s', '−1 B/s']) {
+    for (const change of ['+1.00 pp', '−0.1 ms', '+0.01 pp', '+16 bps', '−8 bps']) {
       expect(screen.getByText(`${change} vs. prior observations`)).toBeTruthy()
     }
   })

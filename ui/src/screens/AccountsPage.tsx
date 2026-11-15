@@ -26,7 +26,7 @@ export function AccountsPage({
   }, [canManage])
 
   return <div className="settings-page">
-    <PageHeader title="Accounts" purpose="Your profile, password, sessions, and controller access." />
+    <PageHeader purpose="Your profile, password, sessions, and controller access." />
     <div className="settings-tabs" role="tablist" aria-label="Account sections">
       {tabs.map((item, index) => <button
         key={item.id}

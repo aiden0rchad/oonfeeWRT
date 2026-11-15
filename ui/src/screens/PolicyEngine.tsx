@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api } from '../lib/api'
+import { decimal } from '../lib/format'
 import type {
   Client,
   FirewallRule,
@@ -216,7 +217,6 @@ export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void
   return (
     <div style={{ display: 'grid', gap: 14, maxWidth: 1180 }}>
       <PageHeader
-        title="Policy Engine"
         purpose="One inspectable desired-state model for firewall, NAT, routes, client policy and zones."
       />
 
@@ -894,7 +894,7 @@ function FirewallFields({ value, zones, policySets, disabled, onChange }: {
             >
               {policySets.map((policySet) => (
                 <option key={policySet.id} value={policySet.id}>
-                  {policySet.name} · {policySet.members.length} member{policySet.members.length === 1 ? '' : 's'}
+                  {policySet.name} · {decimal(policySet.members.length)} member{policySet.members.length === 1 ? '' : 's'}
                 </option>
               ))}
             </SelectField>
@@ -1071,7 +1071,7 @@ function ObjectsPanel({
     if (objectKind === 'policy_set') {
       return policySets.map((policySet) => ({
         id: String(policySet.id),
-        label: `${policySet.name} · ${policySet.members.length} member${policySet.members.length === 1 ? '' : 's'}`,
+        label: `${policySet.name} · ${decimal(policySet.members.length)} member${policySet.members.length === 1 ? '' : 's'}`,
       }))
     }
     return [
@@ -1166,7 +1166,7 @@ function ObjectsPanel({
       {clientsCoverage && (
         <div role="alert">
           <Banner tone="warning">
-            Client inventory is incomplete: {clientsCoverage.returned} of {clientsCoverage.total} clients
+            Client inventory is incomplete: {decimal(clientsCoverage.returned)} of {decimal(clientsCoverage.total)} clients
             were returned. Device, group, named-set member and client-policy choices below show only
             that subset; absence from these lists does not mean a client or group does not exist.
           </Banner>
@@ -1487,7 +1487,7 @@ function PolicySetManager({
           </div>
           {clientsCoverage && (
             <div style={hintStyle}>
-              This request returned only {clientsCoverage.returned} of {clientsCoverage.total} observed clients.
+              This request returned only {decimal(clientsCoverage.returned)} of {decimal(clientsCoverage.total)} observed clients.
               New selections are bounded to that subset; existing members outside it remain visible and retained.
             </div>
           )}
@@ -1511,7 +1511,7 @@ function PolicySetManager({
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'start' }}>
                     <div>
                       <strong style={{ fontSize: 13 }}>{policySet.name}</strong>
-                      <div style={hintStyle}>Set #{policySet.id} · {policySet.members.length} resolved member{policySet.members.length === 1 ? '' : 's'}</div>
+                      <div style={hintStyle}>Set #{policySet.id} · {decimal(policySet.members.length)} resolved member{policySet.members.length === 1 ? '' : 's'}</div>
                     </div>
                     <Pill colour="var(--accent-text)">Reusable</Pill>
                   </div>
@@ -1667,7 +1667,7 @@ function PolicySetEditor({
         />
         <div style={hintStyle}>
           Membership comes from observed inventory, including offline clients retained by the controller.
-          {clientsCoverage && ` Only ${clientsCoverage.returned} of ${clientsCoverage.total} clients are in this response; existing out-of-subset members are labelled and retained.`}
+          {clientsCoverage && ` Only ${decimal(clientsCoverage.returned)} of ${decimal(clientsCoverage.total)} clients are in this response; existing out-of-subset members are labelled and retained.`}
         </div>
         <Field
           label="Filter observed clients"

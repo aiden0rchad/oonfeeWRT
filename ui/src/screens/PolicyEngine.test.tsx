@@ -46,9 +46,9 @@ describe('Policy Engine', () => {
     api.site.mockResolvedValue(site([zone('Office', ['wan'], false)]))
     render(<PolicyEngine />)
 
-    const heading = await screen.findByRole('heading', { level: 1, name: 'Policy Engine' })
-    expect(heading.closest('.page-header')).toBeTruthy()
-    expect(screen.getByText(/One inspectable desired-state model/)).toBeTruthy()
+    const purpose = await screen.findByText(/One inspectable desired-state model/)
+    expect(purpose.closest('.page-header')).toBeTruthy()
+    expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0) // the shell owns the page's h1
     const objects = await screen.findByRole('tab', { name: 'Objects' })
     const master = screen.getByRole('tab', { name: 'Master Table' })
     const zones = screen.getByRole('tab', { name: 'Zone Matrix' })
@@ -624,7 +624,7 @@ describe('Policy Engine', () => {
 
     fireEvent.click(await screen.findByRole('tab', { name: 'Objects' }))
     const warning = await screen.findByRole('alert')
-    expect(warning.textContent).toMatch(/incomplete: 1 of 6001 clients were returned/i)
+    expect(warning.textContent).toMatch(/incomplete: 1 of 6,001 clients were returned/i)
     expect(warning.textContent).toMatch(/absence from these lists does not mean a client or group does not exist/i)
     fireEvent.change(screen.getByLabelText('Object type'), { target: { value: 'device' } })
     expect(await screen.findByLabelText('Object (partial client inventory)')).toBeTruthy()

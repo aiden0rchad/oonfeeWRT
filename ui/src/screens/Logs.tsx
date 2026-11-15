@@ -4,16 +4,9 @@ import type { Device, EventCursor, EventPage, EventRow } from '../lib/api'
 import { eventLabel, ipv6RACondition } from '../lib/eventCondition'
 import { Banner, Button, Card, DataGrid, FilterRail, Notice, PageHeader, useColumnPrefs } from '../components/ui'
 import type { Column } from '../components/ui'
+import { dateTime, dateTimeMs, decimal, duration } from '../lib/format'
 
 type EventScope = 'general' | 'audit'
-
-function clockSkewLabel(milliseconds: number): string {
-  const minutes = Math.round(milliseconds / 60_000)
-  if (minutes < 60) return `${minutes} minute${minutes === 1 ? '' : 's'}`
-  const hours = Math.round(minutes / 60)
-  if (hours < 48) return `${hours} hour${hours === 1 ? '' : 's'}`
-  return `${Math.round(hours / 24)} days`
-}
 
 /**
  * The event log.
@@ -167,7 +160,7 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
       )
     : []
   const clockSkewSummary = clockSkews.map((clock) =>
-    `${deviceLabel(clock.device_id)} is ${clock.offset_seconds > 0 ? 'ahead' : 'behind'} by about ${clockSkewLabel(Math.abs(clock.offset_seconds) * 1000)}`,
+    `${deviceLabel(clock.device_id)} is ${clock.offset_seconds > 0 ? 'ahead' : 'behind'} by about ${duration(Math.abs(clock.offset_seconds))}`,
   ).join('; ')
   const err = failure?.query === query ? failure.message : ''
   const loading = page === null && err === ''
@@ -195,7 +188,7 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
       header: 'Time',
       width: 170,
       required: true,
-      render: (e) => new Date(e.TS * 1000).toLocaleString(),
+      render: (e) => dateTime(e.TS, { seconds: true }),
       sortBy: (e) => e.TS,
     },
     {
@@ -220,7 +213,7 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
         const condition = ipv6RACondition(e)
         return condition ? (
           <span>
-            {eventLabel(e)} · {condition.occurrences.toLocaleString()} occurrence
+            {eventLabel(e)} · {decimal(condition.occurrences)} occurrence
             {condition.occurrences === 1 ? '' : 's'}
           </span>
         ) : e.Event
@@ -272,7 +265,6 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
     <div className="logs-page">
       <div className="logs-page-header">
         <PageHeader
-          title="Logs"
           purpose="Controller, router, and audit events with explicit source and time coverage."
         />
       </div>
@@ -295,7 +287,7 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
       />
       <div className="logs-page-content">
         <Card
-          title={`Events (${page == null ? '…' : page.total.toLocaleString()})`}
+          title={`Events (${page == null ? '…' : decimal(page.total)})`}
           actions={(
             <div role="group" aria-label="Event view" style={{ display: 'flex', gap: 6 }}>
               {(['general', 'audit'] as const).map((value) => (
@@ -398,7 +390,7 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
                 component="Router clock"
                 summary={(
                   <div role="status">
-                    <strong>{clockSkews.length} router clock{clockSkews.length === 1 ? ' differs' : 's differ'} from the controller.</strong>{' '}
+                    <strong>{decimal(clockSkews.length)} router clock{clockSkews.length === 1 ? ' differs' : 's differ'} from the controller.</strong>{' '}
                     {clockSkewSummary}. General events remain ordered by router source time.
                   </div>
                 )}
@@ -432,9 +424,9 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
                 details={(
                   <div className="ipv6-warning-details">
                     <p>
-                      <strong>{ipv6RAOccurrences.toLocaleString()} reported occurrence{ipv6RAOccurrences === 1 ? '' : 's'}</strong>{' '}
+                      <strong>{decimal(ipv6RAOccurrences)} reported occurrence{ipv6RAOccurrences === 1 ? '' : 's'}</strong>{' '}
                       {ipv6RAOccurrences === 1 ? 'is' : 'are'} condensed into{' '}
-                      {ipv6RAConditions.length} current condition record{ipv6RAConditions.length === 1 ? '' : 's'}.
+                      {decimal(ipv6RAConditions.length)} current condition record{ipv6RAConditions.length === 1 ? '' : 's'}.
                       {' '}This status is independent of the selected filters and page. Repeats
                       increment the occurrence count instead of creating a full event row.
                       Once current router-log collection stays quiet, this banner clears while
@@ -505,7 +497,7 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
           {page && (
             <div className="pager">
               <span className="num">
-                Page {history.length + 1} · {rows.length.toLocaleString()} rows · {page.total.toLocaleString()} matching
+                Page {decimal(history.length + 1)} · {decimal(rows.length)} rows · {decimal(page.total)} matching
               </span>
               <div className="pager-spacer" />
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -620,8 +612,8 @@ function EventDetail({
   }, [])
 
   const facts = event == null ? [] : [
-    ['Time', new Date(event.TS * 1000).toLocaleString()],
-    ['Ingested', new Date(event.IngestedAt).toLocaleString()],
+    ['Time', dateTime(event.TS, { seconds: true })],
+    ['Ingested', dateTimeMs(event.IngestedAt, { seconds: true })],
     ['Device', deviceName],
     ['Source', event.Source],
     ['Source identity', [event.SourceBoot, event.SourceID].filter(Boolean).join(' · ')],
@@ -736,7 +728,7 @@ function summarise(detail: unknown): string {
  */
 function brief(v: unknown): string {
   if (Array.isArray(v)) {
-    return `${v.length} item${v.length === 1 ? '' : 's'}`
+    return `${decimal(v.length)} item${v.length === 1 ? '' : 's'}`
   }
   if (typeof v === 'object' && v !== null) {
     const keys = Object.keys(v as Record<string, unknown>)

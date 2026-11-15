@@ -68,9 +68,8 @@ describe('Radios', () => {
   it('renders one stable radio, a categorical channel plan, and honest unavailable metrics', async () => {
     render(<Radios />)
     expect((await screen.findAllByText('Gateway AP')).length).toBeGreaterThan(0)
-    expect(screen.getByRole('heading', { level: 1, name: 'Radios & Channel Plan' })
-      .closest('.page-header')).toBeTruthy()
-    expect(screen.getByText(/Stable UCI radios, measured channel occupancy/)).toBeTruthy()
+    expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0) // the shell owns the page's h1
+    expect(screen.getByText(/Stable UCI radios, measured channel occupancy/).closest('.page-header')).toBeTruthy()
     expect(screen.getAllByText('radio0').length).toBeGreaterThan(0)
     const classification = screen.getByRole('group', { name: 'Information: Channel classification' })
     expect(classification.getAttribute('data-compact')).toBe('true')
@@ -95,7 +94,7 @@ describe('Radios', () => {
     expect(legend.querySelectorAll('.radio-state-mark')).toHaveLength(4)
 
     const table = screen.getByRole('table', { name: 'Per-radio observability' })
-    await waitFor(() => expect(within(table).getByText('23.4%')).toBeTruthy())
+    await waitFor(() => expect(within(table).getByText('23%')).toBeTruthy())
     expect(within(table).getAllByText('Unavailable').length).toBeGreaterThan(0)
     expect(within(table).getByText('Ch 44 · 91.2')).toBeTruthy()
     expect(within(table).getByText(/Based on scan .*scan-v1 spectral overlap/)).toBeTruthy()
@@ -158,14 +157,14 @@ describe('Radios', () => {
   it('retains and labels exact last-good inventory and metrics after a refresh failure', async () => {
     render(<Radios />)
     const table = await screen.findByRole('table', { name: 'Per-radio observability' })
-    await waitFor(() => expect(within(table).getByText('23.4%')).toBeTruthy())
+    await waitFor(() => expect(within(table).getByText('23%')).toBeTruthy())
 
     api.radios.mockRejectedValueOnce(new Error('inventory refresh failed'))
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
 
     expect(await screen.findByText(/inventory refresh failed — showing the last successful/)).toBeTruthy()
     expect(screen.getAllByText('Gateway AP').length).toBeGreaterThan(0)
-    expect(within(table).getByText('23.4%')).toBeTruthy()
+    expect(within(table).getByText('23%')).toBeTruthy()
     expect(screen.getAllByText(/Last known · refresh failed/).length).toBeGreaterThan(0)
     expect(screen.queryByText('Radio inventory could not load.')).toBeNull()
   })
@@ -187,14 +186,14 @@ describe('Radios', () => {
 
     render(<Radios />)
     const table = await screen.findByRole('table', { name: 'Per-radio observability' })
-    await waitFor(() => expect(within(table).getByText('23.0%')).toBeTruthy())
-    expect(within(table).getByText('11.0%')).toBeTruthy()
+    await waitFor(() => expect(within(table).getByText('23%')).toBeTruthy())
+    expect(within(table).getByText('11%')).toBeTruthy()
 
     refreshing = true
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
 
-    await waitFor(() => expect(within(table).getByText('31.0%')).toBeTruthy())
-    expect(within(table).getByText('11.0%')).toBeTruthy()
+    await waitFor(() => expect(within(table).getByText('31%')).toBeTruthy())
+    expect(within(table).getByText('11%')).toBeTruthy()
     expect(within(table).getByText('Last known · refresh failed')).toBeTruthy()
     expect(screen.getByText(/1 radio metric request failed to refresh/)).toBeTruthy()
   })
@@ -285,7 +284,7 @@ describe('Radios', () => {
     render(<Radios />)
     const table = await screen.findByRole('table', { name: 'Per-radio observability' })
     await waitFor(() => expect(within(table).getByText('Stale')).toBeTruthy())
-    expect(within(table).getByText('37.0%')).toBeTruthy()
+    expect(within(table).getByText('37%')).toBeTruthy()
   })
 
   it('does not offer a scan for configured Wi-Fi with no runtime interface', async () => {
