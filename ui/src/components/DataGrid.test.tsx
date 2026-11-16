@@ -76,6 +76,19 @@ describe('DataGrid', () => {
     expect(drawn).toBeLessThan(many.length)
   })
 
+  it('keeps one drawn row in the Tab order when a sort moves the open row out of the drawn window', () => {
+    const many = Array.from({ length: 200 }, (_, i) => ({ id: `r${String(i).padStart(3, '0')}`, name: `row ${i}`, count: i }))
+    const panel = { key: 'r000', docked: true, onFollow: () => {}, onClose: () => {}, onOrder: () => {} }
+    render(<DataGrid {...base} rows={many} panel={panel} />)
+    const stops = () => bodyRows().filter((row) => row.tabIndex === 0)
+    expect(stops()).toHaveLength(1)
+    // Sorting by ID twice puts the open row last, far outside what is drawn.
+    fireEvent.click(screen.getByRole('button', { name: /^ID/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^ID/ }))
+    expect(bodyRows().some((row) => row.getAttribute('aria-current') === 'true')).toBe(false)
+    expect(stops()).toHaveLength(1)
+  })
+
   it('hides a column the preferences hide, and never the subject column', () => {
     render(<DataGrid {...base} prefs={{ hidden: ['id', 'name'], order: [] }} onPrefsChange={() => {}} />)
     // A grid of attributes belonging to nothing is worse than one with an unwanted column.

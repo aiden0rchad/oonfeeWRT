@@ -410,6 +410,9 @@ button.dg-th-target:hover { color: var(--text-primary); }
 .dg-table tr[data-row] { scroll-margin-top: 32px; }
 .dg-table tr[data-clickable] { cursor: pointer; }
 .dg-table tr[data-row]:hover > td { background: var(--surface-2); }
+/* The row whose property panel is open: the quiet fill and the 2 px accent bar at its start (3.1). */
+.dg-table tr[aria-current='true'] > td { background: var(--surface-2); }
+.dg-table tr[aria-current='true'] > td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
 
 /* Focus ring inside the row's bounds (4.12): drawn on the cells, so the pinned
  * cell cannot cover it and a scrolling container cannot clip it. */
@@ -600,5 +603,6 @@ button.dg-th-target:hover { color: var(--text-primary); }
 
 @media (forced-colors: active) {
   .dg-table tr[data-row]:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+  .dg-table tr[aria-current='true'] > td:first-child { border-left: 2px solid Highlight; }
   .dg-dot { forced-color-adjust: none; }
 }

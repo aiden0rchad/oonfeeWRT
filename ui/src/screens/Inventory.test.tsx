@@ -389,11 +389,25 @@ describe('Device inventory table', () => {
     apiMocks.devices.mockResolvedValueOnce({ devices: [gateway, accessPoint] }).mockResolvedValueOnce({ devices: [accessPoint] })
     render(<InventoryHost />)
     fireEvent.click(await screen.findByText('Office gateway'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Remove from controller' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Manage' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove from controller' }))
     fireEvent.click(screen.getByRole('button', { name: 'probe removed' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     await waitFor(() => expect(screen.queryByText('Office gateway')).toBeNull())
     expect(screen.getByText('Studio access point')).toBeTruthy()
+  })
+
+  it('still opens devices from the list after the panel was closed mid-removal', async () => {
+    answerDeviceRequests()
+    apiMocks.overhead.mockRejectedValue(new Error('none'))
+    render(<InventoryHost />)
+    fireEvent.click(await screen.findByText('Office gateway'))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Manage' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove from controller' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Close' })).toBeNull())
+    fireEvent.click(screen.getByText('Studio access point'))
+    expect(await screen.findByRole('heading', { name: /Studio access point/ })).toBeTruthy()
   })
 
   it('offers Adopt once: in the toolbar while there are devices, in the empty state when there are none', async () => {
@@ -429,7 +443,7 @@ describe('Device trends', () => {
     const rowOf = (name: string) => screen.getByText(name).closest('tr') as HTMLElement
     const chart = await within(rowOf('Office gateway')).findByRole('img', { name: /Download rate on the WAN of Office gateway, last 24 hours/ })
     expect(chart.getAttribute('aria-label')).toMatch(/between 8\s+Mbps and 16\s+Mbps over 2 samples$/)
-    // The painted gap (the missing sample draws nothing) is proved on pixels in e2e/devices.spec.ts.
+    // The painted gap (the missing sample draws nothing) is proved on pixels in e2e/desktop.spec.ts.
     // A device with no series draws nothing and keeps the reason; one the response omits says so.
     expect(screen.getAllByRole('img')).toHaveLength(1)
     expect(within(rowOf('Hall switch')).getByText(/a switch carries no measured series/)).toBeTruthy()
@@ -515,7 +529,7 @@ describe('Opening an item on request', () => {
   const clientPage = (clients: Client[]): ClientPage => ({
     clients, total: clients.length, limit: 500, offset: 0, facets: { presence: [], connection: [], scope: [] }, note: '', scope_note: '',
   })
-  const deviceDialog = () => screen.queryByRole('dialog', { name: 'Device' })
+  const deviceDialog = () => screen.queryByRole('dialog')
   const observabilityTitle = (text: string) => screen.queryByText(`Client observability · ${text}`)
 
   /** A stand-in for the command palette: it asks for an item, and clears the request when the screen reports it taken. */
@@ -561,15 +575,18 @@ describe('Opening an item on request', () => {
     const dialogNamed = (name: string) => screen.findByRole('dialog', { name })
     const closePanel = () => fireEvent.click(screen.getByRole('button', { name: 'Close' }))
 
-    it('renders the panel in the very first render when the request is present at mount, then names it after the requested device', async () => {
+    it('renders the panel in the very first render when the request is present at mount, named after the requested row while it loads', async () => {
       answerDeviceRequests()
       const markup = document.body.appendChild(document.createElement('div'))
-      markup.innerHTML = renderToString(<Devices devices={[gateway, accessPoint]} openDeviceID={2} />)
-      expect(within(markup).getByRole('dialog', { name: 'Device' })).toBeTruthy()
-      markup.remove()
+      try {
+        markup.innerHTML = renderToString(<Devices devices={[gateway, accessPoint]} openDeviceID={2} />)
+        expect(within(markup).getByRole('dialog', { name: 'Studio access point' })).toBeTruthy()
+      } finally {
+        markup.remove()
+      }
       render(<DevicePaletteHost initial={2} />)
-      expect(deviceDialog()).toBeTruthy()
-      expect(await dialogNamed('Studio access point')).toBeTruthy()
+      expect(screen.getByRole('dialog', { name: 'Studio access point' })).toBeTruthy()
+      expect(await screen.findByRole('tab', { name: 'Overview' })).toBeTruthy()
     })
 
     it('opens, and switches, when the request changes later', async () => {
@@ -613,14 +630,20 @@ describe('Opening an item on request', () => {
       expect(await dialogNamed('Unlisted device')).toBeTruthy()
     })
 
-    it('does not leave focus on the body when a requested panel closes: the device row if listed, else the heading', () => {
+    // Design direction 4.3: focus goes back to the device's row; when that row is not in the table, to the table.
+    it('does not leave focus on the body when a requested panel closes: the device row if listed, else the table, else the heading', () => {
       render(<h1>Devices</h1>) // the shell provides the real page heading
       const view = render(<Devices devices={[gateway, accessPoint]} openDeviceID={2} />)
       fireEvent.click(screen.getByRole('button', { name: 'Close' }))
       expect(document.activeElement).toBe(screen.getByText('Studio access point').closest('tr'))
       view.unmount()
 
-      render(<Devices devices={[gateway]} openDeviceID={404} />)
+      const unlisted = render(<Devices devices={[gateway]} openDeviceID={404} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(document.activeElement).toBe(screen.getByText('Office gateway').closest('tr'))
+      unlisted.unmount()
+
+      render(<Devices devices={[]} openDeviceID={404} />)
       fireEvent.click(screen.getByRole('button', { name: 'Close' }))
       expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Devices' }))
     })

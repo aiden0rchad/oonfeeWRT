@@ -2190,7 +2190,7 @@ describe('Devices — re-probe panel', () => {
   })
 
   it('shows assigned functions in both the fleet row and device detail', async () => {
-    await openPanel()
+    await openPanel('Manage')
     expectNoScreenHeading(/Managed OpenWrt inventory/)
     expect(screen.getByRole('button', { name: 'Adopt a device' })).toBeTruthy()
     expect(screen.getAllByText('Access point · Switch').length).toBeGreaterThanOrEqual(2)
@@ -2206,26 +2206,26 @@ describe('Devices — re-probe panel', () => {
       interfaces: ['wan', 'pppoe-wan'],
       wan_interface: 'pppoe-wan',
     })
-    await openPanel()
+    await openPanel('Overview')
     const panel = screen.getByRole('dialog', { name: 'ap-1' })
     expect(within(panel).getByText('Throughput — pppoe-wan')).toBeTruthy()
   })
 
   it('keeps the legacy interface fallback for an older controller response', async () => {
-    await openPanel()
+    await openPanel('Overview')
     const panel = screen.getByRole('dialog', { name: 'ap-1' })
     expect(within(panel).getByText('Throughput — wan')).toBeTruthy()
   })
 
   it('does not guess a throughput device after an explicit absence', async () => {
     api.device.mockResolvedValue({ ...detail, interfaces: ['wan'], wan_interface: null })
-    await openPanel()
+    await openPanel('Overview')
     const panel = screen.getByRole('dialog', { name: 'ap-1' })
     expect(within(panel).queryByText(/^Throughput/)).toBeNull()
   })
 
   it('renders an omitted live station signal as unavailable, not zero dBm', async () => {
-    await openPanel()
+    await openPanel('Overview')
     act(() =>
       pushLive({
         type: 'stats',
@@ -2257,7 +2257,7 @@ describe('Devices — re-probe panel', () => {
 
   it('lets a fresh live poll supersede a stale offline detail response', async () => {
     api.device.mockResolvedValue({ ...detail, status: 'offline' })
-    await openPanel()
+    await openPanel('Overview')
     const panel = screen.getByRole('dialog', { name: 'ap-1' })
     expect(within(panel).getByText('offline')).toBeTruthy()
 
@@ -2282,10 +2282,11 @@ describe('Devices — re-probe panel', () => {
 
   it('keeps core device facts visible when the optional series catalog fails', async () => {
     api.deviceSeries.mockRejectedValue(new Error('series unavailable'))
-    await openPanel()
+    await openPanel('Overview')
 
     const panel = screen.getByRole('dialog', { name: 'ap-1' })
     expect(within(panel).getByText('192.168.1.1')).toBeTruthy()
+    fireEvent.click(within(panel).getByRole('tab', { name: 'Insights' }))
     expect(within(panel).getByText(/Metric catalog refresh failed \(series unavailable\)/)).toBeTruthy()
   })
 
@@ -2315,6 +2316,7 @@ describe('Devices — re-probe panel', () => {
     const props = { onClose: vi.fn(), onChanged: vi.fn(), onRemoved: vi.fn() }
     const { rerender } = render(<DeviceDetailPanel id={1} {...props} />)
     await waitFor(() => expect(api.overhead).toHaveBeenCalledWith(1))
+    fireEvent.click(screen.getByRole('tab', { name: 'Manage' }))
     if (trigger !== 'initial') {
       fireEvent.click(await screen.findByRole('button', { name: '2 min' }))
       if (trigger === 'interval change') await waitFor(() => expect(api.overhead).toHaveBeenCalledTimes(2))
@@ -2366,7 +2368,7 @@ describe('Devices — re-probe panel', () => {
   })
 
   it('expires an old live frame instead of leaving departed stations associated now', async () => {
-    await openPanel()
+    await openPanel('Overview')
     act(() =>
       pushLive({
         type: 'stats',
@@ -2426,7 +2428,7 @@ describe('Devices — re-probe panel', () => {
     api.deviceSeries.mockResolvedValue({
       series: { chan_busy_pct: ['phy0-ap0'], ap_airtime_pct: ['phy0-ap0'] },
     })
-    await openPanel()
+    await openPanel('Insights')
 
     await waitFor(() => expect(screen.getByText(/recorded only while this panel is open/)).toBeTruthy())
     // And it must not repeat the advice that cannot work.
@@ -2442,7 +2444,7 @@ describe('Devices — re-probe panel', () => {
     api.deviceSeries.mockResolvedValue({
       series: { chan_busy_pct: ['phy0-ap0'], ap_airtime_pct: ['phy0-ap0'] },
     })
-    await openPanel()
+    await openPanel('Insights')
 
     await waitFor(() => expect(screen.getByText(/as hostapd advertises it to clients/)).toBeTruthy())
     // Both are drawn, and each says what it measures: they agree to within 1.6
@@ -2463,7 +2465,7 @@ describe('Devices — re-probe panel', () => {
         chan_busy_pct: ['phy0-ap0', 'phy0-ap1', 'phy1-ap0', 'phy1-ap1'],
       },
     })
-    await openPanel()
+    await openPanel('Insights')
 
     await waitFor(() => expect(screen.getAllByText(/Channel utilization — phy/).length).toBe(2))
     expect(screen.getAllByText(/Channel occupancy \(survey\) — phy/).length).toBe(2)
@@ -2472,11 +2474,15 @@ describe('Devices — re-probe panel', () => {
     expect(screen.getByText(/Channel utilization — phy1$/)).toBeTruthy()
   })
 
-  async function openPanel() {
+  /** Opens ap-1 from the list, waits for its detail, and shows one of its tabs. */
+  async function openPanel(tab: 'Overview' | 'Insights' | 'Manage' = 'Manage') {
     const { Devices } = await import('./Devices')
     render(<Devices devices={[{ ...detail, quiesced: false } as never]} onAdopt={() => {}} onChanged={() => {}} />)
     fireEvent.click(screen.getByText('ap-1'))
-    await waitFor(() => expect(screen.getByText('Re-probe capabilities')).toBeTruthy())
+    const panel = await screen.findByRole('dialog', { name: 'ap-1' })
+    const control = await within(panel).findByRole('tab', { name: tab })
+    if (tab !== 'Overview') fireEvent.click(control)
+    await waitFor(() => expect(control.getAttribute('aria-selected')).toBe('true'))
   }
 
   it('refreshes the scoped ACL with an ephemeral administrator credential', async () => {
@@ -3185,7 +3191,8 @@ describe('Devices — re-probe panel', () => {
     const { Devices } = await import('./Devices')
     render(<Devices devices={[{ ...detail, quiesced: false } as never]} onAdopt={() => {}} onChanged={onChanged} />)
     fireEvent.click(screen.getByText('ap-1'))
-    fireEvent.click(await screen.findByText('Re-probe capabilities'))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Manage' }))
+    fireEvent.click(screen.getByText('Re-probe capabilities'))
 
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
   })
@@ -4269,7 +4276,7 @@ describe('Devices — BSS provenance', () => {
     const { Devices } = await import('./Devices')
     render(<Devices devices={[{ ...dev, quiesced: false } as never]} onAdopt={() => {}} onChanged={() => {}} />)
     fireEvent.click(screen.getByText('ap-1'))
-    await waitFor(() => expect(screen.getByText('Re-probe capabilities')).toBeTruthy())
+    await screen.findByRole('tab', { name: 'Overview' })
 
     // The live frame carries BOTH BSSes; the detail response knows only one.
     await act(async () => {
@@ -4329,7 +4336,7 @@ describe('Devices — BSS provenance', () => {
     const { Devices } = await import('./Devices')
     render(<Devices devices={[{ ...dev, quiesced: false } as never]} onAdopt={() => {}} onChanged={() => {}} />)
     fireEvent.click(screen.getByText('ap-1'))
-    await waitFor(() => expect(screen.getByText('Re-probe capabilities')).toBeTruthy())
+    await screen.findByRole('tab', { name: 'Overview' })
     await act(async () => {
       pushLive({
         type: 'stats', device_id: 1, ts: Math.floor(Date.now() / 1000), tier: 'focused',
@@ -4377,7 +4384,8 @@ describe('Devices — BSS provenance', () => {
     api.overhead.mockRejectedValue(new Error('none'))
     render(<Devices devices={[{ ...dev, quiesced: false } as never]} />)
     fireEvent.click(screen.getByText('ap-1'))
-    await waitFor(() => expect(screen.getByText('Re-probe capabilities')).toBeTruthy())
+    // The takeover brief is on Manage, beside the actions it explains the absence of.
+    fireEvent.click(await screen.findByRole('tab', { name: 'Manage' }))
     act(() =>
       pushLive({
         type: 'stats',

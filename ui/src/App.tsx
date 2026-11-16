@@ -29,6 +29,7 @@ import type { NavigationIconName } from './components/icons'
 import { live } from './lib/live'
 import { focusPageHeading, OpenDeviceContext } from './lib/pageHeading'
 import type { OpenDevice } from './lib/pageHeading'
+import { PanelHostContext } from './components/PropertyPanel'
 import './Shell.css'
 
 /** Every routable screen. The four Insights tabs keep their own paths. */
@@ -360,6 +361,11 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   // The device panel that is open on this screen, reported by the panel itself.
   const [openDevice, setOpenDevice] = useState<OpenDevice | null>(null)
+  // The property panel's place in the shell: beside the content when docked,
+  // and while it is a modal overlay or sheet the content behind it is inert.
+  const [panelSlot, setPanelSlot] = useState<HTMLDivElement | null>(null)
+  const [panelModal, setPanelModal] = useState(false)
+  const panelHost = useMemo(() => ({ slot: panelSlot, setModal: setPanelModal, hosted: true }), [panelSlot])
   // A palette result that names one device or client: the destination screen
   // opens it and reports back, exactly as Settings does with `settingsIntent`.
   const [itemRequest, setItemRequest] = useState<Exclude<PaletteTarget, { type: 'screen' }> | null>(null)
@@ -736,10 +742,13 @@ export function App() {
     if (!headingReady) return
     const timer = window.setTimeout(() => {
       if (document.querySelector('.controller-update-dialog[open]')) return
-      if (itemNavigation.current) {
-        itemNavigation.current = false
-        return
-      }
+      // The flag is consumed on every run, so it never carries over to the next navigation.
+      const item = itemNavigation.current
+      itemNavigation.current = false
+      if (item) return
+      // A panel opened by the URL (a deep link on first load) has already put
+      // focus on its own heading; the page heading must not take it back.
+      if (document.activeElement?.closest('.property-panel')) return
       if (!focusPageHeading()) mainRef.current?.focus()
     }, 0)
     return () => window.clearTimeout(timer)
@@ -977,7 +986,8 @@ export function App() {
                 onSelect={(id) => navigate(id as Screen)} />
             </div>
           )}
-        <main ref={mainRef} id="main-content" className="app-main" tabIndex={-1} inert={mobileNavigationOpen || undefined}>
+        <div className="app-body">
+        <main ref={mainRef} id="main-content" className="app-main" tabIndex={-1} inert={mobileNavigationOpen || panelModal || undefined}>
           {accountErr && (
             <div style={{ marginBottom: 12 }}>
               <div role="alert"><Banner tone="critical">{accountErr}</Banner></div>
@@ -998,6 +1008,7 @@ export function App() {
               </Banner>
             </div>
           )}
+          <PanelHostContext.Provider value={panelHost}>
           <OpenDeviceContext.Provider value={setOpenDevice}>
           <ScreenBoundary key={screen} name={title}>
             {screen === 'dashboard' && (dash
@@ -1063,7 +1074,10 @@ export function App() {
             )}
           </ScreenBoundary>
           </OpenDeviceContext.Provider>
+          </PanelHostContext.Provider>
         </main>
+        <div ref={setPanelSlot} className="app-panel-slot" inert={mobileNavigationOpen || undefined} />
+        </div>
         </div>
       </div>
       {session && <ControllerUpdateNotice

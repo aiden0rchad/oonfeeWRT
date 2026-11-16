@@ -638,20 +638,22 @@ test('an arriving controller update waits for an existing editor and Escape clos
     await detailGate
     await route.abort('blockedbyclient')
   })
+  // 1024 px: the device panel is a modal overlay there (from 1280 px it is docked and not modal).
+  await page.setViewportSize({ width: 1024, height: 720 })
   await page.goto('/devices')
 
   const device = page.locator('tr[data-row]', { hasText: 'Gateway' })
   await device.click()
-  const editor = page.getByRole('dialog', { name: 'Device' })
-  const closeEditor = editor.getByRole('button', { name: 'Close', exact: true })
+  const editor = page.getByRole('dialog', { name: 'Gateway' })
+  const editorHeading = editor.getByRole('heading', { name: 'Gateway' })
   await expect(editor).toBeVisible()
-  await expect(closeEditor).toBeFocused()
+  await expect(editorHeading).toBeFocused()
   releaseUpdate()
 
   const update = page.getByRole('dialog', { name: 'A newer oonfeeWRT version is available' })
   await expect(page.locator('.controller-update-dialog')).toBeHidden()
   await expect(editor).toBeVisible()
-  await expect(closeEditor).toBeFocused()
+  await expect(editorHeading).toBeFocused()
   const settings = page.getByRole('button', { name: 'Settings', exact: true })
   await expect(settings).toHaveAttribute('aria-describedby', 'controller-update-navigation-status')
   await expect(settings.locator('.controller-update-nav-dot')).toBeVisible()

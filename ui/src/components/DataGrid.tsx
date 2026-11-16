@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { NARROW_QUERY, useMedia } from '../lib/media'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { columnVisible, moveColumn, orderColumns, toggleColumn } from '../lib/columns'
 import type { ColumnPrefs } from '../lib/columns'
@@ -27,7 +28,7 @@ export interface Column<T> {
   width?: number
   /** Replaces the minimum of the kind. The header text + 24 px still applies. */
   minWidth?: number
-  /** 1 (default) always; 3 hides while the table is narrower than 1024 px. */
+  /** 1 (default) always; 2 hides while a property panel is docked beside the table; 3 hides while the table is narrower than 1024 px. */
   priority?: 1 | 2 | 3
   /** Hidden until the operator turns it on in Columns. */
   defaultHidden?: boolean
@@ -77,20 +78,6 @@ function isEntryControl(el: Element): boolean {
 function isInteractiveDescendant(target: EventTarget | null, row: HTMLElement): boolean {
   if (!(target instanceof Element) || target === row) return false
   return target.closest(CONTROLS) != null
-}
-
-function useNarrow(): boolean {
-  const query = '(max-width: 719.98px)'
-  const [narrow, setNarrow] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(query).matches)
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') return
-    const media = window.matchMedia(query)
-    const follow = () => setNarrow(media.matches)
-    follow()
-    media.addEventListener('change', follow)
-    return () => media.removeEventListener('change', follow)
-  }, [])
-  return narrow
 }
 
 export interface GridStatus {
@@ -152,6 +139,21 @@ export interface DataGridProps<T> {
    *  and up to two cells that are the facts of line two. Each is the key of a
    *  column, or a `ListCell` that exists only in list rows. */
   list?: { state?: string | ListCell<T>; facts?: Array<string | ListCell<T>> }
+  /** The property panel this table opens (design direction 4.3). */
+  panel?: GridPanel<T>
+}
+
+export interface GridPanel<T> {
+  /** Key of the row whose panel is open, or null. That row is marked, kept in view and holds the table's tab stop. */
+  key: string | null
+  /** The panel is docked beside the table, so priority-2 columns hide. */
+  docked: boolean
+  /** While a panel is open, moving the row cursor with the keyboard moves the panel to that row. */
+  onFollow: (row: T) => void
+  /** Escape on a row closes the open panel. */
+  onClose: () => void
+  /** The rows in the order drawn, for the panel's previous and next. Called when that order changes. */
+  onOrder: (rows: T[]) => void
 }
 
 /**
@@ -162,7 +164,7 @@ export interface DataGridProps<T> {
  */
 export function DataGrid<T>({
   rows, columns, rowKey, noun, onRowClick, tableLabel, totalRows, rowOffset = 0, prefs, onPrefsChange,
-  count, filters, search, exportAction, action, empty = 'Nothing to show.', emptyAction, status, paging, list,
+  count, filters, search, exportAction, action, empty = 'Nothing to show.', emptyAction, status, paging, list, panel,
 }: DataGridProps<T>) {
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
@@ -183,7 +185,7 @@ export function DataGrid<T>({
   const pendingFocus = useRef<number | null>(null)
   const tipTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const searchID = useId()
-  const narrow = useNarrow()
+  const narrow = useMedia(NARROW_QUERY)
 
   const customizable = prefs !== undefined && onPrefsChange !== undefined
   const effective: ColumnPrefs = prefs ?? { hidden: [], order: [] }
@@ -200,7 +202,7 @@ export function DataGrid<T>({
   const shown = narrow
     ? [subject, listState, ...(list?.facts ?? []).slice(0, 2).map((cell, i) => listColumn(cell, `list:fact:${i}`))]
         .filter((c): c is Column<T> => c !== undefined)
-    : visible.filter((c) => c === subject || !(tight && c.priority === 3))
+    : visible.filter((c) => c === subject || !(tight && c.priority === 3) && !(panel?.docked && panel.key !== null && c.priority === 2))
   const slotOf = (c: Column<T>) => (c === subject ? 'face' : c === listState ? 'state' : 'fact')
 
   // Sorting one page of a larger set would order the page, not the set.
@@ -216,6 +218,16 @@ export function DataGrid<T>({
       return (av < bv ? -1 : 1) * sort.dir
     })
   }
+
+  // The panel's previous and next follow the rows as drawn: filtered, then sorted.
+  const viewNow = useRef(view)
+  viewNow.current = view
+  const reportOrder = useRef(panel?.onOrder)
+  reportOrder.current = panel?.onOrder
+  const order = view.map(rowKey).join('\n')
+  useEffect(() => { reportOrder.current?.(viewNow.current) }, [order])
+  const openKey = panel?.key ?? null
+  const openIndex = openKey === null ? -1 : view.findIndex((row) => rowKey(row) === openKey)
 
   const widths = customizable ? (effective.widths ?? {}) : localWidths
   const kindOf = (c: Column<T>): ColumnKind => c.kind ?? 'text'
@@ -325,20 +337,47 @@ export function DataGrid<T>({
     last = Math.min(view.length, Math.ceil((scrollTop + viewport) / rowH) + OVERSCAN)
   }
   const slice = virtual ? view.slice(first, last) : view
+  // The one row in the Tab order. A windowed grid may not draw the cursor's row
+  // (a sort or refresh moved the open row away, or the list was scrolled):
+  // then the first drawn row takes the stop, and focusing it moves the cursor.
+  const tabStop = virtual && (activeCursor < first || activeCursor >= last)
+    ? Math.min(last - 1, Math.max(first, Math.floor(scrollTop / rowH)))
+    : activeCursor
+
+  /** Scrolls a windowed grid so row `index` is drawn and inside the box. */
+  const reveal = (index: number) => {
+    const el = scroller.current
+    if (!virtual || !el) return
+    const top = index * rowH
+    const headerH = narrow ? 0 : HEADER_HEIGHT
+    if (top < el.scrollTop) el.scrollTop = top
+    else if (top + rowH > el.scrollTop + el.clientHeight - headerH) el.scrollTop = top + rowH - el.clientHeight + headerH
+  }
 
   const moveTo = (index: number) => {
     const next = Math.max(0, Math.min(view.length - 1, index))
     setCursor(next)
-    const el = scroller.current
-    if (virtual && el) {
-      const top = next * rowH
-      const headerH = narrow ? 0 : HEADER_HEIGHT
-      if (top < el.scrollTop) el.scrollTop = top
-      else if (top + rowH > el.scrollTop + el.clientHeight - headerH) el.scrollTop = top + rowH - el.clientHeight + headerH
-    }
+    reveal(next)
     // A row outside the drawn window is focused once the scroll has drawn it.
     pendingFocus.current = focusRow(next) ? null : next
+    return next
   }
+
+  // The row whose panel is open takes the cursor and is brought into view once
+  // per subject, including one that arrives before its row has loaded. Focus
+  // stays put, and a later refresh that reorders the rows does not scroll back.
+  const revealed = useRef<string | null>(null)
+  useEffect(() => {
+    if (openKey === null) { revealed.current = null; return }
+    if (openIndex < 0) return
+    // Same subject at a new index (a sort, a refresh): the cursor follows it, without scrolling.
+    if (revealed.current === openKey) { setCursor(openIndex); return }
+    revealed.current = openKey
+    setCursor(openIndex)
+    reveal(openIndex)
+    body.current?.querySelector<HTMLElement>(`tr[data-index="${openIndex}"]`)?.scrollIntoView?.({ block: 'nearest' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openKey, openIndex])
 
   const headerTargets = () => Array.from(head.current?.querySelectorAll<HTMLElement>('[data-th]') ?? [])
 
@@ -374,6 +413,9 @@ export function DataGrid<T>({
         event.preventDefault()
         event.stopPropagation()
         rowEl.focus()
+      } else if (panel && panel.key !== null) {
+        event.preventDefault()
+        panel.onClose()
       }
       return
     }
@@ -387,7 +429,8 @@ export function DataGrid<T>({
     if (event.key in jump) {
       event.preventDefault()
       if (event.key === 'ArrowUp' && index === 0 && !narrow) { headerTargets()[0]?.focus(); return }
-      moveTo(jump[event.key])
+      const next = moveTo(jump[event.key])
+      if (panel && panel.key !== null && view[next] && rowKey(view[next]) !== panel.key) panel.onFollow(view[next])
       return
     }
     if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
@@ -592,7 +635,8 @@ export function DataGrid<T>({
             role={narrow ? 'row' : undefined}
             data-index={index}
             data-clickable={onRowClick ? true : undefined}
-            tabIndex={index === activeCursor ? 0 : -1}
+            aria-current={openKey !== null && index === openIndex ? 'true' : undefined}
+            tabIndex={index === tabStop ? 0 : -1}
             aria-rowindex={totalRows == null ? undefined : Math.max(0, rowOffset) + index + 2}
             onClick={(event) => {
               if (onRowClick && !isInteractiveDescendant(event.target, event.currentTarget)) onRowClick(row)

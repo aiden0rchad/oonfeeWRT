@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from '../lib/api'
 import type {
@@ -17,7 +17,8 @@ import type {
   ManagementMode,
   LLDPCapabilityResult,
 } from '../lib/api'
-import { SlideOver, Status, Prop, Unknown, Banner, Button, Notice, PageHeader } from '../components/ui'
+import { Status, Unknown, Banner, Button, Notice, PageHeader } from '../components/ui'
+import { PanelSection, PropertyPanel, PropList, PropRow, usePanelMode } from '../components/PropertyPanel'
 import { DataGrid } from '../components/DataGrid'
 import { useColumnPrefs, useUrlFilters } from '../components/gridHooks'
 import type { Column } from '../components/DataGrid'
@@ -56,40 +57,59 @@ export function Devices({
   onOpenDeviceHandled?: () => void
 }) {
   const [colPrefs, setColPrefs] = useColumnPrefs('devices')
-  const [openID, setOpenID] = useState<number | null>(() => typeof openDeviceID === 'number' ? openDeviceID : null)
+  // The open device and its tab live in the URL (`/devices?open=3&tab=insights`),
+  // so a panel can be linked and reloaded; like the filters, a change replaces
+  // the history entry.
+  const [{ status, open, tab }, setQuery] = useUrlFilters({ status: '', open: '', tab: '' })
+  const requestedAtMount = useRef(typeof openDeviceID === 'number' ? openDeviceID : null)
+  const openID = /^\d+$/.test(open) ? Number(open) : requestedAtMount.current
+  const panelTab: DeviceTab = isDeviceTab(tab) ? tab : 'overview'
+  const mode = usePanelMode()
   const pageRef = useRef<HTMLDivElement>(null)
   const takenRequest = useRef<number | null>(null)
-  const requestedOpen = useRef<number | null>(null)
   const handled = useRef(onOpenDeviceHandled)
   handled.current = onOpenDeviceHandled
+  // The device shown last, kept after closing: focus goes back to its row.
+  const shown = useRef(openID)
+  if (openID !== null) shown.current = openID
+  // A change moves focus to the panel's heading: a row chosen with Enter or a click.
+  const [focusRequest, setFocusRequest] = useState(0)
+  // While the removal form is open the panel keeps its subject against the
+  // arrow keys and previous/next: its report is the last record of what a
+  // removal left on the device.
+  const pinned = useRef(false)
+  const show = useCallback((id: number | null, nextTab: DeviceTab | '' = '') => {
+    requestedAtMount.current = null
+    setQuery({ open: id === null ? '' : String(id), tab: id === null || nextTab === 'overview' ? '' : nextTab })
+  }, [setQuery])
   // The panel is already present on the first render when the request is set
   // at mount; this takes a request once, including a later change, and reports it.
   useEffect(() => {
     if (typeof openDeviceID !== 'number') { takenRequest.current = null; return }
     if (takenRequest.current === openDeviceID) return
     takenRequest.current = openDeviceID
-    requestedOpen.current = openDeviceID
-    setOpenID(openDeviceID)
+    show(openDeviceID)
     handled.current?.()
-  }, [openDeviceID])
-  // A panel opened by a request had no row focused when it mounted, so the
-  // panel has nowhere to hand focus back to: give it to the device's own row,
-  // else the page heading, rather than leaving it on <body>.
-  useEffect(() => {
-    if (openID !== null) return
-    const id = requestedOpen.current
-    if (id === null) return
-    requestedOpen.current = null
-    const active = document.activeElement
-    if (active && active !== document.body && active.isConnected) return
-    // The device's own row, when it is drawn (a windowed table may not have it).
-    const face = pageRef.current?.querySelector(`[data-device="${id}"]`)
-    const opener = face?.closest<HTMLElement>('tr[data-row]')
-    if (opener) { opener.focus(); return }
-    focusPageHeading()
-  }, [openID])
+  }, [openDeviceID, show])
+  // Focus goes back to the open device's row; when that row is not drawn, to
+  // the table's tab stop; with no rows at all, to the page heading.
+  const focusRow = useCallback(() => {
+    const page = pageRef.current
+    if (!page) return false
+    const id = shown.current
+    const row = page.querySelector(`[data-device="${id}"]`)?.closest<HTMLElement>('tr[data-row]')
+      ?? page.querySelector<HTMLElement>('tr[data-row][tabindex="0"]')
+    if (row) { row.focus({ preventScroll: true }); return true }
+    return focusPageHeading()
+  }, [])
+  const [order, setOrder] = useState<number[]>([])
+  const onOrder = useCallback((rows: Device[]) => setOrder(rows.map((device) => device.id)), [])
+  const at = openID === null ? -1 : order.indexOf(openID)
+  const step = (delta: -1 | 1) => {
+    const target = order[at + delta]
+    return at < 0 || target === undefined ? undefined : () => { if (!pinned.current) show(target, panelTab) }
+  }
   const [search, setSearch] = useState('')
-  const [{ status }, setFilters] = useUrlFilters({ status: '' })
   const [trends, setTrends] = useState<DeviceTrends | null>(null)
   const [trendsError, setTrendsError] = useState('')
   // One request for every device, every five minutes (the bucket): a series
@@ -171,6 +191,7 @@ export function Devices({
       key: 'load',
       header: 'Load',
       kind: 'number',
+      priority: 2,
       render: (d) => {
         const load = d.vitals?.load1
         if (typeof load !== 'number') return vitalGap(d, 'the device did not report its load average')
@@ -194,6 +215,7 @@ export function Devices({
       header: 'Uptime',
       kind: 'age',
       width: 112,
+      priority: 2,
       render: (d) => {
         if (!d.vitals) return vitalGap(d, '')
         // Everything this row shows is the last successful poll: when the
@@ -237,6 +259,9 @@ export function Devices({
     },
   ]
 
+  const listed = openID === null ? undefined : devices.find((device) => device.id === openID)
+  const openKey = listed?.mac ?? null
+
   return (
     <div ref={pageRef} className="inventory-page">
       <PageHeader purpose="Managed OpenWrt inventory, adoption status, and live device details." />
@@ -248,14 +273,18 @@ export function Devices({
         rows={filtered}
         columns={columns}
         rowKey={(d) => d.mac}
-        onRowClick={(d) => setOpenID(d.id)}
+        onRowClick={(d) => {
+          if (pinned.current && d.id !== openID) return
+          show(d.id, d.id === openID ? panelTab : '')
+          setFocusRequest((n) => n + 1)
+        }}
         prefs={colPrefs}
         onPrefsChange={setColPrefs}
         search={{ value: search, onChange: setSearch, label: 'Search devices' }}
         // Counts are over the whole inventory, narrowed by the search box only.
         filters={{
           counted: 'all',
-          fields: [{ key: 'status', label: 'Status', options: facet, selected: status, onChange: (value) => setFilters({ status: value }) }],
+          fields: [{ key: 'status', label: 'Status', options: facet, selected: status, onChange: (value) => setQuery({ status: value }) }],
         }}
         status={{
           loading: !devicesLoaded && !devicesError,
@@ -272,20 +301,47 @@ export function Devices({
           state: { header: 'State', render: (d) => <Status value={d.status} /> },
           facts: ['functions', { header: 'Clients', render: phoneClients }],
         }}
+        panel={{
+          key: openKey,
+          docked: mode === 'docked',
+          onFollow: (d) => { if (!pinned.current) show(d.id, panelTab) },
+          onClose: () => show(null),
+          onOrder,
+        }}
       />
       {openID !== null && (
         <DeviceDetailPanel
+          key="device-panel"
           id={openID}
-          onClose={() => setOpenID(null)}
+          listed={listed}
+          tab={panelTab}
+          onTab={(next) => show(openID, next)}
+          onPrevious={step(-1)}
+          onNext={step(1)}
+          onPinned={(value) => { pinned.current = value }}
+          focusRow={focusRow}
+          focusRequest={focusRequest}
+          onClose={() => show(null)}
           onChanged={() => onChanged?.()}
           onRemoved={() => {
-            setOpenID(null)
+            pinned.current = false
+            show(null)
             onChanged?.()
           }}
         />
       )}
     </div>
   )
+}
+
+export type DeviceTab = 'overview' | 'insights' | 'manage'
+const DEVICE_TABS: { id: DeviceTab; label: string }[] = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'insights', label: 'Insights' },
+  { id: 'manage', label: 'Manage' },
+]
+function isDeviceTab(value: string): value is DeviceTab {
+  return DEVICE_TABS.some((tab) => tab.id === value)
 }
 
 const DEVICE_STATES: Device['status'][] = ['online', 'offline', 'pending', 'unknown']
@@ -374,31 +430,68 @@ function DeviceTrendCell({ device, trend, loaded, error }: { device: Device; tre
   )
 }
 
-function deviceGlyph(device: Device): 'gateway' | 'ap' | 'switch' | 'unknown' {
+function deviceGlyph(device: Pick<Device, 'functions' | 'role'>): 'gateway' | 'ap' | 'switch' | 'unknown' {
   const functions = deviceFunctions(device)
   return functions.includes('gateway') ? 'gateway' : functions.includes('ap') ? 'ap' : functions.includes('switch') ? 'switch' : 'unknown'
 }
 
+type ChartRange = 1 | 24 | 168
+const rangeLabel = (value: ChartRange) => (value === 1 ? '1 hour' : value === 24 ? '1 day' : '1 week')
+
 /**
- * The device slide-over.
+ * The device panel (design direction 4.3): Overview, Insights and Manage in a
+ * property panel. Docked beside the list from 1280 px, a modal overlay or a
+ * full-screen sheet below that.
  *
  * While it is open it holds a FOCUS on the device, re-posted on a timer. That
  * is what raises the poll rate from 60 s to 5-10 s, and it is deliberately a
  * lease rather than an acquire/release pair: a closed laptop lid never runs
  * cleanup, and a focus that had to be explicitly released would pin a router at
  * the fast rate forever.
+ *
+ * One panel instance follows a changing `id` (previous, next, the arrow keys),
+ * so focus and the live region stay with it; everything about the device is
+ * reloaded for the new id.
  */
 export function DeviceDetailPanel({
   id,
+  listed,
+  tab: tabProp,
+  onTab,
+  onPrevious,
+  onNext,
+  onPinned,
+  focusRow,
+  focusRequest,
   onClose,
   onChanged,
   onRemoved,
 }: {
   id: number
+  /** The device's row in the list, if there is one: its name heads the panel while the detail loads. */
+  listed?: Device
+  /** The open tab. Without it the panel keeps its own (Topology). */
+  tab?: DeviceTab
+  onTab?: (tab: DeviceTab) => void
+  /** Previous and next device in the list; missing at either end, or where there is no list. */
+  onPrevious?: () => void
+  onNext?: () => void
+  /** True while the removal form is open: the panel must keep its subject. */
+  onPinned?: (pinned: boolean) => void
+  focusRow?: () => boolean
+  focusRequest?: number
   onClose: () => void
   onChanged: () => void
   onRemoved: () => void
 }) {
+  const [ownTab, setOwnTab] = useState<DeviceTab>('overview')
+  const tab = tabProp ?? ownTab
+  const selectTab = (next: string) => {
+    if (!isDeviceTab(next)) return
+    if (onTab) onTab(next)
+    else setOwnTab(next)
+  }
+  const [range, setRange] = useState<ChartRange>(1)
   const [removing, setRemoving] = useState(false)
   const [detail, setDetail] = useState<DeviceDetail | null>(null)
   const [series, setSeries] = useState<Record<string, string[]>>({})
@@ -418,6 +511,20 @@ export function DeviceDetailPanel({
     return () => reportOpen(null)
   }, [id, reportOpen])
 
+  // A removal belongs to one device: a new subject (a palette request) drops it.
+  useEffect(() => setRemoving(false), [id])
+  // A running router action pins the subject too: moving to another device
+  // would unmount the action and lose its receipt or error.
+  const [running, setRunning] = useState(0)
+  const onBusy = useCallback((busy: boolean) => setRunning((n) => Math.max(0, n + (busy ? 1 : -1))), [])
+  const pin = useRef(onPinned)
+  pin.current = onPinned
+  useEffect(() => {
+    pin.current?.(removing || running > 0)
+  }, [removing, running])
+  // Closed mid-removal (or mid-action) must not leave the list pinned to nothing.
+  useEffect(() => () => pin.current?.(false), [])
+
   // Provenance per INTERFACE, not per SSID.
   //
   // Keyed on the interface because two BSSes can carry the same SSID and have
@@ -430,6 +537,10 @@ export function DeviceDetailPanel({
   // rewrites the capability record, and leaving the panel showing the previous
   // one is how "I pressed re-probe and nothing happened" happens.
   const load = useCallback(async () => {
+    // A re-probe, rename or ACL step that finishes after the subject changed
+    // calls the old device's load: it must neither show that device nor
+    // discard the new device's load.
+    if (activeDeviceID.current !== id) return
     const generation = ++loadGeneration.current
     const [detailResult, seriesResult] = await Promise.allSettled([api.device(id), api.deviceSeries(id)])
     if (generation !== loadGeneration.current) return
@@ -512,24 +623,61 @@ export function DeviceDetailPanel({
     return () => window.clearTimeout(timer)
   }, [stats])
 
+  // The row's name heads the panel while the detail loads, so the subject is
+  // never "Device" when the list already knows what it is.
+  const row = listed?.id === id ? listed : undefined
+  const face = detail ?? row
+  const name = face ? face.name || face.mac : 'Device'
+  const status = detail ? (stats ? 'online' : detail.status) : face?.status
+  const meta = face && <>
+    {status && <Status value={status} />}
+    <span>{functionNames(deviceFunctions(face))}</span>
+  </>
+  // Removing, or a router action still running: the subject stays put.
+  const held = removing || running > 0
+  const panelProps = {
+    name,
+    glyph: face ? <DeviceGlyph kind={deviceGlyph(face)} size={20} /> : undefined,
+    meta,
+    stepper: { noun: 'device', onPrevious: held ? undefined : onPrevious, onNext: held ? undefined : onNext },
+    onClose,
+    focusRow,
+    focusRequest,
+  }
+  const tabs = DEVICE_TABS.map((t) => ({ ...t, href: `/devices?open=${id}${t.id === 'overview' ? '' : `&tab=${t.id}`}` }))
+
   // Only when there is nothing to show. A panel that has loaded keeps its
   // content and carries the error above it — the rule App, Logs and Clients all
   // state: keep the last good data on screen, because blanking it on one
   // dropped request is its own kind of lie.
   if (err && !detail) {
     return (
-      <SlideOver title="Device" onClose={onClose}>
+      <PropertyPanel {...panelProps}>
         <div role="alert">
           <Banner tone="critical">{err}</Banner>
         </div>
-      </SlideOver>
+      </PropertyPanel>
     )
   }
   if (!detail) {
     return (
-      <SlideOver title="Device" onClose={onClose}>
-        <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Loading…</div>
-      </SlideOver>
+      <PropertyPanel {...panelProps}>
+        <div role="status" className="panel-vitals-note">Loading…</div>
+      </PropertyPanel>
+    )
+  }
+
+  if (removing) {
+    return (
+      // Titled "Remove <name>" as the removal dialog was before the panel.
+      <PropertyPanel {...panelProps} name={`Remove ${detail.name || detail.mac}`}>
+        <Unadopt
+          deviceID={id}
+          deviceName={detail.name || detail.mac}
+          onDone={onRemoved}
+          onCancel={() => setRemoving(false)}
+        />
+      </PropertyPanel>
     )
   }
 
@@ -563,22 +711,372 @@ export function DeviceDetailPanel({
         detail.interfaces.find((i) => i.startsWith('eth')) ??
         detail.interfaces[0]
       : detail.wan_interface ?? undefined
+  const foreign = stats ? stats.aps.filter((ap) => originOf.get(ap.iface)?.origin === 'foreign') : []
 
-  if (removing) {
-    return (
-      <SlideOver title={`Remove ${detail.name || detail.mac}`} onClose={onClose}>
-        <Unadopt
+  const overview = <>
+    <PanelSection><PanelVitals stats={stats} listed={row} /></PanelSection>
+    <PanelSection title="Properties">
+      <PropList>
+        <PropRow label="Address" copy={!!detail.host}>{detail.host}</PropRow>
+        <PropRow label="MAC" copy>{detail.mac}</PropRow>
+        <PropRow label="Model">{detail.capabilities?.Board?.Model || <Unknown why="the board has not reported a model" />}</PropRow>
+        <PropRow label="Firmware">{detail.firmware || <Unknown why="not read yet" />}</PropRow>
+        <PropRow label="Class">
+          <DeviceClass cls={detail.class} target={detail.capabilities?.Board?.Target} />
+        </PropRow>
+        <PropRow label="Functions">
+          {functionNames(deviceFunctions(detail))}
+          {!detail.functions && <span title="derived from this older row's legacy role"> · legacy</span>}
+        </PropRow>
+        <PropRow label="Management mode">
+          {detail.management_mode_error ? 'Invalid — writes blocked' : managementModeName(detail.management_mode)}
+        </PropRow>
+        <PropRow label="Poll rate">
+          {/* The live frame wins: `detail` comes from a REST refresh every 30 s
+              and would show the tier this panel had before it subscribed. */}
+          {detail.quiesced ? 'paused for an apply' : (stats?.tier ?? detail.tier ?? detail.poll_state)}
+        </PropRow>
+        <PropRow label="Last seen">
+          {stats ? 'just now (live)' : detail.last_seen ? <Age seconds={detail.last_seen} /> : <Unknown why="never polled" />}
+        </PropRow>
+        {stats && <PropRow label="Poll time">{stats.poll_ms} ms</PropRow>}
+      </PropList>
+      {!stats && (
+        <div className="panel-vitals-note">
+          Opening this panel subscribes to this device, which raises its poll rate. Live values appear on the next poll
+          — a few seconds.
+        </div>
+      )}
+    </PanelSection>
+
+    {detail.management_mode === 'monitor_only' && (
+      <Notice
+        tone="accent"
+        component="Monitor-only device"
+        summary="This device contributes health, inventory and topology evidence but is excluded from desired-state Preview and Apply."
+        details="Monitoring requires the controller to reach this management address directly. Multi-site and NAT traversal are not provided, and direct configuration attempts fail closed."
+      />
+    )}
+
+    {wanKey && (
+      <PanelSection>
+        <ChartBlock
+          title={`Throughput — ${wanKey}`}
           deviceID={id}
-          deviceName={detail.name || detail.mac}
-          onDone={onRemoved}
-          onCancel={() => setRemoving(false)}
+          kind="iface_rx_bps"
+          seriesKey={wanKey}
+          format={rateFromBytes}
+          colour="var(--series-1)"
+          range={24}
+          height={96}
         />
-      </SlideOver>
-    )
-  }
+      </PanelSection>
+    )}
+
+    {stats && stats.aps.length > 0 && (
+      <PanelSection title="Reported enabled BSSs">
+        {/* One row per BSS, not per radio.
+
+            This said "Radios" and listed `stats.aps`, which is one entry per
+            broadcasting interface. On a two-radio AP carrying two SSIDs that
+            rendered four "radios"; two of them had the same SSID on different
+            bands and were told apart only by a channel number; and the
+            airtime figure appeared twice per radio, which reads as two
+            measurements of one quantity rather than one channel's occupancy
+            reported by each BSS sitting on it. */}
+        <div className="panel-vitals-note">Current hostapd/interface state—not an independent on-air scan.</div>
+        <div style={{ display: 'grid', gap: 6 }}>
+          {stats.aps.map((ap) => (
+            <div key={ap.iface} style={{ fontSize: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+                <span>
+                  {ap.ssid || ap.iface}{' '}
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    {ap.iface} · ch {ap.channel}
+                  </span>
+                  {originOf.get(ap.iface)?.origin === 'foreign' && (
+                    <span style={{ color: 'var(--warning)', marginLeft: 6 }}>unmanaged</span>
+                  )}
+                  {/* No entry is the SAME answer as origin "unknown": the
+                      controller has not been told who owns this BSS. It used
+                      to fall through to nothing, which renders identically to
+                      "ours" — and that is reachable without any device quirk.
+                      This list is painted from the live frame while
+                      provenance comes from the REST detail refreshed every
+                      30s, so on a freshly adopted device, or for 30s after a
+                      restart, every foreign SSID read as one we manage. */}
+                  {(originOf.get(ap.iface)?.origin ?? 'unknown') === 'unknown' && (
+                    <Unknown why="the controller has not been told which config section created this interface, so who owns it is not established. That is not the same as it being managed here." />
+                  )}
+                </span>
+                <span className="num">
+                  {ap.clients === null ? (
+                    <Unknown why="this interface did not report a client count" />
+                  ) : (
+                    `${ap.clients} client${ap.clients === 1 ? '' : 's'}`
+                  )}
+                </span>
+              </div>
+              {ap.airtime_pct !== undefined && (
+                <div style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
+                  channel {ap.channel} is {percent(ap.airtime_pct)} busy
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </PanelSection>
+    )}
+
+    {stats && stats.stations.length > 0 && (
+      <PanelSection title="Associated now">
+        <div style={{ display: 'grid', gap: 4 }}>
+          {stats.stations.map((st) => (
+            <div key={st.mac} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 11 }}>
+              <span className="prop-mono" style={{ color: 'var(--text-secondary)' }}>{st.mac}</span>
+              <span className="num">
+                {st.signal === null ? <Unknown why="this station did not report signal" /> : `${st.signal} dBm`}
+              </span>
+            </div>
+          ))}
+        </div>
+      </PanelSection>
+    )}
+
+    {degradations.length > 0 && (
+      <PanelSection title="What the controller cannot read here">
+        {standingDegradations.length > 0 && (
+          <div style={{ display: 'grid', gap: 6 }}>
+            <div style={{ fontSize: 11, fontWeight: 600 }}>Permission or device limits</div>
+            {standingDegradations.map(degradationRow)}
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              These are standing limits: retrying the same call will not fix an ACL refusal or an operation the
+              firmware or driver does not provide. Each line says what remains unavailable.
+            </div>
+          </div>
+        )}
+        {currentPollFailures.length > 0 && (
+          <div style={{ display: 'grid', gap: 6, marginTop: standingDegradations.length ? 10 : 0 }}>
+            <div style={{ fontSize: 11, fontWeight: 600 }}>Current poll failures</div>
+            {currentPollFailures.map(degradationRow)}
+            <div role="note" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              These failures describe the latest poll, not a confirmed hardware or permission limit. The controller
+              will try again; do not treat the missing values as proof that the device lacks the feature.
+            </div>
+          </div>
+        )}
+      </PanelSection>
+    )}
+
+    {quirks.length > 0 && (
+      <PanelSection title="Driver quirks">
+        <div style={{ display: 'grid', gap: 6 }}>
+          {quirks.map((q, i) => (
+            <div
+              key={i}
+              style={{
+                fontSize: 11,
+                color: 'var(--text-secondary)',
+                borderLeft: '2px solid var(--warning)',
+                paddingLeft: 8,
+              }}
+            >
+              <code style={{ color: 'var(--text-primary)' }}>
+                {q.Source}.{q.Field}
+              </code>
+              <br />
+              {q.Reason}
+            </div>
+          ))}
+        </div>
+        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+          Metrics derived from these fields are not rendered anywhere. A field that is present and wrong is worse than
+          one that is missing.
+        </div>
+      </PanelSection>
+    )}
+  </>
+
+  const insights = <>
+    {seriesErr && (
+      <Banner tone="warning">
+        Metric catalog refresh failed ({seriesErr}). Core device facts remain available; charts use the last catalog
+        that loaded successfully.
+      </Banner>
+    )}
+    {/* One range for every chart on the tab (4.3). */}
+    <div className="panel-range">
+      <span className="panel-range-label" id={`device-${id}-range`}>Time range</span>
+      <span role="group" aria-labelledby={`device-${id}-range`} className="panel-options">
+        {([1, 24, 168] as const).map((h) => (
+          <button key={h} type="button" aria-pressed={range === h} onClick={() => setRange(h)}>
+            {h === 1 ? '1h' : h === 24 ? '1D' : '1W'}
+          </button>
+        ))}
+      </span>
+    </div>
+    {wanKey && (
+      <PanelSection>
+        <ChartBlock
+          title={`Throughput — ${wanKey}`}
+          deviceID={id}
+          kind="iface_rx_bps"
+          seriesKey={wanKey}
+          format={rateFromBytes}
+          colour="var(--series-1)"
+          range={range}
+        />
+      </PanelSection>
+    )}
+    {/* Two utilization charts per radio, from two sources, because they are
+        two measurements and only one of them has history.
+
+        BSS load comes from hostapd.get_status, which runs on EVERY poll, so
+        it is the one with a continuous line — and it is the figure hostapd
+        advertises in its beacons, so it is what clients actually act on when
+        deciding whether to roam. It was recorded on every poll and charted
+        nowhere: 189 buckets sitting unused while the panel showed a live
+        percentage from the same field in the card above.
+
+        The survey figure is the driver's own channel occupancy and is finer,
+        but iwinfo.survey is focused-tier only, so it is recorded while this
+        panel is open and not otherwise. Measured on the reference device: 31
+        buckets against 189, and the newest an hour old with the panel shut.
+        Its empty message has to say that — the shared one ("telemetry is
+        written every five minutes") told the operator to wait, and waiting
+        means closing the panel, which is the one thing that guarantees it
+        stays empty. Confirmed by opening the panel and watching a bucket
+        appear.
+
+        They agree closely but are NOT interchangeable — measured over paired
+        buckets on both devices, the means are within 1.6 points while single
+        buckets diverge by up to 16 on a busy 2.4 GHz radio. Neither is
+        therefore a substitute for the other, which is why both are drawn.
+
+        One chart per RADIO, not per BSS. Both quantities are properties of
+        the radio, and both sources report them per interface, so a device
+        with two SSIDs on a radio produced two identical series and the panel
+        drew the same chart twice — four charts on the Archer C6, two of them
+        duplicates to the decimal. */}
+    {oneKeyPerRadio(series['ap_airtime_pct']).map((iface) => (
+      <PanelSection key={`bss-${iface}`}>
+        <ChartBlock
+          title={`Channel utilization — ${radioOf(iface)}`}
+          deviceID={id}
+          kind="ap_airtime_pct"
+          seriesKey={iface}
+          format={axisPercent}
+          colour="var(--series-3)"
+          minSpan={1}
+          note="BSS load, as hostapd advertises it to clients"
+          range={range}
+        />
+      </PanelSection>
+    ))}
+    {oneKeyPerRadio(series['chan_busy_pct']).map((iface) => (
+      <PanelSection key={`survey-${iface}`}>
+        <ChartBlock
+          title={`Channel occupancy (survey) — ${radioOf(iface)}`}
+          deviceID={id}
+          kind="chan_busy_pct"
+          seriesKey={iface}
+          format={axisPercent}
+          colour="var(--series-5)"
+          minSpan={1}
+          note="the driver's own busy/active ratio, read only while this panel is open"
+          emptyNote={
+            'Nothing in this window. The survey this comes from is too ' +
+            'expensive for the idle budget, so it is recorded only while this ' +
+            'panel is open. Leave it open — waiting with it closed will not ' +
+            'fill this in. The chart above is recorded continuously.'
+          }
+          range={range}
+        />
+      </PanelSection>
+    ))}
+    <PanelSection>
+      <ChartBlock
+        title="Load average"
+        deviceID={id}
+        kind="sys_load1"
+        seriesKey=""
+        format={loadAverage}
+        colour="var(--series-4)"
+        range={range}
+      />
+    </PanelSection>
+  </>
+
+  const manage = <>
+    <PanelSection title="Name">
+      <DeviceName detail={detail} onRenamed={refresh} />
+    </PanelSection>
+
+    {overhead && (
+      <ManagementOverhead
+        report={overhead}
+        deviceID={id}
+        onChanged={() => {
+          if (activeDeviceID.current !== id) return
+          const generation = loadGeneration.current
+          api
+            .overhead(id)
+            .then((report) => {
+              if (generation === loadGeneration.current) setOverhead(report)
+            })
+            .catch(() => {})
+        }}
+      />
+    )}
+
+    <Reprobe deviceID={id} onProbed={refresh} onBusy={onBusy} />
+    <ACLRefresh
+      deviceID={id}
+      managementMode={detail.management_mode}
+      managementModeError={detail.management_mode_error}
+      onUpdated={refresh}
+      onBusy={onBusy}
+    />
+    <LLDPCapability
+      deviceID={id}
+      managementMode={detail.management_mode}
+      managementModeError={detail.management_mode_error}
+      onUpdated={refresh}
+      onBusy={onBusy}
+    />
+
+    {/* Spelled out rather than hidden in a hover title. A tooltip is
+        unreachable on a touch device and invisible to anyone not already
+        suspicious, and this is the sentence that explains why a button to
+        change it does not exist. Shown for the same BSSs as before: those in
+        the live frame whose interface the controller records as foreign. */}
+    {foreign.length > 0 && (
+      <PanelSection title="Takeover briefs">
+        {foreign.map((ap) => (
+          <div key={ap.iface} style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+            <span>
+              {ap.ssid || ap.iface}{' '}
+              <span style={{ color: 'var(--text-muted)' }}>{ap.iface} · ch {ap.channel}</span>
+            </span>
+            <TakeoverBriefBlock deviceID={id} b={originOf.get(ap.iface)!} onNoted={load} />
+          </div>
+        ))}
+      </PanelSection>
+    )}
+
+    <PanelSection title="Remove" className="panel-section-apart">
+      <div>
+        <Button onClick={() => setRemoving(true)} disabled={running > 0}>Remove from controller</Button>
+      </div>
+      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+        Hands the device's configuration back and deletes the controller's login and ACL file.
+        {running > 0 && ' Available once the action running above finishes.'}
+      </div>
+    </PanelSection>
+  </>
 
   return (
-    <SlideOver title={detail.name || detail.mac} onClose={onClose}>
+    <PropertyPanel {...panelProps} tabs={tabs} tab={tab} onTab={selectTab} tabsLabel="Device sections">
       {detail.management_mode_error && (
         <div role="alert">
           <Banner tone="critical">
@@ -595,348 +1093,66 @@ export function DeviceDetailPanel({
           The last refresh failed ({err}). The readings below are from the last one that worked.
         </Banner>
       )}
-      {seriesErr && (
-        <Banner tone="warning">
-          Metric catalog refresh failed ({seriesErr}). Core device facts remain available; charts use the last catalog
-          that loaded successfully.
-        </Banner>
-      )}
-      <div style={{ display: 'grid', gap: 6 }}>
-        <Prop label="Status">
-          <Status value={stats ? 'online' : detail.status} />
-        </Prop>
-        <Prop label="Name">
-          <DeviceName detail={detail} onRenamed={refresh} />
-        </Prop>
-        <Prop label="Address">{detail.host}</Prop>
-        <Prop label="MAC">{detail.mac}</Prop>
-        <Prop label="Firmware">{detail.firmware || <Unknown why="not read yet" />}</Prop>
-        <Prop label="Class">
-          <DeviceClass cls={detail.class} target={detail.capabilities?.Board?.Target} />
-        </Prop>
-        <Prop label="Functions">
-          {functionNames(deviceFunctions(detail))}
-          {!detail.functions && <span title="derived from this older row's legacy role"> · legacy</span>}
-        </Prop>
-        <Prop label="Management mode">
-          {detail.management_mode_error ? 'Invalid — writes blocked' : managementModeName(detail.management_mode)}
-        </Prop>
-        <Prop label="Poll rate">
-          {/* The live frame wins: `detail` comes from a REST refresh every 30 s
-              and would show the tier this panel had before it subscribed. */}
-          {detail.quiesced ? 'paused for an apply' : (stats?.tier ?? detail.tier ?? detail.poll_state)}
-        </Prop>
-        <Prop label="Last seen">
-          {stats ? 'just now (live)' : detail.last_seen ? <Age seconds={detail.last_seen} /> : <Unknown why="never polled" />}
-        </Prop>
-        {stats && (
-          <>
-            <Prop label="Load average">
-              {typeof stats.load1 === 'number' ? loadAverage(stats.load1) : <Unknown why="the device did not report its load average" />}
-            </Prop>
-            {stats.mem_pct !== undefined && <Prop label="Memory">{percent(stats.mem_pct)}</Prop>}
-            <Prop label="Clients">
-              {stats.clients === null ? (
-                <Unknown why="an access point could not report its client count" />
-              ) : (
-                stats.clients
-              )}
-            </Prop>
-            <Prop label="Poll time">{stats.poll_ms} ms</Prop>
-          </>
-        )}
+      {/* Keyed on the device: an acknowledgement ticked for one device never shows, even for a frame, on the next. */}
+      <Fragment key={id}>
+        {tab === 'overview' ? overview : tab === 'insights' ? insights : null}
+        {/* Mounted while hidden: an ACL refresh, LLDP step or re-probe keeps its receipt across tab switches. */}
+        <div hidden={tab !== 'manage'}>{manage}</div>
+      </Fragment>
+    </PropertyPanel>
+  )
+}
+
+/** Reports a router action's running state once per run, and its end on unmount. */
+function useBusyReport(busy: boolean, onBusy?: (busy: boolean) => void) {
+  const report = useRef(onBusy)
+  report.current = onBusy
+  useEffect(() => {
+    if (!busy) return
+    const tell = report.current
+    tell?.(true)
+    return () => tell?.(false)
+  }, [busy])
+}
+
+/**
+ * The four vitals of 4.5 as a strip under the tabs. The live frame wins; until
+ * it arrives the list's last poll stands in, muted and dated while the device
+ * is not online. Unknown is a dash with its reason, never 0.
+ */
+function PanelVitals({ stats, listed }: { stats: LiveStats | null; listed?: Device }) {
+  const cell = (
+    live: number | null | undefined,
+    polled: number | null | undefined,
+    why: string,
+    show: (value: number) => ReactNode,
+  ) => {
+    if (stats) return typeof live === 'number' ? show(live) : <Unknown why={why} />
+    if (!listed) return <Unknown why="no live reading yet; it appears on the next poll" />
+    if (typeof polled !== 'number') return vitalGap(listed, why)
+    return <Stale device={listed}>{show(polled)}</Stale>
+  }
+  const memory = (used: number) => (used >= MEMORY_WARN ? <span className="device-warn">{percent(used)}</span> : percent(used))
+  return (
+    <dl className="panel-vitals">
+      <div>
+        <dt>Clients</dt>
+        <dd>{cell(stats?.clients, listed?.vitals?.clients, stats ? 'an access point could not report its client count' : 'the poll could not count associated stations', decimal)}</dd>
       </div>
-
-      {detail.management_mode === 'monitor_only' && (
-        <Notice
-          tone="accent"
-          component="Monitor-only device"
-          summary="This device contributes health, inventory and topology evidence but is excluded from desired-state Preview and Apply."
-          details="Monitoring requires the controller to reach this management address directly. Multi-site and NAT traversal are not provided, and direct configuration attempts fail closed."
-        />
-      )}
-
-      {stats && stats.aps.length > 0 && (
-        <div>
-          {/* One row per BSS, not per radio.
-              
-              This said "Radios" and listed `stats.aps`, which is one entry per
-              broadcasting interface. On a two-radio AP carrying two SSIDs that
-              rendered four "radios"; two of them had the same SSID on different
-              bands and were told apart only by a channel number; and the
-              airtime figure appeared twice per radio, which reads as two
-              measurements of one quantity rather than one channel's occupancy
-              reported by each BSS sitting on it. */}
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Reported enabled BSSs</div>
-          <div
-            style={{
-              color: 'var(--text-muted)',
-              fontSize: 11,
-              marginBottom: 6,
-            }}
-          >
-            Current hostapd/interface state—not an independent on-air scan.
-          </div>
-          <div style={{ display: 'grid', gap: 6 }}>
-            {stats.aps.map((ap) => (
-              <div key={ap.iface} style={{ fontSize: 12 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>
-                    {ap.ssid || ap.iface}{' '}
-                    <span style={{ color: 'var(--text-muted)' }}>
-                      {ap.iface} · ch {ap.channel}
-                    </span>
-                    {originOf.get(ap.iface)?.origin === 'foreign' && (
-                      <span style={{ color: 'var(--warning)', marginLeft: 6 }}>unmanaged</span>
-                    )}
-                    {/* No entry is the SAME answer as origin "unknown": the
-                        controller has not been told who owns this BSS. It used
-                        to fall through to nothing, which renders identically to
-                        "ours" — and that is reachable without any device quirk.
-                        This list is painted from the live frame while
-                        provenance comes from the REST detail refreshed every
-                        30s, so on a freshly adopted device, or for 30s after a
-                        restart, every foreign SSID read as one we manage. */}
-                    {(originOf.get(ap.iface)?.origin ?? 'unknown') === 'unknown' && (
-                      <Unknown why="the controller has not been told which config section created this interface, so who owns it is not established. That is not the same as it being managed here." />
-                    )}
-                  </span>
-                  <span className="num">
-                    {ap.clients === null ? (
-                      <Unknown why="this interface did not report a client count" />
-                    ) : (
-                      `${ap.clients} client${ap.clients === 1 ? '' : 's'}`
-                    )}
-                  </span>
-                </div>
-                {ap.airtime_pct !== undefined && (
-                  <div style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
-                    channel {ap.channel} is {percent(ap.airtime_pct)} busy
-                  </div>
-                )}
-                {/* Spelled out rather than hidden in a hover title. A tooltip
-                    is unreachable on a touch device and invisible to anyone
-                    not already suspicious, and this is the sentence that
-                    explains why a button to change it does not exist. */}
-                {originOf.get(ap.iface)?.origin === 'foreign' && (
-                  <TakeoverBriefBlock deviceID={id} b={originOf.get(ap.iface)!} onNoted={load} />
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {stats && stats.stations.length > 0 && (
-        <div>
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Associated now</div>
-          <div style={{ display: 'grid', gap: 4 }}>
-            {stats.stations.map((st) => (
-              <div
-                key={st.mac}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  fontSize: 11,
-                }}
-              >
-                <span style={{ color: 'var(--text-secondary)' }}>{st.mac}</span>
-                <span className="num">
-                  {st.signal === null ? <Unknown why="this station did not report signal" /> : `${st.signal} dBm`}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {!stats && (
-        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-          Opening this panel subscribes to this device, which raises its poll rate. Live values appear on the next poll
-          — a few seconds.
-        </div>
-      )}
-
-      {wanKey && (
-        <ChartBlock
-          title={`Throughput — ${wanKey}`}
-          deviceID={id}
-          kind="iface_rx_bps"
-          seriesKey={wanKey}
-          format={rateFromBytes}
-          colour="var(--series-1)"
-        />
-      )}
-      {/* Two utilization charts per radio, from two sources, because they are
-          two measurements and only one of them has history.
-
-          BSS load comes from hostapd.get_status, which runs on EVERY poll, so
-          it is the one with a continuous line — and it is the figure hostapd
-          advertises in its beacons, so it is what clients actually act on when
-          deciding whether to roam. It was recorded on every poll and charted
-          nowhere: 189 buckets sitting unused while the panel showed a live
-          percentage from the same field in the card above.
-
-          The survey figure is the driver's own channel occupancy and is finer,
-          but iwinfo.survey is focused-tier only, so it is recorded while this
-          panel is open and not otherwise. Measured on the reference device: 31
-          buckets against 189, and the newest an hour old with the panel shut.
-          Its empty message has to say that — the shared one ("telemetry is
-          written every five minutes") told the operator to wait, and waiting
-          means closing the panel, which is the one thing that guarantees it
-          stays empty. Confirmed by opening the panel and watching a bucket
-          appear.
-
-          They agree closely but are NOT interchangeable — measured over paired
-          buckets on both devices, the means are within 1.6 points while single
-          buckets diverge by up to 16 on a busy 2.4 GHz radio. Neither is
-          therefore a substitute for the other, which is why both are drawn.
-
-          One chart per RADIO, not per BSS. Both quantities are properties of
-          the radio, and both sources report them per interface, so a device
-          with two SSIDs on a radio produced two identical series and the panel
-          drew the same chart twice — four charts on the Archer C6, two of them
-          duplicates to the decimal. */}
-      {oneKeyPerRadio(series['ap_airtime_pct']).map((iface) => (
-        <ChartBlock
-          key={`bss-${iface}`}
-          title={`Channel utilization — ${radioOf(iface)}`}
-          deviceID={id}
-          kind="ap_airtime_pct"
-          seriesKey={iface}
-          format={axisPercent}
-          colour="var(--series-3)"
-          minSpan={1}
-          note="BSS load, as hostapd advertises it to clients"
-        />
-      ))}
-      {oneKeyPerRadio(series['chan_busy_pct']).map((iface) => (
-        <ChartBlock
-          key={`survey-${iface}`}
-          title={`Channel occupancy (survey) — ${radioOf(iface)}`}
-          deviceID={id}
-          kind="chan_busy_pct"
-          seriesKey={iface}
-          format={axisPercent}
-          colour="var(--series-5)"
-          minSpan={1}
-          note="the driver's own busy/active ratio, read only while this panel is open"
-          emptyNote={
-            'Nothing in this window. The survey this comes from is too ' +
-            'expensive for the idle budget, so it is recorded only while this ' +
-            'panel is open. Leave it open — waiting with it closed will not ' +
-            'fill this in. The chart above is recorded continuously.'
-          }
-        />
-      ))}
-      <ChartBlock
-        title="Load average"
-        deviceID={id}
-        kind="sys_load1"
-        seriesKey=""
-        format={loadAverage}
-        colour="var(--series-4)"
-      />
-
-      {overhead && (
-        <ManagementOverhead
-          report={overhead}
-          deviceID={id}
-          onChanged={() => {
-            if (activeDeviceID.current !== id) return
-            const generation = loadGeneration.current
-            api
-              .overhead(id)
-              .then((report) => {
-                if (generation === loadGeneration.current) setOverhead(report)
-              })
-              .catch(() => {})
-          }}
-        />
-      )}
-
-      {degradations.length > 0 && (
-        <div>
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>What the controller cannot read here</div>
-          {standingDegradations.length > 0 && (
-            <div style={{ display: 'grid', gap: 6 }}>
-              <div style={{ fontSize: 11, fontWeight: 600 }}>Permission or device limits</div>
-              {standingDegradations.map(degradationRow)}
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                These are standing limits: retrying the same call will not fix an ACL refusal or an operation the
-                firmware or driver does not provide. Each line says what remains unavailable.
-              </div>
-            </div>
-          )}
-          {currentPollFailures.length > 0 && (
-            <div
-              style={{
-                display: 'grid',
-                gap: 6,
-                marginTop: standingDegradations.length ? 10 : 0,
-              }}
-            >
-              <div style={{ fontSize: 11, fontWeight: 600 }}>Current poll failures</div>
-              {currentPollFailures.map(degradationRow)}
-              <div role="note" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                These failures describe the latest poll, not a confirmed hardware or permission limit. The controller
-                will try again; do not treat the missing values as proof that the device lacks the feature.
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      <ACLRefresh
-        deviceID={id}
-        managementMode={detail.management_mode}
-        managementModeError={detail.management_mode_error}
-        onUpdated={refresh}
-      />
-      <LLDPCapability
-        deviceID={id}
-        managementMode={detail.management_mode}
-        managementModeError={detail.management_mode_error}
-        onUpdated={refresh}
-      />
-      <Reprobe deviceID={id} onProbed={refresh} />
-
-      <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-        <Button onClick={() => setRemoving(true)}>Remove from controller</Button>
-        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
-          Hands the device's configuration back and deletes the controller's login and ACL file.
-        </div>
+      <div>
+        <dt>Load</dt>
+        <dd>{cell(stats?.load1, listed?.vitals?.load1, 'the device did not report its load average', loadAverage)}</dd>
       </div>
-
-      {quirks.length > 0 && (
-        <div>
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Driver quirks</div>
-          <div style={{ display: 'grid', gap: 6 }}>
-            {quirks.map((q, i) => (
-              <div
-                key={i}
-                style={{
-                  fontSize: 11,
-                  color: 'var(--text-secondary)',
-                  borderLeft: '2px solid var(--warning)',
-                  paddingLeft: 8,
-                }}
-              >
-                <code style={{ color: 'var(--text-primary)' }}>
-                  {q.Source}.{q.Field}
-                </code>
-                <br />
-                {q.Reason}
-              </div>
-            ))}
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
-            Metrics derived from these fields are not rendered anywhere. A field that is present and wrong is worse than
-            one that is missing.
-          </div>
-        </div>
-      )}
-    </SlideOver>
+      <div>
+        <dt>Memory</dt>
+        <dd>{cell(stats?.mem_pct, listed?.vitals?.mem_pct, 'the device did not report its memory total', memory)}</dd>
+      </div>
+      <div>
+        <dt>Uptime</dt>
+        {/* An uptime from an old poll is not today's uptime: it stands in only while the device is online. */}
+        <dd>{cell(stats?.uptime, listed?.status === 'online' ? listed.vitals?.uptime_s : null, listed?.status === 'online' ? 'the device did not report its uptime' : 'the device is not online, so its last uptime is not current', duration)}</dd>
+      </div>
+    </dl>
   )
 }
 
@@ -1011,17 +1227,16 @@ function ManagementOverhead({
   }
 
   return (
-    <div>
-      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Management overhead</div>
-      <div style={{ display: 'grid', gap: 6 }}>
-        <Prop label="Poll interval">
+    <PanelSection title="Management overhead">
+      <PropList>
+        <PropRow label="Poll interval">
           {o.quiesced ? 'paused for an apply' : <><Quantity text={withUnit(o.interval_seconds, 's')} /> ({o.tier})</>}
-        </Prop>
-        <Prop label="Scheduled poll rate">
+        </PropRow>
+        <PropRow label="Scheduled poll rate">
           <span style={{ color: overBudget ? 'var(--warning)' : undefined }}>{decimal(o.polls_per_minute, 2)}/min</span>
-        </Prop>
-        <Prop label="HTTP request rate">{decimal(o.requests_per_minute, 2)}/min</Prop>
-        <Prop label="Device CPU used">
+        </PropRow>
+        <PropRow label="HTTP request rate">{decimal(o.requests_per_minute, 2)}/min</PropRow>
+        <PropRow label="Device CPU used">
           {o.cpu_percent_of_core != null ? (
             <span title={o.cpu_basis}>
               {o.cpu_percent_of_core < 0.01 ? '<0.01%' : percent(o.cpu_percent_of_core, 2)} of one core
@@ -1030,26 +1245,26 @@ function ManagementOverhead({
           ) : (
             <Unknown why={o.cpu_basis} />
           )}
-        </Prop>
+        </PropRow>
         {/* Not "packages installed" — this is what the CONTROLLER installed,
             which is always nothing, and is reported so that claim can be
             checked rather than believed. Under the old label the value read as
             a statement about the device, which for any real router is plainly
             false and made the field look broken. */}
-        <Prop label="Packages we installed">
+        <PropRow label="Packages we installed">
           {report.packages.length === 0 ? <span title={report.packages_note}>none</span> : report.packages.join(', ')}
-        </Prop>
-        <Prop label="Data sent"><Quantity text={volume(o.bytes_out)} /></Prop>
-        <Prop label="Polls">
+        </PropRow>
+        <PropRow label="Data sent"><Quantity text={volume(o.bytes_out)} /></PropRow>
+        <PropRow label="Polls">
           {decimal(o.polls)}
           {o.failed_polls > 0 && <span style={{ color: 'var(--warning)' }}> ({decimal(o.failed_polls)} failed)</span>}
-        </Prop>
-      </div>
+        </PropRow>
+      </PropList>
 
       {/* The control DEVICE-BUDGET §7 asks for. It only loosens: every option
           is at or above the default, because a knob that could raise the rate
           would turn the budget into a suggestion no test measures. */}
-      <div style={{ marginTop: 10 }}>
+      <div style={{ display: 'grid', gap: 4 }}>
         <div
           style={{
             fontSize: 11,
@@ -1059,11 +1274,7 @@ function ManagementOverhead({
         >
           Poll this device less often
         </div>
-        <div
-          role="group"
-          aria-label="Poll this device less often"
-          style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}
-        >
+        <div role="group" aria-label="Poll this device less often" className="panel-options">
           {[
             { label: 'Default (60s)', s: 0 },
             { label: '2 min', s: 120 },
@@ -1072,18 +1283,10 @@ function ManagementOverhead({
           ].map((opt) => (
             <button
               key={opt.s}
+              type="button"
               disabled={saving}
               aria-pressed={report.poll_interval_s === opt.s}
               onClick={() => setInterval(opt.s)}
-              style={{
-                fontSize: 11,
-                padding: '2px 8px',
-                borderRadius: 4,
-                cursor: saving ? 'default' : 'pointer',
-                border: '1px solid var(--border-strong)',
-                background: report.poll_interval_s === opt.s ? 'var(--accent-soft)' : 'transparent',
-                color: 'var(--text-primary)',
-              }}
             >
               {opt.label}
             </button>
@@ -1100,7 +1303,7 @@ function ManagementOverhead({
         </div>
       </div>
 
-      <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 8 }}>
+      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
         Budget is one request per minute idle, one per 10 seconds while this panel is open. Opening it raises the rate;
         closing it lowers it within 30 seconds.
         {o.non_poll_requests > 5 && (
@@ -1112,7 +1315,7 @@ function ManagementOverhead({
           </>
         )}
       </div>
-    </div>
+    </PanelSection>
   )
 }
 
@@ -1155,6 +1358,8 @@ function ChartBlock({
   note,
   emptyNote,
   minSpan,
+  range,
+  height = 120,
 }: {
   title: string
   deviceID: number
@@ -1167,13 +1372,15 @@ function ChartBlock({
   note?: string
   emptyNote?: string
   minSpan?: number
+  /** Hours shown; the Insights tab sets one range for all its charts. */
+  range: ChartRange
+  height?: number
 }) {
   const [loaded, setLoaded] = useState<{
     data: Series
-    range: 1 | 24 | 168
+    range: ChartRange
     window: [number, number]
   } | null>(null)
-  const [range, setRange] = useState<1 | 24 | 168>(1)
   const [loadErr, setLoadErr] = useState('')
   const [loading, setLoading] = useState(false)
   const loadGeneration = useRef(0)
@@ -1207,44 +1414,9 @@ function ChartBlock({
   }, [load])
 
   const points: Point[] = loaded?.data.points ?? []
-  const rangeLabel = (value: 1 | 24 | 168) => (value === 1 ? '1 hour' : value === 24 ? '1 day' : '1 week')
   return (
     <div>
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          marginBottom: 6,
-        }}
-      >
-        {/* Title alone on this row. The note went here first and wrapped mid
-            phrase into the 1h/1D/1W buttons — this is a flex row with
-            space-between, so a sentence in it squeezes them. It belongs with
-            the resolution footnote, which is the same kind of fact about the
-            series. */}
-        <span style={{ fontSize: 12, fontWeight: 600 }}>{title}</span>
-        <span role="group" aria-label={`${title} time range`} style={{ display: 'flex', gap: 4 }}>
-          {([1, 24, 168] as const).map((h) => (
-            <button
-              key={h}
-              aria-pressed={range === h}
-              onClick={() => setRange(h)}
-              style={{
-                fontSize: 11,
-                padding: '2px 7px',
-                borderRadius: 4,
-                cursor: 'pointer',
-                border: '1px solid var(--border-strong)',
-                background: range === h ? 'var(--accent-soft)' : 'transparent',
-                color: 'var(--text-primary)',
-              }}
-            >
-              {h === 1 ? '1h' : h === 24 ? '1D' : '1W'}
-            </button>
-          ))}
-        </span>
-      </div>
+      <div style={{ marginBottom: 6, fontSize: 12, fontWeight: 600 }}>{title}</div>
       {(loading || loadErr) && (
         <div
           role={loadErr ? 'alert' : 'status'}
@@ -1264,7 +1436,7 @@ function ChartBlock({
         label={title}
         format={format}
         colour={colour}
-        height={140}
+        height={height}
         resolution={loaded?.data.resolution}
         window={loaded?.window}
         note={note}
@@ -1277,11 +1449,12 @@ function ChartBlock({
 
 export { Button }
 
-function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated }: {
+function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated, onBusy }: {
   deviceID: number
   managementMode?: ManagementMode
   managementModeError?: string
   onUpdated: () => void
+  onBusy?: (busy: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
   const [username, setUsername] = useState('root')
@@ -1289,6 +1462,7 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated }
   const [privateKey, setPrivateKey] = useState('')
   const [acknowledged, setAcknowledged] = useState(false)
   const [busy, setBusy] = useState(false)
+  useBusyReport(busy, onBusy)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const monitorOnly = managementMode === 'monitor_only'
@@ -1320,7 +1494,7 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated }
   }
 
   return (
-    <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+    <PanelSection title="Controller access"><div>
       <Button
         disabled={!!managementModeError}
         onClick={() => {
@@ -1439,15 +1613,16 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated }
           <Banner tone="accent">{message}</Banner>
         </div>
       )}
-    </div>
+    </div></PanelSection>
   )
 }
 
-function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdated }: {
+function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdated, onBusy }: {
   deviceID: number
   managementMode?: ManagementMode
   managementModeError?: string
   onUpdated: () => void
+  onBusy?: (busy: boolean) => void
 }) {
   const [status, setStatus] = useState<LLDPCapabilityResult | null>(null)
   const [open, setOpen] = useState(false)
@@ -1462,6 +1637,7 @@ function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdat
   const [configPlan, setConfigPlan] = useState<LLDPCapabilityResult | null>(null)
   const [plan, setPlan] = useState<LLDPCapabilityResult | null>(null)
   const [busy, setBusy] = useState(false)
+  useBusyReport(busy, onBusy)
   const [error, setError] = useState('')
 
   const load = useCallback(() => {
@@ -1608,7 +1784,7 @@ function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdat
   }
 
   return (
-    <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+    <PanelSection title="LLDP"><div>
       {managementModeError && (
         <div role="alert" style={{ marginBottom: 8 }}>
           <Banner tone="critical">
@@ -1964,7 +2140,7 @@ function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdat
           <Banner tone="critical">{error}</Banner>
         </div>
       )}
-    </div>
+    </div></PanelSection>
   )
 }
 
@@ -1982,8 +2158,9 @@ function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdat
  * same colour would recreate, in the UI, exactly the bug the three-state
  * capability model exists to prevent.
  */
-function Reprobe({ deviceID, onProbed }: { deviceID: number; onProbed: () => void }) {
+function Reprobe({ deviceID, onProbed, onBusy }: { deviceID: number; onProbed: () => void; onBusy?: (busy: boolean) => void }) {
   const [busy, setBusy] = useState(false)
+  useBusyReport(busy, onBusy)
   const [res, setRes] = useState<ReprobeResult | null>(null)
   const [err, setErr] = useState('')
 
@@ -2004,7 +2181,7 @@ function Reprobe({ deviceID, onProbed }: { deviceID: number; onProbed: () => voi
   const changes = res?.changes ?? []
 
   return (
-    <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+    <PanelSection title="Capabilities"><div>
       <Button onClick={run} disabled={busy}>
         {busy ? 'Probing…' : 'Re-probe capabilities'}
       </Button>
@@ -2060,7 +2237,7 @@ function Reprobe({ deviceID, onProbed }: { deviceID: number; onProbed: () => voi
           )}
         </div>
       )}
-    </div>
+    </div></PanelSection>
   )
 }
 

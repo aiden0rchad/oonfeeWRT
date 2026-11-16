@@ -114,7 +114,7 @@ function openAvatarMenu() {
   if (button.getAttribute('aria-expanded') !== 'true') fireEvent.click(button)
   return screen.getByRole('dialog', { name: 'Account' })
 }
-/** Deep-links to Devices and opens the first device's detail panel (a modal SlideOver); returns the panel. */
+/** Deep-links to Devices and opens the first device's panel (modal below 1280 px; the test window has no matchMedia); returns the panel. */
 async function openDevicePanel() {
   window.history.replaceState(null, '', '/devices')
   signedIn()
@@ -124,7 +124,7 @@ async function openDevicePanel() {
   }] })
   render(<App />)
   fireEvent.click(await screen.findByText('Studio gateway'))
-  return screen.findByRole('dialog', { name: 'Device' })
+  return screen.findByRole('dialog', { name: 'Studio gateway' })
 }
 const signOutButton = () => within(openAvatarMenu()).getByRole('button', { name: 'Sign out' })
 const railItems = () => Array.from(document.querySelectorAll<HTMLElement>('[data-rail-item]'))
@@ -884,14 +884,14 @@ describe('Shell navigation', () => {
     expect(within(crumbs).getByRole('heading', { level: 1, name: 'Studio gateway' }).getAttribute('aria-current')).toBe('page')
     expect(crumbs.textContent).not.toContain('Workspace')
     expect(document.querySelectorAll('h1')).toHaveLength(1)
-    expect(screen.getByRole('dialog', { name: 'Device' })).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: 'Studio gateway' })).toBeTruthy()
 
     // A modified click is the browser's (a new tab); the panel stays.
     expect(fireEvent.click(link, { ctrlKey: true })).toBe(true)
-    expect(screen.getByRole('dialog', { name: 'Device' })).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: 'Studio gateway' })).toBeTruthy()
 
     fireEvent.click(link)
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Device' })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull()
     expect(window.location.pathname).toBe('/devices')
     const heading = await screen.findByRole('heading', { level: 1, name: 'Devices' })
@@ -1037,7 +1037,7 @@ describe('Shell navigation', () => {
     expect(panel.isConnected).toBe(true)
 
     fireEvent.keyDown(document.body, { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Device' })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })
 
@@ -1131,7 +1131,7 @@ describe('Avatar menu', () => {
     expect(fireEvent.keyDown(avatarButton(), { key: 'Tab' })).toBe(false)
     expect(panel.contains(document.activeElement)).toBe(true)
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Device' })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
   it('closes on a press outside it', async () => {

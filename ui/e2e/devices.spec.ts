@@ -312,3 +312,92 @@ test('1440 px: the sorted column, and only it, shows which way it is sorted', as
   expect(differing(again, unsorted).length).toBeLessThanOrEqual(2)
   expect(differing(memoryAscending, memoryBefore)).toEqual([])
 })
+
+// ---- the device panel (design direction 4.3) ----
+
+const panelHeading = (page: Page) => page.locator('.property-panel h2')
+
+test('1440 px: the panel docks beside a list that stays usable; the arrow keys move it, Escape steps back to the row and then closes it', async ({ page }) => {
+  await openDevices(page, 1440, 900, 'dark')
+  await row(page, 'Studio gateway').focus()
+  await page.keyboard.press('Enter')
+  const panel = page.getByRole('complementary', { name: 'Details: Studio gateway' })
+  await expect(panel).toBeVisible()
+  await expect(panelHeading(page)).toBeFocused()
+  await expect(page).toHaveURL(/\/devices\?open=1$/)
+  // The content narrows instead of being covered, and the priority-2 columns make the room.
+  const [panelBox, mainBox] = [await panel.boundingBox(), await page.locator('#main-content').boundingBox()]
+  expect(panelBox!.width).toBe(440)
+  expect(mainBox!.x + mainBox!.width).toBeLessThanOrEqual(panelBox!.x)
+  await expect(page.getByRole('columnheader', { name: 'Load' })).toHaveCount(0)
+  await expect(page.getByRole('columnheader', { name: 'Memory' })).toHaveCount(1)
+
+  await page.keyboard.press('Escape')
+  await expect(row(page, 'Studio gateway')).toBeFocused()
+  await expect(panel).toBeVisible()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('complementary', { name: 'Details: Workspace access point' })).toBeVisible()
+  await expect(row(page, 'Workspace access point')).toBeFocused()
+  await expect(page).toHaveURL(/\/devices\?open=2$/)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.property-panel')).toHaveCount(0)
+  await expect(page).toHaveURL(/\/devices$/)
+  await expect(page.getByRole('columnheader', { name: 'Load' })).toHaveCount(1)
+})
+
+test('1440 px: a linked panel opens on its tab, and previous and next keep the tab and stop at the ends', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/devices?open=3&tab=insights')
+  await expect(panelHeading(page)).toHaveText('Lounge access point')
+  await expect(page.getByRole('tab', { name: 'Insights' })).toHaveAttribute('aria-selected', 'true')
+  await page.getByRole('button', { name: 'Next device' }).click()
+  await expect(panelHeading(page)).toHaveText('Lab switch')
+  await expect(page).toHaveURL(/\/devices\?open=4&tab=insights$/)
+  await expect(page.getByRole('button', { name: 'Next device' })).toHaveAttribute('aria-disabled', 'true')
+  await page.getByRole('button', { name: 'Previous device' }).click()
+  await expect(panelHeading(page)).toHaveText('Lounge access point')
+})
+
+test('1024 px: the panel is a modal overlay; closing it keeps the filter and the scroll and puts focus back on the row', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 260 })
+  await page.goto('/devices?status=online')
+  await expect(page.locator('tr[data-row]')).toHaveCount(3)
+  const main = page.locator('#main-content')
+  await main.evaluate((node) => { node.scrollTop = 40 })
+  expect(await main.evaluate((node) => node.scrollTop)).toBeGreaterThan(0)
+
+  await row(page, 'Lounge access point').click()
+  const dialog = page.getByRole('dialog', { name: 'Lounge access point' })
+  await expect(dialog).toBeVisible()
+  await expect(main).toHaveJSProperty('inert', true)
+  // Measured with the panel open: the click itself may scroll the row into view.
+  const scrolled = await main.evaluate((node) => node.scrollTop)
+  expect(scrolled).toBeGreaterThan(0)
+  // Tab stays inside the panel.
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press('Tab')
+    expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.property-panel')))).toBe(true)
+  }
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(row(page, 'Lounge access point')).toBeFocused()
+  await expect(page).toHaveURL(/\/devices\?status=online$/)
+  await expect(page.locator('tr[data-row]')).toHaveCount(3)
+  expect(await main.evaluate((node) => node.scrollTop)).toBe(scrolled)
+})
+
+test('1024 px: a panel opened from a link on first load takes focus and keeps Tab inside it', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await page.goto('/devices?open=3&tab=manage')
+  await expect(page.getByRole('dialog', { name: 'Lounge access point' })).toBeVisible()
+  await expect(panelHeading(page)).toBeFocused()
+  const inPanel = () => page.evaluate(() => Boolean(document.activeElement?.closest('.property-panel')))
+  const seen = new Set<string>()
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press('Tab')
+    expect(await inPanel()).toBe(true)
+    seen.add(await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80) ?? ''))
+  }
+  // Tab moves between controls rather than sitting on one.
+  expect(seen.size).toBeGreaterThan(3)
+})

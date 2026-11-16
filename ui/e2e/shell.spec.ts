@@ -385,8 +385,8 @@ test('320px a title that wraps to two lines grows the bar and keeps the back lin
   expectBackLinkOnScreen(geometry)
 })
 
-// F7. The bar grows when a narrow title wraps; the device panel and its backdrop start at its real bottom edge,
-// so "Demo data" stays visible. The name is substituted in the served bundle only, so the page renders it normally.
+// F7. The bar grows when a narrow title wraps; the device panel (and, as an overlay, its scrim) start at its real
+// bottom edge, so "Demo data" stays visible. The name is substituted in the served bundle only, so the page renders it normally.
 test.describe('a device panel under a top bar', () => {
   const longName = 'Upstairs studio gateway with a long name'
 
@@ -404,20 +404,20 @@ test.describe('a device panel under a top bar', () => {
 
   const edges = (page: Page) => page.evaluate(() => {
     const bar = document.querySelector('.app-topbar')!.getBoundingClientRect()
-    const panel = document.querySelector('[role="dialog"][aria-modal="true"]')!.getBoundingClientRect()
-    const backdrop = document.querySelector('[data-slideover-backdrop]')!.getBoundingClientRect()
+    const panel = document.querySelector('.property-panel')!.getBoundingClientRect()
+    const scrim = document.querySelector('[data-panel-scrim]')?.getBoundingClientRect()
     const label = document.querySelector('.app-demo-label')!
     const box = label.getBoundingClientRect()
     const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
     return {
-      barBottom: bar.bottom, panelTop: panel.top, backdropTop: backdrop.top,
+      barBottom: bar.bottom, panelTop: panel.top, scrimTop: scrim?.top ?? null,
       labelBottom: box.bottom, labelVisible: box.width > 0 && box.height > 0,
       labelReached: hit === label || label.contains(hit),
     }
   })
 
   for (const theme of themes) {
-    test(`${theme}: 320px with a long device name the panel and backdrop start at the grown bar's bottom and Demo data stays uncovered`, async ({ page }) => {
+    test(`${theme}: 320px with a long device name the sheet starts at the grown bar's bottom and Demo data stays uncovered`, async ({ page }) => {
       await openStudioGateway(page, 320, longName)
       await chooseTheme(page, theme)
       await page.locator('tr[data-row]', { hasText: longName }).first().click()
@@ -427,7 +427,6 @@ test.describe('a device panel under a top bar', () => {
       const measured = await edges(page)
       expect(measured.barBottom).toBeGreaterThan(48)
       expect(measured.panelTop).toBeCloseTo(measured.barBottom, 1)
-      expect(measured.backdropTop).toBeCloseTo(measured.barBottom, 1)
       expect(measured.labelVisible).toBe(true)
       expect(measured.labelBottom).toBeLessThanOrEqual(measured.barBottom)
       expect(measured.labelReached).toBe(true)
@@ -437,15 +436,16 @@ test.describe('a device panel under a top bar', () => {
     })
   }
 
-  for (const width of [1280, 390]) {
+  // Docked, overlay with its scrim, and sheet.
+  for (const [width, panelRole, scrim] of [[1440, 'complementary', false], [1024, 'dialog', true], [390, 'dialog', false]] as const) {
     test(`${width}px with the demo name the bar stays 48 px and the panel starts at 48 px`, async ({ page }) => {
       await openStudioGateway(page, width)
       await page.locator('tr[data-row]', { hasText: 'Studio gateway' }).first().click()
-      await expect(page.getByRole('dialog', { name: 'Studio gateway' })).toBeVisible()
+      await expect(page.getByRole(panelRole, { name: panelRole === 'dialog' ? 'Studio gateway' : 'Details: Studio gateway' })).toBeVisible()
       const measured = await edges(page)
       expect(measured.barBottom).toBe(48)
       expect(measured.panelTop).toBe(48)
-      expect(measured.backdropTop).toBe(48)
+      expect(measured.scrimTop).toBe(scrim ? 48 : null)
     })
   }
 })
@@ -940,7 +940,7 @@ test.describe('touch targets on a coarse pointer', () => {
     ])
   })
 
-  test('the panel Close button is a 44 px target inside a header no taller than 48 px', async ({ page }) => {
+  test('the panel Close button is a 44 px target inside the panel header', async ({ page }) => {
     await page.goto('/devices')
     expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
     await expect(page.locator('.app-topbar h1')).toHaveText('Devices')
@@ -948,22 +948,23 @@ test.describe('touch targets on a coarse pointer', () => {
     const panel = page.getByRole('dialog', { name: 'Studio gateway' })
     const close = panel.getByRole('button', { name: 'Close', exact: true })
     await expect(close).toBeVisible()
+    // The panel slides in; measure where it comes to rest.
+    await panel.evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)))
     const target = await close.evaluate((button) => {
       const rect = button.getBoundingClientRect()
-      const header = button.closest('header')!.getBoundingClientRect()
+      const header = button.closest('.property-panel-header')!.getBoundingClientRect()
+      // 2 px in from each corner: the 4 px rounded corner is outside the button for hit testing, as it should be.
       const hit = (x: number, y: number) => document.elementFromPoint(x, y) === button
       return {
         width: rect.width, height: rect.height,
         insideHeader: rect.top >= header.top && rect.bottom <= header.bottom && rect.left >= header.left && rect.right <= header.right,
-        headerHeight: header.height,
-        corners: [hit(rect.left + 1, rect.top + 1), hit(rect.right - 1, rect.top + 1), hit(rect.left + 1, rect.bottom - 1), hit(rect.right - 1, rect.bottom - 1)],
+        corners: [hit(rect.left + 2, rect.top + 2), hit(rect.right - 2, rect.top + 2), hit(rect.left + 2, rect.bottom - 2), hit(rect.right - 2, rect.bottom - 2)],
       }
     })
     expect(target.width).toBeGreaterThanOrEqual(44)
     expect(target.height).toBeGreaterThanOrEqual(44)
     expect(target.insideHeader).toBe(true)
     expect(target.corners).toEqual([true, true, true, true])
-    expect(target.headerHeight).toBeLessThanOrEqual(48)
     // The far corner of the target, not only the glyph, closes the panel.
     const box = (await close.boundingBox())!
     await page.touchscreen.tap(box.x + 3, box.y + box.height - 3)
@@ -971,11 +972,10 @@ test.describe('touch targets on a coarse pointer', () => {
   })
 })
 
-// F3. A device panel's backdrop starts below the top bar on purpose, so the
-// avatar menu, the search palette and (below 720 px) the navigation drawer can
-// open over it. Each of them takes Escape and Tab first; the panel keeps its
-// Escape and its Tab trap for when none is open ("Escape closes the innermost
-// open thing only").
+// F3. A modal device panel (720-1279 px, and the sheet below) starts below the top bar on purpose, so the
+// avatar menu, the search palette and (below 720 px) the navigation drawer can open over it. Each of them
+// takes Escape and Tab first; the panel keeps its Escape and its Tab trap for when none is open ("Escape
+// closes the innermost open thing only"). From 1280 px the panel is docked and not modal.
 test.describe('a top-bar disclosure opened over a device panel', () => {
   async function openPanel(page: Page, width: number) {
     await page.setViewportSize({ width, height: 800 })
@@ -988,7 +988,7 @@ test.describe('a top-bar disclosure opened over a device panel', () => {
   }
 
   test('the avatar menu takes Escape and Tab: Escape closes only the menu and returns focus to the avatar, a second Escape closes the panel', async ({ page }) => {
-    const panel = await openPanel(page, 1280)
+    const panel = await openPanel(page, 1024)
     const avatar = page.getByRole('button', { name: /^Account menu:/ })
     const menu = page.getByRole('dialog', { name: 'Account', exact: true })
     await avatar.click()
@@ -1019,7 +1019,7 @@ test.describe('a top-bar disclosure opened over a device panel', () => {
   })
 
   test('the search palette keeps Escape and Tab: Escape closes only the palette, a second Escape closes the panel', async ({ page }) => {
-    const panel = await openPanel(page, 1280)
+    const panel = await openPanel(page, 1024)
     // Ctrl+K stands down while a modal panel is open (by design); the search field in the top bar still works.
     await page.getByRole('button', { name: 'Search devices, clients and screens', exact: true }).click()
     const palette = page.locator('dialog.command-palette')
@@ -1035,7 +1035,7 @@ test.describe('a top-bar disclosure opened over a device panel', () => {
   })
 
   // F6. Search opened over the panel (by its top-bar field) owns the chord: the same chord closes it, the panel stays.
-  for (const width of [1280, 390, 320]) {
+  for (const width of [1024, 390, 320]) {
     test(`${width}px the platform chord closes the palette opened over the panel, which stays open; with the palette closed the chord stays suppressed`, async ({ page }) => {
       const panel = await openPanel(page, width)
       const field = page.getByRole('button', { name: 'Search devices, clients and screens', exact: true })

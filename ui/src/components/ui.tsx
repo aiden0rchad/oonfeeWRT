@@ -1,34 +1,35 @@
 import { Children, isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { CSSProperties, MouseEventHandler, ReactNode, RefObject } from 'react'
 
+/** Copies an element's text: the clipboard API, else the selection fallback. Returns what to tell the reader. */
+export async function copyText(block: HTMLElement): Promise<string> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(block.textContent ?? '')
+      return 'Copied'
+    }
+  } catch {
+    // Plain HTTP and denied clipboard access use the selection fallback.
+  }
+  try {
+    const selection = window.getSelection()
+    const range = document.createRange()
+    range.selectNodeContents(block)
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    if (selection && document.execCommand('copy')) return 'Copied'
+  } catch {
+    // Keep the block selected for a keyboard copy when permission is denied.
+  }
+  return 'Press Ctrl/Cmd+C to copy'
+}
+
 export function CopyButton({ target, label }: { target: RefObject<HTMLElement | null>; label: string }) {
   const [message, setMessage] = useState('')
   const copy = async () => {
     const block = target.current
     if (!block) return
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(block.textContent ?? '')
-        setMessage('Copied')
-        return
-      }
-    } catch {
-      // Plain HTTP and denied clipboard access use the selection fallback.
-    }
-    try {
-      const selection = window.getSelection()
-      const range = document.createRange()
-      range.selectNodeContents(block)
-      selection?.removeAllRanges()
-      selection?.addRange(range)
-      if (selection && document.execCommand('copy')) {
-        setMessage('Copied')
-        return
-      }
-    } catch {
-      // Keep the block selected for a keyboard copy when permission is denied.
-    }
-    setMessage('Press Ctrl/Cmd+C to copy')
+    setMessage(await copyText(block))
   }
   return <div className="copy-control">
     <Button aria-label={label} onClick={copy}>Copy</Button>
