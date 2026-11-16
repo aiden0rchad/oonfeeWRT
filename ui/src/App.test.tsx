@@ -123,7 +123,7 @@ async function openDevicePanel() {
     class: null, firmware: '24.10', last_seen: 1, poll_state: 'ok', status: 'online',
   }] })
   render(<App />)
-  fireEvent.click(await screen.findByRole('button', { name: 'Open device Studio gateway' }))
+  fireEvent.click(await screen.findByText('Studio gateway'))
   return screen.findByRole('dialog', { name: 'Device' })
 }
 const signOutButton = () => within(openAvatarMenu()).getByRole('button', { name: 'Sign out' })
@@ -559,16 +559,15 @@ describe('App session boundaries', () => {
     render(<App />)
 
     const heading = await screen.findByRole('heading', { level: 1, name: 'Devices' })
-    expect(screen.getByText('Managed devices (…)')).toBeTruthy()
     expect(screen.getByText('Loading devices…')).toBeTruthy()
-    expect(screen.queryByText('Managed devices (0)')).toBeNull()
+    // No count while the first load runs: "0 devices" would be a claim.
+    expect(screen.queryByText(/^\d[\d,]* devices?\b/)).toBeNull()
     await waitFor(() => expect(document.activeElement).toBe(heading))
 
     const adopt = screen.getByRole('button', { name: 'Adopt a device' })
-    expect(adopt.closest('.page-header')).toBeTruthy()
     adopt.focus()
     await act(async () => resolveDevices({ devices: [] }))
-    expect(await screen.findByText('Managed devices (0)')).toBeTruthy()
+    expect(await screen.findByText('0 devices')).toBeTruthy()
     expect(document.activeElement).toBe(adopt)
   })
 
@@ -579,9 +578,9 @@ describe('App session boundaries', () => {
     render(<App />)
 
     const heading = await screen.findByRole('heading', { level: 1, name: 'Devices' })
-    expect(await screen.findByText('Managed devices (Unavailable)')).toBeTruthy()
-    expect(screen.getByText(/Device inventory is unavailable\. Retry/)).toBeTruthy()
-    expect(screen.queryByText('Managed devices (0)')).toBeNull()
+    expect(await screen.findByText('Couldn’t load devices.')).toBeTruthy()
+    expect(screen.queryByText(/^\d[\d,]* devices?\b/)).toBeNull()
+    expect(screen.getByText('inventory offline')).toBeTruthy()
     await waitFor(() => expect(document.activeElement).toBe(heading))
   })
 
@@ -878,7 +877,7 @@ describe('Shell navigation', () => {
     expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull()
     expect((await screen.findByRole('heading', { level: 1, name: 'Devices' })).closest('nav')).toBeNull()
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Open device Studio gateway' }))
+    fireEvent.click(await screen.findByText('Studio gateway'))
     const crumbs = await screen.findByRole('navigation', { name: 'Breadcrumb' })
     const link = within(crumbs).getByRole('link', { name: 'Devices' })
     expect(link.getAttribute('href')).toBe('/devices')
@@ -907,7 +906,7 @@ describe('Shell navigation', () => {
       class: null, firmware: '24.10', last_seen: 1, poll_state: 'ok', status: 'online',
     }] })
     render(<App />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Open device Studio gateway' }))
+    fireEvent.click(await screen.findByText('Studio gateway'))
     await screen.findByRole('navigation', { name: 'Breadcrumb' })
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull())
@@ -1152,15 +1151,15 @@ describe('Retired Clean/Full view preference', () => {
   beforeEach(resetApp)
 
   it.each([
-    ['/devices', 'Device inventory summary'],
-    ['/clients', 'Client inventory summary'],
-  ])('renders the full screen at %s whatever a stored "clean" says, and removes the stored value', async (path, summary) => {
+    ['/devices', () => screen.findByRole('table', { name: 'Managed devices' })],
+    ['/clients', () => screen.findByLabelText('Client inventory summary')],
+  ])('renders the full screen at %s whatever a stored "clean" says, and removes the stored value', async (path, shown) => {
     window.localStorage.setItem(viewKey, 'clean')
     window.history.replaceState(null, '', path)
     signedIn()
     const { container } = render(<App />)
 
-    expect(await screen.findByLabelText(summary)).toBeTruthy()
+    expect(await shown()).toBeTruthy()
     expect(container.querySelector('.clean-page')).toBeNull()
     expect(window.localStorage.getItem(viewKey)).toBeNull()
     expect(document.documentElement.hasAttribute('data-view')).toBe(false)

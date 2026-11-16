@@ -161,6 +161,10 @@ func (f fleetAdapter) LiveClients(deviceID int64) (int, bool) {
 	return f.d.liveClients(deviceID)
 }
 
+func (f fleetAdapter) Vitals(deviceID int64) (api.DeviceVitals, bool) {
+	return f.d.liveVitals(deviceID)
+}
+
 func (f fleetAdapter) LiveStations(deviceID int64) (collector.LiveStationSet, bool) {
 	return f.d.liveStations(deviceID)
 }

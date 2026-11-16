@@ -1473,15 +1473,20 @@ func (p *poller) succeed(snap Snapshot) {
 	if snap.busyDurationKnown {
 		busyDuration = snap.busyDuration
 	}
+	// An unknown load1 is neither busy nor idle evidence; only the poll
+	// duration speaks for that poll.
+	loadBusy := !snap.LoadUnknown[0] && snap.Load[0] >= p.c.opts.LoadLimit
 	switch {
-	case snap.Load[0] >= p.c.opts.LoadLimit, busyDuration >= p.c.opts.SlowPoll:
+	case loadBusy, busyDuration >= p.c.opts.SlowPoll:
 		if p.widen < maxWiden {
 			p.widen++
 			p.c.log.Info("widening poll interval; the device reports it is busy",
-				"device", snap.MAC, "load1", snap.Load[0],
+				"device", snap.MAC, "load1", snap.Load[0], "load1_known", !snap.LoadUnknown[0],
 				"poll_ms", snap.Duration.Milliseconds(),
 				"busy_ms", busyDuration.Milliseconds(), "step", p.widen)
 		}
+	case snap.LoadUnknown[0]:
+		// Not slow, but nothing says the device calmed down either: hold.
 	case p.widen > 0:
 		p.widen--
 	}

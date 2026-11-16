@@ -86,6 +86,7 @@ func (f *speedFleetSpy) Broadcasting(int64) ([]collector.AP, bool)      { f.call
 func (f *speedFleetSpy) IfaceSections(int64) (map[string]string, bool)  { f.call(); return nil, false }
 func (f *speedFleetSpy) IfaceModes(int64) (map[string]string, bool)     { f.call(); return nil, false }
 func (f *speedFleetSpy) LiveClients(int64) (int, bool)                  { f.call(); return 0, false }
+func (f *speedFleetSpy) Vitals(int64) (DeviceVitals, bool)              { f.call(); return DeviceVitals{}, false }
 func (f *speedFleetSpy) LiveStations(int64) (collector.LiveStationSet, bool) {
 	f.call()
 	return nil, false

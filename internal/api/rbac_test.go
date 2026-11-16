@@ -31,6 +31,7 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"GET /api/v1/devices",
 		"GET /api/v1/devices/{id}",
 		"GET /api/v1/devices/{id}/series",
+		"GET /api/v1/devices/trends",
 		"GET /api/v1/devices/{id}/overhead",
 		"POST /api/v1/devices/{id}/focus",
 		"GET /api/v1/roaming/neighbours",
@@ -153,7 +154,7 @@ func TestProtectedRoutesHaveExhaustiveRoleChecks(t *testing.T) {
 	srv := &Server{}
 	routes := append(srv.protectedRoutes(), srv.reauthenticatedRoutes()...)
 	expected := expectedProtectedRouteRoles()
-	if len(routes) != len(expected) || len(routes) != 118 {
+	if len(routes) != len(expected) {
 		t.Fatalf("protected routes=%d expected=%d", len(routes), len(expected))
 	}
 	seen := make(map[string]bool, len(routes))

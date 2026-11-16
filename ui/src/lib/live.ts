@@ -15,8 +15,9 @@ export interface LiveStats {
   device_id: number
   ts: number
   tier: string
-  uptime: number
-  load1: number
+  /** null when the device did not report it: unknown, never zero. */
+  uptime: number | null
+  load1: number | null
   mem_pct?: number
   poll_ms: number
   /** null when an AP's count could not be read — never zero for "unknown". */

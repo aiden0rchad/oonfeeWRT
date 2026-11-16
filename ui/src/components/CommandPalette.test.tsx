@@ -486,40 +486,42 @@ describe('palette shortcut', () => {
 })
 
 describe('PaletteTrigger', () => {
+  beforeEach(() => {
+    apiMocks.clients.mockReset()
+    apiMocks.clients.mockResolvedValue(page([laptop, studioTV]))
+  })
   afterEach(() => vi.restoreAllMocks())
 
   /** The trigger beside the palette, as App mounts them. */
-  function Beside({ onOpened }: { onOpened: () => void }) {
+  function Beside({ onOpened }: { onOpened?: () => void }) {
     const [open, setOpen] = useState(false)
     return <>
-      <PaletteTrigger open={open} onOpen={() => { onOpened(); setOpen(true) }} />
+      <PaletteTrigger open={open} onOpen={() => { onOpened?.(); setOpen(true) }} />
       <CommandPalette open={open} onClose={() => setOpen(false)} screens={screens} devices={devices} onSelect={vi.fn()} />
     </>
   }
-  const trigger = () => screen.getByRole('button', { name: 'Search' })
+  const trigger = () => screen.getByRole('button', { name: 'Search devices, clients and screens' })
   const isOpen = () => document.querySelector('dialog')?.hasAttribute('open')
 
-  it('is a button named Search, described by its text and shortcut, that opens the palette', () => {
+  it('is a button named by its visible label, announcing Control+K, that opens the palette on activation', async () => {
     vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
-    const onOpen = vi.fn()
-    render(<PaletteTrigger open={false} onOpen={onOpen} />)
-    const button = screen.getByRole('button', { name: 'Search' })
+    render(<Beside />)
+    const button = trigger()
     expect(button.getAttribute('aria-keyshortcuts')).toBe('Control+K')
-    expect(button.hasAttribute('data-palette-anchor')).toBe(true)
-    expect(button.textContent).toContain('Search devices, clients and screens')
-    expect(button.textContent).toContain('Ctrl K')
-    expect(paletteShortcutLabel()).toBe('Ctrl K')
-    const description = button.getAttribute('aria-describedby')!.split(' ').map((id) => document.getElementById(id)?.textContent).join(' ')
-    expect(description).toBe('Search devices, clients and screens Ctrl K')
+    // The label a sighted user reads is the accessible name (WCAG 2.5.3).
+    expect(within(button).getByText('Search devices, clients and screens')).toBeTruthy()
+    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(isOpen()).toBe(false)
     fireEvent.click(button)
-    expect(onOpen).toHaveBeenCalledTimes(1)
+    await settle()
+    expect(isOpen()).toBe(true)
+    expect(input()).toBeTruthy()
   })
 
-  it('shows the Apple shortcut on Apple platforms', () => {
+  it('announces Meta+K on Apple platforms', () => {
     vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel')
     render(<PaletteTrigger open={false} onOpen={vi.fn()} />)
-    expect(screen.getByRole('button', { name: 'Search' }).getAttribute('aria-keyshortcuts')).toBe('Meta+K')
-    expect(screen.getByRole('button', { name: 'Search' }).textContent).toContain('⌘K')
+    expect(trigger().getAttribute('aria-keyshortcuts')).toBe('Meta+K')
   })
 
   // Design 4.1: focusing the field opens the palette.

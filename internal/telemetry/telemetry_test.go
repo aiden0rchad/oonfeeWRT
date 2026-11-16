@@ -456,6 +456,93 @@ func TestObserveDetectsRebootThroughTheFullPath(t *testing.T) {
 	}
 }
 
+// A poll whose system.info gave no uptime says nothing about a reboot: it must
+// not erase the counter baselines or move the stored uptime baseline, and with
+// no load1 it stores no load point (a zero there would read as an idle device).
+func TestObserveUnknownUptimeAndLoadAreNotRebootOrZero(t *testing.T) {
+	s := testStore()
+	ctx := context.Background()
+
+	a := snapshot(1, 100, 5000)
+	a.Interfaces = map[string]collector.Interface{"eth0": ifaceWith(1_000_000)}
+	s.Observe(ctx, a)
+
+	b := snapshot(1, 160, 0)
+	b.UptimeUnknown = true
+	b.LoadUnknown = [3]bool{true}
+	b.Load = [3]float64{}
+	b.Interfaces = map[string]collector.Interface{"eth0": ifaceWith(1_006_000)}
+	s.Observe(ctx, b)
+
+	c := snapshot(1, 220, 5120)
+	c.Interfaces = map[string]collector.Interface{"eth0": ifaceWith(1_012_000)}
+	s.Observe(ctx, c)
+
+	var rxCnt, loadCnt int
+	var rxAvgSum, loadMin = 0.0, 1e9
+	for _, r := range s.Flush(at(600)) {
+		switch r.Kind {
+		case KindIfaceRx:
+			rxCnt += r.Cnt
+			rxAvgSum += r.Avg * float64(r.Cnt)
+		case KindLoad1:
+			loadCnt += r.Cnt
+			loadMin = min(loadMin, r.Min)
+		}
+	}
+	if rxCnt != 2 || rxAvgSum != 200 {
+		t.Errorf("rate samples = %d summing %v B/s, want 2 samples of 100 B/s "+
+			"(an unknown uptime was taken as a reboot and dropped the baseline)", rxCnt, rxAvgSum)
+	}
+	if loadCnt != 2 || loadMin != 0.5 {
+		t.Errorf("load1 points = %d (min %v), want only the 2 measured points of 0.5, no stored 0",
+			loadCnt, loadMin)
+	}
+}
+
+// A measured uptime, then an unknown one, then a real reboot: the unknown poll
+// must not replace the reboot baseline, so the reboot is still seen against the
+// last measured uptime and the counters reset exactly as for a reboot with no
+// unknown poll in between. The counter sits just below 2^32, so a restart that
+// went unrecognised would read as a 32-bit wrap and record a rate that never happened.
+func TestObserveRebootAfterAnUnknownUptimeResetsCounters(t *testing.T) {
+	s := testStore()
+	ctx := context.Background()
+
+	a := snapshot(1, 100, 5000)
+	a.Interfaces = map[string]collector.Interface{"eth0": ifaceWith(4_294_900_000)}
+	s.Observe(ctx, a)
+
+	b := snapshot(1, 160, 0)
+	b.UptimeUnknown = true
+	b.Interfaces = map[string]collector.Interface{"eth0": ifaceWith(4_294_906_000)}
+	s.Observe(ctx, b)
+
+	// Rebooted: 100 s up, lower than the last measured 5000 s, and counters restarted.
+	c := snapshot(1, 220, 100)
+	c.Interfaces = map[string]collector.Interface{"eth0": ifaceWith(2_000)}
+	s.Observe(ctx, c)
+
+	d := snapshot(1, 280, 160)
+	d.Interfaces = map[string]collector.Interface{"eth0": ifaceWith(8_000)}
+	s.Observe(ctx, d)
+
+	var rxCnt int
+	var rxAvgSum, rxMax float64
+	for _, r := range s.Flush(at(600)) {
+		if r.Kind != KindIfaceRx {
+			continue
+		}
+		rxCnt += r.Cnt
+		rxAvgSum += r.Avg * float64(r.Cnt)
+		rxMax = max(rxMax, r.Max)
+	}
+	if rxCnt != 2 || rxAvgSum != 200 || rxMax != 100 {
+		t.Errorf("rate samples = %d summing %v B/s (max %v), want 2 samples of 100 B/s: "+
+			"none across the reboot that followed the unknown uptime", rxCnt, rxAvgSum, rxMax)
+	}
+}
+
 func TestObserveTreatsAnInterfaceComingBackAsARestart(t *testing.T) {
 	s := testStore()
 	ctx := context.Background()

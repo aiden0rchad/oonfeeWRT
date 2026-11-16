@@ -50,6 +50,34 @@ type deviceView struct {
 	// Management Overhead readout is for.
 	Tier     string `json:"tier,omitempty"`
 	Quiesced bool   `json:"quiesced,omitempty"`
+
+	// Vitals is what this device's newest successful poll measured, held in
+	// controller memory. Null means no poll has succeeded since the controller
+	// started; it is never a block of zeros. It is not erased by a failed poll,
+	// so AsOf, not its presence, says how old it is.
+	Vitals *deviceVitals `json:"vitals"`
+}
+
+// DeviceVitals is the daemon's record of one successful poll. At is that
+// poll's time. UptimeSeconds is nil when system.info gave no uptime, Load1 is
+// nil when it gave no 1-minute load, MemPct is nil when the device reported no
+// memory total, and Clients is nil when the poll could not count associated
+// stations: all mean "could not ask", never 0.
+type DeviceVitals struct {
+	At            time.Time
+	UptimeSeconds *int64
+	Load1         *float64
+	MemPct        *float64
+	Clients       *int
+}
+
+// deviceVitals is DeviceVitals on the wire.
+type deviceVitals struct {
+	AsOf    int64    `json:"as_of"` // unix seconds of the poll
+	UptimeS *int64   `json:"uptime_s"`
+	Load1   *float64 `json:"load1"`
+	MemPct  *float64 `json:"mem_pct"`
+	Clients *int     `json:"clients"`
 }
 
 const (
@@ -118,6 +146,10 @@ func (s *Server) viewDevice(d *store.Device, now time.Time) deviceView {
 			v.Tier = string(tier)
 		}
 		v.Quiesced = s.Fleet.Quiesced(d.ID)
+		if vitals, ok := s.Fleet.Vitals(d.ID); ok {
+			v.Vitals = &deviceVitals{AsOf: vitals.At.Unix(), UptimeS: vitals.UptimeSeconds,
+				Load1: vitals.Load1, MemPct: vitals.MemPct, Clients: vitals.Clients}
+		}
 	}
 	return v
 }
@@ -1419,8 +1451,8 @@ func (s *Server) dashboardAccessPoints(ctx context.Context, devices []*store.Dev
 		}
 	}
 	for _, row := range rows {
-		bucket := int((row.TS - from) / dashboardWANBucketMS)
-		if row.TS < from || bucket >= buckets || from+int64(bucket)*dashboardWANBucketMS != row.TS {
+		bucket, ok := bucketIndex(row.TS, from, buckets)
+		if !ok {
 			continue
 		}
 		switch row.Kind {
@@ -1436,6 +1468,20 @@ func (s *Server) dashboardAccessPoints(ctx context.Context, devices []*store.Dev
 		out[i].AirtimePct.fill(combineSeries(airtime[out[i].DeviceID], buckets, math.Max), now)
 	}
 	return out
+}
+
+// bucketIndex is the position of the 5-minute bucket that starts exactly at ts
+// in a window of buckets beginning at from. False for a timestamp outside the
+// window or not aligned to a bucket start.
+func bucketIndex(ts, from int64, buckets int) (int, bool) {
+	if ts < from {
+		return 0, false
+	}
+	bucket := int((ts - from) / dashboardWANBucketMS)
+	if bucket >= buckets || from+int64(bucket)*dashboardWANBucketMS != ts {
+		return 0, false
+	}
+	return bucket, true
 }
 
 // apRadioOf is the radio an access point interface belongs to: the name up to

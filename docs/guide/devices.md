@@ -8,10 +8,10 @@ adoption never equals applying network configuration.
 
 ## The device lifecycle
 
-::: info Device views retained in v0.1.8
-v0.1.6 introduced illustrated **Cards** and **List** views, device search,
-and status filtering. Adoption, management-mode fences, and configuration approval
-remain unchanged.
+::: info Device views
+The illustrated **Cards** and **List** views, and the fleet summary above the
+list, were replaced by one table. Adoption, management-mode fences, and
+configuration approval are unchanged.
 :::
 
 1. **Discover or add** an address.
@@ -26,18 +26,21 @@ remain unchanged.
 
 ## Find your way around the inventory
 
-In v0.1.8, start with the fleet summary, then use **Search devices**
-to match a name, address, firmware, or adopted function. Combine it with the
-status selector to narrow the loaded infrastructure inventory. The summary
-describes the fleet; **Showing … of … devices** describes the current filters.
-An unavailable inventory is not reported as an empty fleet.
+Use **Search devices** to match a name, address, firmware, adopted function or
+management mode. Combine it with the **Status** filter to narrow the list. The
+table's count describes the rows that match the current filters. An unavailable
+inventory is not reported as an empty fleet: the table says it could not load
+and offers Retry, and a failed refresh keeps the last rows with the time they
+were loaded.
 
-**Cards** emphasizes identity, status, management mode, and functions. **List**
-provides the denser column view for comparisons. The selected view is remembered
-in this browser when storage is available. It does not change the device or
-your controller permissions. Both views open the same device details.
+On a screen narrower than 720 px the table becomes a list of rows with the same
+facts: name and state on the first line, role and clients on the second (for a device that is not online, how old its last poll is instead of clients). The list has no column headers, so sorting
+and the **Columns** menu belong to the table on wider screens: sort by any
+column header, and drag or hide columns from **Columns**; the choice is
+remembered in this browser when storage is available. It does not change the
+device or your controller permissions.
 
-Illustrations represent known adopted functions, not detected manufacturers or
+The glyphs represent known adopted functions, not detected manufacturers or
 exact physical models. A combined Gateway/Switch is still one device. Use the
 identity and stored board/capability information in its details when exact
 hardware matters.
@@ -185,7 +188,29 @@ first-device runbook.
 
 ## Read the Devices list
 
-The list is the fleet-level view. Use status and last-seen time together:
+The list is the fleet-level view: one row per device, with the last poll's
+vitals in the row so a fleet can be compared without opening each device.
+
+| Column | What it shows |
+|--------|---------------|
+| **Name** | State dot, glyph (gateway, switch, access point or unknown), name, and a flag when the device is Monitor only or its management mode is invalid. When the device is not online the state (offline, pending or unknown) is written after the name in its colour; an online device carries the word for screen readers only. There is no separate Status column; use the **Status** filter to narrow by state. |
+| **Role** | The device's functions, for example "Gateway · Access point · Switch". |
+| **Clients** | Stations associated with the access point at the last poll. |
+| **Load** | One-minute load average, two decimals. It is not a percentage: the core count is not known. |
+| **Memory** | Share of memory in use, shown in the warning colour at 90% and above. |
+| **Uptime** | Time since boot, two largest units. |
+| **Trend, 24 h** | A small line without an axis: for a gateway, download rate on its WAN interface; for an access point, associated clients. A switch has no trend. |
+| **Firmware**, **Address**, **Last seen** | Hidden by default; add them from **Columns**. |
+
+Every value in the vitals columns is from the device's last successful poll,
+not from a live feed. A value that could not be measured shows "—" with the
+reason on hover or focus; it is never shown as zero. A device that has never
+been polled since the controller started shows "—" in all four vitals columns.
+When a device is not online, the Uptime cell shows how old the poll is
+("polled 3 h ago") and the other values are dimmed, because they describe the
+device as it was then.
+
+Use status and last-seen time together:
 
 - **Online** means management evidence is fresh enough for the current
   collection cadence.
@@ -196,7 +221,7 @@ The list is the fleet-level view. Use status and last-seen time together:
 - **Monitor only** names an intentional write boundary, not an offline or
   degraded state.
 
-Open a row for the detail workspace.
+Open a row, by click or with Enter or Space, for the detail workspace.
 
 <DocScreenshot
   src="devices-inventory" :width="1600" :height="1000"

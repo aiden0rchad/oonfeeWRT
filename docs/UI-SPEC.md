@@ -1,5 +1,13 @@
 # oonfeeWRT — UI Specification
 
+> **Devices table (unreleased, Phase 2a of the interface redesign):** The
+> Devices screen is one table with search, a Status filter chip, a **Columns**
+> menu and a two-line list below 720 px. It replaces the Cards/List switch, the
+> fleet summary tiles, the filter rail and **Customize Columns** that this
+> document describes for Devices below; those passages, and the v0.1.6–v0.1.8
+> notes after this one, are history and are not the current Devices behavior.
+> The device panel, adoption, management-mode fences and approvals are unchanged.
+
 > **v0.1.8 behavior corrections (2026-09-17):** The Devices screen accepts a
 > null or omitted LLDP package list and labels an empty controller-added list
 > **none recorded**. Configured radios keep their exact UCI `wifi-device`

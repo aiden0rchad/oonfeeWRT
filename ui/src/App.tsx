@@ -340,6 +340,7 @@ export function App() {
   const [dash, setDash] = useState<DashboardData | null>(null)
   const [devices, setDevices] = useState<Device[]>([])
   const [devicesLoaded, setDevicesLoaded] = useState(false)
+  const [devicesLoadedAt, setDevicesLoadedAt] = useState<number | undefined>(undefined)
   const [refreshErrors, setRefreshErrors] = useState<{ dashboard?: string; devices?: string }>({})
   const [accountErr, setAccountErr] = useState('')
   const [signingOut, setSigningOut] = useState(false)
@@ -382,6 +383,7 @@ export function App() {
     setDash(null)
     setDevices([])
     setDevicesLoaded(false)
+    setDevicesLoadedAt(undefined)
     setRefreshErrors({})
     setAccountErr('')
     setSettingsIntent(null)
@@ -396,7 +398,10 @@ export function App() {
     setMobileNavigationOpen(false)
     setItemRequest(null)
     const path = screenPath(next, tab)
-    if (window.location.pathname + window.location.search !== path) {
+    // A list keeps its applied filters in the query string (useUrlFilters). Going to
+    // the screen that is already shown must not push a bare path over them.
+    const sameList = next !== 'settings' && window.location.pathname === path
+    if (window.location.pathname + window.location.search !== path && !sameList) {
       if (replace) window.history.replaceState(null, '', path)
       else window.history.pushState(null, '', path)
     }
@@ -625,6 +630,7 @@ export function App() {
           if (!current()) return
           setDevices(next.devices)
           setDevicesLoaded(true)
+          setDevicesLoadedAt(Math.floor(Date.now() / 1000))
           setRefreshErrors((errors) => ({ ...errors, devices: undefined }))
         } catch (error) {
           if (current()) setRefreshErrors((errors) => ({ ...errors, devices: reason(error) }))
@@ -1010,6 +1016,7 @@ export function App() {
               <Devices
                 devices={devices}
                 devicesLoaded={devicesLoaded}
+                devicesLoadedAt={devicesLoadedAt}
                 devicesError={refreshErrors.devices}
                 onAdopt={() => navigate('adopt')}
                 onChanged={refresh}

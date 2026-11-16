@@ -2,11 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import type { Device, EventCursor, EventPage, EventRow } from '../lib/api'
 import { eventLabel, ipv6RACondition } from '../lib/eventCondition'
-import { Banner, Button, Card, DataGrid, FilterRail, Notice, PageHeader, useColumnPrefs } from '../components/ui'
-import type { Column } from '../components/ui'
+import { Banner, Button, Card, Notice, PageHeader } from '../components/ui'
+import { DataGrid } from '../components/DataGrid'
+import { useColumnPrefs, useUrlFilters } from '../components/gridHooks'
+import type { Column } from '../components/DataGrid'
 import { dateTime, dateTimeMs, decimal, duration } from '../lib/format'
 
 type EventScope = 'general' | 'audit'
+
+/** The view and the list's filters, with their value on a bare URL (`/logs`). */
+const LOG_FILTERS = { view: 'general', category: '', severity: '' }
+const REFRESH_SECONDS = 10
 
 /**
  * The event log.
@@ -24,15 +30,16 @@ type EventScope = 'general' | 'audit'
  * The comment asserted precisely the property it did not have.
  */
 export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
-  const [scope, setScope] = useState<EventScope>('general')
-  const [category, setCategory] = useState('')
-  const [severity, setSeverity] = useState('')
+  // The view and its applied filters live in the URL.
+  const [{ view, category, severity }, setFilters] = useUrlFilters(LOG_FILTERS)
+  const scope: EventScope = view === 'audit' ? 'audit' : 'general'
   const [limit, setLimit] = useState(100)
   const [before, setBefore] = useState<EventCursor | null>(null)
   const [history, setHistory] = useState<(EventCursor | null)[]>([])
   const [loaded, setLoaded] = useState<{
     query: string
     page: EventPage
+    at: number
   } | null>(null)
   const [failure, setFailure] = useState<{
     query: string
@@ -65,7 +72,7 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
     try {
       const page = await api.events({ scope, limit, before, category, severity })
       if (generation !== requestGeneration.current) return
-      setLoaded({ query, page })
+      setLoaded({ query, page, at: Math.floor(Date.now() / 1000) })
       setFailure(null)
     } catch (e) {
       if (generation !== requestGeneration.current) return
@@ -115,15 +122,13 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
 
   // A keyset cursor belongs to one exact filter. Reusing it after a filter
   // change would skip the newer matching rows that preceded that cursor.
-  const setFilter = (set: (v: string) => void) => (v: string) => {
-    set(v)
+  const setFilter = (key: 'category' | 'severity') => (v: string) => {
+    setFilters({ [key]: v })
     resetPage()
   }
 
   const selectScope = (next: EventScope) => {
-    setScope(next)
-    setCategory('')
-    setSeverity('')
+    setFilters({ view: next, category: '', severity: '' })
     resetPage()
   }
 
@@ -184,31 +189,8 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
 
   const columns: Column<EventRow>[] = [
     {
-      key: 'ts',
-      header: 'Time',
-      width: 170,
-      required: true,
-      render: (e) => dateTime(e.TS, { seconds: true }),
-      sortBy: (e) => e.TS,
-    },
-    {
-      key: 'sev',
-      header: 'Severity',
-      width: 90,
-      render: (e) => (
-        <span style={{ color: severityTone(e.Severity) }}>{e.Severity}</span>
-      ),
-      sortBy: (e) => e.Severity,
-    },
-    {
-      key: 'cat',
-      header: 'Category',
-      width: 90,
-      render: (e) => e.Category,
-      sortBy: (e) => e.Category,
-    },
-    {
       key: 'event', header: 'Event',
+      width: 260,
       render: (e) => {
         const condition = ipv6RACondition(e)
         return condition ? (
@@ -221,9 +203,34 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
       sortBy: (e) => eventLabel(e),
     },
     {
+      key: 'ts',
+      header: 'Time',
+      width: 152,
+      required: true,
+      render: (e) => dateTime(e.TS, { seconds: true }),
+      sortBy: (e) => e.TS,
+    },
+    {
+      key: 'sev',
+      header: 'Severity',
+      kind: 'state',
+      render: (e) => (
+        <span style={{ color: severityTone(e.Severity) }}>{e.Severity}</span>
+      ),
+      sortBy: (e) => e.Severity,
+    },
+    {
+      key: 'cat',
+      header: 'Category',
+      width: 104,
+      render: (e) => e.Category,
+      sortBy: (e) => e.Category,
+    },
+    {
       key: 'device',
       header: 'Device',
-      width: 150,
+      kind: 'name',
+      width: 176,
       // Every device event carries a device_id, the API has always returned it,
       // and this screen had no column for it — not hidden, absent. So
       // "device.unreachable" never said which device. On a two-device lab you
@@ -243,6 +250,8 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
     {
       key: 'detail',
       header: 'Detail',
+      width: 320,
+      priority: 3,
       render: (e) => (
         <span style={{ color: 'var(--text-secondary)' }}>{summarise(e.Detail)}</span>
       ),
@@ -250,7 +259,7 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
     {
       key: 'view',
       header: 'Action',
-      width: 76,
+      width: 84,
       required: true,
       render: (e) => (
         <Button aria-label={`View event ${e.ID}: ${eventLabel(e)}`} onClick={(event) => {
@@ -268,23 +277,6 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
           purpose="Controller, router, and audit events with explicit source and time coverage."
         />
       </div>
-      <FilterRail
-        counted="all"
-        groups={[
-          {
-            label: 'Severity',
-            options: page?.facets.severity ?? [],
-            selected: severity,
-            onChange: setFilter(setSeverity),
-          },
-          {
-            label: 'Category',
-            options: page?.facets.category ?? [],
-            selected: category,
-            onChange: setFilter(setCategory),
-          },
-        ]}
-      />
       <div className="logs-page-content">
         <Card
           title={`Events (${page == null ? '…' : decimal(page.total)})`}
@@ -313,11 +305,6 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
           )}
           pad={false}
         >
-          {err && (
-            <div role="alert" style={{ padding: 12 }}>
-              <Banner tone="critical">{err}</Banner>
-            </div>
-          )}
           {scope === 'general' && (
             <div className="logs-notice-row">
               <Notice
@@ -473,6 +460,8 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
           )}
           <DataGrid
             tableLabel={`${scope === 'audit' ? 'Audit' : 'General'} events`}
+            noun="events"
+            count={page ? `${decimal(page.total)} ${page.total === 1 ? 'event' : 'events'}` : undefined}
             totalRows={page?.total}
             rowOffset={history.length * limit}
             rows={rows}
@@ -480,64 +469,48 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
             prefs={colPrefs}
             onPrefsChange={setColPrefs}
             rowKey={(e) => `event-${e.ID}`}
-            empty={
-              loading
-                ? 'Loading events…'
-                : err
-                  ? 'Events for these filters could not be loaded.'
-                  : category || severity
-                    ? 'No events match these filters.'
-                    : scope === 'audit'
-                      ? 'No audit events yet.'
-                      : coverage.complete
-                        ? 'No general events were observed.'
-                        : 'General event coverage is incomplete; an empty result is not proven.'
-            }
+            onRowClick={(e) => {
+              detailTrigger.current = null
+              void openDetail(e)
+            }}
+            filters={{
+              counted: 'all',
+              fields: [
+                { key: 'severity', label: 'Severity', options: page?.facets.severity ?? [], selected: severity, onChange: setFilter('severity') },
+                { key: 'category', label: 'Category', options: page?.facets.category ?? [], selected: category, onChange: setFilter('category') },
+              ],
+            }}
+            status={{
+              loading,
+              error: err,
+              onRetry: () => void load(),
+              loadedAt: page ? loaded?.at : undefined,
+              staleAfter: 2 * REFRESH_SECONDS,
+            }}
+            paging={page ? {
+              total: page.total,
+              limit,
+              offset: history.length * limit,
+              onLimit: (next) => {
+                setLimit(next)
+                resetPage()
+              },
+              onPrevious: history.length > 0 ? () => {
+                setBefore(history[history.length - 1] ?? null)
+                setHistory((current) => current.slice(0, -1))
+              } : undefined,
+              onNext: page.next_before ? () => {
+                setHistory((current) => [...current, before])
+                setBefore(page.next_before ?? null)
+              } : undefined,
+            } : undefined}
+            list={{ state: 'sev', facts: ['ts', 'device'] }}
+            empty={scope === 'audit'
+              ? 'No audit events yet.'
+              : coverage.complete
+                ? 'No general events were observed.'
+                : 'General event coverage is incomplete; an empty result is not proven.'}
           />
-          {page && (
-            <div className="pager">
-              <span className="num">
-                Page {decimal(history.length + 1)} · {decimal(rows.length)} rows · {decimal(page.total)} matching
-              </span>
-              <div className="pager-spacer" />
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                Rows
-                <select
-                  value={limit}
-                  onChange={(e) => {
-                    setLimit(Number(e.target.value))
-                    resetPage()
-                  }}
-                  style={{
-                    background: 'var(--surface-0)', color: 'var(--text-primary)',
-                    border: '1px solid var(--border-strong)', borderRadius: 4,
-                    fontSize: 11, padding: '1px 4px',
-                  }}
-                >
-                  {[50, 100, 250, 500, 1000].map((n) => <option key={n} value={n}>{n}</option>)}
-                </select>
-              </label>
-              <Button
-                disabled={history.length === 0}
-                onClick={() => {
-                  setBefore(history[history.length - 1] ?? null)
-                  setHistory((current) => current.slice(0, -1))
-                }}
-              >
-                Previous
-              </Button>
-              <Button
-                disabled={!page.next_before}
-                onClick={() => {
-                  if (!page.next_before) return
-                  setHistory((current) => [...current, before])
-                  setBefore(page.next_before)
-                }}
-              >
-                Next
-              </Button>
-            </div>
-          )}
         </Card>
 
         {(detailLoading || detailError || detail) && (

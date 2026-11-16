@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiden0rchad/oonfeewrt/internal/api"
 	"github.com/aiden0rchad/oonfeewrt/internal/capability"
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
@@ -164,6 +165,7 @@ func (d *Daemon) purgeDeviceStateLocked(deviceID int64) {
 
 	d.mu.Lock()
 	delete(d.lastClients, deviceID)
+	delete(d.lastVitals, deviceID)
 	delete(d.lastStations, deviceID)
 	delete(d.lastPresence, deviceID)
 	apiServer := d.api
@@ -324,6 +326,7 @@ func (d *Daemon) sink() collector.Sink {
 		d.Samples.Observe(ctx, s)
 		d.recordClients(ctx, s)
 		d.recordLiveClients(s)
+		d.recordLiveVitals(s)
 		// Publish timestamped presence before the untimestamped station map.
 		// An API read may otherwise observe a newly associated MAC without the
 		// poll time that proves it current. The reverse intermediate state is
@@ -640,6 +643,52 @@ func (d *Daemon) recordLiveClients(s collector.Snapshot) {
 	d.lastClients[s.DeviceID] = &v
 }
 
+// recordLiveVitals keeps what the newest successful poll measured. A failed
+// snapshot carries none of it and is ignored, so the entry always describes a
+// poll that happened, and its At says when.
+func (d *Daemon) recordLiveVitals(s collector.Snapshot) {
+	if !s.OK() {
+		return
+	}
+	v := api.DeviceVitals{At: s.At}
+	if !s.UptimeUnknown {
+		v.UptimeSeconds = &s.Uptime
+	}
+	if !s.LoadUnknown[0] {
+		v.Load1 = &s.Load[0]
+	}
+	if pct, ok := memoryPercent(s.Memory); ok {
+		v.MemPct = &pct
+	}
+	if n, ok := s.ClientCount(); ok {
+		v.Clients = &n
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.lastVitals == nil {
+		d.lastVitals = map[int64]api.DeviceVitals{}
+	}
+	d.lastVitals[s.DeviceID] = v
+}
+
+// liveVitals reports the vitals of the device's last successful poll. False
+// means none has succeeded since the controller started.
+func (d *Daemon) liveVitals(deviceID int64) (api.DeviceVitals, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v, ok := d.lastVitals[deviceID]
+	return v, ok
+}
+
+// memoryPercent is the share of memory in use. False when the device reported
+// no total, which is "unknown", not 0%.
+func memoryPercent(m collector.Memory) (float64, bool) {
+	if m.Total <= 0 {
+		return 0, false
+	}
+	return float64(m.Used()) * 100 / float64(m.Total), true
+}
+
 // publishLive pushes a completed poll to any browser watching this device.
 //
 // It sends what a screen shows rather than the whole snapshot: the raw poll
@@ -696,16 +745,24 @@ func (d *Daemon) publishLive(s collector.Snapshot) {
 			"connected_seconds": st.ConnectedTime,
 		})
 	}
+	// Unknown goes out as null, never as 0.
+	var uptime, load1 any
+	if !s.UptimeUnknown {
+		uptime = s.Uptime
+	}
+	if !s.LoadUnknown[0] {
+		load1 = s.Load[0]
+	}
 	clients, clientsKnown := s.ClientCount()
 	msg := map[string]any{
 		"type": "stats", "device_id": s.DeviceID, "ts": s.At.Unix(),
-		"tier": string(s.Tier), "uptime": s.Uptime, "load1": s.Load[0],
+		"tier": string(s.Tier), "uptime": uptime, "load1": load1,
 		"poll_ms": s.Duration.Milliseconds(),
 		"aps":     aps, "stations": stations,
 		"degraded": len(s.Degraded),
 	}
-	if s.Memory.Total > 0 {
-		msg["mem_pct"] = float64(s.Memory.Used()) * 100 / float64(s.Memory.Total)
+	if pct, ok := memoryPercent(s.Memory); ok {
+		msg["mem_pct"] = pct
 	}
 	if clientsKnown {
 		msg["clients"] = clients

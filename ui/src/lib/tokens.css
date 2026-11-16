@@ -699,7 +699,7 @@ textarea::placeholder {
 
 .logs-page {
   display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   align-items: start;
   min-width: 0;
@@ -982,21 +982,6 @@ textarea::placeholder {
 .radio-channel > .radio-state-mark[data-state='in-use']::after {
   width: 4px;
   height: 4px;
-}
-
-.pager {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 6px 12px;
-  border-top: 1px solid var(--border);
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-}
-
-.pager-spacer {
-  flex: 1;
 }
 
 .policy-object-picker,
@@ -1502,15 +1487,6 @@ textarea::placeholder {
   .policy-client-picker {
     grid-template-columns: minmax(0, 1fr);
   }
-
-  .pager-spacer {
-    display: none;
-  }
-
-  .pager > .num {
-    flex: 1 0 100%;
-    text-align: left;
-  }
 }
 
 .statistics-page {
@@ -1965,19 +1941,15 @@ textarea::placeholder {
 }
 
 /* Client Observability is one coordinated workspace. On a wide desktop the
- * filters, client list, event spine and analysis are all visible at once;
- * narrower viewports reflow the same accessible regions without fixed widths. */
+ * client list, event spine and analysis are all visible at once; narrower
+ * viewports reflow the same accessible regions without fixed widths. The
+ * list's filters are chips in its own toolbar. */
 .client-observability-workspace {
   display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
-  grid-template-areas: 'filters list';
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: 'list';
   gap: 14px;
   align-items: start;
-  min-width: 0;
-}
-
-.client-observability-filters {
-  grid-area: filters;
   min-width: 0;
 }
 
@@ -2033,17 +2005,17 @@ textarea::placeholder {
   font-variant-numeric: tabular-nums;
 }
 
-/* Leave room for the expanded navigation and four readable panes. Laptop
+/* Leave room for the expanded navigation and three readable panes. Laptop
  * screens keep the inventory above the investigation instead of squeezing
- * the client table between filters and event history. */
+ * the client table beside the event history. */
 @media (min-width: 1800px) {
   .client-observability-workspace.is-open {
     grid-template-columns:
-      minmax(160px, 190px) minmax(460px, 1fr)
+      minmax(460px, 1fr)
       minmax(190px, 220px) minmax(580px, 1.3fr);
     grid-template-areas:
-      'filters list toolbar toolbar'
-      'filters list events analysis';
+      'list toolbar toolbar'
+      'list events analysis';
   }
 }
 
@@ -2051,7 +2023,7 @@ textarea::placeholder {
   .client-observability-workspace.is-open {
     grid-template-columns: minmax(180px, 0.45fr) minmax(0, 1.55fr);
     grid-template-areas:
-      'filters list'
+      'list list'
       'toolbar toolbar'
       'events analysis';
   }
@@ -2062,7 +2034,6 @@ textarea::placeholder {
   .client-observability-workspace.is-open {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
-      'filters'
       'list'
       'toolbar'
       'events'

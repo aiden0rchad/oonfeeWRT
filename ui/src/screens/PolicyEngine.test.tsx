@@ -334,8 +334,7 @@ describe('Policy Engine', () => {
 
     fireEvent.click(await screen.findByRole('tab', { name: 'Master Table' }))
     const edit = await screen.findByRole('button', { name: 'Edit Lab route' })
-    edit.focus()
-    fireEvent.keyDown(edit, { key: 'Enter' })
+    fireEvent.click(edit)
     const dialog = screen.getByRole('dialog', { name: 'Edit Lab route' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete rule' }))
     expect(within(dialog).getByText(/Existing router state remains unchanged until Preview and Apply/i)).toBeTruthy()

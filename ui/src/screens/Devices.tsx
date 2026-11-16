@@ -1,4 +1,5 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { api } from '../lib/api'
 import type {
   Broadcast,
@@ -11,14 +12,20 @@ import type {
   ReprobeResult,
   Series,
   DeviceFunction,
+  DeviceTrend,
+  DeviceTrends,
   ManagementMode,
   LLDPCapabilityResult,
 } from '../lib/api'
-import { Card, DataGrid, SlideOver, Status, Prop, Unknown, Banner, Button, Notice, PageHeader, useColumnPrefs } from '../components/ui'
-import type { Column } from '../components/ui'
+import { SlideOver, Status, Prop, Unknown, Banner, Button, Notice, PageHeader } from '../components/ui'
+import { DataGrid } from '../components/DataGrid'
+import { useColumnPrefs, useUrlFilters } from '../components/gridHooks'
+import type { Column } from '../components/DataGrid'
+import { Trend } from '../components/Trend'
 import { TimeChart } from '../components/Chart'
-import { axisPercent, decimal, loadAverage, percent, rateFromBytes, volume, withUnit } from '../lib/format'
+import { average, decimal, duration, loadAverage, percent, rate, rateFromBytes, axisPercent, volume, withUnit } from '../lib/format'
 import { Age, Quantity } from '../components/Quantity'
+import { REFRESH_MS } from '../lib/dashboardEvidence'
 import { focusPageHeading, OpenDeviceContext } from '../lib/pageHeading'
 import { live } from '../lib/live'
 import { Unadopt } from './Unadopt'
@@ -34,10 +41,13 @@ export function Devices({
   onChanged,
   openDeviceID = null,
   onOpenDeviceHandled,
+  devicesLoadedAt,
 }: {
   devices: Device[]
   devicesLoaded?: boolean
   devicesError?: string
+  /** Unix seconds of the last successful inventory refresh (the unit DataGrid's `GridStatus.loadedAt` takes). */
+  devicesLoadedAt?: number
   onAdopt?: () => void
   onChanged?: () => void
   /** A request from outside (the command palette) to open one device's panel. */
@@ -63,7 +73,7 @@ export function Devices({
     handled.current?.()
   }, [openDeviceID])
   // A panel opened by a request had no row focused when it mounted, so the
-  // panel has nowhere to hand focus back to: give it to the device's own button,
+  // panel has nowhere to hand focus back to: give it to the device's own row,
   // else the page heading, rather than leaving it on <body>.
   useEffect(() => {
     if (openID !== null) return
@@ -72,108 +82,155 @@ export function Devices({
     requestedOpen.current = null
     const active = document.activeElement
     if (active && active !== document.body && active.isConnected) return
-    const device = devices.find((d) => d.id === id)
-    const label = device ? `Open device ${device.name || device.mac}` : null
-    const buttons = pageRef.current ? Array.from(pageRef.current.querySelectorAll('button')) : []
-    const opener = label === null ? undefined : buttons.find((b) => b.getAttribute('aria-label') === label)
+    // The device's own row, when it is drawn (a windowed table may not have it).
+    const face = pageRef.current?.querySelector(`[data-device="${id}"]`)
+    const opener = face?.closest<HTMLElement>('tr[data-row]')
     if (opener) { opener.focus(); return }
     focusPageHeading()
   }, [openID])
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const [view, setView] = useState<'cards' | 'list'>(() => {
-    try { return localStorage.getItem('oonfeewrt:devices:view') === 'list' ? 'list' : 'cards' }
-    catch { return 'cards' }
-  })
-  const selectView = (next: 'cards' | 'list') => {
-    setView(next)
-    try { localStorage.setItem('oonfeewrt:devices:view', next) } catch { /* Session-only preference. */ }
-  }
+  const [{ status }, setFilters] = useUrlFilters({ status: '' })
+  const [trends, setTrends] = useState<DeviceTrends | null>(null)
+  const [trendsError, setTrendsError] = useState('')
+  // One request for every device, every five minutes (the bucket): a series
+  // cannot change faster. A failed refresh keeps what is drawn and says why only
+  // while there is nothing to draw.
+  useEffect(() => {
+    let controller: AbortController | null = null
+    const load = async () => {
+      controller?.abort()
+      const mine = new AbortController()
+      controller = mine
+      try {
+        const next = await api.deviceTrends(mine.signal)
+        if (mine.signal.aborted) return
+        setTrends(next)
+        setTrendsError('')
+      } catch (error) {
+        if (mine.signal.aborted) return
+        setTrendsError(error instanceof Error ? error.message : String(error))
+      }
+    }
+    void load()
+    const timer = setInterval(() => void load(), TREND_REFRESH_MS)
+    return () => {
+      clearInterval(timer)
+      controller?.abort()
+    }
+  }, [])
+  const trendOf = useMemo(() => new Map((trends?.devices ?? []).map((trend) => [trend.device_id, trend])), [trends])
+
   const term = search.trim().toLocaleLowerCase()
-  const filtered = devices.filter((device) => (!status || device.status === status)
-    && (!term || [device.name, device.mac, device.host, device.firmware, functionNames(deviceFunctions(device)), managementModeName(device.management_mode)]
-      .some((value) => value.toLocaleLowerCase().includes(term))))
-  const hasFilters = term !== '' || status !== ''
-  const count = devicesLoaded
-    ? decimal(devices.length)
-    : devicesError
-      ? 'Unavailable'
-      : '…'
-  const empty = !devicesLoaded
-    ? devicesError
-      ? 'Device inventory is unavailable. Retry when the controller is reachable.'
-      : 'Loading devices…'
-    : devicesError
-      ? 'No devices were present in the last successful inventory.'
-      : 'No devices yet. Adopt one to get started.'
+  const filtered = devices.filter((device) => (!status || device.status === status) && (!term || matchesSearch(device, term)))
+  // Facet counts describe the devices the search matches, so an option's number
+  // is what choosing it would leave on screen.
+  const searched = term ? devices.filter((device) => matchesSearch(device, term)) : devices
+  const facet = DEVICE_STATES
+    .map((value) => ({ value, count: searched.filter((device) => device.status === value).length }))
+    .filter((option) => option.count > 0)
 
   const columns: Column<Device>[] = [
     {
-      key: 'status',
-      header: 'Status',
-      width: 110,
-      render: (d) => <Status value={d.status} />,
-      sortBy: (d) => d.status,
-    },
-    {
       key: 'name',
       header: 'Name',
-      render: (d) => <button type="button" className="inventory-identity" aria-label={`Open device ${d.name || d.mac}`}
-        onClick={(event) => { event.stopPropagation(); setOpenID(d.id) }}>
-        <span className="inventory-identity-glyph"><DeviceGlyph kind={deviceGlyph(d)} size={25} /></span>
-        <span className="inventory-identity-copy"><strong>{d.name || d.mac}</strong></span>
-      </button>,
-      sortBy: (d) => d.name,
+      render: (d) => (
+        <span className="device-face" data-device={d.id}>
+          <span className="ui-status device-face-dot" data-tone={faceTone(d.status)}><span className="ui-status-dot" aria-hidden /></span>
+          <span className="device-face-glyph"><DeviceGlyph kind={deviceGlyph(d)} size={16} /></span>
+          <strong className="device-face-name">{d.name || d.mac}</strong>
+          {/* The dot is decoration: the state is a word, shown while the device is not online and read out always. */}
+          {d.status === 'online'
+            ? <span className="dg-sr-only device-face-state">online</span>
+            : <span className="ui-status device-face-state" data-tone={faceTone(d.status)}><span className="ui-status-word">{d.status}</span></span>}
+          {d.management_mode_error
+            ? <span className="device-face-flag" title={d.management_mode_error}>Blocked · invalid mode</span>
+            : d.management_mode === 'monitor_only' && <span className="device-face-mode" title="Observed only: excluded from configuration">Monitor only</span>}
+        </span>
+      ),
+      sortBy: (d) => (d.name || d.mac).toLocaleLowerCase(),
     },
     {
       key: 'functions',
-      header: 'Functions',
+      header: 'Role',
+      width: 224,
       render: (d) => functionNames(deviceFunctions(d)),
       sortBy: (d) => deviceFunctions(d).join(','),
     },
     {
-      key: 'management',
-      header: 'Management',
-      width: 120,
-      render: (d) => d.management_mode_error ? (
-        <span title={d.management_mode_error} style={{ color: 'var(--critical)', fontWeight: 600 }}>
-          Blocked · invalid mode
-        </span>
-      ) : managementModeName(d.management_mode),
-      sortBy: (d) => d.management_mode_error ? `!${d.management_mode_error}` : d.management_mode ?? 'managed',
+      key: 'clients',
+      header: 'Clients',
+      kind: 'number',
+      render: (d) => {
+        const clients = d.vitals?.clients
+        if (typeof clients !== 'number') return vitalGap(d, 'the poll could not count associated stations')
+        return <Stale device={d}>{decimal(clients)}</Stale>
+      },
+      sortBy: (d) => d.vitals?.clients ?? -1,
     },
     {
-      key: 'host',
-      header: 'Address',
-      render: (d) => d.host,
-      sortBy: (d) => d.host,
+      key: 'load',
+      header: 'Load',
+      kind: 'number',
+      render: (d) => {
+        const load = d.vitals?.load1
+        if (typeof load !== 'number') return vitalGap(d, 'the device did not report its load average')
+        return <Stale device={d}>{loadAverage(load)}</Stale>
+      },
+      sortBy: (d) => d.vitals?.load1 ?? -1,
     },
     {
-      key: 'class',
-      header: 'Class',
-      render: (d) => (d.class ? d.class : <Unknown why="the capability probe has not classified this device" />),
-      sortBy: (d) => d.class ?? '',
+      key: 'memory',
+      header: 'Memory',
+      kind: 'number',
+      render: (d) => {
+        const used = d.vitals?.mem_pct
+        if (typeof used !== 'number') return vitalGap(d, 'the device did not report its memory total')
+        return <Stale device={d}>{used >= MEMORY_WARN ? <span className="device-warn">{percent(used)}</span> : percent(used)}</Stale>
+      },
+      sortBy: (d) => d.vitals?.mem_pct ?? -1,
+    },
+    {
+      key: 'uptime',
+      header: 'Uptime',
+      kind: 'age',
+      width: 112,
+      render: (d) => {
+        if (!d.vitals) return vitalGap(d, '')
+        // Everything this row shows is the last successful poll: when the
+        // device is not online, say how old that is instead of an uptime.
+        if (d.status !== 'online') return <Age seconds={d.vitals.as_of} prefix="polled " />
+        if (typeof d.vitals.uptime_s !== 'number') return vitalGap(d, 'the device did not report its uptime')
+        return duration(d.vitals.uptime_s)
+      },
+      sortBy: (d) => d.vitals?.uptime_s ?? -1,
+    },
+    {
+      key: 'trend',
+      header: 'Trend, 24 h',
+      width: 128,
+      minWidth: 120,
+      render: (d) => <DeviceTrendCell device={d} trend={trendOf.get(d.id)} loaded={trends !== null} error={trendsError} />,
     },
     {
       key: 'fw',
       header: 'Firmware',
+      defaultHidden: true,
       render: (d) => d.firmware || <Unknown why="not read yet" />,
       sortBy: (d) => d.firmware,
     },
     {
-      key: 'tier',
-      header: 'Poll',
-      render: (d) => (
-        <span style={{ color: d.tier === 'focused' ? 'var(--accent-text)' : undefined }}>
-          {d.quiesced ? 'paused (applying)' : (d.tier ?? d.poll_state)}
-        </span>
-      ),
-      sortBy: (d) => d.tier ?? '',
+      key: 'host',
+      header: 'Address',
+      kind: 'ip',
+      defaultHidden: true,
+      render: (d) => d.host || <Unknown why="the device has not reported an address" />,
+      sortBy: (d) => d.host,
     },
     {
       key: 'seen',
       header: 'Last seen',
-      numeric: true,
+      kind: 'age',
+      defaultHidden: true,
       render: (d) =>
         d.last_seen ? <Age seconds={d.last_seen} /> : <Unknown why="this device has never been polled successfully" />,
       sortBy: (d) => d.last_seen ?? 0,
@@ -182,79 +239,40 @@ export function Devices({
 
   return (
     <div ref={pageRef} className="inventory-page">
-      <PageHeader
-        purpose="Managed OpenWrt inventory, adoption status, and live device details."
-        actions={onAdopt && <Button onClick={onAdopt}>Adopt a device</Button>}
+      <PageHeader purpose="Managed OpenWrt inventory, adoption status, and live device details." />
+      <DataGrid
+        tableLabel="Managed devices"
+        noun="devices"
+        count={devicesLoaded ? inventorySummary(filtered, devices.length) : undefined}
+        totalRows={devicesLoaded ? filtered.length : undefined}
+        rows={filtered}
+        columns={columns}
+        rowKey={(d) => d.mac}
+        onRowClick={(d) => setOpenID(d.id)}
+        prefs={colPrefs}
+        onPrefsChange={setColPrefs}
+        search={{ value: search, onChange: setSearch, label: 'Search devices' }}
+        // Counts are over the whole inventory, narrowed by the search box only.
+        filters={{
+          counted: 'all',
+          fields: [{ key: 'status', label: 'Status', options: facet, selected: status, onChange: (value) => setFilters({ status: value }) }],
+        }}
+        status={{
+          loading: !devicesLoaded && !devicesError,
+          error: devicesError || undefined,
+          onRetry: () => onChanged?.(),
+          loadedAt: devicesLoaded ? devicesLoadedAt : undefined,
+          staleAfter: 2 * REFRESH_MS / 1000,
+        }}
+        // One Adopt button, always in the toolbar: the same element before the
+        // inventory arrives and after, so focus placed on it is not lost.
+        action={onAdopt ? <Button onClick={onAdopt}>Adopt a device</Button> : undefined}
+        empty="No devices have been adopted."
+        list={{
+          state: { header: 'State', render: (d) => <Status value={d.status} /> },
+          facts: ['functions', { header: 'Clients', render: phoneClients }],
+        }}
       />
-      <div className="inventory-summary" aria-label="Device inventory summary">
-        {[
-          ['Inventory', devices.length, 'All inventory records'],
-          ['Online now', devices.filter((d) => d.status === 'online').length, 'Responding to the controller'],
-          ['Offline', devices.filter((d) => d.status === 'offline').length, 'Not currently reachable'],
-          ['Observation only', devices.filter((d) => d.management_mode === 'monitor_only' && !d.management_mode_error).length, 'Excluded from configuration'],
-        ].map(([label, value, note]) => <div key={label} className="inventory-summary-item">
-          <span>{label}</span><strong>{devicesLoaded ? value : '—'}</strong><small>{devicesLoaded ? note : devicesError ? 'Inventory unavailable' : 'Waiting for inventory'}</small>
-        </div>)}
-      </div>
-      {devicesError && devicesLoaded && <Banner tone="warning">Showing the last successful inventory. {devicesError}</Banner>}
-      <div className="inventory-toolbar">
-        <label className="inventory-control inventory-search">Search devices
-          <input type="search" value={search} placeholder="Name, address, firmware, or function…" onChange={(event) => setSearch(event.target.value)} />
-        </label>
-        <label className="inventory-control">Status
-          <select value={status} onChange={(event) => setStatus(event.target.value)}>
-            <option value="">All statuses</option><option value="online">Online</option><option value="offline">Offline</option>
-            <option value="pending">Pending</option><option value="unknown">Unknown</option>
-          </select>
-        </label>
-        <div className="inventory-view-toggle" role="group" aria-label="Device presentation">
-          <button type="button" aria-pressed={view === 'cards'} onClick={() => selectView('cards')}>
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" aria-hidden="true"><rect x="1" y="1" width="4" height="4" rx="1" /><rect x="9" y="1" width="4" height="4" rx="1" /><rect x="1" y="9" width="4" height="4" rx="1" /><rect x="9" y="9" width="4" height="4" rx="1" /></svg>Cards
-          </button>
-          <button type="button" aria-pressed={view === 'list'} onClick={() => selectView('list')}>
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" aria-hidden="true"><path d="M1 2h12M1 7h12M1 12h12" /></svg>List
-          </button>
-        </div>
-      </div>
-      <Card
-        title={`Managed devices (${count})`}
-        pad={false}
-      >
-        {hasFilters && devicesLoaded && <div className="inventory-result-note" role="status">Showing {filtered.length} of {devices.length} devices</div>}
-        {filtered.length === 0 ? <div className="inventory-empty">
-          <DeviceGlyph kind="gateway" size={46} />
-          <span>{hasFilters && devicesLoaded ? 'No devices match your search and status filters.' : empty}</span>
-          {hasFilters && <Button onClick={() => { setSearch(''); setStatus('') }}>Clear filters</Button>}
-        </div> : view === 'cards' ? <div className="inventory-card-grid">
-          {filtered.map((device) => <button type="button" key={device.id} className="inventory-device-card"
-            aria-label={`Open device ${device.name || device.mac}`} onClick={() => setOpenID(device.id)}>
-            <span className="inventory-card-top">
-              <span className="inventory-device-illustration"><DeviceGlyph kind={deviceGlyph(device)} size={64} /></span>
-              <Status value={device.status ?? 'unknown'} />
-            </span>
-            <span className="inventory-card-heading"><strong>{device.name || device.mac}</strong><span>{functionNames(deviceFunctions(device))}</span></span>
-            <span className="inventory-card-facts">
-              <span>Address</span><span>{device.host || 'Not reported'}</span>
-              <span>Firmware</span><span>{device.firmware || 'Not read yet'}</span>
-              <span>Management</span><span>{device.management_mode_error
-                ? <span title={device.management_mode_error} style={{ color: 'var(--critical)', fontWeight: 600 }}>Blocked · invalid mode</span>
-                : managementModeName(device.management_mode)}</span>
-              <span>Polling</span><span>{device.quiesced ? 'Paused while applying' : device.tier || device.poll_state || 'Unknown'}</span>
-            </span>
-            <span className="inventory-card-footer"><span>{device.last_seen ? <Age seconds={device.last_seen} prefix="Seen " /> : 'Not polled yet'}</span><span>View details →</span></span>
-          </button>)}
-        </div> : <DataGrid
-          tableLabel="Managed devices"
-          totalRows={devicesLoaded ? filtered.length : undefined}
-          rows={filtered}
-          columns={columns}
-          rowKey={(d) => d.mac}
-          onRowClick={(d) => setOpenID(d.id)}
-          prefs={colPrefs}
-          onPrefsChange={setColPrefs}
-          empty={empty}
-        />}
-      </Card>
       {openID !== null && (
         <DeviceDetailPanel
           id={openID}
@@ -267,6 +285,92 @@ export function Devices({
         />
       )}
     </div>
+  )
+}
+
+const DEVICE_STATES: Device['status'][] = ['online', 'offline', 'pending', 'unknown']
+/** Memory use at or above this share is drawn in the warning colour. */
+const MEMORY_WARN = 90
+/** The trend series are 5-minute buckets, so asking more often returns the same data. */
+const TREND_REFRESH_MS = 5 * 60_000
+
+/**
+ * "7 devices · 5 online · 1 offline": the total, then only the states that have
+ * devices. While a search or filter narrows the list it says how many match out
+ * of the whole ("1 of 4 devices · 1 offline"), and the states are those of the
+ * matching rows.
+ */
+function inventorySummary(shown: Device[], total: number): string {
+  const noun = total === 1 ? 'device' : 'devices'
+  const parts = [shown.length === total
+    ? `${decimal(total)} ${noun}`
+    : `${decimal(shown.length)} of ${decimal(total)} ${noun}`]
+  for (const state of DEVICE_STATES) {
+    const n = shown.filter((device) => device.status === state).length
+    if (n > 0) parts.push(`${decimal(n)} ${state}`)
+  }
+  return parts.join(' · ')
+}
+
+function matchesSearch(device: Device, term: string): boolean {
+  // The function keys ("ap") are searchable next to their labels ("Access point").
+  return [device.name, device.mac, device.host, device.firmware, functionNames(deviceFunctions(device)), deviceFunctions(device).join(' '), managementModeName(device.management_mode)]
+    .some((value) => value.toLocaleLowerCase().includes(term))
+}
+
+function faceTone(status: Device['status']): 'neutral' | 'warning' | 'critical' | 'unknown' {
+  return status === 'online' ? 'neutral' : status === 'offline' ? 'critical' : status === 'pending' ? 'warning' : 'unknown'
+}
+
+/** A vital the row cannot show, with the reason that fits the case. Never 0, never a bare dash. */
+function vitalGap(device: Device, missing: string) {
+  if (device.vitals === undefined) return <Unknown why="this controller version does not report device vitals" />
+  if (device.vitals === null) return <Unknown why="this device has not been polled successfully since the controller started" />
+  return <Unknown why={missing || 'the device did not report this'} />
+}
+
+/**
+ * A value from the last successful poll. While the device is not online it is
+ * old, so it is muted, and it says how old: in the tooltip and, for assistive
+ * technology, in text that follows the value.
+ */
+function Stale({ device, children }: { device: Device; children: ReactNode }) {
+  if (device.status === 'online') return <>{children}</>
+  return (
+    <span className="device-stale" title="From the last successful poll; the device is not online now.">
+      {children}
+      {device.vitals && <span className="dg-sr-only">, <Age seconds={device.vitals.as_of} prefix="last polled " /></span>}
+    </span>
+  )
+}
+
+/** What the second line of a phone row says: the client count, or, while the device is not online, how old its figures are. */
+function phoneClients(device: Device) {
+  if (device.status !== 'online') return device.vitals ? <Age seconds={device.vitals.as_of} prefix="polled " /> : vitalGap(device, '')
+  const clients = device.vitals?.clients
+  if (typeof clients !== 'number') return <>{vitalGap(device, 'the poll could not count associated stations')} clients</>
+  return `${decimal(clients)} ${clients === 1 ? 'client' : 'clients'}`
+}
+
+function DeviceTrendCell({ device, trend, loaded, error }: { device: Device; trend: DeviceTrend | undefined; loaded: boolean; error: string }) {
+  const name = device.name || device.mac
+  if (!trend) {
+    if (error) return <Unknown why={`the 24 h trends could not be loaded: ${error}`} />
+    if (!loaded) return null
+    return <Unknown why="the trends response has no entry for this device yet; it refreshes every five minutes" />
+  }
+  if (trend.kind === null) {
+    const reason = trend.reason || 'this device has no trend'
+    return <span className="device-trend-none" title={reason}><span className="dg-sr-only">No trend: {reason}</span></span>
+  }
+  const gateway = trend.kind === 'iface_rx_bps'
+  const figure = (value: number) => gateway ? rate(value, trend.unit === 'bytes/s' ? 'B/s' : trend.unit) : average(value)
+  return (
+    <Trend
+      values={trend.values}
+      empty={<Unknown why="no samples in the last 24 hours" />}
+      label={({ min, max, count }) => `${gateway ? `Download rate on the WAN of ${name}` : `Average clients on ${name}`}, last 24 hours in five-minute averages: between ${figure(min)} and ${figure(max)} over ${decimal(count)} ${count === 1 ? 'sample' : 'samples'}`}
+    />
   )
 }
 
@@ -527,7 +631,9 @@ export function DeviceDetailPanel({
         </Prop>
         {stats && (
           <>
-            <Prop label="Load average">{loadAverage(stats.load1)}</Prop>
+            <Prop label="Load average">
+              {typeof stats.load1 === 'number' ? loadAverage(stats.load1) : <Unknown why="the device did not report its load average" />}
+            </Prop>
             {stats.mem_pct !== undefined && <Prop label="Memory">{percent(stats.mem_pct)}</Prop>}
             <Prop label="Clients">
               {stats.clients === null ? (
@@ -848,7 +954,7 @@ function functionNames(functions: DeviceFunction[]): string {
   if (functions.length === 0) return 'None — invalid record'
   const labels: Record<DeviceFunction, string> = {
     gateway: 'Gateway',
-    ap: 'AP',
+    ap: 'Access point',
     switch: 'Switch',
   }
   return functions.map((item) => labels[item]).join(' · ')

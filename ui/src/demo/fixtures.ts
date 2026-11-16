@@ -1,6 +1,6 @@
 import type {
-  Client, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, EventRow, RadiosResponse,
-  Series, Site, SpeedTestCollection, TopologyEdge, TopologySnapshot,
+  Client, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow,
+  RadiosResponse, Series, Site, SpeedTestCollection, TopologyEdge, TopologySnapshot,
 } from '../lib/api'
 import type { AlertResponse } from '../lib/alerts'
 
@@ -11,6 +11,31 @@ export const demoSeconds = demoNow / 1000
 const day = 86_400
 export const demoMAC = (id: number) => `02:00:5e:10:00:${id.toString(16).padStart(2, '0')}`
 
+const clientNames = ['Design laptop', 'Desk workstation', 'Prototype lab', 'Guest tablet', 'Meeting display', 'Studio printer', 'Media bridge', 'Archived test phone']
+export const clients: Client[] = clientNames.map((name, index) => ({
+  mac: demoMAC(index + 32), name, ipv4: `192.0.2.${index + 40}`, first_seen: demoSeconds - (index + 2) * day,
+  last_seen: demoSeconds - (index === 7 ? 4 * 3600 : 0), blocked: false,
+  connection: index < 5 || index === 7 ? 'wireless' : 'unknown', online: index !== 7,
+  ...(index < 5 ? { signal: -45 - index * 6, tx_retry_pct: 1.2 + index * .8, device_id: index < 3 ? 2 : 3 } : {}),
+  scope: 'local', group: index === 3 ? 'Guests' : 'Studio',
+}))
+
+/** Seconds since the poll the offline device last answered. */
+const offlineFor = 3 * 3600
+
+/** What each device's newest successful poll measured, relative to the demo clock. One device has no memory total, one access point
+ *  could not count its stations, and the offline device's values are the older ones it last reported. */
+function demoVitals(id: number): DeviceVitals {
+  const stations = clients.filter((client) => client.online && client.device_id === id).length
+  switch (id) {
+    case 1: return { as_of: demoSeconds - 20, uptime_s: 41 * day + 5 * 3600, load1: 0.42, mem_pct: 38, clients: 0 }
+    case 2: return { as_of: demoSeconds - 35, uptime_s: 12 * day + 3600, load1: 0.18, mem_pct: null,
+      clients: stations }
+    case 3: return { as_of: demoSeconds - 50, uptime_s: 12 * day + 7200, load1: 0.09, mem_pct: 47, clients: null }
+    default: return { as_of: demoSeconds - offlineFor, uptime_s: 6 * day + 1800, load1: 0.03, mem_pct: 31, clients: 0 }
+  }
+}
+
 export const devices: Device[] = [
   ['Studio gateway', 'gateway', ['gateway', 'switch']],
   ['Workspace access point', 'ap', ['ap']],
@@ -20,16 +45,8 @@ export const devices: Device[] = [
   id: index + 1, name: String(name), role: String(role), functions: functions as Device['functions'],
   mac: demoMAC(index + 1), host: `192.0.2.${index + 1}`, management_mode: 'managed', adopted: true,
   adopted_at: demoSeconds - 45 * day, class: index === 0 ? 'A' : 'B', firmware: 'OpenWrt 25.12.0',
-  last_seen: demoSeconds, poll_state: 'baseline', status: 'online', tier: 'baseline',
-}))
-
-const clientNames = ['Design laptop', 'Desk workstation', 'Prototype lab', 'Guest tablet', 'Meeting display', 'Studio printer', 'Media bridge', 'Archived test phone']
-export const clients: Client[] = clientNames.map((name, index) => ({
-  mac: demoMAC(index + 32), name, ipv4: `192.0.2.${index + 40}`, first_seen: demoSeconds - (index + 2) * day,
-  last_seen: demoSeconds - (index === 7 ? 4 * 3600 : 0), blocked: false,
-  connection: index < 5 || index === 7 ? 'wireless' : 'unknown', online: index !== 7,
-  ...(index < 5 ? { signal: -45 - index * 6, tx_retry_pct: 1.2 + index * .8, device_id: index < 3 ? 2 : 3 } : {}),
-  scope: 'local', group: index === 3 ? 'Guests' : 'Studio',
+  last_seen: index === 3 ? demoSeconds - offlineFor : demoSeconds, poll_state: 'baseline',
+  status: index === 3 ? 'offline' : 'online', tier: 'baseline', vitals: demoVitals(index + 1),
 }))
 
 export function assertRange(from: number, to: number, unit = 1) {
@@ -148,7 +165,10 @@ const accessPoints: DashboardAccessPoint[] = devices.filter((device) => device.f
 })
 
 const baseDashboard: Dashboard = {
-  devices: { total: devices.length, online: devices.length, offline: 0, pending: 0, unknown: 0 },
+  devices: {
+    total: devices.length, online: devices.filter((device) => device.status === 'online').length,
+    offline: devices.filter((device) => device.status === 'offline').length, pending: 0, unknown: 0,
+  },
   wireless_clients: clients.filter((client) => client.online && client.connection === 'wireless').length,
   wireless_clients_complete: true, known_devices: clients.length, active_devices: clients.filter((client) => client.online).length,
   upstream_devices: 0, unscoped_devices: 0, gateway_uplinks: [{ device_id: 1, name: devices[0].name, state: 'up' }],
@@ -196,10 +216,56 @@ export function dashboard(now = Date.now()): Dashboard {
   }
 }
 
+const trendBucketMS = 300_000
+
+/**
+ * The 24 h device trend as the demo controller answers it: 288 five-minute
+ * buckets ending at the demo clock. The gateway draws its WAN receive rate,
+ * an access point the stations on it, and the switch has no series. Buckets
+ * the demo collection skipped stay null; the 211-bucket cadence guarantees at
+ * least one inside any 24 h window.
+ */
+export function deviceTrends(to = demoNow): DeviceTrends {
+  const from = to - 288 * trendBucketMS
+  const fromS = from / 1000
+  const toS = to / 1000
+  const place = (points: Array<{ ts: number, value: number }>): { values: Array<number | null>, asOf: number | null } => {
+    const values: Array<number | null> = Array.from({ length: 288 }, () => null)
+    let asOf: number | null = null
+    for (const point of points) {
+      const bucket = (point.ts - fromS) / 300
+      if (Number.isInteger(bucket) && bucket >= 0 && bucket < 288) {
+        values[bucket] = point.value
+        asOf = from + (bucket + 1) * trendBucketMS
+      }
+    }
+    return { values, asOf }
+  }
+  const trends: DeviceTrend[] = devices.map((device) => {
+    if (device.id === 1) {
+      const placed = place(series('iface_rx_bps', 1, 'wan', fromS, toS).points.map((point) => ({ ts: point.ts, value: point.avg })))
+      return { device_id: 1, kind: 'iface_rx_bps', key: 'wan', unit: 'bytes/s', meaning: 'Synthetic demonstration observations; not measured network traffic.',
+        values: placed.values, as_of: placed.asOf }
+    }
+    if (device.functions?.includes('ap')) {
+      const connected = clients.filter((client) => client.online && client.device_id === device.id).length
+      // The same grid and gaps as the radio series; the stations rise and fall around today's count, exactly today's in the last hour.
+      const points = series('radio_utilization_pct', device.id, 'radio0', fromS, toS).points.map((point) => ({
+        ts: point.ts,
+        value: point.ts > toS - 3600 ? connected : Math.max(0, connected + Math.round(Math.sin(point.ts / 5400 + device.id) * 1.4)),
+      }))
+      const placed = place(points)
+      return { device_id: device.id, kind: 'ap_clients', key: null, unit: 'stations', meaning: syntheticMeaning, values: placed.values, as_of: placed.asOf }
+    }
+    return { device_id: device.id, kind: null, key: null, reason: 'no suitable series for this device type', values: [], as_of: null }
+  })
+  return { from, to, bucket_ms: trendBucketMS, resolution: '5m', devices: trends }
+}
+
 export function topology(from = demoNow - day * 1000, to = demoNow): TopologySnapshot {
   const nodes: TopologySnapshot['nodes'] = [
     { id: 'synthetic:internet', name: 'Internet', kind: 'synthetic', synthetic: true },
-    ...devices.map((device) => ({ id: `device:${device.id}`, name: device.name, kind: 'device' as const, device_id: device.id, online: true, synthetic: false })),
+    ...devices.map((device) => ({ id: `device:${device.id}`, name: device.name, kind: 'device' as const, device_id: device.id, online: device.status === 'online', synthetic: false })),
     ...clients.map((client) => ({ id: `client:${client.mac}`, name: client.name, kind: 'client' as const, mac: client.mac, online: client.online, synthetic: false })),
   ]
   const edge = (id: number, parent: string, child: string, port: string, medium: TopologyEdge['medium'], confidence: TopologyEdge['confidence']): TopologyEdge => ({

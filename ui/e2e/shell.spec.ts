@@ -361,7 +361,7 @@ for (const width of [320, 390]) {
     // With a device panel open the link is still wholly on screen, and still closes the panel.
     await page.goto('/devices')
     await expect(page.locator('.app-topbar h1')).toHaveText('Devices')
-    await page.getByRole('button', { name: 'Open device Studio gateway' }).first().click()
+    await page.locator('tr[data-row]', { hasText: 'Studio gateway' }).first().click()
     await expect(page.locator('.app-topbar h1')).toHaveText('Studio gateway')
     const open = await backLinkGeometry(page)
     expectBackLinkOnScreen(open)
@@ -420,7 +420,7 @@ test.describe('a device panel under a top bar', () => {
     test(`${theme}: 320px with a long device name the panel and backdrop start at the grown bar's bottom and Demo data stays uncovered`, async ({ page }) => {
       await openStudioGateway(page, 320, longName)
       await chooseTheme(page, theme)
-      await page.getByRole('button', { name: `Open device ${longName}` }).first().click()
+      await page.locator('tr[data-row]', { hasText: longName }).first().click()
       const panel = page.getByRole('dialog', { name: longName })
       await expect(panel).toBeVisible()
       await expect(page.locator('.app-topbar h1')).toHaveText(longName)
@@ -440,7 +440,7 @@ test.describe('a device panel under a top bar', () => {
   for (const width of [1280, 390]) {
     test(`${width}px with the demo name the bar stays 48 px and the panel starts at 48 px`, async ({ page }) => {
       await openStudioGateway(page, width)
-      await page.getByRole('button', { name: 'Open device Studio gateway' }).first().click()
+      await page.locator('tr[data-row]', { hasText: 'Studio gateway' }).first().click()
       await expect(page.getByRole('dialog', { name: 'Studio gateway' })).toBeVisible()
       const measured = await edges(page)
       expect(measured.barBottom).toBe(48)
@@ -459,7 +459,7 @@ test.describe('command palette layout', () => {
     test(`${theme}: 560 px wide under the search field, 40 px rows, hints, sentence-case labels, scrim, selected row`, async ({ page }) => {
       await page.goto('/')
       await chooseTheme(page, theme)
-      const control = page.getByRole('button', { name: 'Search', exact: true })
+      const control = page.getByRole('button', { name: 'Search devices, clients and screens', exact: true })
       const palette = await openPalette(page)
       await page.getByRole('combobox', { name: 'Search screens, devices and clients' }).fill('a')
       await expect(palette.getByRole('option').first()).toBeVisible()
@@ -535,7 +535,7 @@ test.describe('command palette layout', () => {
     await expect(page.getByRole('combobox', { name: 'Search screens, devices and clients' })).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(palette).toBeHidden()
-    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await page.getByRole('button', { name: 'Search devices, clients and screens', exact: true }).click()
     await expect(palette).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(palette).toBeHidden()
@@ -681,7 +681,7 @@ test('an open device titles the bar "Devices / <name>" and the link closes it; n
   await page.goto('/devices')
   await expect(page.locator('.app-topbar h1')).toHaveText('Devices')
   await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Open device Studio gateway' }).first().click()
+  await page.locator('tr[data-row]', { hasText: 'Studio gateway' }).first().click()
   const crumb = page.getByRole('navigation', { name: 'Breadcrumb' })
   await expect(crumb.getByRole('link', { name: 'Devices', exact: true })).toHaveAttribute('href', '/devices')
   await expect(page.locator('.app-topbar h1')).toHaveText('Studio gateway')
@@ -713,7 +713,7 @@ test.describe('the search field in the top bar', () => {
 
   test('opens on focus and on click; Escape closes it and the returned focus does not reopen it', async ({ page }) => {
     await page.goto('/')
-    const field = page.getByRole('button', { name: 'Search', exact: true })
+    const field = page.getByRole('button', { name: 'Search devices, clients and screens', exact: true })
     const palette = page.locator('dialog.command-palette')
     await expect(barTitle(page)).toBeVisible()
 
@@ -744,7 +744,7 @@ test.describe('the search field in the top bar', () => {
   test('reaching it with Tab opens the palette', async ({ page }) => {
     // Devices, not the dashboard: there the h1 is in the top bar, ahead of the search field in Tab order.
     await page.goto('/devices')
-    const field = page.getByRole('button', { name: 'Search', exact: true })
+    const field = page.getByRole('button', { name: 'Search devices, clients and screens', exact: true })
     await expect(page.locator('.app-topbar h1')).toBeVisible()
     await page.locator('.app-topbar h1').focus()
     for (let step = 0; step < 6 && !(await field.evaluate((node) => node === document.activeElement)); step++) await page.keyboard.press('Tab')
@@ -754,7 +754,7 @@ test.describe('the search field in the top bar', () => {
   test('below 720 px it is a 44 px icon button that focus alone does not open', async ({ page }) => {
     await page.setViewportSize({ width: 719, height: 800 })
     await page.goto('/')
-    const field = page.getByRole('button', { name: 'Search', exact: true })
+    const field = page.getByRole('button', { name: 'Search devices, clients and screens', exact: true })
     await expect(barTitle(page)).toBeVisible()
     const box = (await field.boundingBox())!
     expect(box.width).toBeGreaterThanOrEqual(44)
@@ -775,7 +775,7 @@ test.describe('the 720 px breakpoint', () => {
       await expect(barTitle(page)).toBeVisible()
       const rail = page.getByRole('navigation', { name: 'Main navigation' })
       const menu = page.getByRole('button', { name: 'Open navigation', exact: true })
-      const field = page.getByRole('button', { name: 'Search', exact: true })
+      const field = page.getByRole('button', { name: 'Search devices, clients and screens', exact: true })
       const palette = page.locator('dialog.command-palette')
       const box = (await field.boundingBox())!
       if (desktop) {
@@ -929,7 +929,7 @@ test.describe('touch targets on a coarse pointer', () => {
         expect(box!.width).toBeGreaterThanOrEqual(44)
       }
     }
-    await sizes([open, page.getByRole('button', { name: /^Account menu:/ }), page.getByRole('button', { name: 'Search', exact: true })])
+    await sizes([open, page.getByRole('button', { name: /^Account menu:/ }), page.getByRole('button', { name: 'Search devices, clients and screens', exact: true })])
     await open.tap()
     await expect(open).toHaveAttribute('aria-expanded', 'true')
     await sizes([
@@ -944,7 +944,7 @@ test.describe('touch targets on a coarse pointer', () => {
     await page.goto('/devices')
     expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
     await expect(page.locator('.app-topbar h1')).toHaveText('Devices')
-    await page.getByRole('button', { name: 'Open device Studio gateway' }).first().tap()
+    await page.locator('tr[data-row]', { hasText: 'Studio gateway' }).first().tap()
     const panel = page.getByRole('dialog', { name: 'Studio gateway' })
     const close = panel.getByRole('button', { name: 'Close', exact: true })
     await expect(close).toBeVisible()
@@ -981,7 +981,7 @@ test.describe('a top-bar disclosure opened over a device panel', () => {
     await page.setViewportSize({ width, height: 800 })
     await page.goto('/devices')
     await expect(page.locator('.app-topbar h1')).toHaveText('Devices')
-    await page.getByRole('button', { name: 'Open device Studio gateway' }).first().click()
+    await page.locator('tr[data-row]', { hasText: 'Studio gateway' }).first().click()
     const panel = page.getByRole('dialog', { name: 'Studio gateway' })
     await expect(panel).toBeVisible()
     return panel
@@ -1021,7 +1021,7 @@ test.describe('a top-bar disclosure opened over a device panel', () => {
   test('the search palette keeps Escape and Tab: Escape closes only the palette, a second Escape closes the panel', async ({ page }) => {
     const panel = await openPanel(page, 1280)
     // Ctrl+K stands down while a modal panel is open (by design); the search field in the top bar still works.
-    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await page.getByRole('button', { name: 'Search devices, clients and screens', exact: true }).click()
     const palette = page.locator('dialog.command-palette')
     await expect(palette).toBeVisible()
     await page.keyboard.press('Tab')
@@ -1038,7 +1038,7 @@ test.describe('a top-bar disclosure opened over a device panel', () => {
   for (const width of [1280, 390, 320]) {
     test(`${width}px the platform chord closes the palette opened over the panel, which stays open; with the palette closed the chord stays suppressed`, async ({ page }) => {
       const panel = await openPanel(page, width)
-      const field = page.getByRole('button', { name: 'Search', exact: true })
+      const field = page.getByRole('button', { name: 'Search devices, clients and screens', exact: true })
       const palette = page.locator('dialog.command-palette')
       await field.click()
       await expect(palette).toBeVisible()

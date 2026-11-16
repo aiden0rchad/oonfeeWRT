@@ -1226,7 +1226,8 @@ history, radios, scans and joined client timelines are REST; there is no
 `events` WebSocket topic.
 
 ```
-GET    /api/v1/devices                     ?status=&type=
+GET    /api/v1/devices                     ?status=&type=  ← each row carries `vitals` (last successful poll: as_of, uptime_s|null, load1|null, mem_pct|null, clients|null; null means the device did not report it, never 0) or null before the first poll since controller start
+GET    /api/v1/devices/trends              ← 24 h, 5 min buckets, one series per adopted device (WAN rx for a proven gateway, summed ap_clients for an AP, else kind:null + reason); null values are gaps
 GET    /api/v1/devices/:id
 POST   /api/v1/devices/inspect             ← authenticated ubus-only evidence; no writes
 POST   /api/v1/devices/adopt               ← explicit functions[]; legacy role accepted

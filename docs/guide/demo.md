@@ -55,7 +55,7 @@ browser and does not make the demo capable of real controller operations.
 
 ## Safety boundaries and limitations
 
-<DocScreenshot src="demo-devices" :width="1600" :height="1000" alt="Synthetic demo inventory with four fictional infrastructure devices in list view" caption="Demo only: four fictional devices illustrate the compact List view. These identities and statuses are not measurements from a real network." />
+<DocScreenshot src="demo-devices" :width="1600" :height="1000" alt="Synthetic demo inventory with four fictional infrastructure devices, as the earlier compact List view showed them" caption="Demo only: four fictional devices as the earlier compact List view showed them (this screenshot predates the Devices table, which shows the same facts in one table). These identities and statuses are not measurements from a real network." />
 
 <DocScreenshot src="demo-topology" :width="1600" :height="1000" alt="Synthetic demo topology showing gateway, switch, access points, clients, and an expired placement" caption="Demo only: the fictional graph illustrates supported links, inferred placements, and an unplaced offline client. It is not live router or switch validation." />
 

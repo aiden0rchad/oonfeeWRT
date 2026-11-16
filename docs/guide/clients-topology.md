@@ -32,6 +32,8 @@ Filters operate on the complete matching result before pagination:
 - presence (**Online**, **Offline**, or all);
 - connection evidence (**Wireless**, **Unknown**, or all).
 
+Applied filters appear as chips above the table (a new visit starts with **Network: local** and **Presence: online**): press a chip's × to remove it or **Add filter** to change one, and the choice stays in the page address, so a reload or the back button returns to the same list. The **Columns** button in the table toolbar shows, hides and reorders columns, and this browser remembers the choice; on a phone the chips become one **Filter** button and the table becomes two-line rows.
+
 The current table does not claim that an endpoint is wired merely because no
 managed AP reports it, and v0.1.8 has no client text-search or source-coverage
 filter.
@@ -43,8 +45,9 @@ The inventory summary makes the scopes explicit: **Matching clients** spans
 all pages under the current filters, while **On this page** and **Signal
 readings** describe only the loaded page. Changing a filter resets pagination.
 A delayed response for a previous page or filter is not shown under the new
-selection. The client workspace remains a paginated table; the infrastructure
-**Cards/List** switch belongs to Devices, not Client Devices.
+selection. The client workspace remains a paginated table. Devices, the
+infrastructure inventory, is a separate single table with its own search and
+status filter; it has no Cards or List switch.
 
 Client illustrations are generic identity aids. They do not prove that an
 endpoint is a laptop, phone, virtual machine, manufacturer, or operating system.

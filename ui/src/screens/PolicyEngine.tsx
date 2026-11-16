@@ -19,8 +19,9 @@ import type {
   SiteZonePolicy,
   StaticRoute,
 } from '../lib/api'
-import { Banner, Button, Card, DataGrid, Field, Notice, PageHeader, SlideOver } from '../components/ui'
-import type { Column } from '../components/ui'
+import { Banner, Button, Card, Field, Notice, PageHeader, SlideOver } from '../components/ui'
+import { DataGrid } from '../components/DataGrid'
+import type { Column } from '../components/DataGrid'
 
 const WAN = 'wan'
 const WAN_LABEL = 'Internet / WAN'
@@ -541,20 +542,20 @@ function MasterTable({
   const [loadError, setLoadError] = useState('')
 
   const columns: Column<PolicyRow>[] = [
-    { key: 'name', header: 'Policy', required: true, render: (row) => row.name, sortBy: (row) => row.name },
-    { key: 'kind', header: 'Type', render: (row) => kindLabel(row.kind), sortBy: (row) => row.kind },
+    { key: 'name', header: 'Policy', width: 200, render: (row) => row.name, sortBy: (row) => row.name },
+    { key: 'kind', header: 'Type', width: 120, render: (row) => kindLabel(row.kind), sortBy: (row) => row.kind },
     {
-      key: 'enabled', header: 'State',
+      key: 'enabled', header: 'State', kind: 'state', width: 104,
       render: (row) => <Pill colour={row.enabled ? 'var(--good)' : 'var(--text-muted)'}>{row.enabled ? 'Enabled' : 'Disabled'}</Pill>,
       sortBy: (row) => row.enabled ? 1 : 0,
     },
     {
-      key: 'order', header: 'Display order',
+      key: 'order', header: 'Display order', width: 140,
       render: (row) => `${scopeLabel(row.order_scope)} · ${row.order}`,
       sortBy: (row) => `${row.order_scope}:${String(row.order).padStart(10, '0')}`,
     },
     { key: 'scope', header: 'Effective scope', render: scopeText, sortBy: scopeText },
-    { key: 'origin', header: 'Origin', render: (row) => originLabel(row.origin), sortBy: (row) => row.origin },
+    { key: 'origin', header: 'Origin', width: 120, priority: 3, render: (row) => originLabel(row.origin), sortBy: (row) => row.origin },
     {
       key: 'renderable', header: 'Deployability',
       render: (row) => row.renderable
@@ -563,25 +564,17 @@ function MasterTable({
       sortBy: (row) => row.renderable ? 1 : 0,
     },
     {
-      key: 'actions', header: 'Actions',
+      key: 'actions', header: 'Actions', width: 84,
       render: (row) => (
-        <button
-          type="button"
+        <Button
           aria-label={`Edit ${row.name}`}
           onClick={(event) => {
             event.stopPropagation()
             open(row)
           }}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter' && event.key !== ' ') return
-            event.preventDefault()
-            event.stopPropagation()
-            open(row)
-          }}
-          style={tableActionStyle}
         >
           Edit
-        </button>
+        </Button>
       ),
     },
   ]
@@ -619,7 +612,16 @@ function MasterTable({
           covers IPv4 and IPv6 managed-zone forwarding.
           Select a row to edit it at its source. A gate is an explicit refusal, not a deployment claim.
         </div>
-        <DataGrid rows={rows} columns={columns} rowKey={(row) => row.id} onRowClick={open} empty="No policy records. Create a rule or configure a managed zone." />
+        <DataGrid
+          tableLabel="Policy records"
+          noun="policy records"
+          rows={rows}
+          columns={columns}
+          rowKey={(row) => row.id}
+          onRowClick={open}
+          list={{ state: 'enabled', facts: ['kind', 'scope'] }}
+          empty="No policy records. Create a rule or configure a managed zone."
+        />
       </Card>
       {editing && (
         <PolicyEditor
@@ -2224,16 +2226,4 @@ const codeStyle = {
   margin: 0, padding: 10, overflowX: 'auto' as const, border: '1px solid var(--border)',
   borderRadius: 6, background: 'var(--surface-1)', color: 'var(--text-secondary)',
   fontSize: 11, lineHeight: 1.5, whiteSpace: 'pre-wrap' as const,
-}
-
-const tableActionStyle = {
-  minHeight: 26,
-  padding: '2px 9px',
-  border: '1px solid var(--border-strong)',
-  borderRadius: 5,
-  background: 'var(--surface-2)',
-  color: 'var(--accent-text)',
-  cursor: 'pointer',
-  fontSize: 11,
-  fontWeight: 600,
 }

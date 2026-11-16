@@ -94,6 +94,40 @@ describe('isolated demo', () => {
     }
   })
 
+  it('gives every device its last polled vitals, with unknown and older values visible, and a 24 h trend with a real gap', async () => {
+    const { devices: list } = await api.devices()
+    const byName = new Map(list.map((device) => [device.name, device]))
+    expect(list.every((device) => device.vitals && device.vitals.as_of <= demoSeconds && (device.vitals.uptime_s ?? 0) > 0)).toBe(true)
+    expect(list.some((device) => device.vitals?.mem_pct === null)).toBe(true)
+    const ap = list.filter((device) => device.functions?.includes('ap'))
+    expect(ap.some((device) => device.vitals?.clients === null)).toBe(true)
+    expect(ap.some((device) => (device.vitals?.clients ?? 0) > 0)).toBe(true)
+    const offline = byName.get('Lab switch')!
+    expect(offline.status).toBe('offline')
+    expect(offline.vitals!.as_of).toBe(offline.last_seen)
+    expect(demoSeconds - offline.vitals!.as_of).toBeGreaterThan(3600)
+    for (const device of list.filter((item) => item.status === 'online')) expect(demoSeconds - device.vitals!.as_of).toBeLessThan(120)
+    expect((await api.dashboard()).devices).toMatchObject({ total: 4, online: 3, offline: 1 })
+
+    const trends = await api.deviceTrends()
+    expect(trends.to - trends.from).toBe(24 * 3600_000)
+    expect(trends.resolution).toBe('5m')
+    expect(trends.devices.map((trend) => trend.device_id)).toEqual(list.map((device) => device.id))
+    const drawn = trends.devices.filter((trend) => trend.kind !== null)
+    expect(drawn.map((trend) => trend.kind)).toEqual(['iface_rx_bps', 'ap_clients', 'ap_clients'])
+    for (const trend of drawn) {
+      expect(trend.values).toHaveLength(288)
+      expect(trend.values.some((value) => value === null)).toBe(true)
+      expect(trend.values.filter((value) => value !== null).every((value) => value! >= 0)).toBe(true)
+      const newest = Math.max(...trend.values.map((value, index) => (value === null ? -1 : index)))
+      expect(trend.as_of).toBe(trends.from + (newest + 1) * trends.bucket_ms)
+    }
+    const switchTrend = trends.devices.find((trend) => trend.device_id === 4)!
+    expect(switchTrend).toMatchObject({ kind: null, values: [], as_of: null })
+    expect(switchTrend.reason).toBeTruthy()
+    expect(trends).toEqual(await api.deviceTrends())
+  })
+
   it('filters and pages clients with counts over matching data rather than a single page', async () => {
     const filtered = await api.clients({ presence: 'online', connection: 'wireless', scope: 'local', limit: 2, offset: 2 })
     expect(filtered.total).toBe(5)

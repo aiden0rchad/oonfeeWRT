@@ -38,6 +38,7 @@ const api = {
   applyOperation: vi.fn(),
   device: vi.fn(),
   deviceSeries: vi.fn(),
+  deviceTrends: vi.fn(() => new Promise(() => {})),
   overhead: vi.fn(),
   setPollInterval: vi.fn(),
   reprobe: vi.fn(),
@@ -141,6 +142,8 @@ function clientPage(over: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // Applied list filters live in the URL; each test starts from a bare one.
+  window.history.replaceState(null, '', '/')
   live.watch.mockImplementation(() => () => {})
 })
 
@@ -1014,11 +1017,13 @@ describe('Clients', () => {
     }))
     render(<Clients />)
 
-    expect(screen.getByText('Client devices (…)')).toBeTruthy()
-    expect(screen.queryByText('Client devices (0)')).toBeNull()
+    expect(screen.getByText('Loading clients…')).toBeTruthy()
+    // No count and no zero while the first query runs or has failed.
+    expect(screen.queryByText(/^\d[\d,]* clients?\b/)).toBeNull()
     await act(async () => reject(new Error('client inventory offline')))
-    expect(await screen.findByText('Client devices (Unavailable)')).toBeTruthy()
-    expect(screen.queryByText('Client devices (0)')).toBeNull()
+    expect(await screen.findByText('Couldn’t load clients.')).toBeTruthy()
+    expect(screen.getByText('client inventory offline')).toBeTruthy()
+    expect(screen.queryByText(/^\d[\d,]* clients?\b/)).toBeNull()
   })
 
   // Page 4 of the unfiltered list is not page 4 of the filtered one. Keeping
@@ -1044,6 +1049,7 @@ describe('Clients', () => {
     // Turn a page, then change a filter.
     fireEvent.click(screen.getByText('Next'))
     await waitFor(() => expect(api.clients.mock.calls.at(-1)?.[0].offset).toBeGreaterThan(0))
+    fireEvent.click(screen.getByRole('button', { name: 'Add filter' }))
     fireEvent.click(screen.getByText('upstream'))
 
     await waitFor(() => {
@@ -1140,6 +1146,7 @@ describe('Clients', () => {
         vi.advanceTimersByTime(30_000)
       })
       expect(api.clients).toHaveBeenCalledTimes(2)
+      fireEvent.click(screen.getByRole('button', { name: 'Add filter' }))
       fireEvent.click(screen.getByText('upstream'))
       await act(async () => {})
       expect(api.clients).toHaveBeenCalledTimes(3)
@@ -1483,7 +1490,7 @@ describe('Clients', () => {
     const eventPane = screen.getByRole('complementary', {
       name: 'Event spine',
     })
-    expect(screen.getByRole('region', { name: 'Client filters' })).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'Filters' })).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Client list' })).toBeTruthy()
     expect(eventPane).toBeTruthy()
     expect(analysis).toBeTruthy()
@@ -2185,11 +2192,10 @@ describe('Devices — re-probe panel', () => {
   it('shows assigned functions in both the fleet row and device detail', async () => {
     await openPanel()
     expectNoScreenHeading(/Managed OpenWrt inventory/)
-    expect(screen.getByRole('button', { name: 'Adopt a device' })
-      .closest('.page-header-actions')).toBeTruthy()
-    expect(screen.getAllByText('AP · Switch').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByRole('button', { name: 'Adopt a device' })).toBeTruthy()
+    expect(screen.getAllByText('Access point · Switch').length).toBeGreaterThanOrEqual(2)
     const panel = screen.getByRole('dialog', { name: 'ap-1' })
-    expect(within(panel).getByText('AP · Switch')).toBeTruthy()
+    expect(within(panel).getByText('Access point · Switch')).toBeTruthy()
     fireEvent.click(within(panel).getByRole('button', { name: 'Rename ap-1' }))
     expect(within(panel).getByLabelText('New name for ap-1')).toBeTruthy()
   })
@@ -2403,7 +2409,7 @@ describe('Devices — re-probe panel', () => {
     const panel = await screen.findByRole('dialog', { name: 'ap-1' })
 
     expect(screen.getAllByText('None — invalid record').length).toBeGreaterThanOrEqual(2)
-    expect(within(panel).queryByText('AP · Switch')).toBeNull()
+    expect(within(panel).queryByText('Access point · Switch')).toBeNull()
   })
 
   // Channel utilization is the one chart here whose series is NOT written on
@@ -3419,15 +3425,16 @@ describe('Devices — column preferences', () => {
 
   it('distinguishes loading, first-load failure, and retained last-good inventory', () => {
     const { rerender } = render(<Devices devices={[]} devicesLoaded={false} />)
-    expect(screen.getByText('Managed devices (…)')).toBeTruthy()
     expect(screen.getByText('Loading devices…')).toBeTruthy()
+    expect(screen.queryByText(/^\d[\d,]* devices?\b/)).toBeNull()
 
     rerender(<Devices devices={[]} devicesLoaded={false} devicesError="inventory offline" />)
-    expect(screen.getByText('Managed devices (Unavailable)')).toBeTruthy()
-    expect(screen.getByText(/Device inventory is unavailable\. Retry/)).toBeTruthy()
+    expect(screen.getByText('Couldn’t load devices.')).toBeTruthy()
+    expect(screen.queryByText(/^\d[\d,]* devices?\b/)).toBeNull()
 
     rerender(<Devices devices={[device] as never} devicesLoaded devicesError="refresh failed" />)
-    expect(screen.getByText('Managed devices (1)')).toBeTruthy()
+    // The last good rows stay; the toolbar says the refresh failed instead of a count.
+    expect(screen.getByText(/Couldn’t refresh\./)).toBeTruthy()
     expect(screen.getByText('ap-one')).toBeTruthy()
   })
 
@@ -3436,19 +3443,17 @@ describe('Devices — column preferences', () => {
     // header, and there is nothing to customise when there are no columns on
     // screen.
     render(<Devices devices={[device] as never} />)
-    fireEvent.click(screen.getByRole('button', { name: 'List' }))
-    expect(screen.getByText(/Customize columns/)).toBeTruthy()
-    for (const th of screen.getAllByRole('columnheader')) {
-      expect(th.getAttribute('draggable')).toBe('true')
-    }
+    // Columns are shown, hidden and reordered from the Columns button.
+    fireEvent.click(screen.getByRole('button', { name: 'Columns' }))
+    expect(screen.getByRole('button', { name: 'Move Role up' })).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Columns' }), { key: 'Escape' })
     // Legacy AP rows historically also carried the switching/VLAN plumbing.
-    expect(screen.getByText('AP · Switch')).toBeTruthy()
-    expect(screen.getByText('Managed')).toBeTruthy()
+    expect(screen.getByText('Access point · Switch')).toBeTruthy()
   })
 
   it('labels monitor-only inventory without implying configuration management', () => {
     render(<Devices devices={[{ ...device, management_mode: 'monitor_only' }] as never} />)
-    expect(screen.getByText('Monitor only')).toBeTruthy()
+    expect(screen.getByText('Monitor only').getAttribute('title')).toMatch(/excluded from configuration/)
   })
 
   it('surfaces an invalid management mode as a critical fail-closed state', async () => {
@@ -4310,6 +4315,30 @@ describe('Devices — BSS provenance', () => {
     }
   })
 
+  it('gives the reason when the live frame carries no load average, never a bare dash', async () => {
+    const dev = {
+      id: 1, mac: 'aa:bb:cc:dd:ee:01', name: 'ap-1', host: '192.168.1.1', role: 'ap', adopted: true, online: true, class: 'A',
+    }
+    api.device.mockResolvedValue({
+      ...dev, capabilities: null, interfaces: [], radios: [], stations: [], broadcast_known: true, broadcasting: [],
+    })
+    api.deviceSeries.mockResolvedValue({ series: {} })
+    api.lldpCapability.mockResolvedValue({ device_id: 1, name: 'ap-1', state: 'not_installed', package_manager: 'apk' })
+    api.overhead.mockRejectedValue(new Error('none'))
+
+    const { Devices } = await import('./Devices')
+    render(<Devices devices={[{ ...dev, quiesced: false } as never]} onAdopt={() => {}} onChanged={() => {}} />)
+    fireEvent.click(screen.getByText('ap-1'))
+    await waitFor(() => expect(screen.getByText('Re-probe capabilities')).toBeTruthy())
+    await act(async () => {
+      pushLive({
+        type: 'stats', device_id: 1, ts: Math.floor(Date.now() / 1000), tier: 'focused',
+        uptime: 3600, load1: null, poll_ms: 120, clients: 0, degraded: 0, aps: [], stations: [],
+      })
+    })
+    expect(await screen.findByRole('button', { name: 'Unknown: the device did not report its load average' })).toBeTruthy()
+  })
+
   it('labels the note that records why a foreign network stays unmanaged', async () => {
     const dev = {
       id: 1,
@@ -4954,7 +4983,7 @@ describe('Logs', () => {
     api.events.mockRejectedValueOnce(new Error('event store unavailable'))
     render(<Logs />)
     expect((await screen.findByRole('alert')).textContent).toContain('event store unavailable')
-    expect(screen.getByText('Events for these filters could not be loaded.')).toBeTruthy()
+    expect(screen.getByText('Couldn’t load events.')).toBeTruthy()
     expect(screen.queryByRole('group', { name: /Router log coverage/ })).toBeNull()
     expect(screen.queryByText('No general events were observed.')).toBeNull()
   })
@@ -5379,6 +5408,7 @@ describe('Logs', () => {
       })
       expect(api.events).toHaveBeenCalledTimes(2)
 
+      fireEvent.click(screen.getByRole('button', { name: 'Add filter' }))
       fireEvent.click(screen.getByRole('button', { name: /^error\s+1$/i }))
       await act(async () => {})
       expect(api.events).toHaveBeenCalledTimes(3)

@@ -112,8 +112,8 @@ export function PaletteTrigger({ open, onOpen }: { open: boolean; onOpen: () => 
     return () => window.clearTimeout(timer)
   }, [open])
   return <button ref={button} className="app-palette-control" data-palette-anchor="" type="button"
-    aria-label="Search"
-    aria-describedby={`${id}-text ${id}-hint`}
+    aria-label="Search devices, clients and screens"
+    aria-describedby={`${id}-hint`}
     aria-haspopup="dialog"
     aria-keyshortcuts={applePlatform() ? 'Meta+K' : 'Control+K'}
     onFocus={() => {
@@ -124,8 +124,9 @@ export function PaletteTrigger({ open, onOpen }: { open: boolean; onOpen: () => 
     onBlur={() => { armed.current = true }}
     onClick={() => { if (!open) onOpen() }}>
     <SearchIcon />
-    <span id={`${id}-text`} className="app-palette-control-text">Search devices, clients and screens</span>
-    <kbd id={`${id}-hint`} className="app-palette-control-hint">{paletteShortcutLabel()}</kbd>
+    <span className="app-palette-control-text">Search devices, clients and screens</span>
+    {/* The shortcut is drawn from data-keys by CSS, not as text: the visible text of the button must be the accessible name (WCAG 2.5.3). */}
+    <kbd id={`${id}-hint`} className="app-palette-control-hint" data-keys={paletteShortcutLabel()} />
   </button>
 }
 

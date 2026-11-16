@@ -299,21 +299,18 @@ const controllerUpdateFixture = {
 }
 
 for (const width of [320, 1280]) {
-  test(`${width}px device cards support search and a persistent list view`, async ({ page }) => {
+  test(`${width}px devices table is the only view, searches, and does not scroll sideways`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 })
     const unexpected = await installControllerFixture(page, topology, { statistics: true })
     await page.goto('/devices')
-    const views = page.getByRole('group', { name: 'Device presentation' })
-    await expect(views.getByRole('button', { name: 'Cards' })).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.getByRole('button', { name: 'Open device Gateway' })).toBeVisible()
-    await page.getByLabel('Search devices').fill('does-not-exist')
-    await expect(page.getByRole('button', { name: 'Open device Gateway' })).toHaveCount(0)
-    await page.getByRole('button', { name: 'Clear filters' }).click()
-    await expect(page.getByRole('button', { name: 'Open device Gateway' })).toBeVisible()
-    await views.getByRole('button', { name: 'List' }).click()
     await expect(page.getByRole('table', { name: 'Managed devices' })).toBeVisible()
-    await page.reload()
-    await expect(views.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('group', { name: 'Device presentation' })).toHaveCount(0)
+    const gateway = page.locator('tr[data-row]', { hasText: 'Gateway' })
+    await expect(gateway).toBeVisible()
+    await page.getByRole('searchbox', { name: 'Search devices' }).fill('does-not-exist')
+    await expect(gateway).toHaveCount(0)
+    await page.getByRole('button', { name: 'Clear filters' }).click()
+    await expect(gateway).toBeVisible()
     const overflow = await readOverflow(page)
     expect(overflow.document).toBeLessThanOrEqual(1)
     expect(overflow.main).toBeLessThanOrEqual(1)
@@ -643,7 +640,7 @@ test('an arriving controller update waits for an existing editor and Escape clos
   })
   await page.goto('/devices')
 
-  const device = page.getByRole('button', { name: 'Open device Gateway' })
+  const device = page.locator('tr[data-row]', { hasText: 'Gateway' })
   await device.click()
   const editor = page.getByRole('dialog', { name: 'Device' })
   const closeEditor = editor.getByRole('button', { name: 'Close', exact: true })
@@ -1025,6 +1022,7 @@ async function installControllerFixture(
         has_password: true, tls_fingerprint: '',
       },
       '/api/v1/devices': options.statistics ? statisticsDevices : { devices: [] },
+      '/api/v1/devices/trends': { from: 0, to: 0, bucket_ms: 300_000, resolution: '5m', devices: [] },
       ...(options.statistics ? { '/api/v1/devices/1/series': statisticsCatalog } : {}),
       '/api/v1/clients': clientPage,
       '/api/v1/events': {
@@ -1969,9 +1967,10 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
       expect(overflow.document).toBeLessThanOrEqual(1)
       expect(overflow.main).toBeLessThanOrEqual(1)
 
-      await page.getByRole('button', { name: 'Clients', exact: true }).click()
+      // The rail's button: the Devices table also has a "Clients" column header button.
+      await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Clients', exact: true }).click()
       await expect(page.getByRole('heading', { level: 1, name: 'Clients' })).toHaveCount(1)
-      await expect(page.getByRole('region', { name: 'Client filters' })).toBeVisible()
+      await expect(page.getByRole('group', { name: 'Filters' })).toBeVisible()
       overflow = await readOverflow(page)
       expect(overflow.document).toBeLessThanOrEqual(1)
       expect(overflow.main).toBeLessThanOrEqual(1)
@@ -2031,7 +2030,7 @@ test('390x844 responsive routes keep controls and state in view', async ({ page 
   expect(await page.locator('.logs-page').evaluate((element) =>
     getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)).toBe(1)
   await expectWithinMain(page, page.getByRole('group', { name: 'Event view' }))
-  await expectWithinMain(page, page.locator('.logs-page .pager').getByRole('button', { name: 'Next' }))
+  await expectWithinMain(page, page.locator('.logs-page .dg-footer').getByRole('button', { name: 'Next' }))
 
   await page.goto('/accounts')
   await expect(page.getByRole('heading', { level: 1, name: 'Accounts' })).toBeVisible()
@@ -2086,7 +2085,7 @@ test('390x844 responsive routes keep controls and state in view', async ({ page 
 
   await page.goto('/clients')
   await expect(page.getByRole('heading', { level: 1, name: 'Clients' })).toBeVisible()
-  await expectWithinMain(page, page.locator('.pager').getByRole('button', { name: 'Next' }))
+  await expectWithinMain(page, page.locator('.dg-footer').getByRole('button', { name: 'Next' }))
 
   const overflow = await readOverflow(page)
   expect(overflow.document).toBeLessThanOrEqual(1)
@@ -2135,7 +2134,7 @@ test('320px narrow dashboard, Logs pager, and Channel Plan do not clip', async (
   expect(overflow.main).toBeLessThanOrEqual(1)
 
   await page.goto('/logs')
-  const logsPager = page.locator('.logs-page .pager')
+  const logsPager = page.locator('.logs-page .dg-footer')
   await expect(logsPager).toBeVisible()
   await expectWithinMain(page, logsPager.getByRole('button', { name: 'Previous' }))
   await expectWithinMain(page, logsPager.getByRole('button', { name: 'Next' }))
@@ -2283,18 +2282,106 @@ for (const width of [320, 1280, 1440, 1920]) {
     const list = page.getByRole('region', { name: 'Client list' })
     const analysis = page.getByRole('region', { name: 'Client analysis' })
     await expect(analysis.getByRole('region', { name: 'Signal metric' })).toBeVisible()
+    // Where the four regions are drawn, measured together before anything scrolls: the list, the investigation's
+    // header, the event spine and the analysis, in reading (document) order.
+    const toolbar = page.locator('header', { has: page.getByRole('button', { name: 'Close client observability' }) })
+    const events = page.getByRole('complementary', { name: 'Event spine' })
+    const [bl, bt, be, ba] = await Promise.all([list, toolbar, events, analysis].map((region) => region.boundingBox()))
+    const regions = [bl, bt, be, ba].map((box) => box!)
+    const right = (box: { x: number; width: number }) => box.x + box.width
+    const bottom = (box: { y: number; height: number }) => box.y + box.height
+    const [l, t, e, a] = regions
+    for (const box of regions) expect(box.width).toBeGreaterThan(100)
+    // No region overlaps another.
+    regions.forEach((first, i) => regions.slice(i + 1).forEach((second, j) => {
+      const apart = right(first) <= second.x + 0.5 || right(second) <= first.x + 0.5 || bottom(first) <= second.y + 0.5 || bottom(second) <= first.y + 0.5
+      expect(apart, `regions ${i} and ${i + 1 + j} overlap: ${JSON.stringify(regions)}`).toBe(true)
+    }))
+    // Reading order is visual order: each region starts below the one before it, or beside it on the same row.
+    regions.slice(1).forEach((box, i) => {
+      const before = regions[i]
+      const below = box.y >= bottom(before) - 0.5
+      const beside = box.x >= right(before) - 0.5 && box.y >= before.y - 0.5
+      expect(below || beside, `region ${i + 1} is neither below nor beside region ${i}: ${JSON.stringify(regions)}`).toBe(true)
+    })
+    if (width < 721) {
+      // One column: every region has the list's width and sits under the one before.
+      regions.slice(1).forEach((box, i) => {
+        expect(Math.abs(box.x - l.x), `region ${i + 1}`).toBeLessThanOrEqual(1)
+        expect(Math.abs(box.width - l.width), `region ${i + 1}`).toBeLessThanOrEqual(1)
+        expect(box.y).toBeGreaterThanOrEqual(bottom(regions[i]) - 0.5)
+      })
+    } else {
+      // The header is one group with the spine and the analysis: it spans both, and they sit side by side under it.
+      expect(t.x).toBeLessThanOrEqual(e.x + 0.5)
+      expect(right(t)).toBeGreaterThanOrEqual(right(a) - 0.5)
+      expect(Math.abs(e.y - a.y)).toBeLessThanOrEqual(1)
+      expect(right(e)).toBeLessThanOrEqual(a.x + 0.5)
+      expect(e.y).toBeGreaterThanOrEqual(bottom(t) - 0.5)
+      if (width < 1800) {
+        // Laptop widths keep the list above the investigation, across its full width.
+        expect(t.y).toBeGreaterThanOrEqual(bottom(l) - 0.5)
+        expect(Math.abs(t.x - l.x)).toBeLessThanOrEqual(1)
+        expect(l.width).toBeGreaterThanOrEqual(700)
+      } else {
+        // A wide desktop shows the list beside the investigation.
+        expect(t.x).toBeGreaterThanOrEqual(right(l) - 0.5)
+        expect(Math.abs(t.y - l.y)).toBeLessThanOrEqual(1)
+        expect(l.width).toBeGreaterThanOrEqual(460)
+      }
+    }
     await expectWithinMain(page, list)
     await expectWithinMain(page, analysis)
     await expectWithinMain(page, analysis.getByRole('region', { name: 'Signal metric' }))
-    const columns = await page.locator('.client-observability-workspace').evaluate((element) =>
-      getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)
-    expect(columns).toBe(width === 320 ? 1 : width < 1800 ? 2 : 4)
-    if (width >= 1280) {
-      expect((await list.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(width < 1800 ? 700 : 460)
-    }
     const overflow = await readOverflow(page)
     expect(overflow.document).toBeLessThanOrEqual(1)
     expect(overflow.main).toBeLessThanOrEqual(1)
+    expect(unexpectedRequests).toEqual([])
+  })
+}
+
+// navigator.userAgentData.platform takes precedence over navigator.platform. The hint is read as the trigger's description and as what is drawn (its width and ink).
+const shortcutCases = [
+  { name: 'Apple', uaPlatform: 'macOS', platform: 'MacIntel', hint: '⌘K', keys: 'Meta+K' },
+  { name: 'non-Apple', uaPlatform: 'Windows', platform: 'Win32', hint: 'Ctrl K', keys: 'Control+K' },
+  { name: 'userAgentData Apple over a non-Apple navigator.platform', uaPlatform: 'macOS', platform: 'Linux x86_64', hint: '⌘K', keys: 'Meta+K' },
+  { name: 'userAgentData non-Apple over an Apple navigator.platform', uaPlatform: 'Linux', platform: 'MacIntel', hint: 'Ctrl K', keys: 'Control+K' },
+]
+for (const platformCase of shortcutCases) {
+  test(`command palette trigger shows the ${platformCase.name} shortcut`, async ({ page }) => {
+    await page.addInitScript(({ uaPlatform, platform }) => {
+      Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { platform: uaPlatform, mobile: false, brands: [] } })
+      Object.defineProperty(navigator, 'platform', { configurable: true, get: () => platform })
+    }, { uaPlatform: platformCase.uaPlatform, platform: platformCase.platform })
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const unexpectedRequests = await installControllerFixture(page)
+    await page.goto('/')
+    const trigger = page.getByRole('button', { name: 'Search devices, clients and screens', exact: true })
+    const hint = trigger.locator('.app-palette-control-hint')
+    await expect(hint).toBeVisible()
+    await expect(trigger).toHaveAccessibleDescription(platformCase.hint)
+    await expect(trigger).toHaveAttribute('aria-keyshortcuts', platformCase.keys)
+    // Displayed, not just described: the hint's box is as wide as that text set in the hint's own style, and ink is painted in it.
+    const [box, expectedWidth] = await Promise.all([
+      hint.boundingBox(),
+      hint.evaluate((element, text) => {
+        const probe = document.createElement('kbd')
+        probe.className = element.className
+        probe.textContent = text
+        probe.style.cssText = 'position:absolute;visibility:hidden;left:0;top:0'
+        element.parentElement!.append(probe)
+        const width = probe.getBoundingClientRect().width
+        probe.remove()
+        return width
+      }, platformCase.hint),
+    ])
+    expect(Math.abs(box!.width - expectedWidth), `hint box ${box!.width}px, "${platformCase.hint}" sets ${expectedWidth}px`).toBeLessThanOrEqual(1.5)
+    await page.mouse.move(1, 799)
+    const shot = await rasterAt(page, { x: Math.floor(box!.x), y: Math.floor(box!.y), width: Math.ceil(box!.width) + 1, height: Math.ceil(box!.height) + 1 })
+    const background = [0, 1, 2].map((c) => shot.data[c])
+    let ink = 0
+    for (let y = 0; y < shot.height; y++) for (let x = 0; x < shot.width; x++) if (isInk(shot, x, y, background)) ink++
+    expect(ink).toBeGreaterThan(8)
     expect(unexpectedRequests).toEqual([])
   })
 }
@@ -2307,8 +2394,6 @@ test('command palette jumps to a screen and opens a client from the keyboard', a
   await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
   const palette = page.locator('dialog.command-palette')
   const field = page.getByRole('combobox', { name: 'Search screens, devices and clients' })
-  const trigger = page.getByRole('button', { name: 'Search', exact: true })
-  await expect(trigger.locator('.app-palette-control-hint')).toBeVisible()
 
   await page.keyboard.press('ControlOrMeta+k')
   await expect(field).toBeFocused()
@@ -2348,7 +2433,7 @@ test.describe('touch command palette', () => {
     const unexpectedRequests = await installControllerFixture(page)
     await routeClientObservability(page)
     await page.goto('/')
-    const trigger = page.getByRole('button', { name: 'Search', exact: true })
+    const trigger = page.getByRole('button', { name: 'Search devices, clients and screens', exact: true })
     await expect(trigger.locator('.app-palette-control-hint')).toBeHidden()
     const target = (await trigger.boundingBox())!
     expect(target.width).toBeGreaterThanOrEqual(44)
@@ -2369,3 +2454,493 @@ test.describe('touch command palette', () => {
     expect(unexpectedRequests).toEqual([])
   })
 })
+
+/** The shared table (design direction 4.2), proved on Clients with a set large enough to window. */
+async function routeManyClients(page: Page, count: number) {
+  const clients = Array.from({ length: count }, (_, index) => ({
+    ...clientPage.clients[0],
+    mac: `02:00:00:00:${(index >> 8).toString(16).padStart(2, '0')}:${(index & 255).toString(16).padStart(2, '0')}`,
+    name: `Client ${index}`,
+  }))
+  await page.route('**/api/v1/clients?*', (route) => route.fulfill({ json: {
+    ...clientPage, clients, total: count,
+    facets: { ...clientPage.facets, scope: [{ value: 'local', count }, { value: 'upstream', count: 3 }] },
+  } }))
+}
+
+test.describe('shared table', () => {
+  test('header never wraps, stays in place, and rows are windowed at exactly 36 px', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await installControllerFixture(page)
+    await routeManyClients(page, 400)
+    await page.goto('/clients')
+    const table = page.getByRole('table', { name: 'Client devices' })
+    await expect(table.locator('tr[data-row]').first()).toBeVisible()
+
+    const head = await table.locator('thead th').evaluateAll((cells) => cells.map((cell) => {
+      const label = cell.querySelector('.dg-th-label')!.getBoundingClientRect()
+      const box = cell.getBoundingClientRect()
+      return { height: box.height, room: box.width - label.width, labelHeight: label.height }
+    }))
+    expect(head.length).toBeGreaterThan(5)
+    for (const cell of head) {
+      expect(cell.height).toBe(32)
+      expect(cell.labelHeight).toBeLessThanOrEqual(16)
+      expect(cell.room).toBeGreaterThanOrEqual(24)
+    }
+
+    const drawn = await table.locator('tr[data-row]').count()
+    expect(drawn).toBeLessThan(400)
+    expect(await table.locator('tr[data-row]').evaluateAll((rows) => [...new Set(rows.map((row) => row.getBoundingClientRect().height))])).toEqual([36])
+
+    // Far down the set, the row the arithmetic expects is the row under the header.
+    const scroller = page.locator('.dg-scroll')
+    await scroller.evaluate((element) => { element.scrollTop = 250 * 36 })
+    await expect(table.locator('tr[data-index="250"]')).toBeVisible()
+    const placed = await scroller.evaluate((element) => {
+      const top = element.getBoundingClientRect().top
+      return {
+        header: element.querySelector('thead th')!.getBoundingClientRect().top - top,
+        row: element.querySelector('tr[data-index="250"]')!.getBoundingClientRect().top - top,
+      }
+    })
+    expect(Math.abs(placed.header)).toBeLessThanOrEqual(0.5)
+    expect(Math.abs(placed.row - 32)).toBeLessThanOrEqual(0.5)
+    expect(await table.getAttribute('aria-rowcount')).toBe('401')
+    expect(await table.locator('tr[data-index="250"]').getAttribute('aria-rowindex')).toBe('252')
+  })
+
+  test('is one tab stop with a row cursor, and a wide table scrolls under its pinned first column', async ({ page }) => {
+    await page.setViewportSize({ width: 1080, height: 800 })
+    await installControllerFixture(page)
+    await routeManyClients(page, 400)
+    await page.goto('/clients')
+    const table = page.getByRole('table', { name: 'Client devices' })
+    await expect(table.locator('tr[data-row]').first()).toBeVisible()
+
+    expect(await table.evaluate((element) => [...element.querySelectorAll<HTMLElement>('tr, th *, td *')]
+      .filter((item) => item.tabIndex === 0).length)).toBe(1)
+    await page.getByRole('button', { name: 'Columns' }).focus()
+    await page.keyboard.press('Tab')
+    await expect(table.locator('tr[data-index="0"]')).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(table.locator('tr[data-index="1"]')).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByRole('button', { name: 'Open observability for Client 1', exact: true })).toBeFocused()
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('End')
+    await expect(table.locator('tr[data-index="399"]')).toBeFocused()
+    await expect(table.locator('tr[data-index="399"]')).toBeInViewport()
+    // The ring is drawn inside the focused row in the accent colour, whatever draws it: sample a band just inside the
+    // top and left edges (allowing a 1 px inset and fractional placement), poll until scrolling and paint have settled,
+    // and keep a band just outside the row as the negative control.
+    const accent = rgbOf(await resolveColour(page, 'var(--accent)'))
+    const ring = async () => {
+      const box = (await table.locator('tr[data-index="399"]').boundingBox())!
+      const top = await rasterAt(page, { x: Math.round(box.x + box.width / 2) - 20, y: Math.round(box.y) - 4, width: 40, height: 10 })
+      const left = await rasterAt(page, { x: Math.round(box.x) - 4, y: Math.round(box.y + box.height / 2) - 10, width: 10, height: 20 })
+      // Share of the strip's length (columns for the top edge, rows for the left edge) that has accent in the given depth range.
+      const topShare = (from: number, to: number) => {
+        let covered = 0
+        for (let x = 0; x < top.width; x++) if (Array.from({ length: to - from + 1 }, (_, i) => from + i).some((y) => isColour(top, x, y, accent))) covered++
+        return covered / top.width
+      }
+      const leftShare = (from: number, to: number) => {
+        let covered = 0
+        for (let y = 0; y < left.height; y++) if (Array.from({ length: to - from + 1 }, (_, i) => from + i).some((x) => isColour(left, x, y, accent))) covered++
+        return covered / left.height
+      }
+      return {
+        insideTop: topShare(5, 8) >= 0.8,
+        insideLeft: leftShare(5, 8) >= 0.8,
+        outsideTop: topShare(0, 2) > 0,
+        outsideLeft: leftShare(0, 2) > 0,
+      }
+    }
+    await expect.poll(ring).toEqual({ insideTop: true, insideLeft: true, outsideTop: false, outsideLeft: false })
+    await page.keyboard.press('Home')
+    await expect(table.locator('tr[data-index="0"]')).toBeFocused()
+    await page.keyboard.press('Tab')
+    expect(await page.evaluate(() => document.activeElement?.closest('table'))).toBeNull()
+
+    // Show every column: the table is wider than its box and scrolls inside itself.
+    await page.setViewportSize({ width: 900, height: 800 })
+    const scroller = page.locator('.dg-scroll')
+    expect(await scroller.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeGreaterThan(40)
+    await scroller.evaluate((element) => { element.scrollLeft = 120 })
+    const pinned = await scroller.evaluate((element) => {
+      const left = element.getBoundingClientRect().left
+      return [...element.querySelectorAll('[data-pinned]')].slice(0, 3).map((cell) => cell.getBoundingClientRect().left - left)
+    })
+    for (const offset of pinned) expect(Math.abs(offset)).toBeLessThanOrEqual(0.5)
+    const overflow = await readOverflow(page)
+    expect(overflow.document).toBeLessThanOrEqual(1)
+    expect(overflow.main).toBeLessThanOrEqual(1)
+  })
+
+  test('keeps applied filters in the URL through reload and history', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await installControllerFixture(page)
+    await routeManyClients(page, 12)
+    await page.goto('/clients')
+    await expect(page.getByText('Network: local')).toBeVisible()
+    await page.getByRole('button', { name: 'Add filter' }).click()
+    const panel = page.getByRole('dialog', { name: 'Filters' })
+    await panel.getByRole('button', { name: /^upstream/ }).click()
+    await expect(page).toHaveURL(/\/clients\?scope=upstream$/)
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Add filter' })).toBeFocused()
+
+    await page.reload()
+    await expect(page.getByText('Network: upstream')).toBeVisible()
+    await page.getByRole('button', { name: 'Devices', exact: true }).click()
+    await expect(page).toHaveURL(/\/devices$/)
+    await page.goBack()
+    await expect(page).toHaveURL(/\/clients\?scope=upstream$/)
+    await expect(page.getByText('Network: upstream')).toBeVisible()
+
+    await page.getByRole('button', { name: 'Clear', exact: true }).click()
+    await expect(page).toHaveURL(/\/clients\?scope=&presence=$/)
+    await expect(page.getByText(/^(Network|Presence):/)).toHaveCount(0)
+  })
+
+  test('390x844: list rows of 56 px, one Filter chip opening a sheet, no sideways scroll', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await installControllerFixture(page)
+    await routeManyClients(page, 40)
+    await page.goto('/clients')
+    const table = page.getByRole('table', { name: 'Client devices' })
+    await expect(table.getByRole('row').nth(1)).toBeVisible()
+    expect(await table.locator('tr[data-row]').evaluateAll((rows) => [...new Set(rows.map((row) => row.getBoundingClientRect().height))])).toEqual([56])
+    expect(await page.locator('.dg-scroll').evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+    await expect(page.getByRole('button', { name: 'Columns' })).toHaveCount(0)
+    // Line one is the face and the state word; line two the two chosen facts. Where the text is drawn, not which cell holds it.
+    const first = table.locator('tr[data-row]').first()
+    await expect(first).toContainText('Client 0')
+    const drawn = await first.evaluate((tr) => {
+      const box = tr.getBoundingClientRect()
+      const found: { text: string; left: number; right: number; line: 1 | 2 }[] = []
+      const walker = document.createTreeWalker(tr, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = (node.textContent ?? '').trim()
+        if (!text || !node.parentElement?.checkVisibility({ visibilityProperty: true })) continue
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        const rect = range.getBoundingClientRect()
+        if (rect.width <= 1 || rect.height <= 1) continue
+        found.push({ text, left: rect.left, right: rect.right, line: rect.top + rect.height / 2 < box.top + box.height / 2 ? 1 : 2 })
+      }
+      return found
+    })
+    // Read as drawn, left to right, with no overlap on either line.
+    const read = (line: 1 | 2) => drawn.filter((item) => item.line === line).sort((a, b) => a.left - b.left)
+    for (const line of [1, 2] as const) {
+      const items = read(line)
+      items.slice(1).forEach((item, i) => expect(item.left, JSON.stringify(drawn)).toBeGreaterThanOrEqual(items[i].right - 0.5))
+    }
+    expect(read(1).map((item) => item.text).join(' '), JSON.stringify(drawn)).toBe('Client 0 online')
+    expect(read(2).map((item) => item.text).join(' '), JSON.stringify(drawn)).toMatch(/^192\.168\.1\.20\s+\D?55\s*dBm$/)
+
+    await page.getByRole('button', { name: 'Filter (2)' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Filters' })
+    const box = (await sheet.boundingBox())!
+    expect(box.x).toBe(0)
+    expect(Math.round(box.width)).toBe(390)
+    expect(Math.round(box.y + box.height)).toBe(844)
+    await sheet.getByRole('button', { name: /^upstream/ }).click()
+    await expect(page).toHaveURL(/scope=upstream/)
+    await sheet.getByRole('button', { name: 'Done' }).click()
+    await expect(sheet).toHaveCount(0)
+    const overflow = await readOverflow(page)
+    expect(overflow.document).toBeLessThanOrEqual(1)
+    expect(overflow.main).toBeLessThanOrEqual(1)
+  })
+
+  test('the Columns and filter panels take focus when opened by keyboard, close on Escape, and hand focus back', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await installControllerFixture(page)
+    await routeManyClients(page, 12)
+    await page.goto('/clients')
+    await expect(page.getByText('Network: local')).toBeVisible()
+
+    const columns = page.getByRole('button', { name: 'Columns' })
+    await columns.focus()
+    await page.keyboard.press('Enter')
+    const picker = page.getByRole('dialog', { name: 'Columns' })
+    await expect(picker).toBeVisible()
+    expect(await picker.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect(picker).toHaveCount(0)
+    await expect(columns).toBeFocused()
+
+    await page.getByRole('button', { name: 'Add filter' }).focus()
+    await page.keyboard.press('Enter')
+    const panel = page.getByRole('dialog', { name: 'Filters' })
+    await expect(panel).toBeVisible()
+    expect(await panel.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Add filter' })).toBeFocused()
+
+    // Removing a chip unmounts the pressed button; focus must not fall to the document.
+    await page.getByRole('button', { name: 'Remove filter Network: local' }).focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByText('Network: local')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Add filter' })).toBeFocused()
+  })
+
+  test('Clear filters in the empty filtered state hands focus to Add filter', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await installControllerFixture(page)
+    await routeManyClients(page, 12)
+    // Nothing is on the upstream network: choosing it leaves the filtered-empty state with its Clear filters button.
+    await page.route('**/api/v1/clients?*', (route) => route.request().url().includes('scope=upstream')
+      ? route.fulfill({ json: { ...clientPage, clients: [], total: 0 } })
+      : route.fallback())
+    await page.goto('/clients?scope=upstream')
+    await expect(page.getByText('No clients match these filters.')).toBeVisible()
+    await page.getByRole('button', { name: 'Clear filters' }).focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByText('No clients match these filters.')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Clear filters' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Add filter' })).toBeFocused()
+  })
+
+  test('Logs filters are chips whose choice lives in the URL and is sent to the server', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await installControllerFixture(page)
+    const requested: URL[] = []
+    await page.route('**/api/v1/events?*', (route) => {
+      requested.push(new URL(route.request().url()))
+      return route.fulfill({ json: {
+        events: [{
+          ID: 1, TS: 1_788_000_000, DeviceID: 1, Category: 'system', Severity: 'warning', Event: 'fixture.event',
+          Detail: { message: 'fixture' }, Source: 'openwrt-logd', SourceID: '1', SourceBoot: 'fixture', IngestedAt: 1_788_000_000_000,
+          ClientMAC: '', Action: '', Direction: '', InIface: '', OutIface: '', SrcIP: '', DstIP: '', SrcPort: null, DstPort: null,
+          ZoneIn: '', ZoneOut: '', PolicyID: null,
+        }],
+        total: 1, limit: 100, scope: 'general', next_before: null,
+        facets: {
+          category: [{ value: 'system', count: 1 }, { value: 'wifi', count: 4 }],
+          severity: [{ value: 'warning', count: 1 }, { value: 'error', count: 4 }],
+        },
+        conditions: [],
+        coverage: { complete: true, expected_devices: 0, observed_devices: 0, gaps: [] },
+      } })
+    })
+    await page.goto('/logs')
+    await expect(page.getByRole('table', { name: 'General events' })).toBeVisible()
+    await expect(page.getByText(/^(Severity|Category):/)).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'Add filter' }).click()
+    await page.getByRole('dialog', { name: 'Filters' }).getByRole('button', { name: /^error/ }).click()
+    await expect(page).toHaveURL(/\/logs\?severity=error$/)
+    await expect(page.getByText('Severity: error')).toBeVisible()
+    await expect.poll(() => requested.at(-1)?.searchParams.get('severity')).toBe('error')
+
+    await page.reload()
+    await expect(page.getByText('Severity: error')).toBeVisible()
+    await page.getByRole('button', { name: 'Remove filter Severity: error' }).click()
+    await expect(page.getByText(/^(Severity|Category):/)).toHaveCount(0)
+    await expect.poll(() => requested.at(-1)?.searchParams.get('severity') ?? '').toBe('')
+  })
+
+  for (const [width, height, rowHeight] of [[1440, 900, 36], [390, 844, 56]] as const) {
+    test(`${width} px: a first load draws eight placeholder rows of ${rowHeight} px below the header, each with something painted in it`, async ({ page }) => {
+      await page.setViewportSize({ width, height })
+      await installControllerFixture(page)
+      // The first query never answers, so the first load stays in progress.
+      await page.route('**/api/v1/clients?*', () => {})
+      await page.goto('/clients')
+      await expect(page.getByText('Loading clients…')).toBeAttached()
+      const table = page.getByRole('table', { name: 'Client devices' })
+      // Visible full-width bands of one row height below the table's top edge.
+      const bands = () => table.evaluate((element, rowHeight) => {
+        const edge = element.getBoundingClientRect()
+        const found = new Map<number, { left: number; top: number; width: number; height: number }>()
+        for (const node of document.querySelectorAll<HTMLElement>('#main-content *')) {
+          const box = node.getBoundingClientRect()
+          if (Math.abs(box.height - rowHeight) > 0.5 || box.width < edge.width * 0.8 || box.top < edge.top - 1) continue
+          if (!node.checkVisibility({ visibilityProperty: true })) continue
+          const seen = found.get(Math.round(box.top))
+          if (!seen || seen.width < box.width) found.set(Math.round(box.top), { left: Math.round(box.left), top: Math.round(box.top), width: Math.round(box.width), height: rowHeight })
+        }
+        return [...found.values()].sort((a, b) => a.top - b.top)
+      }, rowHeight)
+      // A band counts as a placeholder when its middle (clear of the edges, where a row border would sit)
+      // holds pixels that differ from the page colour beside it, so a blank band does not count.
+      const painted = async () => {
+        const rows = await bands()
+        if (rows.length === 0) return { bands: 0, painted: 0 }
+        const first = rows[0]
+        const last = rows[rows.length - 1]
+        const shot = await rasterAt(page, { x: first.left, y: first.top, width: first.width, height: last.top + last.height - first.top })
+        let withPaint = 0
+        for (const band of rows) {
+          const top = band.top - first.top
+          const background = [0, 1, 2].map((c) => shot.data[((top + band.height / 2) * shot.width + 1) * 4 + c])
+          let ink = 0
+          for (let y = top + 4; y < top + band.height - 4; y++) {
+            for (let x = 0; x < shot.width; x++) if (isInk(shot, x, y, background)) ink++
+          }
+          if (ink >= 100) withPaint++
+        }
+        return { bands: rows.length, painted: withPaint }
+      }
+      await expect.poll(painted).toEqual({ bands: 8, painted: 8 })
+    })
+  }
+
+  for (const theme of ['dark', 'light'] as const) {
+    test(`${theme}: a memory figure of 90 % or more is drawn in the warning colour, 89 % is not`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.emulateMedia({ colorScheme: theme })
+      await installControllerFixture(page)
+      const now = Math.floor(Date.now() / 1000)
+      const device = (id: number, name: string, memory: number) => ({
+        id, name, mac: `02:00:00:00:00:0${id}`, host: `192.0.2.${id}`, role: 'gateway', functions: ['gateway'],
+        adopted: true, adopted_at: 1, class: null, firmware: 'OpenWrt 24.10.2', last_seen: now, poll_state: 'ready',
+        status: 'online', management_mode: 'managed',
+        vitals: { as_of: now, uptime_s: 3600, load1: 0.1, mem_pct: memory, clients: 1 },
+      })
+      await page.route('**/api/v1/devices', (route) => route.fulfill({ json: { devices: [device(1, 'Tight', 90), device(2, 'Roomy', 89)] } }))
+      await page.goto('/devices')
+      const warning = await resolveColour(page, 'var(--warning)')
+      const colour = (name: string, text: string) => page.locator('tr[data-row]', { hasText: name })
+        .getByText(text, { exact: true }).evaluate((node) => getComputedStyle(node).color)
+      expect(await colour('Tight', '90%')).toBe(warning)
+      expect(await colour('Roomy', '89%')).not.toBe(warning)
+    })
+  }
+
+  // The 24 h trend is a three-bucket series with the middle bucket missing. What a person sees: the trend colour on
+  // each side of the gap and none across it. Read from the cell's pixels, so any way of drawing it counts, and a
+  // trend that is not painted at all fails.
+  for (const theme of ['dark', 'light'] as const) {
+    test(`${theme}: a trend with a missing bucket is painted on both sides of it and not across it`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.emulateMedia({ colorScheme: theme })
+      await installControllerFixture(page)
+      const now = Math.floor(Date.now() / 1000)
+      await page.route('**/api/v1/devices', (route) => route.fulfill({ json: { devices: [{
+        id: 1, name: 'Edge', mac: '02:00:00:00:00:01', host: '192.0.2.1', role: 'gateway', functions: ['gateway'],
+        adopted: true, adopted_at: 1, class: null, firmware: 'OpenWrt 24.10.2', last_seen: now, poll_state: 'ready',
+        status: 'online', management_mode: 'managed',
+        vitals: { as_of: now, uptime_s: 3600, load1: 0.1, mem_pct: 40, clients: 1 },
+      }] } }))
+      await page.route('**/api/v1/devices/trends', (route) => route.fulfill({ json: {
+        from: now * 1000 - 900_000, to: now * 1000, bucket_ms: 300_000, resolution: '5m',
+        devices: [{ device_id: 1, kind: 'iface_rx_bps', key: 'wan', unit: 'bytes/s', values: [1_000_000, null, 2_000_000], as_of: now * 1000 }],
+      } }))
+      await page.goto('/devices')
+      const chart = page.locator('tr[data-row]', { hasText: 'Edge' }).getByRole('img', { name: /^Download rate on the WAN of Edge/ })
+      await expect(chart).toBeVisible()
+      await page.mouse.move(1, 899)
+      const accent = rgbOf(await resolveColour(page, 'var(--accent)'))
+      const base = rgbOf(await resolveColour(page, 'var(--border-strong)'))
+      // Pixels whose nearest colour among the trend colour, the hairline baseline and the cell background is the trend colour.
+      const painted = async () => {
+        const box = (await chart.boundingBox())!
+        const shot = await rasterAt(page, { x: Math.floor(box.x), y: Math.floor(box.y), width: Math.ceil(box.width), height: Math.ceil(box.height) })
+        const background = [0, 1, 2].map((c) => shot.data[c])
+        const distance = (x: number, y: number, colour: number[]) => [0, 1, 2].reduce((sum, c) => sum + (shot.data[(y * shot.width + x) * 4 + c] - colour[c]) ** 2, 0)
+        const inColumns = (from: number, to: number) => {
+          let count = 0
+          for (let y = 0; y < shot.height; y++) {
+            for (let x = from; x < to; x++) {
+              const own = distance(x, y, accent)
+              if (own < distance(x, y, background) && own < distance(x, y, base)) count++
+            }
+          }
+          return count
+        }
+        // Three equal buckets: the first and third thirds hold samples, the middle third (less a margin for round line ends) none.
+        const third = shot.width / 3
+        return {
+          before: inColumns(0, Math.floor(third) - 2) >= 20,
+          across: inColumns(Math.ceil(third) + 4, Math.floor(2 * third) - 4),
+          after: inColumns(Math.ceil(2 * third) + 2, shot.width) >= 20,
+        }
+      }
+      await expect.poll(painted).toEqual({ before: true, across: 0, after: true })
+    })
+  }
+
+  test('a column widens and narrows by 16 px from the keyboard, from a stored starting width, and keeps its width after a reload', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await installControllerFixture(page)
+    await routeManyClients(page, 12)
+    // The MAC column starts at 220 px, well above its minimum, so narrowing is never held back by a clamp.
+    // The seed is written only when nothing is stored, so what the test saves survives its own reload.
+    await page.addInitScript(([key, value]) => {
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, value)
+    }, ['oonfee.columns.clients', JSON.stringify({ hidden: [], order: [], widths: { mac: 220 } })])
+    await page.goto('/clients')
+    const table = page.getByRole('table', { name: 'Client devices' })
+    await expect(table.locator('tr[data-row]').first()).toBeVisible()
+    const header = table.getByRole('columnheader', { name: 'MAC' })
+    const width = async () => (await header.boundingBox())!.width
+    await expect.poll(width).toBeCloseTo(220, 0)
+    await header.getByRole('button').focus()
+    await page.keyboard.press('Alt+ArrowRight')
+    await expect.poll(width).toBeCloseTo(236, 0)
+    await page.keyboard.press('Alt+ArrowLeft')
+    await expect.poll(width).toBeCloseTo(220, 0)
+    await page.keyboard.press('Alt+ArrowLeft')
+    await expect.poll(width).toBeCloseTo(204, 0)
+    await page.reload()
+    await expect(table.locator('tr[data-row]').first()).toBeVisible()
+    await expect.poll(width).toBeCloseTo(204, 0)
+  })
+})
+
+/** What a CSS colour value resolves to on this page, in the form getComputedStyle reports. */
+function resolveColour(page: Page, value: string) {
+  return page.evaluate((value) => {
+    const probe = document.createElement('span')
+    probe.style.color = value
+    document.body.append(probe)
+    const colour = getComputedStyle(probe).color
+    probe.remove()
+    return colour
+  }, value)
+}
+
+function rgbOf(colour: string): number[] {
+  return (colour.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number)
+}
+
+function near(a: number[], b: number[]): boolean {
+  return a.length === 3 && a.every((value, index) => Math.abs(value - b[index]) <= 8)
+}
+
+type Raster = { width: number; height: number; data: number[] }
+
+/** The pixels of a region of the page as drawn on screen (RGBA, row by row). */
+async function rasterAt(page: Page, clip: { x: number; y: number; width: number; height: number }): Promise<Raster> {
+  const png = await page.screenshot({ clip, animations: 'disabled' })
+  return page.evaluate(async (data) => {
+    const image = new Image()
+    image.src = `data:image/png;base64,${data}`
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = image.width
+    canvas.height = image.height
+    const context = canvas.getContext('2d')!
+    context.drawImage(image, 0, 0)
+    return { width: image.width, height: image.height, data: [...context.getImageData(0, 0, image.width, image.height).data] }
+  }, png.toString('base64'))
+}
+
+/** Whether the pixel at (x, y) of a raster is within a small tolerance of a colour. */
+function isColour(r: Raster, x: number, y: number, colour: number[]): boolean {
+  const at = (y * r.width + x) * 4
+  return near([r.data[at], r.data[at + 1], r.data[at + 2]], colour)
+}
+
+/** Whether the pixel at (x, y) of a raster differs visibly from a background colour. */
+function isInk(r: Raster, x: number, y: number, background: number[]): boolean {
+  const at = (y * r.width + x) * 4
+  return [0, 1, 2].some((c) => Math.abs(r.data[at + c] - background[c]) > 3)
+}

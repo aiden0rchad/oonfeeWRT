@@ -6,6 +6,7 @@
 .app-palette-control svg { flex: 0 0 auto; color: var(--text-secondary); }
 .app-palette-control-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-palette-control-hint { flex: 0 0 auto; font: inherit; font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--text-muted); white-space: nowrap; }
+.app-palette-control-hint::after { content: attr(data-keys); }
 
 /* The palette. `display` is set only while open: a closed <dialog> stays hidden. */
 .command-palette { width: min(560px, calc(100vw - 32px)); max-width: none; max-height: min(540px, calc(100dvh - 12vh - 24px)); margin: 12vh auto auto; padding: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-1); color: var(--text-primary); box-shadow: var(--shadow-raised); }
@@ -62,7 +63,7 @@
   .command-palette-option { min-height: 44px; }
 }
 @media (max-width: 719.98px) {
-  /* A 44 px icon button; the accessible name stays "Search". */
+  /* A 44 px icon button; the text is hidden, the accessible name (aria-label) stays "Search devices, clients and screens". */
   .app-palette-control { flex: 0 0 44px; width: 44px; min-width: 44px; height: 44px; padding: 0; justify-content: center; border-color: transparent; background: transparent; color: var(--text-secondary); }
   .app-palette-control-text, .app-palette-control-hint { display: none; }
   /* A sheet pinned to the top, short enough to stay clear of an on-screen keyboard. */

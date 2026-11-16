@@ -122,7 +122,7 @@ describe('App command palette', () => {
     chord(field())
     await flush()
     expect(paletteOpen()).toBe(false)
-    fireEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: 'Search' }))
+    fireEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: 'Search devices, clients and screens' }))
     await flush()
     expect(paletteOpen()).toBe(true)
   })
@@ -133,7 +133,7 @@ describe('App command palette', () => {
     await screen.findByRole('button', { name: 'Sign in' })
     chord()
     expect(document.querySelector('dialog.command-palette')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Search' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Search devices, clients and screens' })).toBeNull()
   })
 
   it('jumps to a screen with its route, title and heading focus', async () => {

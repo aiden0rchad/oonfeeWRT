@@ -49,6 +49,9 @@ type stubFleet struct {
 	// the read failed, which must not read as "nobody is connected".
 	stations map[int64]collector.LiveStationSet
 	presence map[int64]collector.ClientPresenceState
+	// vitals is each device's last successful poll. Absent means no poll has
+	// succeeded since the controller started.
+	vitals map[int64]DeviceVitals
 }
 
 type recordingProvisioner struct {
@@ -135,7 +138,8 @@ func newStubFleet() *stubFleet {
 		quiesced: map[int64]bool{}, clients: map[int64]*int{},
 		overhead: map[int64]collector.Overhead{},
 		degraded: map[int64][]collector.Degradation{},
-		presence: map[int64]collector.ClientPresenceState{}}
+		presence: map[int64]collector.ClientPresenceState{},
+		vitals:   map[int64]DeviceVitals{}}
 }
 
 func (f *stubFleet) Focus(deviceID int64) func() {
@@ -182,6 +186,19 @@ func (f *stubFleet) LiveClients(deviceID int64) (int, bool) {
 func (f *stubFleet) setClients(deviceID int64, n *int) {
 	f.mu.Lock()
 	f.clients[deviceID] = n
+	f.mu.Unlock()
+}
+
+func (f *stubFleet) Vitals(deviceID int64) (DeviceVitals, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.vitals[deviceID]
+	return v, ok
+}
+
+func (f *stubFleet) setVitals(deviceID int64, v DeviceVitals) {
+	f.mu.Lock()
+	f.vitals[deviceID] = v
 	f.mu.Unlock()
 }
 

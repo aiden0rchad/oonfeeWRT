@@ -679,10 +679,12 @@ func preferredRadioInterface(interfaces []radio.Interface) string {
 // system.info is the one required call. If it fails the device is not usefully
 // reachable, and nothing else in the snapshot would mean anything.
 func decodeInfo(raw json.RawMessage, s *Snapshot) error {
+	// Pointers, because encoding/json reads a missing or null number as 0 and a
+	// measured 0 must stay distinguishable from "the device did not say".
 	var v struct {
-		Uptime int64   `json:"uptime"`
-		Load   []int64 `json:"load"`
-		Memory Memory  `json:"memory"`
+		Uptime *int64   `json:"uptime"`
+		Load   []*int64 `json:"load"`
+		Memory Memory   `json:"memory"`
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return err
@@ -693,10 +695,18 @@ func decodeInfo(raw json.RawMessage, s *Snapshot) error {
 		// an idle device.
 		return errors.New("system.info carried no load average")
 	}
-	s.Uptime = v.Uptime
+	if v.Uptime != nil {
+		s.Uptime = *v.Uptime
+	} else {
+		s.UptimeUnknown = true
+	}
 	s.Memory = v.Memory
-	for i := 0; i < len(v.Load) && i < 3; i++ {
-		s.Load[i] = float64(v.Load[i]) / loadScale
+	for i := range s.Load {
+		if i < len(v.Load) && v.Load[i] != nil {
+			s.Load[i] = float64(*v.Load[i]) / loadScale
+		} else {
+			s.LoadUnknown[i] = true
+		}
 	}
 	return nil
 }

@@ -186,10 +186,16 @@ type Snapshot struct {
 	mainIPv4RouteKnown bool
 	mainIPv4Device     string
 
-	Uptime     int64
-	Load       [3]float64 // 1/5/15 minute, already unscaled from /65536
-	Memory     Memory
-	Interfaces map[string]Interface
+	// Uptime and Load are unknown, not zero, when system.info omitted them or
+	// sent null (a missing number decodes to 0, and a measured 0 is real).
+	// Negative flags so that the zero value stays "known" for the snapshots
+	// built by hand, and only decodeInfo ever says unknown.
+	Uptime        int64
+	UptimeUnknown bool
+	Load          [3]float64 // 1/5/15 minute, already unscaled from /65536
+	LoadUnknown   [3]bool
+	Memory        Memory
+	Interfaces    map[string]Interface
 
 	// NetDevsFresh records that network.device status ANSWERED on this poll.
 	//

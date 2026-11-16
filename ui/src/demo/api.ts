@@ -1,5 +1,5 @@
 import type { api as ControllerAPI, Client, ClientObservability, EventPage, SessionInfo } from '../lib/api'
-import { alerts, assertRange, catalog, clients, dashboard, demoNow, demoSeconds, deviceDetail, devices, events, radios, series, site, speedTests, topology } from './fixtures'
+import { alerts, assertRange, catalog, clients, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, radios, series, site, speedTests, topology } from './fixtures'
 
 export type * from '../lib/api'
 export const isDemo = true
@@ -110,6 +110,7 @@ const readers = {
   }, signal),
   checkUpdates: (): ReturnType<typeof ControllerAPI.updates> => readers.updates(),
   dashboard: (signal?: AbortSignal) => reply(dashboard(), signal), devices: (signal?: AbortSignal) => reply({ devices }, signal),
+  deviceTrends: (signal?: AbortSignal) => reply(deviceTrends(), signal),
   device: (id: number) => reply(deviceDetail(id)), deviceSeries: (id: number) => reply(catalog(id)),
   stats: (kind: string, id: number, key: string, from: number, to: number) => reply(series(kind, id, key, from, to)),
   clients: (q?: Parameters<typeof ControllerAPI.clients>[0]) => reply(clientPage(q)),

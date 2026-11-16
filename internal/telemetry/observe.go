@@ -51,8 +51,13 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 	// Uptime first for full snapshots: everything below depends on knowing
 	// whether the counters underneath it survived since the last full poll.
 	// WAN-only snapshots carry no uptime and returned above, so their zero can
-	// never masquerade as a reboot and erase counter baselines.
-	rebooted := s.observeUptime(dev, snap.Uptime, ts)
+	// never masquerade as a reboot and erase counter baselines. The same holds
+	// for a full snapshot whose system.info gave no uptime: it neither says the
+	// device rebooted nor moves the stored baseline.
+	rebooted := false
+	if !snap.UptimeUnknown {
+		rebooted = s.observeUptime(dev, snap.Uptime, ts)
+	}
 	if rebooted {
 		s.forgetCounters(dev)
 	}
@@ -63,7 +68,9 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 		}
 	}
 
-	gauge(KindLoad1, "", snap.Load[0])
+	if !snap.LoadUnknown[0] {
+		gauge(KindLoad1, "", snap.Load[0])
+	}
 	if snap.Memory.Total > 0 {
 		used := snap.Memory.Used()
 		gauge(KindMemUsed, "", float64(used))

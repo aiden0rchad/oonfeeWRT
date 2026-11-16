@@ -672,6 +672,36 @@ func TestEvidenceBasedWidening(t *testing.T) {
 	}
 }
 
+// An unknown load1 is neither busy nor idle evidence: it cannot widen the
+// interval, cannot recover it, and the poll duration still counts.
+func TestUnknownLoadIsNotEvidenceEitherWay(t *testing.T) {
+	c := New(newRecorder(), Options{
+		Baseline: time.Second, MaxInterval: time.Hour,
+		SlowPoll: 500 * time.Millisecond, LoadLimit: 5, Log: quiet(),
+	})
+	p := newPoller(c, Target{DeviceID: 1, MAC: "aa"})
+
+	// Decoded zero would read as calm; the flag says it was never measured.
+	unknown := Snapshot{Duration: time.Millisecond, LoadUnknown: [3]bool{true}}
+	p.widen = 0
+	p.succeed(unknown)
+	if p.widen != 0 {
+		t.Errorf("an unknown load widened the interval: widen = %d", p.widen)
+	}
+	p.widen = 3
+	p.succeed(unknown)
+	if p.widen != 3 {
+		t.Errorf("an unknown load counted as idle evidence: widen = %d, want 3", p.widen)
+	}
+
+	slow := Snapshot{Duration: time.Second, LoadUnknown: [3]bool{true}}
+	p.widen = 0
+	p.succeed(slow)
+	if p.widen != 1 {
+		t.Errorf("a slow poll with unknown load did not widen: widen = %d", p.widen)
+	}
+}
+
 // §4.4: ten devices at 60 s is one request every 6 s, not ten every 60 s.
 func TestStaggerSpreadsDevices(t *testing.T) {
 	c := New(newRecorder(), Options{Baseline: time.Minute, Log: quiet()})
@@ -1127,6 +1157,61 @@ func TestUnreadableRequiredCallFailsThePoll(t *testing.T) {
 	if calls[0].optional {
 		t.Fatal("system.info is marked optional; an unreadable one would degrade " +
 			"rather than fail, and the zeroes would be recorded as data")
+	}
+}
+
+// A missing or null number is unknown, never a measured 0, and a real 0 stays 0.
+func TestDecodeInfoKeepsUnknownUptimeAndLoadApartFromZero(t *testing.T) {
+	tests := []struct {
+		name          string
+		raw           string
+		wantErr       bool
+		uptime        int64
+		uptimeUnknown bool
+		load          [3]float64
+		loadUnknown   [3]bool
+	}{
+		{name: "all measured", raw: `{"uptime":123,"load":[65536,32768,0]}`,
+			uptime: 123, load: [3]float64{1, .5, 0}},
+		{name: "uptime absent", raw: `{"load":[65536,0,0]}`,
+			uptimeUnknown: true, load: [3]float64{1, 0, 0}},
+		{name: "uptime null", raw: `{"uptime":null,"load":[65536,0,0]}`,
+			uptimeUnknown: true, load: [3]float64{1, 0, 0}},
+		{name: "uptime zero is a measurement", raw: `{"uptime":0,"load":[65536,0,0]}`,
+			load: [3]float64{1, 0, 0}},
+		{name: "load first element null", raw: `{"uptime":123,"load":[null,32768,0]}`,
+			uptime: 123, load: [3]float64{0, .5, 0}, loadUnknown: [3]bool{true}},
+		{name: "load later element null", raw: `{"uptime":123,"load":[65536,null,null]}`,
+			uptime: 123, load: [3]float64{1, 0, 0}, loadUnknown: [3]bool{false, true, true}},
+		{name: "load all zeros is a measurement", raw: `{"uptime":123,"load":[0,0,0]}`,
+			uptime: 123},
+		{name: "load shorter than three", raw: `{"uptime":123,"load":[65536]}`,
+			uptime: 123, load: [3]float64{1}, loadUnknown: [3]bool{false, true, true}},
+		{name: "load absent is rejected", raw: `{"uptime":123}`, wantErr: true},
+		{name: "load empty is rejected", raw: `{"uptime":123,"load":[]}`, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var snap Snapshot
+			err := decodeInfo([]byte(tc.raw), &snap)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("decoded cleanly, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.Uptime != tc.uptime || snap.UptimeUnknown != tc.uptimeUnknown {
+				t.Errorf("uptime = %d unknown=%v, want %d unknown=%v",
+					snap.Uptime, snap.UptimeUnknown, tc.uptime, tc.uptimeUnknown)
+			}
+			if snap.Load != tc.load || snap.LoadUnknown != tc.loadUnknown {
+				t.Errorf("load = %v unknown=%v, want %v unknown=%v",
+					snap.Load, snap.LoadUnknown, tc.load, tc.loadUnknown)
+			}
+		})
 	}
 }
 

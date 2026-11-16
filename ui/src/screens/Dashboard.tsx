@@ -16,6 +16,7 @@ import { ipv6RACondition } from '../lib/eventCondition'
 import { Button, DetailsPopover, Status, Unknown } from '../components/ui'
 import { average, dateTime, dateTimeMs, decimal, duration, latency, lowerBound, percent, rate, timeOfDay, volume } from '../lib/format'
 import { Age, Quantity } from '../components/Quantity'
+import { Trend } from '../components/Trend'
 import { attentionGroups, deviceName, weightOf } from '../lib/dashboardAttention'
 import type { Attention, AttentionItem } from '../lib/dashboardAttention'
 import { headline } from '../lib/dashboardHeadline'
@@ -769,17 +770,10 @@ const AP_COLUMNS = { clients: 'Avg clients', airtime: 'Airtime, %', trend: 'Clie
 
 /** Client counts are 5-minute averages, so they can be fractional; the text alternative says so. */
 function ClientTrend({ metric, name }: { metric: DashboardMetric; name: string }) {
-  const times = slotTimes(null, [metric])
-  const values = slotValues(times, metric)
-  const seen = values.filter((value): value is number => value != null)
-  if (seen.length === 0) return <Unknown why={`no client samples for ${name} in this window`} />
-  const paths = seriesPaths(values, axisCeiling(Math.max(...seen)), { width: 96, top: 2, base: 19 })
+  const values = slotValues(slotTimes(null, [metric]), metric)
   return (
-    <svg className="dash-trend" width="96" height="20" viewBox="0 0 96 20" preserveAspectRatio="none" role="img"
-      aria-label={`Average clients on ${name}, in five-minute averages: between ${average(Math.min(...seen))} and ${average(Math.max(...seen))} over ${plural(seen.length, 'sample')}`}>
-      <line className="dash-chart-base" x1="0" x2="96" y1="19.5" y2="19.5" />
-      {paths.lines.map((path) => <path key={path} className="dash-chart-line" data-series="download" d={path} />)}
-    </svg>
+    <Trend className="dash-trend" values={values} empty={<Unknown why={`no client samples for ${name} in this window`} />}
+      label={({ min, max, count }) => `Average clients on ${name}, in five-minute averages: between ${average(min)} and ${average(max)} over ${plural(count, 'sample')}`} />
   )
 }
 

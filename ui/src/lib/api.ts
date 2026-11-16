@@ -209,6 +209,56 @@ export interface Device {
   status: 'online' | 'offline' | 'pending' | 'unknown'
   tier?: string
   quiesced?: boolean
+  /** What the device's newest SUCCESSFUL poll measured, held in controller
+   *  memory. `null` means no poll has succeeded since the controller started.
+   *  Absent on older servers. A failed poll does not clear it: `as_of` says
+   *  how old it is, and an offline device keeps its last values. */
+  vitals?: DeviceVitals | null
+}
+
+export interface DeviceVitals {
+  /** Unix SECONDS of the poll these values come from. */
+  as_of: number
+  /** `null` when system.info gave no uptime: unknown, never 0. A real 0 is a number. */
+  uptime_s: number | null
+  /** 1-minute load average, already unscaled. No core count is known. `null`
+   *  when system.info gave no 1-minute load: unknown, never 0. */
+  load1: number | null
+  /** `null` when the device reported no memory total: unknown, not 0. */
+  mem_pct: number | null
+  /** `null` when the poll could not count associated stations: unknown, never
+   *  0. A device with no wireless interfaces answers a known 0. */
+  clients: number | null
+}
+
+/** One device's 24 h series for the Devices table. A device with no suitable
+ *  series has `kind: null`, no values and a `reason` to show instead. */
+export interface DeviceTrend {
+  device_id: number
+  /** `iface_rx_bps` (gateway, on its proven WAN interface) or `ap_clients`
+   *  (access point, summed over its BSS interfaces). */
+  kind: 'iface_rx_bps' | 'ap_clients' | null
+  /** The interface a gateway trend is keyed by; `null` for a summed series. */
+  key: string | null
+  unit?: string
+  meaning?: string
+  /** Present when `kind` is null: why there is nothing to draw. */
+  reason?: string
+  /** One value per 5-minute bucket from `DeviceTrends.from`; `null` is a gap
+   *  (nothing stored): break the line, never interpolate or draw 0. Empty when
+   *  `kind` is null. */
+  values: Array<number | null>
+  /** Unix MILLISECONDS at the end of the newest bucket holding a value. */
+  as_of: number | null
+}
+
+export interface DeviceTrends {
+  /** Unix milliseconds; `values[i]` starts at `from + i * bucket_ms`. */
+  from: number
+  to: number
+  bucket_ms: number
+  resolution: '5m'
+  devices: DeviceTrend[]
 }
 
 /** One call the last poll could not use, its failure domain, and what that
@@ -1987,6 +2037,8 @@ export const api = {
   cancelSpeedTest: (id: string) =>
     post<SpeedTestJob>(`/speedtests/${encodeURIComponent(id)}/cancel`, {}),
   devices: (signal?: AbortSignal) => get<{ devices: Device[] }>('/devices', { signal }),
+  /** 24 h of 5-minute buckets for every adopted device, in one request. */
+  deviceTrends: (signal?: AbortSignal) => get<DeviceTrends>('/devices/trends', { signal }),
   /** Records a decision ABOUT a foreign section. Writes nothing to any device.
    *  An empty note clears it. */
   noteForeign: (deviceID: number, section: string, ssid: string, note: string) =>

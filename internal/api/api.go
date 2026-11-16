@@ -81,6 +81,12 @@ type Fleet interface {
 	// written it down yet.
 	LiveClients(deviceID int64) (int, bool)
 
+	// Vitals reports what the newest SUCCESSFUL poll of a device measured:
+	// uptime, 1-minute load, memory use and client count, with the poll's time.
+	// False means no poll has succeeded since the controller started. A failed
+	// poll neither clears nor replaces it, so the time says how old it is.
+	Vitals(deviceID int64) (DeviceVitals, bool)
+
 	// LiveStations is every BSS association the last poll saw on a device,
 	// grouped by lower-case MAC. Multiple observations for one MAC are retained
 	// because choosing one would invent an AP during a roam or stale driver read.
@@ -320,6 +326,7 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"GET /api/v1/accounts/{id}/sessions", store.RoleOwner, s.handleAdminSessions},
 
 		{"GET /api/v1/devices", store.RoleViewer, s.handleDevices},
+		{"GET /api/v1/devices/trends", store.RoleViewer, s.handleDeviceTrends},
 		{"GET /api/v1/devices/{id}", store.RoleViewer, s.handleDevice},
 		{"GET /api/v1/devices/{id}/series", store.RoleViewer, s.handleDeviceSeries},
 		{"GET /api/v1/devices/{id}/overhead", store.RoleViewer, s.handleOverhead},

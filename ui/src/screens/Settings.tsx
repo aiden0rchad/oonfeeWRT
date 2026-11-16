@@ -21,8 +21,9 @@ import type {
   WLAN,
 } from '../lib/api'
 import {
-  Banner, Button, Card, DataGrid, Field, Notice, PageHeader, Prop, SlideOver, Toggle, Unknown,
+  Banner, Button, Card, Field, Notice, PageHeader, Prop, SlideOver, Toggle, Unknown,
 } from '../components/ui'
+import { DataGrid } from '../components/DataGrid'
 import { Age } from '../components/Quantity'
 import { Diagnostics } from './Diagnostics'
 import { Backups } from './Backups'
@@ -2276,6 +2277,9 @@ function Networks({
             names: an operator had to infer that the bare number after the name
             was a VLAN. */}
         <DataGrid
+          tableLabel="Networks"
+          noun="networks"
+          list={{ state: 'actions', facts: ['vlan', 'subnet'] }}
           rows={site.networks}
           rowKey={(n) => String(n.id)}
           onRowClick={(n) => {
@@ -2287,7 +2291,7 @@ function Networks({
             {
               key: 'name',
               header: 'Name',
-              required: true,
+              width: 180,
               render: (n) => (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   <span
@@ -2305,7 +2309,7 @@ function Networks({
             {
               key: 'vlan',
               header: 'VLAN',
-              numeric: true,
+              kind: 'number',
               width: 80,
               render: (n) => n.vlan,
               sortBy: (n) => n.vlan,
@@ -2313,7 +2317,8 @@ function Networks({
             {
               key: 'subnet',
               header: 'Subnet',
-              width: 150,
+              kind: 'ip',
+              width: 164,
               render: (n) =>
                 n.cidr || <Unknown why="no address is set, so this network gets a VLAN and no addressing" />,
               sortBy: (n) => n.cidr ?? '',
@@ -2321,14 +2326,14 @@ function Networks({
             {
               key: 'ipv6',
               header: 'IPv6',
-              width: 180,
+              width: 150,
               render: ipv6Status,
               sortBy: ipv6Status,
             },
             {
               key: 'zone',
               header: 'Firewall zone',
-              width: 240,
+              width: 200,
               render: (n) => (
                 <NetworkZone n={n} zones={site.zones ?? []} onChanged={onChanged} />
               ),
@@ -2336,8 +2341,8 @@ function Networks({
             },
             {
               key: 'actions',
-              header: '',
-              width: 90,
+              header: 'Actions',
+              width: 96,
               render: (n) => (
                 <Button
                   aria-label={`Delete network ${n.name}`}
