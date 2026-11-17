@@ -2273,75 +2273,6 @@ async function routeClientObservability(page: Page) {
   })
 }
 
-for (const width of [320, 1280, 1440, 1920]) {
-  test(`${width}px client investigation keeps its list and analysis usable`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 })
-    const unexpectedRequests = await installControllerFixture(page)
-    await routeClientObservability(page)
-    await page.goto('/clients')
-    if (width >= 1280) await page.getByRole('button', { name: 'Expand navigation' }).click()
-    await page.getByRole('button', { name: 'Open observability for Fixture phone' }).click()
-    const list = page.getByRole('region', { name: 'Client list' })
-    const analysis = page.getByRole('region', { name: 'Client analysis' })
-    await expect(analysis.getByRole('region', { name: 'Signal metric' })).toBeVisible()
-    // Where the four regions are drawn, measured together before anything scrolls: the list, the investigation's
-    // header, the event spine and the analysis, in reading (document) order.
-    const toolbar = page.locator('header', { has: page.getByRole('button', { name: 'Close client observability' }) })
-    const events = page.getByRole('complementary', { name: 'Event spine' })
-    const [bl, bt, be, ba] = await Promise.all([list, toolbar, events, analysis].map((region) => region.boundingBox()))
-    const regions = [bl, bt, be, ba].map((box) => box!)
-    const right = (box: { x: number; width: number }) => box.x + box.width
-    const bottom = (box: { y: number; height: number }) => box.y + box.height
-    const [l, t, e, a] = regions
-    for (const box of regions) expect(box.width).toBeGreaterThan(100)
-    // No region overlaps another.
-    regions.forEach((first, i) => regions.slice(i + 1).forEach((second, j) => {
-      const apart = right(first) <= second.x + 0.5 || right(second) <= first.x + 0.5 || bottom(first) <= second.y + 0.5 || bottom(second) <= first.y + 0.5
-      expect(apart, `regions ${i} and ${i + 1 + j} overlap: ${JSON.stringify(regions)}`).toBe(true)
-    }))
-    // Reading order is visual order: each region starts below the one before it, or beside it on the same row.
-    regions.slice(1).forEach((box, i) => {
-      const before = regions[i]
-      const below = box.y >= bottom(before) - 0.5
-      const beside = box.x >= right(before) - 0.5 && box.y >= before.y - 0.5
-      expect(below || beside, `region ${i + 1} is neither below nor beside region ${i}: ${JSON.stringify(regions)}`).toBe(true)
-    })
-    if (width < 721) {
-      // One column: every region has the list's width and sits under the one before.
-      regions.slice(1).forEach((box, i) => {
-        expect(Math.abs(box.x - l.x), `region ${i + 1}`).toBeLessThanOrEqual(1)
-        expect(Math.abs(box.width - l.width), `region ${i + 1}`).toBeLessThanOrEqual(1)
-        expect(box.y).toBeGreaterThanOrEqual(bottom(regions[i]) - 0.5)
-      })
-    } else {
-      // The header is one group with the spine and the analysis: it spans both, and they sit side by side under it.
-      expect(t.x).toBeLessThanOrEqual(e.x + 0.5)
-      expect(right(t)).toBeGreaterThanOrEqual(right(a) - 0.5)
-      expect(Math.abs(e.y - a.y)).toBeLessThanOrEqual(1)
-      expect(right(e)).toBeLessThanOrEqual(a.x + 0.5)
-      expect(e.y).toBeGreaterThanOrEqual(bottom(t) - 0.5)
-      if (width < 1800) {
-        // Laptop widths keep the list above the investigation, across its full width.
-        expect(t.y).toBeGreaterThanOrEqual(bottom(l) - 0.5)
-        expect(Math.abs(t.x - l.x)).toBeLessThanOrEqual(1)
-        expect(l.width).toBeGreaterThanOrEqual(700)
-      } else {
-        // A wide desktop shows the list beside the investigation.
-        expect(t.x).toBeGreaterThanOrEqual(right(l) - 0.5)
-        expect(Math.abs(t.y - l.y)).toBeLessThanOrEqual(1)
-        expect(l.width).toBeGreaterThanOrEqual(460)
-      }
-    }
-    await expectWithinMain(page, list)
-    await expectWithinMain(page, analysis)
-    await expectWithinMain(page, analysis.getByRole('region', { name: 'Signal metric' }))
-    const overflow = await readOverflow(page)
-    expect(overflow.document).toBeLessThanOrEqual(1)
-    expect(overflow.main).toBeLessThanOrEqual(1)
-    expect(unexpectedRequests).toEqual([])
-  })
-}
-
 // navigator.userAgentData.platform takes precedence over navigator.platform. The hint is read as the trigger's description and as what is drawn (its width and ink).
 const shortcutCases = [
   { name: 'Apple', uaPlatform: 'macOS', platform: 'MacIntel', hint: '⌘K', keys: 'Meta+K' },
@@ -2405,20 +2336,23 @@ test('command palette jumps to a screen and opens a client from the keyboard', a
   await field.fill('fixture')
   await expect(page.getByRole('option', { name: /Fixture phone/ })).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('Enter')
-  await expect(page).toHaveURL(/\/clients$/)
-  await expect(page.locator('.client-observability-workspace.is-open')).toBeVisible()
-  const closePanel = page.getByRole('button', { name: 'Close client observability' })
-  await expect(closePanel).toBeFocused()
+  await expect(page).toHaveURL(/\/clients\?/)
+  expect(new URL(page.url()).searchParams.get('open')).toBe(clientPage.clients[0].mac)
+  const panel = page.locator('.property-panel')
+  await expect(panel.getByRole('heading', { name: 'Fixture phone' })).toBeVisible()
+  const focusInPanel = () => page.evaluate(() => Boolean(document.activeElement?.closest('.property-panel')))
+  await expect.poll(focusInPanel).toBe(true)
   // The shell focuses a new screen's heading on a timer; the opened panel keeps the focus.
   await page.waitForTimeout(250)
-  await expect(closePanel).toBeFocused()
+  expect(await focusInPanel()).toBe(true)
 
   // Escape closes the palette alone, not the panel behind it, and focus returns.
   await page.keyboard.press('ControlOrMeta+k')
   await expect(palette).toHaveAttribute('open', '')
   await page.keyboard.press('Escape')
   await expect(palette).not.toHaveAttribute('open')
-  await expect(closePanel).toBeFocused()
+  await expect(panel).toBeVisible()
+  expect(await focusInPanel()).toBe(true)
 
   await page.keyboard.press('ControlOrMeta+k')
   await field.fill('logs')
@@ -2450,8 +2384,9 @@ test.describe('touch command palette', () => {
     expect(sheet.height).toBeLessThanOrEqual(844)
     await field.fill('fixture')
     await page.getByRole('option', { name: /Fixture phone/ }).tap()
-    await expect(page.getByText('Client observability · Fixture phone')).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Close client observability' })).toBeFocused()
+    const panel = page.locator('.property-panel')
+    await expect(panel.getByRole('heading', { name: 'Fixture phone' })).toBeVisible()
+    await expect.poll(() => page.evaluate(() => Boolean(document.activeElement?.closest('.property-panel')))).toBe(true)
     expect((await readOverflow(page)).document).toBeLessThanOrEqual(1)
     expect(unexpectedRequests).toEqual([])
   })
@@ -2527,9 +2462,6 @@ test.describe('shared table', () => {
     await expect(table.locator('tr[data-index="0"]')).toBeFocused()
     await page.keyboard.press('ArrowDown')
     await expect(table.locator('tr[data-index="1"]')).toBeFocused()
-    await page.keyboard.press('ArrowRight')
-    await expect(page.getByRole('button', { name: 'Open observability for Client 1', exact: true })).toBeFocused()
-    await page.keyboard.press('ArrowLeft')
     await page.keyboard.press('End')
     await expect(table.locator('tr[data-index="399"]')).toBeFocused()
     await expect(table.locator('tr[data-index="399"]')).toBeInViewport()
@@ -2565,8 +2497,8 @@ test.describe('shared table', () => {
     await page.keyboard.press('Tab')
     expect(await page.evaluate(() => document.activeElement?.closest('table'))).toBeNull()
 
-    // Show every column: the table is wider than its box and scrolls inside itself.
-    await page.setViewportSize({ width: 900, height: 800 })
+    // Narrow the page (still a table, not list rows): the table is wider than its box and scrolls inside itself.
+    await page.setViewportSize({ width: 760, height: 800 })
     const scroller = page.locator('.dg-scroll')
     expect(await scroller.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeGreaterThan(40)
     await scroller.evaluate((element) => { element.scrollLeft = 120 })

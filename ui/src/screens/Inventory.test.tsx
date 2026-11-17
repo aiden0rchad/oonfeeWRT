@@ -10,7 +10,7 @@ import { Clients } from './Clients'
 
 const apiMocks = vi.hoisted(() => ({
   clients: vi.fn(), devices: vi.fn(), device: vi.fn(), deviceSeries: vi.fn(), overhead: vi.fn(), clientObservability: vi.fn(), deviceTrends: vi.fn(),
-  stats: vi.fn(), lldpCapability: vi.fn(),
+  stats: vi.fn(), lldpCapability: vi.fn(), saveClientPolicy: vi.fn(),
 }))
 vi.mock('../lib/api', async (importOriginal) => {
   const original = await importOriginal<typeof import('../lib/api')>()
@@ -498,22 +498,32 @@ describe('Device trends', () => {
   })
 })
 
-describe('Client inventory presentation', () => {
-  it('distinguishes server-wide matching totals from measured rows on the current page', async () => {
+describe('Client table', () => {
+  it('counts the whole table, and says unknown (never weak) for a client no managed access point reports, and nothing for one that is offline', async () => {
+    const base = { first_seen: 1, last_seen: 2, blocked: false, scope: 'local' as const }
     const page: ClientPage = {
-      clients: [{ mac: '02:00:00:00:10:01', name: 'Kitchen sensor', ipv4: '192.0.2.10', first_seen: 1, last_seen: 2,
-        online: true, blocked: false, connection: 'unknown', scope: 'local' }],
+      clients: [
+        { ...base, mac: '02:00:00:00:10:01', name: 'Kitchen sensor', ipv4: '192.0.2.10', online: true, connection: 'unknown' },
+        { ...base, mac: '02:00:00:00:10:02', name: 'Old phone', ipv4: '192.0.2.11', online: false, connection: 'unknown' },
+        { ...base, mac: '02:00:00:00:10:03', name: 'Laptop', ipv4: '192.0.2.12', online: true, connection: 'wireless', signal: -91, device_id: 2 },
+      ],
       total: 850, limit: 500, offset: 0, facets: { presence: [], connection: [], scope: [] }, note: 'No RF readings', scope_note: '',
     }
     apiMocks.clients.mockResolvedValue(page)
     render(<Clients />)
-    await waitFor(() => expect(screen.getByText('Kitchen sensor')).toBeTruthy())
-    const summary = screen.getByLabelText('Client inventory summary')
-    expect(within(summary).getByText('Matching clients').parentElement?.textContent).toContain('850')
-    expect(within(summary).getByText('On this page').parentElement?.textContent).toContain('1')
-    expect(within(summary).getByText('Signal readings').parentElement?.textContent).toContain('0')
-    expect(within(screen.getByRole('table', { name: 'Client devices' })).queryByText('wired')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Open observability for Kitchen sensor' })).toBeTruthy()
+    const table = await screen.findByRole('table', { name: 'Client devices' })
+    await waitFor(() => expect(within(table).getByText('Kitchen sensor')).toBeTruthy())
+    expect(screen.getByText('850 clients')).toBeTruthy()
+    const header = within(table).getAllByRole('columnheader').map((th) => th.textContent)
+    const signal = header.indexOf('Signal')
+    const cell = (name: string) => within(table).getByText(name).closest('tr')!.querySelectorAll('td')[signal]
+    expect(within(cell('Kitchen sensor')).getByRole('button', { name: /^Unknown: no access point this controller manages/ })).toBeTruthy()
+    expect(cell('Kitchen sensor').querySelector('.inventory-signal-bars')).toBeNull()
+    expect(cell('Old phone').textContent).toBe('')
+    // A real reading, however weak, is the figure with its bars.
+    expect(cell('Laptop').textContent).toMatch(/^−91\sdBm$/)
+    expect(within(table).queryByText('wired')).toBeNull()
+    expect(header).toContain('First seen')
   })
 })
 
@@ -530,7 +540,9 @@ describe('Opening an item on request', () => {
     clients, total: clients.length, limit: 500, offset: 0, facets: { presence: [], connection: [], scope: [] }, note: '', scope_note: '',
   })
   const deviceDialog = () => screen.queryByRole('dialog')
-  const observabilityTitle = (text: string) => screen.queryByText(`Client observability · ${text}`)
+  const clientDialog = (name: string) => screen.queryByRole('dialog', { name })
+  const clientTable = () => screen.findByRole('table', { name: 'Client devices' })
+  const rowOf = async (name: string) => within(await clientTable()).getByText(name).closest('tr') as HTMLElement
 
   /** A stand-in for the command palette: it asks for an item, and clears the request when the screen reports it taken. */
   function DevicePaletteHost({ initial = null, clears = true }: { initial?: number | null; clears?: boolean }) {
@@ -660,47 +672,117 @@ describe('Opening an item on request', () => {
   })
 
   describe('Clients', () => {
-    it('opens the observability panel for the request at mount, even before its page has loaded, and again once closed and requested again', async () => {
+    it('opens the panel for the request at mount, even before its page has loaded, and again once closed and requested again', async () => {
       render(<ClientPaletteHost initial={absent} />)
-      expect(observabilityTitle('Left the page')).toBeTruthy()
+      expect(clientDialog('Left the page')).toBeTruthy()
       // The page that then loads does not list it: it stays, as any client that left the page does.
-      await waitFor(() => expect(screen.getByText('Kitchen sensor')).toBeTruthy())
-      expect(observabilityTitle('Left the page')).toBeTruthy()
-      fireEvent.click(screen.getByRole('button', { name: 'Close client observability' }))
-      expect(observabilityTitle('Left the page')).toBeNull()
+      await rowOf('Kitchen sensor')
+      expect(clientDialog('Left the page')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(clientDialog('Left the page')).toBeNull()
       fireEvent.click(screen.getByRole('button', { name: 'Palette: Left the page' }))
-      expect(observabilityTitle('Left the page')).toBeTruthy()
+      expect(clientDialog('Left the page')).toBeTruthy()
     })
 
     it('follows the loaded page when the requested client is on it, matching MAC case-insensitively', async () => {
       render(<Clients openClient={{ ...found, mac: found.mac.toUpperCase(), name: 'Stale name' }} />)
-      expect(observabilityTitle('Stale name')).toBeTruthy()
-      await waitFor(() => expect(observabilityTitle('Kitchen sensor')).toBeTruthy())
+      expect(clientDialog('Stale name')).toBeTruthy()
+      await waitFor(() => expect(clientDialog('Kitchen sensor')).toBeTruthy())
     })
 
     it('opens, and switches, when the request changes later', async () => {
       render(<ClientPaletteHost />)
-      await waitFor(() => expect(screen.getByText('Kitchen sensor')).toBeTruthy())
-      expect(screen.queryByRole('button', { name: 'Close client observability' })).toBeNull()
+      await rowOf('Kitchen sensor')
+      expect(screen.queryByRole('dialog')).toBeNull()
       fireEvent.click(screen.getByRole('button', { name: 'Palette: Kitchen sensor' }))
-      expect(observabilityTitle('Kitchen sensor')).toBeTruthy()
+      expect(clientDialog('Kitchen sensor')).toBeTruthy()
       fireEvent.click(screen.getByRole('button', { name: 'Palette: Left the page' }))
-      expect(observabilityTitle('Left the page')).toBeTruthy()
-      expect(observabilityTitle('Kitchen sensor')).toBeNull()
+      expect(clientDialog('Left the page')).toBeTruthy()
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
     })
 
-    it('does not leave focus on the body when a requested panel closes: the client button if listed, else the heading', async () => {
-      render(<h1>Client Devices</h1>) // the shell provides the real page heading
+    // Design direction 4.3: focus goes back to the client's row; when that row is not in the table, to the table.
+    it('does not leave focus on the body when a requested panel closes: the client row if listed, else the table, else the heading', async () => {
+      render(<h1>Clients</h1>) // the shell provides the real page heading
       const view = render(<Clients openClient={found} />)
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Open observability for Kitchen sensor' })).toBeTruthy())
-      fireEvent.click(screen.getByRole('button', { name: 'Close client observability' }))
-      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open observability for Kitchen sensor' }))
+      const row = await rowOf('Kitchen sensor')
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(document.activeElement).toBe(row)
       view.unmount()
 
+      const unlisted = render(<Clients openClient={absent} />)
+      const tableRow = await rowOf('Kitchen sensor')
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(document.activeElement).toBe(tableRow)
+      unlisted.unmount()
+
+      apiMocks.clients.mockResolvedValue(clientPage([]))
       render(<Clients openClient={absent} />)
-      await waitFor(() => expect(screen.getByText('Kitchen sensor')).toBeTruthy())
-      fireEvent.click(screen.getByRole('button', { name: 'Close client observability' }))
-      expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Client Devices' }))
+      await screen.findByText(/No clients/)
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Clients' }))
+    })
+
+    // The Policy screen's editor cannot be closed while a save runs; the panel keeps that rule,
+    // and a save survives a tab switch instead of losing its outcome.
+    it('shows the newly filtered list as soon as a save that was running when the filter changed ends', async () => {
+      const away: Client = { ...found, mac: '02:00:00:00:10:03', name: 'Garage tablet', online: false }
+      let filteredCalls = 0
+      apiMocks.clients.mockImplementation(async (query: { presence?: string }) => {
+        if (query.presence !== '') return clientPage([found])
+        filteredCalls += 1
+        // The first request for the new filters is still out when the save ends.
+        if (filteredCalls === 1) return new Promise<ClientPage>(() => {})
+        return clientPage([found, away])
+      })
+      let finish!: (value: unknown) => void
+      apiMocks.saveClientPolicy.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+      window.history.replaceState(null, '', `/clients?open=${found.mac}&tab=manage`)
+      render(<Clients onReviewChanges={() => {}} />)
+      const dialog = await screen.findByRole('dialog', { name: 'Kitchen sensor' })
+      fireEvent.click(within(dialog).getByLabelText('Block IPv4 and IPv6 managed-zone forwarded traffic'))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save client policy' }))
+      await within(dialog).findByRole('button', { name: 'Saving…' })
+      fireEvent.click(screen.getByRole('button', { name: /Remove filter Presence/ }))
+      await waitFor(() => expect(filteredCalls).toBe(1))
+      await act(async () => finish({ client: { mac: found.mac, blocked: true, fixed_ip: '', group: '' }, note: '' }))
+      expect(await rowOf('Garage tablet')).toBeTruthy()
+    })
+
+    it('keeps a running client policy save across tab switches, and holds the panel open on its client until it ends', async () => {
+      const printer: Client = { ...found, mac: '02:00:00:00:10:02', name: 'Hall printer' }
+      apiMocks.clients.mockResolvedValue(clientPage([found, printer]))
+      let finish!: (value: unknown) => void
+      apiMocks.saveClientPolicy.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+      window.history.replaceState(null, '', `/clients?open=${found.mac}&tab=manage`)
+      render(<Clients onReviewChanges={() => {}} />)
+      const dialog = await screen.findByRole('dialog', { name: 'Kitchen sensor' })
+      await rowOf('Hall printer')
+
+      fireEvent.click(within(dialog).getByLabelText('Block IPv4 and IPv6 managed-zone forwarded traffic'))
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save client policy' }))
+      expect(apiMocks.saveClientPolicy).toHaveBeenCalledWith(found.mac, { blocked: true, fixed_ip: '', group: '' })
+      await within(dialog).findByRole('button', { name: 'Saving…' })
+
+      fireEvent.click(within(dialog).getByRole('tab', { name: 'Overview' }))
+      fireEvent.click(within(dialog).getByRole('tab', { name: 'Manage' }))
+      expect(within(dialog).getByRole('button', { name: 'Saving…' })).toBeTruthy()
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+      fireEvent.keyDown(window, { key: 'Escape' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Next client' }))
+      fireEvent.click(await rowOf('Hall printer'))
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
+      expect(clientDialog('Kitchen sensor')).toBeTruthy()
+
+      // Like the controller's store: once saved, the list reports the new policy.
+      apiMocks.clients.mockResolvedValue(clientPage([{ ...found, blocked: true }, printer]))
+      await act(async () => finish({ client: { mac: found.mac, blocked: true, fixed_ip: '', group: '' }, note: '' }))
+      expect(await within(dialog).findByText(/client policy saved as desired state\. Preview and Apply are still required\./)).toBeTruthy()
+      expect(within(dialog).getByRole('button', { name: 'Go to Preview / Apply' })).toBeTruthy()
+      expect(within(await rowOf('Kitchen sensor')).getByText('Blocked')).toBeTruthy()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+      expect(screen.queryByRole('dialog')).toBeNull()
     })
   })
 })

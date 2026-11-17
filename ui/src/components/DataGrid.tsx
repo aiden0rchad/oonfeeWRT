@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { NARROW_QUERY, useMedia } from '../lib/media'
+import { useDensity } from '../lib/density'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { columnVisible, moveColumn, orderColumns, toggleColumn } from '../lib/columns'
 import type { ColumnPrefs } from '../lib/columns'
@@ -186,6 +187,8 @@ export function DataGrid<T>({
   const tipTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const searchID = useId()
   const narrow = useMedia(NARROW_QUERY)
+  // The row height is a density token: a change of density is a change of row height to measure.
+  const density = useDensity()
 
   const customizable = prefs !== undefined && onPrefsChange !== undefined
   const effective: ColumnPrefs = prefs ?? { hidden: [], order: [] }
@@ -270,7 +273,7 @@ export function DataGrid<T>({
     if (!tr) return
     const h = tr.getBoundingClientRect().height
     if (h > 0 && Math.abs(h - rowH) > 0.5) setRowH(h)
-  }, [rowH, shown.length, narrow, view.length === 0])
+  }, [rowH, shown.length, narrow, density, view.length === 0])
 
   // Measure the header labels: a column is never narrower than its header.
   useLayoutEffect(() => {

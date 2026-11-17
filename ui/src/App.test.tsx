@@ -1108,6 +1108,24 @@ describe('Avatar menu', () => {
     expect(avatarButton().getAttribute('aria-expanded')).toBe('false')
   })
 
+  it('offers Comfortable and Compact density, applies the choice to the page and keeps it after a remount', async () => {
+    signedIn()
+    const first = render(<App />)
+    await screen.findByText('dashboard data')
+    expect(within(openAvatarMenu()).getByRole('radio', { name: 'Comfortable' })).toHaveProperty('checked', true)
+    expect(document.documentElement.dataset.density).toBe('comfortable')
+
+    fireEvent.click(within(openAvatarMenu()).getByRole('radio', { name: 'Compact' }))
+    expect(document.documentElement.dataset.density).toBe('compact')
+    first.unmount()
+    delete document.documentElement.dataset.density
+
+    render(<App />)
+    await screen.findByText('dashboard data')
+    expect(document.documentElement.dataset.density).toBe('compact')
+    expect(within(openAvatarMenu()).getByRole('radio', { name: 'Compact' })).toHaveProperty('checked', true)
+  })
+
   it('opened over a device panel, Escape closes only the menu and Tab walks the menu; the panel closes on its own Escape', async () => {
     const panel = await openDevicePanel()
 
@@ -1152,7 +1170,7 @@ describe('Retired Clean/Full view preference', () => {
 
   it.each([
     ['/devices', () => screen.findByRole('table', { name: 'Managed devices' })],
-    ['/clients', () => screen.findByLabelText('Client inventory summary')],
+    ['/clients', () => screen.findByRole('table', { name: 'Client devices' })],
   ])('renders the full screen at %s whatever a stored "clean" says, and removes the stored value', async (path, shown) => {
     window.localStorage.setItem(viewKey, 'clean')
     window.history.replaceState(null, '', path)

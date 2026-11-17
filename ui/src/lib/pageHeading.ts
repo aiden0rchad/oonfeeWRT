@@ -10,15 +10,16 @@ export function focusPageHeading(): boolean {
   return true
 }
 
-/** A device panel that is open, as the top bar's breadcrumb needs it. */
-export interface OpenDevice {
-  id: number
-  /** Closes the panel; the breadcrumb's link back to the list does this. */
-  close: () => void
-}
+/** A property panel that is open, as the top bar's breadcrumb needs it. */
+export type OpenPanel =
+  /** A device: the bar names it from the shell's own device list, which stays current. */
+  | { device: number; close: () => void }
+  /** Any other subject (a client) names itself. */
+  | { name: string; close: () => void }
 
 /**
- * Where a device panel reports that it is open (and, with null, that it is gone),
- * so the top bar can say "Devices / <name>" whichever screen mounted the panel.
+ * Where a panel reports that it is open (and, with null, that it is gone), so
+ * the top bar can say "Devices / <name>" or "Clients / <name>" whichever screen
+ * mounted the panel. `close` is what the breadcrumb's link back to the list does.
  */
-export const OpenDeviceContext = createContext<(open: OpenDevice | null) => void>(() => {})
+export const OpenPanelContext = createContext<(open: OpenPanel | null) => void>(() => {})

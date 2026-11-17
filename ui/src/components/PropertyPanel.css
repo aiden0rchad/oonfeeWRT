@@ -45,6 +45,13 @@
   box-shadow: var(--shadow-raised);
 }
 
+/* Full width: the panel covers the content area and leaves the expanded rail
+ * (184 px and its hairline) and a 16 px edge uncovered, so it reads as the
+ * panel grown, not a new page. */
+.property-panel[data-mode='overlay'][data-wide='true'] {
+  width: calc(100vw - 200px);
+}
+
 .property-panel[data-mode='sheet'] {
   left: 0;
   padding-bottom: env(safe-area-inset-bottom);
@@ -129,6 +136,7 @@
 .property-panel-button:hover:not([aria-disabled='true']) { background: var(--surface-2); color: var(--text-primary); }
 .property-panel-button:focus-visible { outline-offset: -2px; }
 .property-panel-button[aria-disabled='true'] { color: var(--text-muted); cursor: default; opacity: 0.55; }
+.property-panel-button[aria-pressed='true'] { background: var(--surface-2); color: var(--text-primary); }
 
 /* The tabs are the page tabs, with the panel's 16 px gutter. */
 .property-panel .page-tabs { flex: 0 0 auto; padding: 0 var(--space-5); }
@@ -164,9 +172,9 @@
   white-space: nowrap;
 }
 
-/* Sections: a 15 px heading, 24 px apart (the body's 12 px gap and 12 px of padding) with a hairline between, never boxed. */
+/* Sections: a 15 px heading, 24 px apart (16 px compact: the body's 12 px gap and the rest as padding) with a hairline between, never boxed. */
 .panel-section { display: grid; gap: var(--space-3); min-width: 0; }
-.panel-section + .panel-section { padding-top: var(--space-4); border-top: 1px solid var(--border); }
+.panel-section + .panel-section { padding-top: calc(var(--section-gap) - var(--space-4)); border-top: 1px solid var(--border); }
 .panel-section-title {
   margin: 0;
   font-size: var(--text-md);
@@ -177,14 +185,14 @@
 /* The removal action sits apart at the bottom of Manage: 32 px above its hairline. */
 .panel-section.panel-section-apart { margin-top: calc(var(--space-7) - var(--space-4)); }
 
-/* The property list: label 128 px in 12 px secondary, value 13 px primary, rows of at least 28 px. */
+/* The property list: label 128 px in 12 px secondary, value 13 px primary, rows of at least 28 px (24 px compact). */
 .prop-list { display: grid; margin: 0; }
 .prop-row {
   display: grid;
   grid-template-columns: 128px minmax(0, 1fr);
   gap: var(--space-4);
   align-items: baseline;
-  min-height: 28px;
+  min-height: var(--prop-row-min);
   padding-block: var(--space-2);
 }
 .prop-row dt { color: var(--text-secondary); font-size: var(--text-xs); line-height: 1.3333334; }
@@ -259,4 +267,5 @@
   .property-panel[data-mode='sheet'] { border-top: 1px solid CanvasText; }
   .property-panel-button[aria-disabled='true'] { color: GrayText; }
   .panel-options button[aria-pressed='true'] { outline: 2px solid Highlight; }
+  .property-panel-button[aria-pressed='true'] { outline: 2px solid Highlight; }
 }

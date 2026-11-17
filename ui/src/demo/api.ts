@@ -94,7 +94,7 @@ function clientObservability(mac: string, from: number, to: number): ClientObser
     }], events: [],
     paths: [{ from, to, complete: available, paths: available ? [{ node_ids: [`client:${mac}`, `device:${client.device_id}`, 'device:4', 'device:1', 'synthetic:internet'],
       labels: [client.name, ap?.name ?? 'Access point', devices[3].name, devices[0].name, 'Internet'], mediums: ['wireless', 'wired', 'wired', 'uplink'], confidence: 'measured' }] : [], gaps: available ? [] : ['No synthetic current association.'] }],
-    gaps: [], experience_formula: { name: 'wifi-v1', weights: { rssi: .45, retry_delta: .35, tx_fail_delta: .2 }, missing_policy: 'Missing input remains unavailable.' },
+    gaps: [], experience_formula: { name: 'wifi-v1', weights: { rssi: .45, retry_delta: .35, tx_fail_delta: .2 }, missing_policy: 'Missing input remains unavailable' },
     data_contract: { metric_source: 'synthetic_demo_rollups', raw_samples_persisted: false, event_time_resolution_ms: 1000, events_truncated: false, topology_source: 'synthetic demonstration intervals' },
   }
 }

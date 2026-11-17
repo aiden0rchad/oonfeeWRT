@@ -1285,6 +1285,23 @@ describe('Clients', () => {
     expect(screen.getByRole('note').textContent).toMatch(/What the controller cannot read here/)
   })
 
+  it('a failed lookup of a linked client offers Retry instead of saying the client does not exist', async () => {
+    const away = { mac: 'aa:bb:cc:dd:ee:77', name: 'away-phone', first_seen: 1, last_seen: 2, blocked: false, connection: 'unknown' as const, online: false, scope: 'local' as const }
+    window.history.replaceState(null, '', '/clients?open=aa:bb:cc:dd:ee:77')
+    let lookups = 0
+    api.clients.mockImplementation(async (query: { all?: boolean }) => {
+      if (!query.all) return clientPage()
+      lookups += 1
+      if (lookups === 1) throw new Error('network down')
+      return clientPage({ total: 1, clients: [away] })
+    })
+    render(<Clients />)
+    expect(await screen.findByText(/Couldn’t look this client up/)).toBeTruthy()
+    expect(screen.queryByText(/holds no client with this MAC/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('heading', { name: /away-phone/ })).toBeTruthy()
+  })
+
   it('uses one joined response and one cursor for client, AP, site, events and path', async () => {
     const base = 1_787_140_800_000
     const client = {
@@ -1479,22 +1496,17 @@ describe('Clients', () => {
     })
 
     render(<Clients />)
-    const opener = await screen.findByRole('button', {
-      name: 'Open observability for timeline-laptop',
-    })
-    opener.focus()
-    fireEvent.click(opener)
-    const analysis = await screen.findByRole('region', {
+    const row = (await screen.findByText('timeline-laptop', { selector: '.device-face-name' })).closest('tr') as HTMLElement
+    row.focus()
+    fireEvent.click(row)
+    const panel = await screen.findByRole('dialog', { name: 'timeline-laptop' })
+    fireEvent.click(within(panel).getByRole('tab', { name: 'Insights' }))
+    const analysis = await within(panel).findByRole('region', {
       name: 'Client analysis',
     })
-    const eventPane = screen.getByRole('complementary', {
+    const eventPane = within(panel).getByRole('complementary', {
       name: 'Event spine',
     })
-    expect(screen.getByRole('group', { name: 'Filters' })).toBeTruthy()
-    expect(screen.getByRole('region', { name: 'Client list' })).toBeTruthy()
-    expect(eventPane).toBeTruthy()
-    expect(analysis).toBeTruthy()
-    expect(screen.queryByRole('dialog')).toBeNull()
     expect(api.clientObservability).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(live.watch).toHaveBeenCalledWith(3))
     expect(within(analysis).getByText('timeline-laptop → Other AP → Gateway → Internet')).toBeTruthy()
@@ -1559,9 +1571,10 @@ describe('Clients', () => {
     // Selecting the tied event must also keep the analysis pane mounted.
     expect(within(analysis).getByText(/no observed link/)).toBeTruthy()
 
+    // The panel owns Escape now: it closes, and focus goes back to the client's row.
     fireEvent.keyDown(window, { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Client analysis' })).toBeNull())
-    expect(document.activeElement).toBe(opener)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(document.activeElement).toBe(row)
   })
 
   it('follows joined AP attribution across refresh, change and null while sliding the 24h range', async () => {
@@ -1622,11 +1635,8 @@ describe('Clients', () => {
     live.watch.mockImplementation((id) => (id === 2 ? release2 : release3))
 
     const view = render(<Clients />)
-    fireEvent.click(
-      await screen.findByRole('button', {
-        name: 'Open observability for moving-client',
-      }),
-    )
+    fireEvent.click((await screen.findByText('moving-client', { selector: '.device-face-name' })).closest('tr') as HTMLElement)
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'moving-client' })).getByRole('tab', { name: 'Insights' }))
     const eventPane = await screen.findByRole('complementary', {
       name: 'Event spine',
     })

@@ -27,7 +27,7 @@ import { TimeChart } from '../components/Chart'
 import { average, decimal, duration, loadAverage, percent, rate, rateFromBytes, axisPercent, volume, withUnit } from '../lib/format'
 import { Age, Quantity } from '../components/Quantity'
 import { REFRESH_MS } from '../lib/dashboardEvidence'
-import { focusPageHeading, OpenDeviceContext } from '../lib/pageHeading'
+import { focusPageHeading, OpenPanelContext } from '../lib/pageHeading'
 import { live } from '../lib/live'
 import { Unadopt } from './Unadopt'
 import type { LiveStats } from '../lib/live'
@@ -503,11 +503,11 @@ export function DeviceDetailPanel({
   const activeDeviceID = useRef(id)
   activeDeviceID.current = id
   // The top bar names the open device ("Devices / <name>") and links back, which closes this.
-  const reportOpen = useContext(OpenDeviceContext)
+  const reportOpen = useContext(OpenPanelContext)
   const closePanel = useRef(onClose)
   closePanel.current = onClose
   useEffect(() => {
-    reportOpen({ id, close: () => closePanel.current() })
+    reportOpen({ device: id, close: () => closePanel.current() })
     return () => reportOpen(null)
   }, [id, reportOpen])
 

@@ -97,13 +97,26 @@
   --app-topbar-height: 48px;
   --rail-width: 56px;
   --panel-width: 440px;
+  /* Density (design direction 5.1): these four, and only these, change with
+   * `data-density` on the root. Comfortable is the default. A coarse pointer's
+   * 44 px targets win over either value. */
   --row-height: 36px;
+  --cell-pad-x: 12px;
+  --prop-row-min: 28px;
+  --section-gap: 24px;
 
   /* Motion. One reduced-motion rule below sets the three durations to 0ms. */
   --motion-fast: 120ms;
   --motion-base: 160ms;
   --motion-slow: 180ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root[data-density='compact'] {
+  --row-height: 32px;
+  --cell-pad-x: 8px;
+  --prop-row-min: 24px;
+  --section-gap: 16px;
 }
 
 /* Light is SELECTED, not an inverted flip: every series colour is the
@@ -1940,60 +1953,64 @@ textarea::placeholder {
   }
 }
 
-/* Client Observability is one coordinated workspace. On a wide desktop the
- * client list, event spine and analysis are all visible at once; narrower
- * viewports reflow the same accessible regions without fixed widths. The
- * list's filters are chips in its own toolbar. */
+/* The client panel's Insights tab: one investigation under a single time
+ * cursor. Laid out by the width it is given, not the window's: in the 440 px
+ * panel the cursor, the event spine and the analysis stack, and the cursor
+ * stays in view while the tab scrolls; shown full width the spine and the
+ * analysis sit side by side. */
+.client-observability { container-type: inline-size; min-width: 0; }
 .client-observability-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: 'list';
-  gap: 14px;
+  grid-template-areas: 'cursor' 'events' 'analysis';
+  gap: var(--space-5);
   align-items: start;
   min-width: 0;
 }
 
-.client-observability-list {
-  grid-area: list;
-  min-width: 0;
-}
-
-.client-observability-toolbar {
-  grid-area: toolbar;
+.client-observability-cursor {
+  grid-area: cursor;
+  position: sticky;
+  top: calc(var(--space-5) * -1);
+  z-index: 1;
   display: grid;
-  gap: 10px;
+  gap: var(--space-3);
   min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  /* The panel body's own padding is covered too, so charts do not show through above it. */
+  margin-top: calc(var(--space-5) * -1);
+  padding: var(--space-5) 0 var(--space-3);
+  border-bottom: 1px solid var(--border);
   background: var(--surface-1);
 }
 
-.client-observability-heading,
-.client-observability-cursor {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-width: 0;
-}
-
 .client-observability-cursor input[type='range'] {
-  flex: 1 1 300px;
-  min-width: 160px;
-  max-width: 520px;
+  width: 100%;
+  min-width: 0;
   accent-color: var(--accent);
 }
 
 .client-observability-events {
   grid-area: events;
+  display: grid;
   min-width: 0;
+}
+
+/* In the narrow panel a long spine scrolls in place rather than pushing the charts away. */
+.client-observability-event-list {
+  display: grid;
+  gap: 6px;
+  max-height: 240px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  overscroll-behavior: contain;
 }
 
 .client-observability-analysis {
   grid-area: analysis;
   display: grid;
-  gap: 14px;
+  gap: var(--space-5);
   min-width: 0;
 }
 
@@ -2005,49 +2022,11 @@ textarea::placeholder {
   font-variant-numeric: tabular-nums;
 }
 
-/* Leave room for the expanded navigation and three readable panes. Laptop
- * screens keep the inventory above the investigation instead of squeezing
- * the client table beside the event history. */
-@media (min-width: 1800px) {
-  .client-observability-workspace.is-open {
-    grid-template-columns:
-      minmax(460px, 1fr)
-      minmax(190px, 220px) minmax(580px, 1.3fr);
-    grid-template-areas:
-      'list toolbar toolbar'
-      'list events analysis';
+@container (min-width: 760px) {
+  .client-observability-workspace {
+    grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
+    grid-template-areas: 'cursor cursor' 'events analysis';
   }
-}
-
-@media (min-width: 721px) and (max-width: 1799px) {
-  .client-observability-workspace.is-open {
-    grid-template-columns: minmax(180px, 0.45fr) minmax(0, 1.55fr);
-    grid-template-areas:
-      'list list'
-      'toolbar toolbar'
-      'events analysis';
-  }
-}
-
-@media (max-width: 720px) {
-  .client-observability-workspace,
-  .client-observability-workspace.is-open {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      'list'
-      'toolbar'
-      'events'
-      'analysis';
-  }
-
-  .client-observability-cursor {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .client-observability-cursor input[type='range'] {
-    width: 100%;
-    max-width: none;
-    min-width: 0;
-  }
+  .client-observability-events { position: sticky; top: 96px; }
+  .client-observability-event-list { max-height: calc(100vh - 320px); }
 }

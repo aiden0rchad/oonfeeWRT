@@ -271,34 +271,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Client observability, opened from a client row. ClientObservability renders
- * three siblings (toolbar, event spine, analysis) that name their own grid
- * areas in tokens.css; this host supplies the grid. Below the client list and
- * full width, not beside it, so the list keeps the whole page width: stacked
- * up to 720px (one readable column at 390px), then the toolbar across the top
- * with the spine and analysis side by side, as the Full screen lays them out
- * between 721px and 1799px. Tokens only, so both themes follow. */
-[data-view='clean'] .clean-clients .clean-client-observability {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-areas:
-    'toolbar'
-    'events'
-    'analysis';
-  gap: 14px;
-  align-items: start;
-  min-width: 0;
-}
-
-@media (min-width: 721px) {
-  [data-view='clean'] .clean-clients .clean-client-observability {
-    grid-template-columns: minmax(180px, 0.45fr) minmax(0, 1.55fr);
-    grid-template-areas:
-      'toolbar toolbar'
-      'events analysis';
-  }
-}
-
 [data-view='clean'] .clean-summary {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));

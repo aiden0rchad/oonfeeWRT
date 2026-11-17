@@ -28,6 +28,11 @@ export function usePanelMode(): PanelMode {
   const narrow = useMedia(NARROW_QUERY)
   return docked ? 'docked' : narrow ? 'sheet' : 'overlay'
 }
+/** The mode a panel shown full width takes: an overlay from 720 px (the sheet below is already full width). */
+export function useWidePanelMode(wide: boolean): PanelMode {
+  const mode = usePanelMode()
+  return wide && mode !== 'sheet' ? 'overlay' : mode
+}
 
 export interface PanelTab {
   id: string
@@ -65,7 +70,7 @@ export function PropertyPanel(props: PanelProps) {
 }
 
 function PanelBody({
-  name, glyph, meta, tabs, tab, onTab, tabsLabel = 'Sections', stepper, onClose, focusRow, focusRequest, children,
+  name, glyph, meta, tabs, tab, onTab, tabsLabel = 'Sections', stepper, onClose, focusRow, focusRequest, wide = false, onWide, children,
 }: {
   /** The subject's name: the heading, and the panel's accessible name. */
   name: string
@@ -84,9 +89,17 @@ function PanelBody({
   focusRow?: () => boolean
   /** A change moves focus to the heading: the subject was chosen with Enter or a click. */
   focusRequest?: number
+  /**
+   * Full width: the same panel over the whole content area, for a tab that does
+   * not read well in 440 px. It is then modal at every width (an overlay); below
+   * 720 px the sheet is already full width and the toggle is not offered.
+   */
+  wide?: boolean
+  /** Offers the "Full width" toggle in the header. */
+  onWide?: (wide: boolean) => void
   children: ReactNode
 }) {
-  const mode = usePanelMode()
+  const mode = useWidePanelMode(wide)
   const modal = mode !== 'docked'
   const { slot, setModal } = useContext(PanelHostContext)
   const ref = useRef<HTMLDivElement>(null)
@@ -206,6 +219,7 @@ function PanelBody({
         ref={ref}
         className="property-panel"
         data-mode={mode}
+        data-wide={wide && mode === 'overlay' ? 'true' : undefined}
         tabIndex={-1}
         role={modal ? 'dialog' : 'complementary'}
         aria-modal={modal || undefined}
@@ -220,6 +234,11 @@ function PanelBody({
             {meta && <div className="property-panel-meta">{meta}</div>}
           </div>
           <div className="property-panel-actions">
+            {onWide && mode !== 'sheet' && (
+              <PanelButton label="Full width" pressed={wide} onClick={() => onWide(!wide)}>
+                {wide ? <path d="M2.5 8h4m0 0-2-2m2 2-2 2M13.5 8h-4m0 0 2-2m-2 2 2 2" /> : <path d="M6.5 8h-4m0 0 2-2m-2 2 2 2M9.5 8h4m0 0-2-2m2 2-2 2" />}
+              </PanelButton>
+            )}
             {stepper && <>
               <PanelButton label={`Previous ${stepper.noun}`} onClick={stepper.onPrevious}>
                 <path d="m4 10 4-4 4 4" />
@@ -258,12 +277,12 @@ function PanelBody({
 /**
  * A 32 px icon button in the panel header (44 px under a coarse pointer). With
  * no handler it is at the end of the list: announced as unavailable but kept
- * focusable, so focus is not lost when the last row is reached.
+ * focusable, so focus is not lost when the last row is reached. `pressed` makes it a toggle.
  */
-function PanelButton({ label, onClick, children }: { label: string; onClick?: () => void; children: ReactNode }) {
+function PanelButton({ label, onClick, pressed, children }: { label: string; onClick?: () => void; pressed?: boolean; children: ReactNode }) {
   return (
     <button type="button" className="property-panel-button" aria-label={label} aria-disabled={onClick ? undefined : true}
-      onClick={onClick}>
+      aria-pressed={pressed} onClick={onClick}>
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
         strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">{children}</svg>
     </button>

@@ -7,7 +7,7 @@
   /* The grid sits on the page, no card around it. It reaches into the page padding by the
    * inline padding of its own toolbar and cells, so their text starts exactly where the page
    * content starts. */
-  --dg-gutter: var(--space-4);
+  --dg-gutter: var(--cell-pad-x);
   min-width: 0;
   margin-inline: calc(var(--dg-gutter) * -1);
   color: var(--text-primary);
@@ -51,7 +51,7 @@
   justify-content: space-between;
   gap: var(--space-3) var(--space-4);
   min-height: 48px;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-3) var(--dg-gutter);
 }
 
 .dg-toolbar-left,
@@ -320,7 +320,7 @@ button.dg-chip:hover { background: var(--surface-2); }
   z-index: 2;
   top: 0;
   height: 32px;
-  padding: 0 var(--space-4);
+  padding: 0 var(--cell-pad-x);
   overflow: hidden;
   border-bottom: 1px solid var(--border);
   background: var(--dg-bg);
@@ -376,8 +376,8 @@ button.dg-th-target:hover { color: var(--text-primary); }
 
 .dg-table td {
   height: var(--row-height);
-  /* 8 + 20 + 7 + the 1 px hairline = 36. */
-  padding: var(--space-3) var(--space-4) calc(var(--space-3) - 1px);
+  /* Half of what the 20 px line leaves above it, the same less the 1 px hairline below: 8 + 20 + 7 + 1 = 36 (32 when compact). */
+  padding: calc((var(--row-height) - var(--leading-sm)) / 2) var(--cell-pad-x) calc((var(--row-height) - var(--leading-sm)) / 2 - 1px);
   overflow: hidden;
   border-bottom: 1px solid var(--border);
   background: var(--dg-bg);
@@ -385,7 +385,7 @@ button.dg-th-target:hover { color: var(--text-primary); }
   white-space: nowrap;
 }
 
-/* The line box is pinned so a row is exactly 36 px, whatever the font. */
+/* The line box is pinned so a row is exactly the row height, whatever the font. */
 .dg-cell {
   display: block;
   height: var(--leading-sm);
@@ -441,13 +441,6 @@ button.dg-th-target:hover { color: var(--text-primary); }
   .dg-table td select { height: 28px; min-height: 28px; padding-block: 0; }
 }
 
-/* The one-line face: a 16 px glyph and a name, whatever the screen's own
- * identity styles say elsewhere. */
-.dg-table .inventory-identity { gap: var(--space-3); max-width: 100%; height: var(--leading-sm); }
-.dg-table .inventory-identity-glyph { width: 16px; height: 16px; border: 0; border-radius: 0; background: none; color: var(--text-secondary); }
-.dg-table .inventory-identity-glyph svg { width: 16px; height: 16px; }
-.dg-table .inventory-identity-copy > strong { font-weight: var(--weight-medium); }
-
 /* ---- states ---- */
 
 .dg-skeleton-rows { animation: dg-appear 0s 150ms both; }
@@ -459,7 +452,7 @@ button.dg-th-target:hover { color: var(--text-primary); }
   height: var(--row-height);
   border-bottom: 1px solid var(--border);
 }
-.dg-skeleton-row > span { padding: 0 var(--space-4); }
+.dg-skeleton-row > span { padding: 0 var(--cell-pad-x); }
 .dg-skeleton-row i {
   display: block;
   height: 12px;
@@ -470,7 +463,7 @@ button.dg-th-target:hover { color: var(--text-primary); }
 .dg-still,
 .dg-note {
   margin: 0;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-3) var(--dg-gutter);
   color: var(--text-muted);
   font-size: var(--text-xs);
 }
@@ -481,7 +474,7 @@ button.dg-th-target:hover { color: var(--text-primary); }
   justify-items: start;
   gap: var(--space-3);
   min-height: 144px;
-  padding: var(--space-6) var(--space-4);
+  padding: var(--space-6) var(--dg-gutter);
   color: var(--text-secondary);
 }
 .dg-state p { display: flex; align-items: center; margin: 0; max-width: 72ch; }
@@ -498,7 +491,7 @@ button.dg-th-target:hover { color: var(--text-primary); }
   justify-content: space-between;
   gap: var(--space-3) var(--space-4);
   min-height: 40px;
-  padding: var(--space-2) var(--space-4);
+  padding: var(--space-2) var(--dg-gutter);
   border-top: 1px solid var(--border);
   color: var(--text-secondary);
   font-size: var(--text-xs);

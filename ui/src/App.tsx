@@ -27,8 +27,10 @@ import type { PageTab } from './components/PageTabs'
 import type { PaletteEntry, PaletteTarget } from './lib/paletteSearch'
 import type { NavigationIconName } from './components/icons'
 import { live } from './lib/live'
-import { focusPageHeading, OpenDeviceContext } from './lib/pageHeading'
-import type { OpenDevice } from './lib/pageHeading'
+import { focusPageHeading, OpenPanelContext } from './lib/pageHeading'
+import type { OpenPanel } from './lib/pageHeading'
+import { applyDensity, densityChoices, readDensity } from './lib/density'
+import type { Density } from './lib/density'
 import { PanelHostContext } from './components/PropertyPanel'
 import './Shell.css'
 
@@ -196,16 +198,18 @@ const themeChoices: { id: ThemePreference; label: string }[] = [
 ]
 
 /**
- * The avatar and its popover: who is signed in, Account, Theme and Sign out. A
- * disclosure, not a menu: the theme choices are a radio group, and Tab walks
- * through the controls in order. Escape and an outside click close it; Escape
- * returns focus to the avatar.
+ * The avatar and its popover: who is signed in, Account, Theme, Density and
+ * Sign out. A disclosure, not a menu: the theme and density choices are radio
+ * groups, and Tab walks through the controls in order. Escape and an outside
+ * click close it; Escape returns focus to the avatar.
  */
-function AvatarMenu({ username, roleLabel, themePreference, onThemeChange, onAccount, canSignOut, signingOut, onSignOut }: {
+function AvatarMenu({ username, roleLabel, themePreference, onThemeChange, density, onDensityChange, onAccount, canSignOut, signingOut, onSignOut }: {
   username: string
   roleLabel: string
   themePreference: ThemePreference
   onThemeChange: (next: ThemePreference) => void
+  density: Density
+  onDensityChange: (next: Density) => void
   onAccount: () => void
   canSignOut: boolean
   signingOut: boolean
@@ -279,6 +283,16 @@ function AvatarMenu({ username, roleLabel, themePreference, onThemeChange, onAcc
               </label>
             ))}
           </fieldset>
+          <fieldset className="app-popover-section">
+            <legend>Density</legend>
+            {densityChoices.map((choice) => (
+              <label className="app-popover-choice" key={choice.id}>
+                <input type="radio" name={`${id}-density`} value={choice.id}
+                  checked={density === choice.id} onChange={() => onDensityChange(choice.id)} />
+                {choice.label}
+              </label>
+            ))}
+          </fieldset>
           {canSignOut && (
             <div className="app-popover-section">
               <button className="app-popover-row app-signout-control" type="button" disabled={signingOut} onClick={onSignOut}>
@@ -331,6 +345,7 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(settingsTabFromLocation)
   const [themePreference, setThemePreference] = useState<ThemePreference>(readThemePreference)
   const [systemDark, setSystemDark] = useState(systemPrefersDark)
+  const [density, setDensity] = useState<Density>(readDensity)
   const [navigationExpanded, setNavigationExpanded] = useState(false)
   // The rail is one tab stop: the id of the item that holds it (null = the current page's).
   const [railStop, setRailStop] = useState<string | null>(null)
@@ -359,8 +374,8 @@ export function App() {
   const updateSnoozes = useRef(new Map<string, number>())
   const mainRef = useRef<HTMLElement>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
-  // The device panel that is open on this screen, reported by the panel itself.
-  const [openDevice, setOpenDevice] = useState<OpenDevice | null>(null)
+  // The property panel that is open on this screen, reported by the panel itself.
+  const [openPanel, setOpenPanel] = useState<OpenPanel | null>(null)
   // The property panel's place in the shell: beside the content when docked,
   // and while it is a modal overlay or sheet the content behind it is inert.
   const [panelSlot, setPanelSlot] = useState<HTMLDivElement | null>(null)
@@ -377,7 +392,7 @@ export function App() {
   const clearProtectedState = useCallback(() => {
     setMobileNavigationOpen(false)
     setPaletteOpen(false)
-    setOpenDevice(null)
+    setOpenPanel(null)
     setItemRequest(null)
     refreshGeneration.current++
     dashboardRefresh.current?.abort()
@@ -534,6 +549,7 @@ export function App() {
       // Theme switching remains available when browser storage is blocked.
     }
   }, [themePreference])
+  useEffect(() => applyDensity(density), [density])
 
   // The Clean/Full switch is gone; drop the choice it stored.
   useEffect(() => {
@@ -872,13 +888,14 @@ export function App() {
     <div role="tabpanel" id="insights-panel" aria-labelledby={`insights-tab-${screen}`}>{content}</div>
   )
   // When something is open inside the page, the title is a trail of real links
-  // with the current level last: an open device, or a Settings section.
-  const openDeviceRecord = openDevice ? devices.find((d) => d.id === openDevice.id) : undefined
+  // with the current level last: an open device or client, or a Settings section.
+  const openDeviceRecord = openPanel && 'device' in openPanel ? devices.find((d) => d.id === openPanel.device) : undefined
+  const openPanelName = openPanel && ('name' in openPanel ? openPanel.name : openDeviceRecord?.name || openDeviceRecord?.mac || 'Device')
   const trail: { parent: { label: string; href: string; go: () => void }; current: string } | null =
     screen === 'adopt'
       ? { parent: { label: screenNames.devices, href: screenPath('devices'), go: () => navigate('devices') }, current: title }
-    : openDevice && (screen === 'devices' || screen === 'topology')
-      ? { parent: { label: title, href: screenPath(screen), go: openDevice.close }, current: openDeviceRecord?.name || openDeviceRecord?.mac || 'Device' }
+    : openPanel && openPanelName && (screen === 'devices' || screen === 'topology' || screen === 'clients')
+      ? { parent: { label: title, href: screenPath(screen), go: openPanel.close }, current: openPanelName }
     : screen === 'settings' && settingsTab !== 'network'
       ? { parent: { label: title, href: screenPath('settings'), go: () => navigate('settings') }, current: settingsLabels[settingsTab] }
     : null
@@ -973,6 +990,8 @@ export function App() {
                 roleLabel={roleLabel}
                 themePreference={themePreference}
                 onThemeChange={setThemePreference}
+                density={density}
+                onDensityChange={setDensity}
                 onAccount={() => navigate('accounts')}
                 canSignOut={!isDemo}
                 signingOut={signingOut}
@@ -1009,7 +1028,7 @@ export function App() {
             </div>
           )}
           <PanelHostContext.Provider value={panelHost}>
-          <OpenDeviceContext.Provider value={setOpenDevice}>
+          <OpenPanelContext.Provider value={setOpenPanel}>
           <ScreenBoundary key={screen} name={title}>
             {screen === 'dashboard' && (dash
               ? <Dashboard data={dash} devices={devices} devicesLoaded={devicesLoaded}
@@ -1037,7 +1056,8 @@ export function App() {
             )}
             {screen === 'clients' && (
               <Clients
-                openClient={itemRequest?.type === 'client' ? itemRequest.client : null} onOpenClientHandled={clearItemRequest} />
+                openClient={itemRequest?.type === 'client' ? itemRequest.client : null} onOpenClientHandled={clearItemRequest}
+                onReviewChanges={() => navigate('settings')} />
             )}
             {screen === 'policy' && (
               <PolicyEngine onReviewChanges={() => navigate('settings')} />
@@ -1073,7 +1093,7 @@ export function App() {
               }} />,
             )}
           </ScreenBoundary>
-          </OpenDeviceContext.Provider>
+          </OpenPanelContext.Provider>
           </PanelHostContext.Provider>
         </main>
         <div ref={setPanelSlot} className="app-panel-slot" inert={mobileNavigationOpen || undefined} />
