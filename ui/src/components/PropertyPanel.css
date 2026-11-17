@@ -159,6 +159,17 @@
 
 .property-panel-content:focus-visible { outline-offset: -2px; }
 
+/* The footer: a form's actions and their two-step confirmations, always in reach however long the body. */
+.property-panel-footer {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-top: 1px solid var(--border);
+}
+
 .property-panel-sr,
 .prop-copy-message:empty {
   position: absolute;

@@ -70,7 +70,7 @@ export function PropertyPanel(props: PanelProps) {
 }
 
 function PanelBody({
-  name, glyph, meta, tabs, tab, onTab, tabsLabel = 'Sections', stepper, onClose, focusRow, focusRequest, wide = false, onWide, children,
+  name, glyph, meta, tabs, tab, onTab, tabsLabel = 'Sections', stepper, onClose, focusRow, focusRequest, wide = false, onWide, footer, children,
 }: {
   /** The subject's name: the heading, and the panel's accessible name. */
   name: string
@@ -97,6 +97,8 @@ function PanelBody({
   wide?: boolean
   /** Offers the "Full width" toggle in the header. */
   onWide?: (wide: boolean) => void
+  /** A row fixed below the body, outside its scroll: the actions of a form and their confirmations. */
+  footer?: ReactNode
   children: ReactNode
 }) {
   const mode = useWidePanelMode(wide)
@@ -267,6 +269,7 @@ function PanelBody({
             {children}
           </div>
         </div>
+        {footer != null && <div className="property-panel-footer">{footer}</div>}
         {!modal && <div className="property-panel-sr" aria-live="polite">{announcement}</div>}
       </div>
     </>

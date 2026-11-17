@@ -70,8 +70,10 @@
 .app-rail[data-expanded='true'] .app-nav-item[aria-current='page']::before { left: calc(var(--space-3) * -1 - 1px); }
 
 /* "Something here needs you": 6 px, no digit, no halo. */
-.controller-update-nav-dot { position: absolute; top: var(--space-2); right: var(--space-2); width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-.app-rail[data-expanded='true'] .controller-update-nav-dot { top: 50%; right: var(--space-3); margin-top: -3px; }
+.controller-update-nav-dot, .app-nav-alert-dot { position: absolute; top: var(--space-2); right: var(--space-2); width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+/* An open alert incident: the same mark in the critical colour, on Insights. */
+.app-nav-alert-dot { background: var(--critical); }
+.app-rail[data-expanded='true'] :is(.controller-update-nav-dot, .app-nav-alert-dot) { top: 50%; right: var(--space-3); margin-top: -3px; }
 .controller-update-sr-only { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; margin: -1px !important; overflow: hidden !important; clip: rect(0, 0, 0, 0) !important; white-space: nowrap !important; border: 0 !important; }
 
 .app-tooltip {
@@ -136,7 +138,7 @@
   .app-palette-control svg { margin-inline: auto; }
 }
 
-.app-menu-button { place-items: center; flex: 0 0 44px; width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--radius-2); background: transparent; color: var(--text-primary); cursor: pointer; }
+.app-menu-button { position: relative; place-items: center; flex: 0 0 44px; width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--radius-2); background: transparent; color: var(--text-primary); cursor: pointer; }
 .app-menu-button svg { width: 20px; height: 20px; stroke-width: 1.5; }
 .app-menu-button:hover { background: var(--surface-2); }
 
@@ -347,6 +349,6 @@ main[tabindex='-1']:focus-visible { outline: none; }
 }
 
 @media (forced-colors: active) {
-  .ui-status-dot, .app-nav-item[aria-current='page']::before, .controller-update-nav-dot, .app-connection::before { forced-color-adjust: none; }
+  .ui-status-dot, .app-nav-item[aria-current='page']::before, .controller-update-nav-dot, .app-nav-alert-dot, .app-connection::before { forced-color-adjust: none; }
   .app-avatar { border-color: ButtonText; }
 }

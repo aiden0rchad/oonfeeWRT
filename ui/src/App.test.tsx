@@ -50,7 +50,21 @@ vi.mock('./screens/Dashboard', () => ({
 }))
 vi.mock('./screens/Statistics', () => ({ Statistics: () => <p>Statistics screen</p> }))
 vi.mock('./screens/Reports', () => ({ Reports: () => <p>Reports screen</p> }))
-vi.mock('./screens/Alerts', () => ({ Alerts: () => <p>Alerts screen</p> }))
+// The stand-in reports a recovery the way the real screen does: its own load, numbered when it starts.
+vi.mock('./screens/Alerts', async () => {
+  const { nextAlertsRequest } = await import('./lib/alerts')
+  return {
+    Alerts: ({ onAlerts }: { onAlerts?: (data: unknown, order: number) => void }) => (
+      <div>
+        <p>Alerts screen</p>
+        <button onClick={() => onAlerts?.({ rules: [], incidents: [], evaluated_at: null, counts: { open_incidents: 0 },
+          delivery: { configured: false, enabled: false, host: '', last_attempt_at: null, last_success_at: null, last_error: '' } }, nextAlertsRequest())}>
+          Screen load reports recovery
+        </button>
+      </div>
+    ),
+  }
+})
 vi.mock('./screens/Adopt', () => ({ Adopt: () => <p>Adopt screen</p> }))
 vi.mock('./screens/Firmware', () => ({ Firmware: () => <h2>Firmware inventory</h2> }))
 vi.mock('./screens/Integrations', () => ({ Integrations: () => <h2>Integration connections</h2> }))
@@ -618,6 +632,65 @@ describe('App session boundaries', () => {
       const deviceSignal = mocks.api.devices.mock.calls[0][0] as AbortSignal
       view.unmount()
       expect(deviceSignal.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('marks Insights while an alert incident is open and keeps the mark when a later load fails', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      signedIn()
+      const alerts = (open: number) => ({ rules: [], incidents: [], evaluated_at: null, counts: { open_incidents: open },
+        delivery: { configured: false, enabled: false, host: '', last_attempt_at: null, last_success_at: null, last_error: '' } })
+      mocks.api.alerts.mockResolvedValueOnce(alerts(2)).mockRejectedValueOnce(new Error('alerts offline')).mockResolvedValue(alerts(0))
+      render(<App />)
+      const insights = await screen.findByRole('button', { name: 'Insights' })
+      await waitFor(() => expect(insights.querySelector('.app-nav-alert-dot')).toBeTruthy())
+      expect(insights.getAttribute('aria-describedby')).toBe('insights-incident-status')
+      expect(document.getElementById('insights-incident-status')?.textContent).toBe('2 alert incidents are open')
+      // Below 720 px the rail is a closed drawer: the button that opens it carries the same mark and description.
+      const menu = screen.getByRole('button', { name: 'Open navigation' })
+      expect(menu.querySelector('.app-nav-alert-dot')).toBeTruthy()
+      expect(menu.getAttribute('aria-describedby')).toBe('insights-incident-status')
+
+      // Missing evidence is not a recovery: the failed reload leaves the mark.
+      act(() => vi.advanceTimersByTime(60_000))
+      await waitFor(() => expect(mocks.api.alerts).toHaveBeenCalledTimes(2))
+      await settle()
+      expect(insights.querySelector('.app-nav-alert-dot')).toBeTruthy()
+
+      // A load that reports none clears it.
+      act(() => vi.advanceTimersByTime(60_000))
+      await waitFor(() => expect(insights.querySelector('.app-nav-alert-dot')).toBeNull())
+      expect(insights.hasAttribute('aria-describedby')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('lets only the newest alert load set the Insights mark, and leaves polling to the Alerts screen while it is open', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      signedIn()
+      let releaseShellPoll: (value: unknown) => void = () => {}
+      mocks.api.alerts.mockImplementationOnce(() => new Promise((resolve) => { releaseShellPoll = resolve }))
+      render(<App />)
+      const insights = await screen.findByRole('button', { name: 'Insights' })
+      await waitFor(() => expect(mocks.api.alerts).toHaveBeenCalledTimes(1))
+
+      fireEvent.click(insights)
+      fireEvent.click(await screen.findByRole('tab', { name: 'Alerts' }))
+      // The screen's newer load reports recovery; then the shell's older poll arrives saying one is open.
+      fireEvent.click(await screen.findByRole('button', { name: 'Screen load reports recovery' }))
+      await act(async () => releaseShellPoll({ rules: [], incidents: [], evaluated_at: null, counts: { open_incidents: 1 },
+        delivery: { configured: false, enabled: false, host: '', last_attempt_at: null, last_success_at: null, last_error: '' } }))
+      await settle()
+      expect(insights.querySelector('.app-nav-alert-dot')).toBeNull()
+
+      act(() => vi.advanceTimersByTime(60_000))
+      await settle()
+      expect(mocks.api.alerts).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
     }

@@ -241,6 +241,21 @@ export function dateTime(
   return `${date.getDate()} ${months[date.getMonth()]}${year}, ${time}`
 }
 
+/** The clock part of `dateTime` with seconds: "18:05:00". For a row under a date header (Logs). */
+export function clockTime(ts: Maybe): string {
+  if (!isNumber(ts)) return UNKNOWN
+  const date = new Date(ts * 1000)
+  return `${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}:${twoDigits(date.getSeconds())}`
+}
+
+/** The day part of `dateTime`: "14 Nov", with the year only when it is not the current one. */
+export function calendarDay(ts: Maybe, now: number = Date.now()): string {
+  if (!isNumber(ts)) return UNKNOWN
+  const date = new Date(ts * 1000)
+  const year = date.getFullYear() === new Date(now).getFullYear() ? '' : ` ${date.getFullYear()}`
+  return `${date.getDate()} ${months[date.getMonth()]}${year}`
+}
+
 /** `dateTime` for a timestamp in epoch milliseconds, the unit some API fields use. */
 export function dateTimeMs(
   ms: Maybe,

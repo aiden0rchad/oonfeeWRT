@@ -635,7 +635,8 @@ test('/insights redirects to /statistics; the four Insights tabs each have a URL
   const tab = (name: string) => tablist.getByRole('tab', { name, exact: true })
   expect(await tablist.getByRole('tab').allTextContents()).toEqual(['Statistics', 'Reports', 'Alerts', 'Logs'])
   await expect(tab('Statistics')).toHaveAttribute('aria-selected', 'true')
-  const panel = page.getByRole('tabpanel')
+  // Alerts and Logs hold their own section tabs and panel inside this one.
+  const panel = page.locator('#insights-panel')
   await expect(panel).toHaveAttribute('aria-labelledby', await tab('Statistics').getAttribute('id') as string)
   await expect(tab('Statistics')).toHaveAttribute('aria-controls', 'insights-panel')
 

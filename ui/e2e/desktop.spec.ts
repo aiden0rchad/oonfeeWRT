@@ -354,14 +354,20 @@ for (const width of [320, 1280]) {
 test('owner creates a disabled alert rule without enabling or contacting a webhook', async ({ page }) => {
   const unexpected = await installControllerFixture(page, topology, { statistics: true })
   const submitted: unknown[] = []
+  const stored: unknown[] = []
   await page.route('**/api/v1/alerts/rules', async (route) => {
     expect(route.request().method()).toBe('POST')
     const body = route.request().postDataJSON()
     submitted.push(body)
-    await route.fulfill({ status: 201, json: { id: 1, ...body, state: 'disabled', since: null, value: null, observed_at: null, reason: 'Rule is disabled' } })
+    const rule = { id: 1, ...body, state: 'disabled', since: null, value: null, observed_at: null, reason: 'Rule is disabled' }
+    stored.push(rule)
+    await route.fulfill({ status: 201, json: rule })
   })
-  await page.goto('/alerts')
+  // The reload after the save lists what the controller now holds, as a real controller would.
+  await page.route('**/api/v1/alerts', (route) => route.fulfill({ json: { ...alertFixture(), rules: stored } }))
+  await page.goto('/alerts?tab=rules')
   await page.getByRole('button', { name: 'Create rule' }).click()
+  await expect(page.getByRole('heading', { level: 2, name: 'New alert rule' })).toBeVisible()
   await page.getByLabel('Rule name', { exact: true }).fill('Gateway offline')
   await expect(page.getByLabel('Enable this rule')).not.toBeChecked()
   await page.getByRole('button', { name: 'Save rule', exact: true }).click()
@@ -378,10 +384,20 @@ test('viewer alerts preserve open incidents when current evidence is unknown and
       hold_seconds: 300, cooldown_seconds: 3600, enabled: true, state: 'unknown', since: null, value: null, observed_at: null, reason: 'Waiting for fresh evidence' }],
   } }))
   await page.goto('/alerts')
-  await expect(page.getByText('Awaiting evidence', { exact: true })).toBeVisible()
-  await expect(page.locator('.alerts-summary').getByText('101', { exact: true })).toBeVisible()
+  // Incidents: the count stays although none of the 101 is listed and the evaluation is stale.
+  await expect(page.getByText(/101 incidents are open/)).toBeVisible()
+  await expect(page.getByText(/No open incidents/)).toHaveCount(0)
   await expect(page.getByText(/Rule evaluation is not recent/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Insights', exact: true }).locator('.app-nav-alert-dot')).toHaveCount(1)
+  await page.getByRole('tab', { name: 'Rules', exact: true }).click()
+  await expect(page.getByText('Awaiting evidence', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Create rule' })).toHaveCount(0)
+  await page.getByText('Gateway offline', { exact: true }).click()
+  const panel = page.locator('.property-panel')
+  await expect(panel.getByRole('heading', { name: 'What to check' })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Save rule' })).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Delete' })).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Delivery', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Save delivery settings' })).toHaveCount(0)
   expect(unexpected).toEqual([])
 })
@@ -1168,7 +1184,10 @@ async function contrastRatio(locator: Locator) {
     }
     const style = getComputedStyle(element)
     const foreground = luminance(style.color)
-    const background = luminance(style.backgroundColor)
+    // A transparent control (a page tab) sits on the nearest ancestor that paints a background.
+    let painted: Element | null = element
+    while (painted && /rgba\(.*,\s*0\)|transparent/.test(getComputedStyle(painted).backgroundColor)) painted = painted.parentElement
+    const background = luminance(getComputedStyle(painted ?? document.body).backgroundColor)
     return (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05)
   })
 }
@@ -1532,22 +1551,19 @@ for (const viewport of [
     }
 
     await page.goto('/logs')
-    const sources = page.getByRole('group', { name: 'Information: General event sources' })
+    // The sources line is a caveat with its "What is not collected?" popover, not a notice box.
     const ipv6 = page.getByRole('group', { name: 'Warning: IPv6 router advertisements' })
-    for (const notice of [sources, ipv6]) {
-      await expect(notice).toHaveAttribute('data-compact', 'true')
-      await expectWithinMain(page, notice)
-    }
+    await expect(ipv6).toHaveAttribute('data-compact', 'true')
+    await expectWithinMain(page, ipv6)
     await expect(ipv6.getByText('Warning', { exact: true })).toBeVisible()
     await expect(ipv6.getByText(
       /LAN IPv6 advertisements have no usable upstream route.*IPv4 is unaffected/,
     )).toBeVisible()
-    const sourceDisclosure = sources.getByRole('button', {
-      name: 'More information about event sources',
-    })
+    const sourceDisclosure = page.getByRole('button', { name: 'What is not collected?' })
+    await expectWithinMain(page, sourceDisclosure)
     await sourceDisclosure.focus()
     await sourceDisclosure.press('Enter')
-    const sourceDialog = page.getByRole('dialog', { name: 'Information: General event sources' })
+    const sourceDialog = page.getByRole('dialog', { name: 'General event sources' })
     await expect(sourceDialog).toBeVisible()
     await expectWithinMain(page, sourceDialog)
     await expect(sourceDialog).toContainText(/Packet-flow\/NFLOG/)
@@ -1572,9 +1588,8 @@ for (const viewport of [
     await expect(ipv6Dialog).toBeHidden()
     await expect(ipv6Disclosure).toBeFocused()
     if (viewport.width >= 1000) {
-      expect((await sources.boundingBox())!.height).toBeLessThanOrEqual(64)
       expect((await ipv6.boundingBox())!.height).toBeLessThanOrEqual(72)
-      const borders = await sources.evaluate((element) => {
+      const borders = await ipv6.evaluate((element) => {
         const style = getComputedStyle(element)
         return { perimeter: style.borderTopColor, rail: style.borderLeftColor }
       })
@@ -2050,9 +2065,9 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
       await page.getByRole('button', { name: 'Insights', exact: true }).click()
       await page.getByRole('tab', { name: 'Logs', exact: true }).click()
       await expect(page.getByRole('heading', { level: 1, name: 'Insights' })).toHaveCount(1)
-      const eventView = page.getByRole('group', { name: 'Event view' })
+      const eventView = page.getByRole('tablist', { name: 'Event views' })
       await expect(eventView).toBeVisible()
-      await expect(eventView.getByRole('button', { name: 'General' })).toHaveAttribute('aria-pressed', 'true')
+      await expect(eventView.getByRole('tab', { name: 'General' })).toHaveAttribute('aria-selected', 'true')
       overflow = await readOverflow(page)
       expect(overflow.document).toBeLessThanOrEqual(1)
       expect(overflow.main).toBeLessThanOrEqual(1)
@@ -2101,7 +2116,7 @@ test('390x844 responsive routes keep controls and state in view', async ({ page 
   await expect(page.getByRole('tab', { name: 'Logs', exact: true })).toHaveAttribute('aria-selected', 'true')
   expect(await page.locator('.logs-page').evaluate((element) =>
     getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)).toBe(1)
-  await expectWithinMain(page, page.getByRole('group', { name: 'Event view' }))
+  await expectWithinMain(page, page.getByRole('tablist', { name: 'Event views' }))
   await expectWithinMain(page, page.locator('.logs-page .dg-footer').getByRole('button', { name: 'Next' }))
 
   await page.goto('/accounts')
@@ -2247,7 +2262,7 @@ for (const theme of ['dark', 'light'] as const) {
     await page.goto('/logs')
     await chooseTheme(page, theme)
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-    expect(await contrastRatio(page.getByRole('button', { name: 'General' }))).toBeGreaterThanOrEqual(4.5)
+    expect(await contrastRatio(page.getByRole('tab', { name: 'General' }))).toBeGreaterThanOrEqual(4.5)
 
     await page.goto('/policy')
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)

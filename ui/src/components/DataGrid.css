@@ -426,6 +426,22 @@ button.dg-th-target:hover { color: var(--text-primary); }
 
 .dg-spacer > td { height: auto; padding: 0; border: 0; }
 
+/* A group header (Logs: the date): 32 px at every density and pointer, so windowing can place rows without
+ * measuring it (GROUP_HEIGHT). 8 + 16 + 7 + the 1 px hairline. Not a target, so no 44 px rule. */
+.dg .dg-table tr.dg-group > td {
+  height: 32px;
+  padding: var(--space-3) var(--cell-pad-x) calc(var(--space-3) - 1px);
+  border-bottom: 1px solid var(--border);
+  background: var(--dg-bg);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-xs);
+}
+.dg .dg-table tr.dg-group .dg-cell { height: var(--leading-xs); }
+.dg[data-mode='list'] .dg-table tr.dg-group { display: block; }
+.dg[data-mode='list'] .dg-table tr.dg-group > td { padding-inline: var(--space-5); }
+
 /* A cell that holds a control: the control is centred in the row instead of
  * being cut to the 20 px text line, and a fine pointer gets a 28 px control so
  * the row stays 36 px. Coarse pointers keep the 44 px targets and 44 px rows. */

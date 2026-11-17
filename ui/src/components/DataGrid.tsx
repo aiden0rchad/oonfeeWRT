@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { NARROW_QUERY, useMedia } from '../lib/media'
 import { useDensity } from '../lib/density'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
@@ -62,6 +62,8 @@ const OVERSCAN = 8
  *  keeps the browser's find-in-page working over every row. */
 const VIRTUALIZE_ABOVE = 150
 const HEADER_HEIGHT = 32
+/** A group header row, pinned in CSS (`.dg-group`) so windowing can place rows without measuring. */
+const GROUP_HEIGHT = 32
 const SUBJECT_MIN = 180
 const RESIZE_STEP = 16
 const PAGE_SIZES = [50, 100, 250, 500]
@@ -142,6 +144,22 @@ export interface DataGridProps<T> {
   list?: { state?: string | ListCell<T>; facts?: Array<string | ListCell<T>> }
   /** The property panel this table opens (design direction 4.3). */
   panel?: GridPanel<T>
+  /** A header row before each run of rows that share a group (Logs: the date). */
+  group?: GridGroup<T>
+}
+
+/**
+ * Rows grouped under a header row wherever `of` changes from the row before.
+ * Groups are drawn while the rows are in the order given, or sorted by `column`;
+ * sorted by anything else they would split. The header row is hidden from
+ * assistive technology (it would break the row count), so each row must carry
+ * the same fact itself: Logs puts the date, visually hidden, in the time cell.
+ */
+export interface GridGroup<T> {
+  of: (row: T) => string
+  label: (row: T) => ReactNode
+  /** The column whose sort keeps the groups. */
+  column?: string
 }
 
 export interface GridPanel<T> {
@@ -165,7 +183,7 @@ export interface GridPanel<T> {
  */
 export function DataGrid<T>({
   rows, columns, rowKey, noun, onRowClick, tableLabel, totalRows, rowOffset = 0, prefs, onPrefsChange,
-  count, filters, search, exportAction, action, empty = 'Nothing to show.', emptyAction, status, paging, list, panel,
+  count, filters, search, exportAction, action, empty = 'Nothing to show.', emptyAction, status, paging, list, panel, group,
 }: DataGridProps<T>) {
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
@@ -219,6 +237,22 @@ export function DataGrid<T>({
       const bv = by(b)
       if (av === bv) return 0
       return (av < bv ? -1 : 1) * sort.dir
+    })
+  }
+
+  // Group headers: where each run starts, and how many headers stand at or before each row.
+  const grouped = group !== undefined && view.length > 0 && !(sort && sortColumn?.sortBy && sort.key !== group.column)
+  const starts: boolean[] = []
+  const heads: number[] = []
+  if (grouped && group) {
+    let count = 0
+    let previous: string | undefined
+    view.forEach((row, i) => {
+      const key = group.of(row)
+      starts[i] = i === 0 || key !== previous
+      if (starts[i]) count++
+      heads[i] = count
+      previous = key
     })
   }
 
@@ -333,28 +367,46 @@ export function DataGrid<T>({
   useEffect(() => () => { if (tipTimer.current) clearTimeout(tipTimer.current) }, [])
 
   const activeCursor = Math.min(cursor, Math.max(0, view.length - 1))
+  // Body offsets: where row i starts (below its group header, if it opens a group), where its block starts
+  // (the header included), and the body's whole height.
+  const bodyHeight = view.length * rowH + (grouped ? heads[view.length - 1] * GROUP_HEIGHT : 0)
+  const rowTop = (i: number) => i * rowH + (grouped ? heads[i] * GROUP_HEIGHT : 0)
+  const blockTop = (i: number) => i >= view.length ? bodyHeight : rowTop(i) - (grouped && starts[i] ? GROUP_HEIGHT : 0)
+  /** The row whose block holds body offset `y`. */
+  const rowAt = (y: number) => {
+    if (!grouped) return Math.floor(y / rowH)
+    let lo = 0
+    let hi = view.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (blockTop(mid) <= y) lo = mid
+      else hi = mid - 1
+    }
+    return lo
+  }
   let first = 0
   let last = view.length
   if (virtual) {
-    first = Math.max(0, Math.floor(scrollTop / rowH) - OVERSCAN)
-    last = Math.min(view.length, Math.ceil((scrollTop + viewport) / rowH) + OVERSCAN)
+    first = Math.max(0, rowAt(scrollTop) - OVERSCAN)
+    last = Math.min(view.length, rowAt(scrollTop + viewport) + 1 + OVERSCAN)
   }
   const slice = virtual ? view.slice(first, last) : view
   // The one row in the Tab order. A windowed grid may not draw the cursor's row
   // (a sort or refresh moved the open row away, or the list was scrolled):
   // then the first drawn row takes the stop, and focusing it moves the cursor.
   const tabStop = virtual && (activeCursor < first || activeCursor >= last)
-    ? Math.min(last - 1, Math.max(first, Math.floor(scrollTop / rowH)))
+    ? Math.min(last - 1, Math.max(first, rowAt(scrollTop)))
     : activeCursor
 
-  /** Scrolls a windowed grid so row `index` is drawn and inside the box. */
+  /** Scrolls a windowed grid so row `index`, and the group header it opens, is drawn and inside the box. */
   const reveal = (index: number) => {
     const el = scroller.current
     if (!virtual || !el) return
-    const top = index * rowH
+    const top = blockTop(index)
+    const bottom = rowTop(index) + rowH
     const headerH = narrow ? 0 : HEADER_HEIGHT
     if (top < el.scrollTop) el.scrollTop = top
-    else if (top + rowH > el.scrollTop + el.clientHeight - headerH) el.scrollTop = top + rowH - el.clientHeight + headerH
+    else if (bottom > el.scrollTop + el.clientHeight - headerH) el.scrollTop = bottom - el.clientHeight + headerH
   }
 
   const moveTo = (index: number) => {
@@ -394,7 +446,9 @@ export function DataGrid<T>({
     if (td.dataset.kind === 'mac' || td.dataset.kind === 'ip') return false
     const inner = td.firstElementChild as HTMLElement | null
     if (!inner) return false
-    return [inner, ...Array.from(inner.querySelectorAll<HTMLElement>('*'))].some((el) => el.scrollWidth > el.clientWidth + 1)
+    // A visually hidden fact (the date in a grouped Logs time cell) is 1 px wide by design, not cut short.
+    return [inner, ...Array.from(inner.querySelectorAll<HTMLElement>('*'))]
+      .some((el) => !el.classList.contains('dg-sr-only') && el.scrollWidth > el.clientWidth + 1)
   }
   const headerOf = (key: string | undefined) => columns.find((c) => c.key === key)?.header ?? ''
   const showRowTip = (row: HTMLElement) => {
@@ -625,15 +679,21 @@ export function DataGrid<T>({
     >
       {/* Spacers carry the height of the rows that are not rendered, so the scrollbar reflects the whole grid. */}
       {virtual && first > 0 && (
-        <tr className="dg-spacer" style={{ height: first * rowH }} aria-hidden>
+        <tr className="dg-spacer" style={{ height: blockTop(first) }} aria-hidden>
           <td colSpan={shown.length} />
         </tr>
       )}
       {slice.map((row, i) => {
         const index = first + i
+        const key = rowKey(row)
         return (
+          <Fragment key={key}>
+          {grouped && starts[index] && group && (
+            <tr className="dg-group" aria-hidden="true">
+              <td colSpan={shown.length}><span className="dg-cell">{group.label(row)}</span></td>
+            </tr>
+          )}
           <tr
-            key={rowKey(row)}
             data-row
             role={narrow ? 'row' : undefined}
             data-index={index}
@@ -651,10 +711,11 @@ export function DataGrid<T>({
               </td>
             ))}
           </tr>
+          </Fragment>
         )
       })}
       {virtual && last < view.length && (
-        <tr className="dg-spacer" style={{ height: (view.length - last) * rowH }} aria-hidden>
+        <tr className="dg-spacer" style={{ height: bodyHeight - blockTop(last) }} aria-hidden>
           <td colSpan={shown.length} />
         </tr>
       )}
@@ -777,7 +838,8 @@ export function DataGrid<T>({
       )}
       {paging && (
         <div className="dg-footer">
-          <span className="dg-range">{paging.total === 0 ? '0 of 0' : range(from, to, paging.total)}</span>
+          {/* An empty result says so in the table's own sentence; "0 of 0" would print a zero as a fact. */}
+          {paging.total > 0 && <span className="dg-range">{range(from, to, paging.total)}</span>}
           <div className="dg-footer-controls">
             <label>
               Rows per page

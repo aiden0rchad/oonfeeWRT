@@ -1,31 +1,57 @@
-.alerts-page { display: grid; gap: 20px; max-width: 1500px; margin: 0 auto; }
-.alerts-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.alerts-summary > div { padding: 22px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-1); display: grid; gap: 6px; }
-.alerts-summary span, .alerts-summary small { color: var(--text-secondary); font-size: 12px; }
-.alerts-summary strong { font-size: 30px; font-variant-numeric: tabular-nums; font-weight: 600; letter-spacing: -.035em; }
-.alerts-summary strong.alerts-summary-word { font-size: 25px; }
-.alerts-summary small { color: var(--text-muted); overflow-wrap: anywhere; }
-.alerts-fields { border: 0; padding: 0; margin: 0 0 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
-.alerts-fields > label { color: var(--text-secondary); font-size: 12px; display: grid; align-content: start; gap: 4px; }
-.alerts-fields select { width: 100%; height: 36px; }
-.alerts-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 16px; }
-.alerts-hint { color: var(--text-secondary); line-height: 1.7; margin: 0 0 14px; max-width: 110ch; }
-.alerts-checkbox { display: flex; align-items: center; gap: 8px; min-height: 36px; }
-.alerts-notice { color: var(--accent-text); background: var(--accent-soft); padding: 12px 16px; border-radius: 10px; }
-.alert-rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 370px), 1fr)); gap: 14px; }
-.alert-rule { padding: 22px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-1); min-width: 0; }
-.alert-rule-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-.alert-rule h2 { font-size: 15px; margin: 0 0 5px; overflow-wrap: anywhere; }
-.alert-rule-heading p, .alert-rule-reason, .alert-rule details p { color: var(--text-secondary); font-size: 12px; line-height: 1.65; }
-.alert-rule-heading p { margin: 0; }
-.alert-rule-reason { margin: 18px 0 12px; }
-.alert-rule-facts { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: var(--text-xs); color: var(--text-muted); }
-.alert-rule details { margin-top: 16px; font-size: 12px; }
-.alert-rule summary { cursor: pointer; color: var(--accent-text); }
-.alert-state { display: inline-flex; padding: 4px 9px; border: 1px solid var(--border); border-radius: 20px; font-size: var(--text-xs); color: var(--text-secondary); white-space: nowrap; }
-.alert-state[data-state='firing'] { color: var(--critical); border-color: var(--critical); }
-.alert-state[data-state='pending'] { color: var(--accent-text); }
-.alert-incidents > article { display: grid; grid-template-columns: 1.4fr 1fr 1fr; align-items: start; gap: 16px; padding: 16px 0; border-top: 1px solid var(--border); }
-.alert-incidents p { color: var(--text-muted); font-size: var(--text-xs); margin: 5px 0 0; overflow-wrap: anywhere; }
-.alert-delivery-status { display: flex; flex-wrap: wrap; gap: 12px 26px; color: var(--text-secondary); margin-bottom: 16px; }
-@media (max-width: 720px) { .alerts-summary { grid-template-columns: 1fr; } .alerts-summary > div { grid-template-columns: 1fr auto; align-items: center; padding: 16px; } .alerts-summary small { grid-column: 1 / -1; } .alert-incidents > article { grid-template-columns: 1fr; gap: 10px; } }
+/* Insights → Alerts (design direction section 2): three tabs, no summary cards.
+   Incidents and Rules are the shared table; a rule opens in the property panel,
+   whose footer holds Save, Cancel and the two-step delete. */
+.alerts-page { display: grid; gap: var(--space-5); min-width: 0; max-width: 1400px; }
+
+/* The section tabs and Refresh on one row; the tabs are the shared page tabs, set into the page. */
+.alerts-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-width: 0; }
+.alerts-bar .page-tabs { flex: 1 1 auto; min-width: 0; padding: 0; }
+.alerts-bar > .ui-button { margin-left: auto; }
+
+.alerts-content { display: grid; gap: var(--space-5); min-width: 0; }
+.alerts-content:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.alerts-section { display: grid; gap: var(--space-3); min-width: 0; }
+.alerts-heading { margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-semibold); line-height: var(--leading-sm); }
+.alerts-caveat { margin-top: 0; column-gap: var(--space-4); }
+
+.alerts-empty, .alerts-text, .alerts-note, .alerts-notice {
+  min-width: 0; max-width: 72ch; margin: 0; color: var(--text-secondary);
+  font-size: var(--text-sm); line-height: var(--leading-sm); overflow-wrap: anywhere;
+}
+.alerts-empty { color: var(--text-primary); }
+.alerts-notice { color: var(--text-primary); }
+.alerts-reason { color: var(--text-secondary); }
+
+/* Delivery: the facts as a property list, then the owner's form, at a reading width. */
+.alerts-delivery { max-width: 640px; gap: var(--space-4); }
+.alerts-delivery form, .alerts-panel-form { display: grid; gap: var(--space-4); min-width: 0; }
+
+.alerts-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: var(--space-4); min-width: 0; margin: 0; padding: 0; border: 0; }
+.alerts-fields-panel { grid-template-columns: minmax(0, 1fr); }
+.alerts-fields > label { display: grid; gap: var(--space-2); min-width: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.alerts-fields select {
+  width: 100%; height: 36px; padding: 0 var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-2);
+  background: var(--surface-0); color: var(--text-primary); font: inherit; font-size: var(--text-sm);
+}
+.alerts-checkbox { display: flex; align-items: center; gap: var(--space-3); min-height: 28px; color: var(--text-primary); font-size: var(--text-sm); line-height: var(--leading-sm); }
+.alerts-checkbox input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.alerts-actions, .alerts-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-width: 0; }
+.alerts-actions > span, .alerts-confirm > span { color: var(--text-primary); font-size: var(--text-sm); }
+/* In the footer the delete pair sits at the far end, away from Save. */
+.property-panel-footer .alerts-confirm { margin-left: auto; }
+/* Below 720 px the pair takes its own line, the question above its two buttons, so neither button is left alone. */
+@media (max-width: 719.98px) {
+  :is(.property-panel-footer, .alerts-actions) .alerts-confirm { flex-basis: 100%; margin-left: 0; }
+  :is(.property-panel-footer, .alerts-actions) .alerts-confirm > span { flex-basis: 100%; }
+}
+.alerts-panel-notice { flex-basis: 100%; color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.alerts-panel-error { flex-basis: 100%; margin: 0; color: var(--critical); font-size: var(--text-xs); line-height: var(--leading-xs); overflow-wrap: anywhere; }
+
+/* List rows below 720 px: the state word and two facts. */
+.alerts-page .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { white-space: nowrap; }
+
+@media (pointer: coarse) {
+  .alerts-checkbox { min-height: 44px; }
+  .alerts-checkbox input { width: 20px; height: 20px; }
+  .alerts-fields select { height: 44px; }
+}

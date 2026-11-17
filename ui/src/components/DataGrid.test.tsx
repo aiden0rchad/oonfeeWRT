@@ -482,9 +482,10 @@ describe('DataGrid footer', () => {
     expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(false)
   })
 
-  it('reports an empty result as 0 rather than 1–0', () => {
-    render(<DataGrid {...base} rows={[]} paging={{ ...paging, total: 0 }} />)
-    expect(screen.getByText('0 of 0')).toBeTruthy()
+  it('prints no range for an empty result: neither "1–0" nor a zero as a fact', () => {
+    const { container } = render(<DataGrid {...base} rows={[]} paging={{ ...paging, total: 0 }} />)
+    expect(container.querySelector('.dg-range')).toBeNull()
+    expect(screen.getByText('Nothing to show.')).toBeTruthy()
   })
 
   it('changes the visible page range when the page size changes', () => {

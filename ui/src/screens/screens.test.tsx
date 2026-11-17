@@ -5023,9 +5023,6 @@ describe('Logs', () => {
       },
     })
     const { unmount } = render(<Logs />)
-    expectNoScreenHeading(/Controller, router, and audit events/)
-    const sourceNotice = screen.getByRole('group', { name: 'Information: General event sources' })
-    expect(sourceNotice.getAttribute('data-compact')).toBe('true')
     const coverageNotice = await screen.findByRole('group', { name: 'Warning: Router log coverage' })
     expect(coverageNotice.getAttribute('data-compact')).toBe('true')
     expect(within(coverageNotice).getByRole('status').textContent).toMatch(/Some router log coverage is missing or out of date/)
@@ -5278,9 +5275,39 @@ describe('Logs', () => {
     render(<Logs />)
     await waitFor(() => expect(screen.getByText('config.apply')).toBeTruthy())
 
-    expect(screen.getByText(/omissions=2 items/)).toBeTruthy()
+    // Raw key=value pairs stay out of the table too; the panel holds the stored detail.
+    expect(screen.queryByText(/omissions=/)).toBeNull()
     // The prose must not be in the cell.
     expect(screen.queryByText(/will not rewrite/)).toBeNull()
+  })
+
+  // Only router syslog carries a message. An audit row must still say who acted, and an apply its outcome.
+  it('summarises an event without a message in plain words: who, on whom, how it ended', async () => {
+    api.devices.mockResolvedValue({ devices: [] })
+    api.events.mockResolvedValue({
+      events: [
+        ev({ ID: 1, Event: 'account.role_changed', Category: 'audit', Detail: { actor_admin_id: 1, actor_username: 'owner', target_admin_id: 2, target_username: 'viewer' } }),
+        ev({ ID: 2, Event: 'config.apply', Detail: { outcome: 'rolled_back', reason: 'health check failed', ops: 4 } }),
+        ev({ ID: 3, Event: 'syslog', Detail: { message: 'dnsmasq restarted', outcome: 'ignored' } }),
+        // What integration audits and controller events actually store.
+        ev({ ID: 4, Event: 'integration.adguard.configured', Category: 'audit', Detail: { actor: 'operator' } }),
+        ev({ ID: 5, Event: 'device.capability_installed', Category: 'audit', Detail: { added_packages: ['lldpd'], capability: 'lldp', package_manager: 'apk' } }),
+        ev({ ID: 6, Event: 'device.capabilities_probed', Detail: { automatic: false, unchanged: true } }),
+      ],
+      total: 6, limit: 100, offset: 0, facets: { category: [], severity: [] },
+    })
+    render(<Logs />)
+    await waitFor(() => expect(screen.getByText('by owner · for viewer')).toBeTruthy())
+    expect(screen.getByText('rolled_back · health check failed')).toBeTruthy()
+    expect(screen.getByText('by operator')).toBeTruthy()
+    // No known key: one or two plain values, a set flag by its name, never key=value and never a lone false.
+    expect(screen.getByText('lldp · apk')).toBeTruthy()
+    expect(screen.getByText('unchanged')).toBeTruthy()
+    expect(screen.queryByText(/automatic/)).toBeNull()
+    // A message, when there is one, is the whole cell.
+    expect(screen.getByText('dnsmasq restarted')).toBeTruthy()
+    expect(screen.queryByText(/ignored/)).toBeNull()
+    expect(screen.queryByText(/ops=|actor_username|package_manager/)).toBeNull()
   })
 
   it('explains and condenses the known IPv6 router-advertisement condition', async () => {
@@ -5464,7 +5491,7 @@ describe('Logs', () => {
       })
       expect(screen.queryByText('stale.info')).toBeNull()
       expect(screen.queryByText('stale.extra')).toBeNull()
-      expect(screen.getByText('Events (1)')).toBeTruthy()
+      expect(screen.getByText('1 event')).toBeTruthy()
       expect(screen.getAllByRole('row').filter((row) => row.hasAttribute('data-row'))).toHaveLength(1)
     } finally {
       unmount()
@@ -5579,7 +5606,7 @@ describe('Logs', () => {
       }),
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Audit' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Audit' }))
     await waitFor(() => expect(screen.getByText('auth.login')).toBeTruthy())
     expect(api.events).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -5596,25 +5623,23 @@ describe('Logs', () => {
       next_before: null,
       facets: { category: [], severity: [] },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'General' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'General' }))
     await waitFor(() => expect(screen.getByText('client.connect')).toBeTruthy())
-    const view = screen.getByRole('button', {
-      name: /View event 31: client\.connect/,
-    })
-    fireEvent.click(view)
+    const row = screen.getByText('client.connect').closest('tr') as HTMLElement
+    fireEvent.click(row)
     await waitFor(() => expect(api.eventDetail).toHaveBeenCalledWith(31))
     const detail = await screen.findByRole('dialog', {
       name: /client.connect · event 31/,
     })
     await waitFor(() => expect(detail.contains(document.activeElement)).toBe(true))
-    expect(screen.getAllByText('hallway-ap')).toHaveLength(2)
-    expect(screen.getByText('openwrt-logd')).toBeTruthy()
-    expect(screen.getByText('aa:bb:cc:dd:ee:ff')).toBeTruthy()
-    expect(screen.getByText(/192\.168\.2\.100:5353.*192\.168\.2\.1:53/)).toBeTruthy()
-    expect(screen.getByText(/"hostname": "laptop"/)).toBeTruthy()
-    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(within(detail).getByText('hallway-ap')).toBeTruthy()
+    expect(within(detail).getByText('openwrt-logd')).toBeTruthy()
+    expect(within(detail).getByText('aa:bb:cc:dd:ee:ff')).toBeTruthy()
+    expect(within(detail).getByText(/192\.168\.2\.100:5353.*192\.168\.2\.1:53/)).toBeTruthy()
+    expect(within(detail).getByText(/"hostname": "laptop"/)).toBeTruthy()
+    fireEvent.keyDown(detail, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(document.activeElement).toBe(view)
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByText('client.connect').closest('tr')))
   })
 })
 

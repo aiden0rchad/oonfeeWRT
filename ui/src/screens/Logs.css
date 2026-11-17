@@ -1,0 +1,24 @@
+/* Insights → Logs (design direction section 2): General and Audit as page tabs, filter chips above
+   the shared table, the time under a date row, and the event in the property panel. */
+.logs-page { display: grid; gap: var(--space-5); min-width: 0; max-width: 1400px; }
+.logs-page > .page-tabs { padding: 0; }
+.logs-content { display: grid; gap: var(--space-4); min-width: 0; }
+.logs-caveat { margin-top: 0; }
+
+/* Relative: the visually hidden date inside is absolutely placed, and must stay inside the table's scroller. */
+.logs-time { position: relative; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.logs-message { color: var(--text-secondary); }
+/* No message of its own: the plain-words summary, a step quieter than a message. */
+.logs-summary { color: var(--text-muted); }
+
+.logs-notice-details p { margin: 0 0 var(--space-3); }
+.logs-notice-details p:last-child { margin-bottom: 0; }
+.logs-notice-details ul { margin: 0 0 var(--space-3); padding-left: var(--space-6); }
+
+.logs-panel-message { margin: 0; color: var(--text-primary); overflow-wrap: anywhere; white-space: pre-wrap; }
+.logs-panel-detail {
+  max-height: 320px; margin: 0; padding: var(--space-3); overflow: auto;
+  border: 1px solid var(--border); border-radius: var(--radius-2); background: var(--surface-0);
+  color: var(--text-primary); font-family: var(--font-mono); font-size: var(--text-xs); line-height: var(--leading-xs);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}

@@ -130,7 +130,8 @@ export const events: EventRow[] = Array.from({ length: 18 }, (_, index) => ({
   Category: index % 3 === 0 ? 'client' : 'system', Severity: index === 3 ? 'warning' : 'info',
   Event: index === 3 ? 'demo.wan_latency' : index % 3 === 0 ? 'client.associated' : 'device.observed',
   Detail: { message: index === 3 ? 'Synthetic brief latency increase; recovered after five minutes.' : 'Synthetic observation for the isolated demonstration.' },
-  Source: 'demo-fixture', SourceID: `demo-event-${index}`, SourceBoot: 'demo-boot', IngestedAt: demoSeconds - index * 720,
+  // Ingestion time is Unix milliseconds on the API (store.go: Event.IngestedAt); TS stays in seconds.
+  Source: 'demo-fixture', SourceID: `demo-event-${index}`, SourceBoot: 'demo-boot', IngestedAt: (demoSeconds - index * 720) * 1000,
   ClientMAC: index % 3 === 0 ? clients[index % clients.length].mac : '', Action: '', Direction: '', InIface: '', OutIface: '',
   SrcIP: '', DstIP: '', SrcPort: null, DstPort: null, ZoneIn: '', ZoneOut: '', PolicyID: null,
 }))

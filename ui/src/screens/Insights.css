@@ -22,6 +22,16 @@
 .insights-dot { display: inline-block; flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
 .insights-dot[data-tone='warning'] { background: var(--warning); }
 .insights-dot[data-tone='critical'] { background: var(--critical); }
+/* At any width (a chart card, a panel, a phone) a sentence wider than its line wraps beside its dot instead of
+   dropping below it. The dot and Retry keep to the first line: Retry's taller target is pulled into the line box
+   by negative margins, so a one-line state stays one line high. */
+.insights-state { flex-wrap: nowrap; align-items: flex-start; }
+.insights-state > .insights-dot { margin-top: calc((var(--leading-sm) - 8px) / 2); }
+.insights-state > span:not(.insights-dot) { flex: 0 1 auto; min-width: 0; }
+.insights-state > .insights-text-button { flex: 0 0 auto; margin-block: calc((var(--leading-sm) - 28px) / 2); }
+@media (pointer: coarse) {
+  .insights-state > .insights-text-button { margin-block: calc((var(--leading-sm) - 44px) / 2); }
+}
 
 @media (pointer: coarse) {
   .insights-why .details-popover-trigger,

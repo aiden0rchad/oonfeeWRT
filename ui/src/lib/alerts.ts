@@ -20,3 +20,23 @@ export interface AlertResponse {
   rules: AlertRule[]; incidents: AlertIncident[]; delivery: AlertDelivery; evaluated_at: number | null
   counts?: { open_incidents: number }
 }
+
+/**
+ * Open incidents, counting those the server totalled but did not list (it lists
+ * the newest 100 retained). Missing or stale evidence never lowers this: an
+ * incident stays open until the controller records its recovery.
+ */
+export function openIncidentCount(data: Pick<AlertResponse, 'incidents' | 'counts'>): number {
+  const listed = data.incidents.filter((incident) => incident.state === 'firing').length
+  return Math.max(data.counts?.open_incidents ?? 0, listed)
+}
+
+let alertRequests = 0
+/**
+ * The place of an alert load among all of them, the shell's poll and the
+ * Alerts screen alike: take it when the request starts. A result whose number
+ * is lower than one already shown started earlier and must not replace it.
+ */
+export function nextAlertsRequest(): number {
+  return ++alertRequests
+}

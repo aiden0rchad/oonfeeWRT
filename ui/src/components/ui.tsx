@@ -43,7 +43,7 @@ export function CopyButton({ target, label }: { target: RefObject<HTMLElement | 
  *  Non-healthy states colour both dot and word; healthy states print the word
  *  in the primary text colour with a neutral dot (no green: `--good` is kept for
  *  "recovered" and passed verification). */
-type StatusTone = 'accent' | 'neutral' | 'warning' | 'critical' | 'unknown'
+export type StatusTone = 'accent' | 'neutral' | 'warning' | 'critical' | 'unknown'
 
 function statusTone(value: string): StatusTone {
   if (value === 'measured') return 'accent'
@@ -53,11 +53,12 @@ function statusTone(value: string): StatusTone {
   return 'unknown'
 }
 
-export function Status({ value }: { value: string }) {
+/** `word` replaces the printed value and `tone` the one derived from it, for a state with its own vocabulary. */
+export function Status({ value, word, tone }: { value: string; word?: string; tone?: StatusTone }) {
   return (
-    <span className="ui-status" data-tone={statusTone(value)}>
+    <span className="ui-status" data-tone={tone ?? statusTone(value)}>
       <span className="ui-status-dot" aria-hidden />
-      <span className="ui-status-word">{value}</span>
+      <span className="ui-status-word">{word ?? value}</span>
     </span>
   )
 }

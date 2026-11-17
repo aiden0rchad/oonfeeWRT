@@ -2,6 +2,8 @@ import { Component, useCallback, useEffect, useId, useMemo, useRef, useState } f
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { api, ApiError, isDemo, onControllerRestart, onUnauthorized } from './lib/api'
 import type { ControllerUpdateStatus, Dashboard as DashboardData, Device, SessionInfo } from './lib/api'
+import { nextAlertsRequest, openIncidentCount } from './lib/alerts'
+import type { AlertResponse } from './lib/alerts'
 import { Auth } from './screens/Auth'
 import { Dashboard, DashboardSkeleton } from './screens/Dashboard'
 import { Statistics } from './screens/Statistics'
@@ -370,6 +372,15 @@ export function App() {
   const dashboardRefresh = useRef<AbortController | null>(null)
   const devicesRefresh = useRef<AbortController | null>(null)
   const updatesRefresh = useRef<AbortController | null>(null)
+  // Open alert incidents for the Insights rail dot: null until a load succeeds. A failed load keeps the
+  // last known count, so an open incident never disappears because the evidence went missing.
+  const [openIncidents, setOpenIncidents] = useState<number | null>(null)
+  const alertsRefresh = useRef<AbortController | null>(null)
+  // The newest alert load the dot shows, by `nextAlertsRequest`: the shell's poll and the Alerts screen both
+  // report, and a load that started earlier never replaces one that started later.
+  const alertsShown = useRef(0)
+  const screenNow = useRef(screen)
+  screenNow.current = screen
   const updateDismissals = useRef(new Set<string>())
   const updateSnoozes = useRef(new Map<string, number>())
   const mainRef = useRef<HTMLElement>(null)
@@ -398,6 +409,9 @@ export function App() {
     dashboardRefresh.current?.abort()
     devicesRefresh.current?.abort()
     updatesRefresh.current?.abort()
+    alertsRefresh.current?.abort()
+    alertsRefresh.current = null
+    setOpenIncidents(null)
     dashboardRefresh.current = null
     devicesRefresh.current = null
     updatesRefresh.current = null
@@ -693,6 +707,29 @@ export function App() {
     })()
   }, [username])
 
+  const showAlerts = useCallback((result: AlertResponse, order: number) => {
+    if (order <= alertsShown.current) return
+    alertsShown.current = order
+    setOpenIncidents(openIncidentCount(result))
+  }, [])
+  const refreshAlerts = useCallback(async () => {
+    // The Alerts screen loads every 30 s and reports each result itself; a second request would only race it.
+    if (screenNow.current === 'alerts') return
+    const generation = sessionGeneration.current
+    const order = nextAlertsRequest()
+    alertsRefresh.current?.abort()
+    const controller = new AbortController()
+    alertsRefresh.current = controller
+    try {
+      const result = await api.alerts(controller.signal)
+      if (generation === sessionGeneration.current && !controller.signal.aborted) showAlerts(result, order)
+    } catch {
+      // Kept as it was: the Alerts page states the failure; the dot never claims a recovery.
+    } finally {
+      if (alertsRefresh.current === controller) alertsRefresh.current = null
+    }
+  }, [showAlerts])
+
   useEffect(() => {
     if (!username) return
     refresh()
@@ -720,6 +757,17 @@ export function App() {
       updatesRefresh.current = null
     }
   }, [username, refreshUpdates])
+
+  useEffect(() => {
+    if (!username) return
+    void refreshAlerts()
+    const timer = window.setInterval(() => void refreshAlerts(), 60_000)
+    return () => {
+      window.clearInterval(timer)
+      alertsRefresh.current?.abort()
+      alertsRefresh.current = null
+    }
+  }, [username, refreshAlerts])
 
   // Close the live channel on sign-out, but not before we know whether anyone
   // is signed in: `ready` gates it so the initial render does not close a
@@ -799,6 +847,7 @@ export function App() {
 
   const showNavigationLabels = navigationExpanded || mobileNavigationOpen
   const updateAvailable = updateStatus?.state === 'available' && updateStatus.update_available
+  const incidentOpen = openIncidents != null && openIncidents > 0
   const currentDestination = destinationOf(screen)
   const railStopId = railStop ?? currentDestination ?? RAIL[0].id
   const hideTooltip = () => {
@@ -844,7 +893,8 @@ export function App() {
     data-rail-item={item.id}
     tabIndex={railStopId === item.id ? 0 : -1}
     aria-label={item.label}
-    aria-describedby={item.id === 'settings' && updateAvailable ? 'controller-update-navigation-status' : undefined}
+    aria-describedby={item.id === 'settings' && updateAvailable ? 'controller-update-navigation-status'
+      : item.id === 'insights' && incidentOpen ? 'insights-incident-status' : undefined}
     aria-current={currentDestination === item.id ? 'page' : undefined}
     onClick={() => {
       hideTooltip()
@@ -861,6 +911,10 @@ export function App() {
     {item.id === 'settings' && updateAvailable && <span className="controller-update-nav-dot" aria-hidden="true" />}
     {item.id === 'settings' && updateAvailable && <span id="controller-update-navigation-status" className="controller-update-sr-only">
       Controller update available: {updateStatus.latest_tag}
+    </span>}
+    {item.id === 'insights' && incidentOpen && <span className="app-nav-alert-dot" aria-hidden="true" />}
+    {item.id === 'insights' && incidentOpen && <span id="insights-incident-status" className="controller-update-sr-only">
+      {openIncidents === 1 ? 'An alert incident is open' : `${openIncidents} alert incidents are open`}
     </span>}
   </button>
   const signOut = async () => {
@@ -888,7 +942,7 @@ export function App() {
     <div role="tabpanel" id="insights-panel" aria-labelledby={`insights-tab-${screen}`}>{content}</div>
   )
   // When something is open inside the page, the title is a trail of real links
-  // with the current level last: an open device or client, or a Settings section.
+  // with the current level last: an open device, client, alert rule or event, or a Settings section.
   const openDeviceRecord = openPanel && 'device' in openPanel ? devices.find((d) => d.id === openPanel.device) : undefined
   const openPanelName = openPanel && ('name' in openPanel ? openPanel.name : openDeviceRecord?.name || openDeviceRecord?.mac || 'Device')
   const trail: { parent: { label: string; href: string; go: () => void }; current: string } | null =
@@ -896,6 +950,8 @@ export function App() {
       ? { parent: { label: screenNames.devices, href: screenPath('devices'), go: () => navigate('devices') }, current: title }
     : openPanel && openPanelName && (screen === 'devices' || screen === 'topology' || screen === 'clients')
       ? { parent: { label: title, href: screenPath(screen), go: openPanel.close }, current: openPanelName }
+    : openPanel && openPanelName && (screen === 'alerts' || screen === 'logs')
+      ? { parent: { label: screenNames[screen], href: screenPath(screen), go: openPanel.close }, current: openPanelName }
     : screen === 'settings' && settingsTab !== 'network'
       ? { parent: { label: title, href: screenPath('settings'), go: () => navigate('settings') }, current: settingsLabels[settingsTab] }
     : null
@@ -958,9 +1014,12 @@ export function App() {
 
         <div className="app-workspace">
           <header className="app-topbar" ref={topbarRef} inert={mobileNavigationOpen || undefined}>
+            {/* Below 720 px the rail is a closed drawer, so the open-incident dot shows on the button that opens it. */}
             <button ref={menuButtonRef} className="app-menu-button" type="button" aria-label="Open navigation"
+              aria-describedby={incidentOpen ? 'insights-incident-status' : undefined}
               aria-expanded={mobileNavigationOpen} aria-controls="app-navigation" onClick={() => setMobileNavigationOpen(true)}>
               <NavigationIcon name="menu" />
+              {incidentOpen && <span className="app-nav-alert-dot" aria-hidden="true" />}
             </button>
             <div className="app-title">
               {trail
@@ -1037,7 +1096,7 @@ export function App() {
               : <DashboardSkeleton error={refreshErrors.dashboard ?? ''} onRetry={refresh} />)}
             {screen === 'statistics' && insightsPanel(<Statistics />)}
             {screen === 'reports' && insightsPanel(<Reports />)}
-            {screen === 'alerts' && session && insightsPanel(<Alerts devices={devices} session={session} />)}
+            {screen === 'alerts' && session && insightsPanel(<Alerts devices={devices} session={session} onAlerts={showAlerts} />)}
             {screen === 'topology' && (
               <Topology
                 userKey={session ? `${session.admin_id}:${session.username}` : undefined}
