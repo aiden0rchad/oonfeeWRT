@@ -1,11 +1,23 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { api } from '../lib/api'
-import type { TopologyEdge, TopologyNode, TopologySnapshot } from '../lib/api'
-import { Banner, Button, Card, Notice, PageHeader, Stat, Status } from '../components/ui'
-import { dateTimeMs, decimal, percent } from '../lib/format'
-import { DeviceDetailPanel } from './Devices'
+import type { Client, Device, TopologyEdge, TopologyNode, TopologySnapshot } from '../lib/api'
+import { Button, Notice, Unknown } from '../components/ui'
+import { Age } from '../components/Quantity'
+import { DataGrid, type Column } from '../components/DataGrid'
+import { GridPopover } from '../components/gridParts'
+import { useUrlFilters } from '../components/gridHooks'
+import { PanelSection, PropertyPanel, PropList, PropRow, usePanelMode } from '../components/PropertyPanel'
 import { DeviceGlyph } from '../components/DeviceGlyph'
-import { constrainTopologyPosition, readTopologyPositions, topologyLayoutKey, type Position, type SavedPositions } from './Topology.layout'
+import { age, dateTimeMs, dbm, decimal } from '../lib/format'
+import { NARROW_QUERY, useMedia } from '../lib/media'
+import { OpenPanelContext, focusPageHeading } from '../lib/pageHeading'
+import { DeviceDetailPanel, deviceFunctions, deviceGlyph, functionNames } from './Devices'
+import {
+  MAP_MARGIN, NODE_H, NODE_W, buildTopologyMap, constrainTopologyPosition, discardLegacyTopologyLayout, pathToRoot,
+  readTopologyPositions, topologyLayoutKey, topologyLinkRoute, weakestConfidence,
+  type LinkRoute, type MapNode, type Position, type SavedPositions, type TopologyMap,
+} from './Topology.layout'
 import './Topology.css'
 
 type Mode = 'current' | 'history'
@@ -13,196 +25,28 @@ type HistoryPreset = '1' | '24' | '168' | '744' | 'custom'
 type HistoryRange =
   | { kind: 'preset'; hours: number }
   | { kind: 'custom'; from: number; to: number }
-
 type Confidence = TopologyEdge['confidence']
-type Medium = TopologyEdge['medium']
 
 const hourMillis = 60 * 60 * 1000
+const CLIENT_LIMIT = 5000
+const HELD = 'Available once the action in the device panel finishes.'
 const maxHistoryMillis = 31 * 24 * hourMillis
+/** The current map and the client signals refresh once a minute; older than twice that, the map is stale (4.10). */
+const REFRESH_MS = 60_000
+const ZOOM_MIN = 0.25
+const ZOOM_MAX = 2
+const ZOOM_STEP = 1.25
 
-const edgeVisuals: Record<Confidence, { stroke: string; width: number; dash?: string }> = {
-  measured: { stroke: 'var(--accent)', width: 3 },
-  inferred: { stroke: 'var(--text-secondary)', width: 2.5, dash: '10 7' },
-  ambiguous: { stroke: 'var(--warning)', width: 3, dash: '2 7' },
+const confidenceWords: Record<Confidence, string> = { measured: 'Measured', inferred: 'Inferred', ambiguous: 'Ambiguous' }
+const mediumWords: Record<TopologyEdge['medium'], string> = {
+  wired: 'Wired', wireless: 'Wireless', mesh: 'Mesh', uplink: 'Uplink', unknown: 'Unknown',
 }
-
-function ConfidenceLegendItem({ confidence }: { confidence: Confidence }) {
-  const visual = edgeVisuals[confidence]
-  return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-      <svg aria-hidden width="28" height="8" viewBox="0 0 28 8">
-        <line
-          x1="1" y1="4" x2="27" y2="4"
-          stroke={visual.stroke}
-          strokeWidth={visual.width}
-          strokeDasharray={visual.dash}
-          strokeLinecap="round"
-        />
-      </svg>
-      {confidence}
-    </span>
-  )
-}
-
-function LastKnownLegendItem() {
-  return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-      <svg aria-hidden width="28" height="8" viewBox="0 0 28 8">
-        <line x1="1" y1="4" x2="27" y2="4" stroke="var(--text-muted)" strokeWidth="3" strokeDasharray="7 5" />
-      </svg>
-      last known
-    </span>
-  )
-}
-
-/** Separate simultaneous candidate-parent lines so they cannot hide behind
- * each other or run through an intermediate node. */
-export function edgeLaneOffsets(edges: TopologyEdge[]) {
-  const byChild = new Map<string, TopologyEdge[]>()
-  for (const edge of edges) {
-    byChild.set(edge.child_id, [...(byChild.get(edge.child_id) ?? []), edge])
-  }
-  const offsets = new Map<TopologyEdge['id'], number>()
-  for (const candidates of byChild.values()) {
-    candidates.sort((a, b) =>
-      `${a.parent_id}\u0000${a.parent_port ?? ''}\u0000${a.id}`.localeCompare(
-        `${b.parent_id}\u0000${b.parent_port ?? ''}\u0000${b.id}`,
-      ),
-    )
-    candidates.forEach((edge, index) => {
-      offsets.set(edge.id, (index - (candidates.length - 1) / 2) * 24)
-    })
-  }
-  return offsets
-}
-
-/** A deterministic, dependency-free tidy layout. Disconnected and cyclic
- * nodes remain visible instead of being silently dropped. Unplaced nodes use
- * a separate lane so they cannot look like peers of the Internet root. */
-export function layoutTopology(nodes: TopologyNode[], edges: TopologyEdge[]) {
-  const ids = new Set(nodes.map((node) => node.id))
-  edges = edges.filter((edge) => ids.has(edge.parent_id) && ids.has(edge.child_id))
-  const connected = new Set(edges.flatMap((edge) => [edge.parent_id, edge.child_id]))
-  const placedNodes = nodes.filter((node) => connected.has(node.id))
-  const unplacedNodes = nodes.filter((node) => !connected.has(node.id))
-  const children = new Set(edges.map((edge) => edge.child_id))
-  const roots = placedNodes.filter((node) => !children.has(node.id)).map((node) => node.id)
-  const cyclic = roots.length === 0 && placedNodes.length > 0
-  if (cyclic) roots.push(...placedNodes.map((node) => node.id))
-  roots.sort()
-
-  const depth = new Map<string, number>(roots.map((id) => [id, 0]))
-  const ordered = [...edges].sort((a, b) =>
-    `${a.parent_id}\u0000${a.child_id}\u0000${a.id}`.localeCompare(
-      `${b.parent_id}\u0000${b.child_id}\u0000${b.id}`,
-    ),
-  )
-  for (let pass = 0; !cyclic && pass < placedNodes.length; pass += 1) {
-    let changed = false
-    for (const edge of ordered) {
-      const parentDepth = depth.get(edge.parent_id)
-      if (parentDepth == null || !ids.has(edge.child_id)) continue
-      const next = parentDepth + 1
-      if (depth.get(edge.child_id) == null || depth.get(edge.child_id)! < next) {
-        depth.set(edge.child_id, next)
-        changed = true
-      }
-    }
-    if (!changed) break
-  }
-  for (const node of placedNodes) if (!depth.has(node.id)) depth.set(node.id, 0)
-
-  const levels = new Map<number, TopologyNode[]>()
-  for (const node of placedNodes) {
-    const level = Math.min(depth.get(node.id) ?? 0, Math.max(placedNodes.length - 1, 0))
-    levels.set(level, [...(levels.get(level) ?? []), node])
-  }
-  const positions = new Map<string, Position>()
-  const widestLevel = Math.max(1, ...[...levels.values()].map((members) => members.length))
-  const placedWidth = Math.max(760, widestLevel * 264 + 80)
-  const unplacedStartX = unplacedNodes.length > 0 ? placedWidth : null
-  const width = unplacedStartX == null ? Math.max(1000, placedWidth) : placedWidth + 304
-  for (const [level, members] of [...levels.entries()].sort((a, b) => a[0] - b[0])) {
-    const parentCenter = (node: TopologyNode) => {
-      const parents = edges.filter((edge) => edge.child_id === node.id).flatMap((edge) => positions.get(edge.parent_id) ?? [])
-      return parents.length ? parents.reduce((sum, parent) => sum + parent.x, 0) / parents.length : width / 2
-    }
-    members.sort((a, b) => parentCenter(a) - parentCenter(b) || a.id.localeCompare(b.id))
-    members.forEach((node, index) => {
-      positions.set(node.id, {
-        x: ((index + .5) * (unplacedStartX == null ? width : placedWidth)) / members.length,
-        y: 66 + level * 170,
-      })
-    })
-  }
-  unplacedNodes.sort((a, b) => a.id.localeCompare(b.id))
-  unplacedNodes.forEach((node, index) => {
-    positions.set(node.id, { x: placedWidth + 152, y: 100 + index * 118 })
-  })
-  const maxDepth = Math.max(0, ...levels.keys())
-  const placedHeight = 132 + maxDepth * 170
-  const unplacedHeight = unplacedNodes.length > 0 ? 166 + (unplacedNodes.length - 1) * 118 : 0
-  return {
-    positions,
-    width,
-    height: Math.max(220, placedHeight, unplacedHeight),
-    unplaced: unplacedNodes.map((node) => node.id),
-    unplacedStartX,
-  }
-}
-
-export function topologyEdgeRoute(parent: Position, child: Position, lane = 0) {
-  const startY = parent.y + 50
-  const endY = child.y - 50
-  if (endY > startY + 12) {
-    const middleY = (startY + endY) / 2 + lane
-    const vertical = Math.abs(parent.x - child.x) < 40
-    return {
-      path: `M ${parent.x} ${startY} V ${middleY} H ${child.x} V ${endY}`,
-      label: {
-        x: vertical ? parent.x : (parent.x + child.x) / 2,
-        y: vertical ? (middleY + endY) / 2 : middleY,
-      },
-    }
-  }
-  const sideY = Math.max(parent.y, child.y) + 58 + Math.abs(lane)
-  return {
-    path: `M ${parent.x} ${parent.y + 46} V ${sideY} H ${child.x} V ${child.y + 46}`,
-    label: { x: (parent.x + child.x) / 2, y: sideY },
-  }
-}
-
-export function topologyNodeLabelLines(name: string) {
-  if (name.length <= 24) return [name]
-  const split = name.lastIndexOf(' ', 24)
-  const cut = split > 0 ? split : 24
-  const rest = name.slice(cut).trim()
-  return [name.slice(0, cut), rest.length <= 24 ? rest : `${rest.slice(0, 23)}…`]
-}
-
-export function topologyLastKnownRoute(parent: Position, child: Position, dividerX = 820) {
-  const startX = parent.x + 112
-  const endX = child.x - 112
-  const bendX = Math.min(endX - 28, Math.max(startX + 28, dividerX - 20))
-  return {
-    path: `M ${startX} ${parent.y} H ${bendX} V ${child.y} H ${endX}`,
-    label: { x: (startX + bendX) / 2, y: parent.y },
-  }
-}
-
-function when(ms?: number) {
-  if (ms == null) return 'Active'
-  return dateTimeMs(ms)
-}
+const radio = (medium: TopologyEdge['medium']) => medium === 'wireless' || medium === 'mesh'
 
 function datetimeLocalValue(ms: number) {
   const date = new Date(ms)
   const part = (value: number) => String(value).padStart(2, '0')
   return `${date.getFullYear()}-${part(date.getMonth() + 1)}-${part(date.getDate())}T${part(date.getHours())}:${part(date.getMinutes())}`
-}
-
-function nodeLabel(nodes: Map<string, TopologyNode>, id: string) {
-  return nodes.get(id)?.name || id
 }
 
 function normalizeTopologySnapshot(snapshot: TopologySnapshot): TopologySnapshot {
@@ -279,10 +123,84 @@ function lldpCapabilityDeviceCount(gaps: string[]) {
   return devices.size
 }
 
-export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
+const plural = (count: number, one: string, many = `${one}s`) => `${decimal(count)} ${count === 1 ? one : many}`
+
+/** The drawn sample of a line style, for the legend, the table and the link panel. */
+function LineSample({ confidence }: { confidence: Confidence }) {
+  return (
+    <svg className="topology-line-sample" data-confidence={confidence} width="24" height="8" viewBox="0 0 24 8" aria-hidden="true" focusable="false">
+      <line x1="1" y1="4" x2="23" y2="4" />
+    </svg>
+  )
+}
+
+function Evidence({ confidence }: { confidence: Confidence }) {
+  return <span className="topology-evidence"><LineSample confidence={confidence} />{confidenceWords[confidence]}</span>
+}
+
+function GlobeGlyph({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false">
+      <circle cx="32" cy="32" r="22" />
+      <ellipse cx="32" cy="32" rx="10" ry="22" />
+      <path d="M10 32h44M14 21h36M14 43h36" />
+    </svg>
+  )
+}
+
+/** What the map, the list and the panels know about the subject of one snapshot node. */
+interface Subject {
+  name: string
+  glyph: ReactNode
+  /** The second line: role, client count, and the state word when not online. */
+  line: string
+  offline: boolean
+}
+
+function describeNode(node: TopologyNode, device: Device | undefined, clientCount: number, glyphSize: number): Subject {
+  const offline = node.online === false
+  const state = offline ? ' · offline' : ''
+  if (node.synthetic) return { name: node.name || node.id, glyph: <GlobeGlyph size={glyphSize} />, line: 'Upstream, not managed', offline }
+  if (node.kind === 'client') return { name: node.name || node.mac || node.id, glyph: <DeviceGlyph kind="client" size={glyphSize} />, line: `Client${state}`, offline }
+  const role = device ? functionNames(deviceFunctions(device)) : 'Device'
+  const clients = clientCount > 0 ? ` · ${plural(clientCount, 'client')}` : ''
+  return {
+    name: node.name || device?.name || node.id,
+    glyph: <DeviceGlyph kind={device ? deviceGlyph(device) : 'unknown'} size={glyphSize} />,
+    line: `${role}${clients}${state}`,
+    offline,
+  }
+}
+
+/** One line drawn on the map: a snapshot link, or the summary of a collapsed group's links. */
+interface MapLink {
+  key: string
+  parent: string
+  child: string
+  edges: TopologyEdge[]
+  confidence: Confidence
+  route: LinkRoute
+  port: string
+  wireless: boolean
+  signal: string
+}
+
+/**
+ * Topology (design direction 4.6): the map of the network as a layered tree
+ * from the root down, filling the page under a 40 px toolbar. Below 720 px the
+ * same links as an indented list are the default view and the map is the
+ * alternative. Selecting a node or a link opens the property panel; the open
+ * subject and the view live in the URL (`/topology?open=device:3`,
+ * `?open=link:7`, `?view=table`).
+ */
+export function Topology({ onReviewCapabilities, userKey, controllerKey, devices = [], onOpenClient }: {
   onReviewCapabilities?: () => void
   userKey?: string
   controllerKey?: string
+  /** The shell's device list: each device node's role glyph and role line. */
+  devices?: Device[]
+  /** Opens a client's own panel on the Clients screen. */
+  onOpenClient?: (client: Client) => void
 } = {}) {
   const [mode, setMode] = useState<Mode>('current')
   const [historyRange, setHistoryRange] = useState<HistoryRange>({ kind: 'preset', hours: 24 })
@@ -290,46 +208,69 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
   const [customFrom, setCustomFrom] = useState('')
   const [customTo, setCustomTo] = useState('')
   const [customRangeError, setCustomRangeError] = useState('')
-  const [loaded, setLoaded] = useState<{ query: string; data: TopologySnapshot; from: number; to: number } | null>(null)
+  const [loaded, setLoaded] = useState<{ query: string; data: TopologySnapshot; from: number; to: number; receivedAt: number } | null>(null)
   const [failure, setFailure] = useState<{ query: string; message: string } | null>(null)
   const [loadingQuery, setLoadingQuery] = useState<string | null>(null)
   const [historyAt, setHistoryAt] = useState(0)
-  const [confidence, setConfidence] = useState<Confidence | 'all'>('all')
-  const [medium, setMedium] = useState<Medium | 'all'>('all')
   const [vlan, setVLAN] = useState('all')
+  const [showClients, setShowClients] = useState(true)
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [zoom, setZoom] = useState(1)
-  const [selectedNodeID, setSelectedNodeID] = useState<string | null>(null)
-  const [selectedDeviceID, setSelectedDeviceID] = useState<number | null>(null)
   const [panning, setPanning] = useState(false)
   const [arranging, setArranging] = useState(false)
   const [layoutNodeID, setLayoutNodeID] = useState('')
   const [layoutMessage, setLayoutMessage] = useState('')
+  const [activeID, setActiveID] = useState('')
+  const [unplacedOpen, setUnplacedOpen] = useState(false)
+  const [coverageOpen, setCoverageOpen] = useState(false)
+  const [clientList, setClientList] = useState<Client[]>([])
+  // More clients than one request returns: the rest have no reading here, which is not "no signal".
+  const [clientsCut, setClientsCut] = useState(false)
+  const [clientsFailed, setClientsFailed] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
+  const [focusRequest, setFocusRequest] = useState(0)
+  const [tableOrder, setTableOrder] = useState<string[]>([])
+  const [{ open, view: viewParam }, setQuery] = useUrlFilters({ open: '', view: '' })
+  const narrow = useMedia(NARROW_QUERY)
+  const panelMode = usePanelMode()
+  const view: 'map' | 'table' = viewParam === 'map' || viewParam === 'table' ? viewParam : narrow ? 'table' : 'map'
+
   const storageKey = topologyLayoutKey(userKey, controllerKey, mode)
   const layoutScope = storageKey ?? `temporary:${mode}`
   const [saved, setSaved] = useState(() => ({ key: layoutScope, positions: readTopologyPositions(storageKey) }))
   const [previewPosition, setPreviewPosition] = useState<{ key: string; id: string; position: Position } | null>(null)
   const nodeDrag = useRef<{
-    id: string; pointerID: number; x: number; y: number; start: Position; position: Position
-    scale: number; unplaced: boolean; moved: boolean; key: string
+    id: string; pointerID: number; x: number; y: number; start: Position; position: Position; moved: boolean; key: string
   } | null>(null)
+  const draggedRecently = useRef(false)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const viewportRef = useRef<HTMLDivElement>(null)
+  const coverageRef = useRef<HTMLButtonElement>(null)
+  const unplacedID = useId()
   const layoutHelpID = useId()
   const generation = useRef(0)
   const activeRequest = useRef<AbortController | null>(null)
+  const clientGeneration = useRef(0)
   const pan = useRef<{ pointerID: number; x: number; y: number; left: number; top: number; moved: boolean } | null>(null)
   const rangeKey = historyRange.kind === 'preset'
     ? `preset:${historyRange.hours}`
     : `custom:${historyRange.from}:${historyRange.to}`
   const query = mode === 'current' ? 'current' : `history:${rangeKey}`
+  // The coverage popover does not reopen on its own after a load.
+  useEffect(() => setCoverageOpen(false), [query])
 
   useEffect(() => {
+    discardLegacyTopologyLayout(userKey, controllerKey, mode)
     setSaved({ key: layoutScope, positions: readTopologyPositions(storageKey) })
     setPreviewPosition(null)
     nodeDrag.current = null
     setArranging(false)
     setLayoutNodeID('')
     setLayoutMessage('')
-  }, [layoutScope, storageKey])
+  }, [layoutScope, storageKey, userKey, controllerKey, mode])
 
+  // Each response is bound to the request that started it: a refresh begun
+  // before a mode or range change, or before a newer refresh, is dropped.
   const load = useCallback(async () => {
     if (activeRequest.current) return
     const controller = new AbortController()
@@ -351,7 +292,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
       if (request !== generation.current) return
       const next = normalizeTopologySnapshot(response)
       const loadedFrom = mode === 'current' ? next.at : from
-      setLoaded({ query, data: next, from: loadedFrom, to })
+      setLoaded({ query, data: next, from: loadedFrom, to, receivedAt: Date.now() })
       if (mode === 'history') setHistoryAt(Math.max(loadedFrom, to - 1))
       setFailure(null)
     } catch (e) {
@@ -363,52 +304,49 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
     }
   }, [historyRange, mode, query])
 
+  // A client's signal is a live reading: it labels current links only.
+  const loadClients = useCallback(async () => {
+    const request = ++clientGeneration.current
+    try {
+      const page = await api.clients({ limit: CLIENT_LIMIT })
+      if (request !== clientGeneration.current) return
+      setClientList(page.clients ?? [])
+      setClientsCut((page.total ?? 0) > (page.clients ?? []).length)
+      setClientsFailed(false)
+    } catch {
+      // A reading that cannot be refreshed is no longer current: drop it rather than show it as live.
+      if (request === clientGeneration.current) { setClientList([]); setClientsCut(false); setClientsFailed(true) }
+    }
+  }, [])
+
   useEffect(() => {
     void load()
+    if (mode === 'current') void loadClients()
+    const timer = mode === 'current'
+      ? window.setInterval(() => {
+        void load()
+        void loadClients()
+      }, REFRESH_MS)
+      : undefined
     return () => {
+      window.clearInterval(timer)
       generation.current++
+      clientGeneration.current++
       activeRequest.current?.abort()
       activeRequest.current = null
     }
-  }, [load])
+  }, [load, loadClients, mode])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   const data = loaded?.query === query ? loaded.data : null
   const bounds = loaded?.query === query ? loaded : null
   const error = failure?.query === query ? failure.message : ''
   const loading = loadingQuery === query
-
-  const startPan = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || (event.target as Element).closest('button, [role="button"], input, select, summary')) return
-    pan.current = {
-      pointerID: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      left: event.currentTarget.scrollLeft,
-      top: event.currentTarget.scrollTop,
-      moved: false,
-    }
-    event.currentTarget.setPointerCapture?.(event.pointerId)
-    setPanning(true)
-  }
-
-  const movePan = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = pan.current
-    if (!drag || drag.pointerID !== event.pointerId) return
-    const x = event.clientX - drag.x
-    const y = event.clientY - drag.y
-    if (!drag.moved && Math.hypot(x, y) < 4) return
-    drag.moved = true
-    event.preventDefault()
-    event.currentTarget.scrollLeft = drag.left - x
-    event.currentTarget.scrollTop = drag.top - y
-  }
-
-  const stopPan = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (pan.current?.pointerID !== event.pointerId) return
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture?.(event.pointerId)
-    pan.current = null
-    setPanning(false)
-  }
+  const stale = mode === 'current' && bounds != null && now - bounds.receivedAt > 2 * REFRESH_MS
 
   const selectHistoryRange = (value: HistoryPreset) => {
     setRangeChoice(value)
@@ -457,59 +395,69 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
   }, [data, vlan, vlanOptions])
   const knownVLANs = vlanOptions.filter((value) => value !== 'unknown')
   const unknownVLANCount = intervalEdges.filter((edge) => edgeVLAN(edge) === 'unknown').length
-  const visibleEdges = useMemo(() => intervalEdges.filter((edge) =>
-    (confidence === 'all' || edge.confidence === confidence)
-      && (medium === 'all' || edge.medium === medium)
-      && (vlan === 'all' || edgeVLAN(edge) === vlan),
-  ), [confidence, intervalEdges, medium, vlan])
-  const visibleLastKnown = useMemo(() => mode === 'current'
-    ? (data?.last_known_edges ?? []).filter((edge) =>
-      (confidence === 'all' || edge.confidence === confidence)
-        && (medium === 'all' || edge.medium === medium)
-        && (vlan === 'all' || edgeVLAN(edge) === vlan),
-    )
-    : [], [confidence, data, medium, mode, vlan])
-  const visibleNodeIDs = useMemo(() => {
-    if (mode === 'current') {
-      return new Set((data?.nodes ?? []).map((node) => node.id))
-    }
-    return new Set(visibleEdges.flatMap((edge) => [edge.child_id, edge.parent_id]))
-  }, [confidence, data, medium, mode, visibleEdges, vlan])
-  const visibleNodes = useMemo(
-    () => (data?.nodes ?? []).filter((node) => visibleNodeIDs.has(node.id)),
-    [data, visibleNodeIDs],
-  )
-  const nodeNameCounts = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const node of visibleNodes) counts.set(node.name, (counts.get(node.name) ?? 0) + 1)
-    return counts
-  }, [visibleNodes])
+  const visible = useCallback((edge: TopologyEdge) => vlan === 'all' || edgeVLAN(edge) === vlan, [vlan])
 
-  const nodeByID = useMemo(
-    () => new Map((data?.nodes ?? []).map((node) => [node.id, node])),
-    [data],
+  const nodeByID = useMemo(() => new Map((data?.nodes ?? []).map((node) => [node.id, node])), [data])
+  const deviceByID = useMemo(() => new Map(devices.map((device) => [device.id, device])), [devices])
+  const clientByMAC = useMemo(() => new Map(clientList.map((client) => [client.mac.toLowerCase(), client])), [clientList])
+  // Filtering hides evidence; it does not move a node or turn a placed node into an unplaced one.
+  const map = useMemo(
+    () => buildTopologyMap(data?.nodes ?? [], intervalEdges, { showClients, expanded }),
+    [data, intervalEdges, showClients, expanded],
   )
-  // Filtering hides evidence; it must not turn a known placement into an
-  // unplaced node, reshuffle saved positions, or imply a new connection.
-  const automaticLayout = useMemo(() => {
-    const activeIDs = new Set(intervalEdges.flatMap((edge) => [edge.parent_id, edge.child_id]))
-    const nodes = (data?.nodes ?? []).filter((node) => mode === 'current' || activeIDs.has(node.id))
-    return layoutTopology(nodes, intervalEdges)
-  }, [data, intervalEdges, mode])
+  const mapRef = useRef<TopologyMap>(map)
+  mapRef.current = map
+  const clientCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const edge of intervalEdges) {
+      if (nodeByID.get(edge.child_id)?.kind === 'client') counts.set(edge.parent_id, (counts.get(edge.parent_id) ?? 0) + 1)
+    }
+    return counts
+  }, [intervalEdges, nodeByID])
+  const subjectOf = useCallback((node: TopologyNode, glyphSize = 16) => describeNode(
+    node, node.device_id != null ? deviceByID.get(node.device_id) : undefined, clientCounts.get(node.id) ?? 0, glyphSize,
+  ), [clientCounts, deviceByID])
+  const noSignalWhy = clientsFailed
+    ? 'Signal could not be refreshed: the client list failed to load.'
+    : clientsCut
+    ? `This site has more than ${decimal(CLIENT_LIMIT)} clients; signal is read for the first ${decimal(CLIENT_LIMIT)} only.`
+    : 'No managed access point reports a signal for this client.'
+  const signalOf = useCallback((node: TopologyNode | undefined) => {
+    if (mode !== 'current' || node?.kind !== 'client' || !node.mac) return undefined
+    return clientByMAC.get(node.mac.toLowerCase())?.signal
+  }, [clientByMAC, mode])
+  const lastKnown = useMemo(() => {
+    const latest = new Map<string, TopologyEdge>()
+    if (mode !== 'current') return latest
+    for (const edge of data?.last_known_edges ?? []) {
+      const seen = latest.get(edge.child_id)
+      if (!seen || (edge.valid_to ?? edge.last_seen) > (seen.valid_to ?? seen.last_seen)) latest.set(edge.child_id, edge)
+    }
+    return latest
+  }, [data, mode])
+
+  // ---- the arrangement ----
+
   const positions = useMemo(() => saved.key === layoutScope ? saved.positions : {}, [saved, layoutScope])
   const layout = useMemo(() => {
-    const result = new Map(automaticLayout.positions)
-    for (const [id, automatic] of result) {
-      const unplaced = automaticLayout.unplaced.includes(id)
-      const stored = positions[id]
-      const position = previewPosition?.key === layoutScope && previewPosition.id === id
-        ? previewPosition.position
-        : stored?.unplaced === unplaced ? stored : automatic
-      result.set(id, constrainTopologyPosition(position, unplaced, automaticLayout))
+    const result = new Map(map.positions)
+    const moved = new Set<string>()
+    for (const id of result.keys()) {
+      const position = previewPosition?.key === layoutScope && previewPosition.id === id ? previewPosition.position : positions[id]
+      if (!position) continue
+      result.set(id, constrainTopologyPosition(position))
+      moved.add(id)
     }
-    return { ...automaticLayout, positions: result }
-  }, [automaticLayout, positions, previewPosition, layoutScope])
-  const editableNode = visibleNodes.find((node) => node.id === layoutNodeID) ?? visibleNodes[0]
+    let width = map.width
+    let height = map.height
+    for (const position of result.values()) {
+      width = Math.max(width, position.x + NODE_W / 2 + MAP_MARGIN)
+      height = Math.max(height, position.y + NODE_H / 2 + MAP_MARGIN)
+    }
+    return { positions: result, moved, width, height }
+  }, [map, positions, previewPosition, layoutScope])
+  const mapNodeIDs = map.order
+  const editableNode = mapNodeIDs.find((id) => id === layoutNodeID) ?? mapNodeIDs[0]
 
   const savePositions = (next: SavedPositions) => {
     setSaved({ key: layoutScope, positions: next })
@@ -527,12 +475,12 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
   }
 
   const saveNodePosition = (id: string, position: Position) => {
-    if (!automaticLayout.positions.has(id)) return
-    const unplaced = automaticLayout.unplaced.includes(id)
-    // Drop no-longer-observed IDs when saving, but retain hidden nodes in this
-    // snapshot so a confidence filter cannot erase their arrangement.
-    const next = Object.fromEntries(Object.entries(positions).filter(([key]) => nodeByID.has(key)))
-    savePositions({ ...next, [id]: { ...constrainTopologyPosition(position, unplaced, automaticLayout), unplaced } })
+    if (!map.positions.has(id)) return
+    // Drop ids this snapshot no longer has, but keep nodes merely hidden now
+    // (a collapsed group, clients turned off) so a view change cannot erase them.
+    const known = (key: string) => nodeByID.has(key) || (key.startsWith('clients:') && nodeByID.has(key.slice(8)))
+    const next = Object.fromEntries(Object.entries(positions).filter(([key]) => known(key)))
+    savePositions({ ...next, [id]: constrainTopologyPosition(position) })
   }
 
   const moveNode = (id: string, dx: number, dy: number) => {
@@ -540,7 +488,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
     if (position) saveNodePosition(id, { x: position.x + dx, y: position.y + dy })
   }
 
-  const startNodeDrag = (event: ReactPointerEvent<SVGGElement>, id: string) => {
+  const startNodeDrag = (event: ReactPointerEvent<HTMLElement>, id: string) => {
     if (!arranging || event.button !== 0) return
     const position = layout.positions.get(id)
     if (!position) return
@@ -548,15 +496,11 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
     event.preventDefault()
     event.currentTarget.focus()
     setLayoutNodeID(id)
-    nodeDrag.current = {
-      id, pointerID: event.pointerId, x: event.clientX, y: event.clientY, start: position, position,
-      scale: (event.currentTarget.ownerSVGElement?.getBoundingClientRect().width ?? 0) / layout.width || 1,
-      unplaced: layout.unplaced.includes(id), moved: false, key: layoutScope,
-    }
+    nodeDrag.current = { id, pointerID: event.pointerId, x: event.clientX, y: event.clientY, start: position, position, moved: false, key: layoutScope }
     event.currentTarget.setPointerCapture?.(event.pointerId)
   }
 
-  const moveNodeDrag = (event: ReactPointerEvent<SVGGElement>) => {
+  const moveNodeDrag = (event: ReactPointerEvent<HTMLElement>) => {
     const drag = nodeDrag.current
     if (!drag || drag.pointerID !== event.pointerId || drag.key !== layoutScope) return
     const dx = event.clientX - drag.x
@@ -564,113 +508,876 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
     if (!drag.moved && Math.hypot(dx, dy) < 4) return
     event.preventDefault()
     drag.moved = true
-    drag.position = constrainTopologyPosition({ x: drag.start.x + dx / drag.scale, y: drag.start.y + dy / drag.scale }, drag.unplaced, layout)
+    drag.position = constrainTopologyPosition({ x: drag.start.x + dx / zoom, y: drag.start.y + dy / zoom })
     setPreviewPosition({ key: layoutScope, id: drag.id, position: drag.position })
   }
 
-  const finishNodeDrag = (event: ReactPointerEvent<SVGGElement>, cancel = false) => {
+  const finishNodeDrag = (event: ReactPointerEvent<HTMLElement>, cancel = false) => {
     const drag = nodeDrag.current
     if (!drag || drag.pointerID !== event.pointerId) return
     nodeDrag.current = null
     setPreviewPosition(null)
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture?.(event.pointerId)
+    draggedRecently.current = drag.moved
     if (!cancel && drag.moved && drag.key === layoutScope) saveNodePosition(drag.id, drag.position)
   }
-  const edgeOffsets = useMemo(() => edgeLaneOffsets(visibleEdges), [visibleEdges])
-  const selectedNode = selectedNodeID ? nodeByID.get(selectedNodeID) : undefined
-  const selectedNodeEdges = selectedNodeID
-    ? (data?.edges ?? []).filter((edge) => edge.child_id === selectedNodeID || edge.parent_id === selectedNodeID)
-    : []
-  const capabilityDeviceCount = mode === 'current' && data
-    ? topologyCapabilityDeviceCount(data.gaps)
-    : 0
-  const lldpDeviceCount = mode === 'current' && data
-    ? lldpCapabilityDeviceCount(data.gaps)
-    : 0
 
-  return (
-    <div className="topology-screen" style={{ display: 'grid', gap: 12 }}>
-      <PageHeader
-        purpose="Infrastructure links with source provenance and historical intervals."
-        actions={(
-          <>
-          <Button aria-pressed={mode === 'current'} onClick={() => setMode('current')} kind={mode === 'current' ? 'primary' : 'default'}>
-            Current
-          </Button>
-          <Button aria-pressed={mode === 'history'} onClick={() => setMode('history')} kind={mode === 'history' ? 'primary' : 'default'}>
-            History
-          </Button>
-          {mode === 'history' && (
-            <label style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-              <span style={{ marginRight: 6 }}>Range</span>
-              <select
-                aria-label="Topology history range"
-                value={rangeChoice}
-                onChange={(event) => selectHistoryRange(event.target.value as HistoryPreset)}
-                style={{
-                  height: 28,
-                  borderRadius: 6,
-                  border: '1px solid var(--border-strong)',
-                  background: 'var(--surface-2)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                <option value={1}>1 hour</option>
-                <option value={24}>24 hours</option>
-                <option value={168}>7 days</option>
-                <option value={744}>31 days</option>
-                <option value="custom">Custom…</option>
+  // ---- panning and zoom ----
+
+  const startPan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || (event.target as Element).closest('button, [role="treeitem"], .topology-link-label, .topology-link-hit, input, select')) return
+    pan.current = { pointerID: event.pointerId, x: event.clientX, y: event.clientY, left: event.currentTarget.scrollLeft, top: event.currentTarget.scrollTop, moved: false }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    setPanning(true)
+  }
+  const movePan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = pan.current
+    if (!drag || drag.pointerID !== event.pointerId) return
+    const x = event.clientX - drag.x
+    const y = event.clientY - drag.y
+    if (!drag.moved && Math.hypot(x, y) < 4) return
+    drag.moved = true
+    event.preventDefault()
+    event.currentTarget.scrollLeft = drag.left - x
+    event.currentTarget.scrollTop = drag.top - y
+  }
+  const stopPan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (pan.current?.pointerID !== event.pointerId) return
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture?.(event.pointerId)
+    pan.current = null
+    setPanning(false)
+  }
+
+  // A zoom keeps the point at the middle of the viewport where it was.
+  const zoomRef = useRef(zoom)
+  useLayoutEffect(() => {
+    const previous = zoomRef.current
+    zoomRef.current = zoom
+    const viewport = viewportRef.current
+    if (!viewport || previous === zoom) return
+    const factor = zoom / previous
+    viewport.scrollLeft = (viewport.scrollLeft + viewport.clientWidth / 2) * factor - viewport.clientWidth / 2
+    viewport.scrollTop = (viewport.scrollTop + viewport.clientHeight / 2) * factor - viewport.clientHeight / 2
+  }, [zoom])
+  const zoomBy = (factor: number) => setZoom((value) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(value * factor * 100) / 100)))
+  const fitScale = () => {
+    const viewport = viewportRef.current
+    if (!viewport || viewport.clientWidth === 0) return 1
+    return Math.min(1, (viewport.clientWidth - 16) / layout.width, (viewport.clientHeight - 16) / layout.height)
+  }
+  const fit = () => setZoom(Math.max(ZOOM_MIN, Math.round(fitScale() * 100) / 100))
+
+  // The first drawing of a request opens at full size where it fits, smaller
+  // (not below 80%, so its 12 px labels stay readable) where it does not, with
+  // the first device under the root in view. Fit shows the whole drawing on request.
+  const fitted = useRef('')
+  const pendingScroll = useRef<{ x: number; scale: number } | null>(null)
+  const hasMap = view === 'map' && map.order.length > 0
+  useLayoutEffect(() => {
+    if (!hasMap || fitted.current === query) return
+    const viewport = viewportRef.current
+    if (!viewport) return
+    fitted.current = query
+    const scale = Math.max(0.8, Math.round(fitScale() * 100) / 100)
+    const root = map.nodes.get(map.roots[0])
+    const focus = root?.node?.synthetic && root.children[0] ? root.children[0] : map.roots[0]
+    const position = layout.positions.get(focus)
+    // Scrolled once the drawing has its new size, in the layout effect after this render.
+    pendingScroll.current = position ? { x: position.x * scale, scale } : null
+    zoomRef.current = scale
+    setZoom(scale)
+  })
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current
+    const pending = pendingScroll.current
+    if (!viewport || !pending || pending.scale !== zoom) return
+    pendingScroll.current = null
+    // The drawing is centred inside a wider world when it is narrower than the canvas.
+    const sizer = viewport.querySelector<HTMLElement>('.topology-sizer')
+    const offset = sizer ? sizer.offsetLeft : 0
+    viewport.scrollLeft = Math.max(0, offset + pending.x - viewport.clientWidth / 2)
+  })
+
+  // ---- the open subject ----
+
+  const openLinkID = open.startsWith('link:') && open.length > 5 ? open.slice(5) : null
+  const openEdge = openLinkID == null ? undefined
+    : (mode === 'history' ? data?.edges : intervalEdges)?.find((edge) => String(edge.id) === openLinkID)
+  const openNode = openLinkID == null && open ? nodeByID.get(open) : undefined
+  const shown = useRef(open)
+  if (open) shown.current = open
+  // While the device panel removes a device or runs a router action, it keeps its subject (as on Devices).
+  const pinned = useRef(false)
+  // The same as state, for the controls that would replace the snapshot (and unmount the panel).
+  const [held, setHeld] = useState(false)
+  const show = useCallback((target: string) => {
+    if (pinned.current) return
+    setQuery({ open: target })
+    setFocusRequest((n) => n + 1)
+  }, [setQuery])
+  const close = useCallback(() => setQuery({ open: '' }), [setQuery])
+  const selectedMapID = openEdge ? map.shownAs.get(openEdge.child_id) : openNode ? map.shownAs.get(openNode.id) : undefined
+  const selectedPath = useMemo(() => new Set(selectedMapID && !openEdge ? pathToRoot(map, selectedMapID) : []), [map, selectedMapID, openEdge])
+
+  // Focus goes back to the subject on the map, else its row in the list, else the page heading.
+  const focusSubject = useCallback(() => {
+    const page = pageRef.current
+    if (!page) return false
+    const target = shown.current
+    const linkID = target.startsWith('link:') ? target.slice(5) : null
+    const current = mapRef.current
+    const childID = linkID == null ? target : [...current.nodes.values()].find((node) => node.edges.some((edge) => String(edge.id) === linkID))?.id ?? ''
+    const mapID = current.shownAs.get(childID) ?? childID
+    const item = Array.from(page.querySelectorAll<HTMLElement>('[role="treeitem"]')).find((el) => el.dataset.mapId === mapID)
+    if (item) {
+      setActiveID(mapID)
+      item.focus({ preventScroll: true })
+      return true
+    }
+    const row = Array.from(page.querySelectorAll<HTMLElement>('[data-link-row]')).find((el) => el.dataset.linkRow === linkID)?.closest<HTMLElement>('tr[data-row]')
+      ?? page.querySelector<HTMLElement>('tr[data-row][tabindex="0"]')
+      ?? page.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')
+    if (row) {
+      row.focus({ preventScroll: true })
+      return true
+    }
+    return focusPageHeading()
+  }, [])
+
+  // A refresh that no longer holds the open link or node closes its panel and says where
+  // focus went, rather than leaving the panel gone, focus on <body> and the link in the URL.
+  useEffect(() => {
+    if (!open || !data || loading || held || openEdge || openNode) return
+    const hadFocus = document.activeElement === document.body || Boolean(document.activeElement?.closest('.property-panel'))
+    setQuery({ open: '' })
+    if (hadFocus) requestAnimationFrame(() => { focusSubject() })
+  }, [open, data, loading, held, openEdge, openNode, setQuery, focusSubject])
+
+  // ---- what is drawn ----
+
+  const links = useMemo(() => {
+    const result: MapLink[] = []
+    const lanes = new Map<string, number>()
+    const add = (key: string, parent: MapNode, child: MapNode, edges: TopologyEdge[], comb: boolean, extra = false) => {
+      const shownEdges = edges.filter(visible)
+      const from = layout.positions.get(parent.id)
+      const to = layout.positions.get(child.id)
+      if (!shownEdges.length || !from || !to) return
+      const lane = lanes.get(child.id) ?? 0
+      lanes.set(child.id, lane + 1)
+      const spineX = comb && !layout.moved.has(parent.id) && !layout.moved.has(child.id) ? child.spineX : undefined
+      const ports = [...new Set(shownEdges.map((edge) => edge.parent_port).filter((port): port is string => Boolean(port)))]
+      const single = shownEdges.length === 1 ? shownEdges[0] : undefined
+      const signal = single ? signalOf(nodeByID.get(single.child_id)) : undefined
+      result.push({
+        key, parent: parent.id, child: child.id, edges: shownEdges,
+        confidence: weakestConfidence(shownEdges),
+        route: topologyLinkRoute(from, to, {
+          spineX, lane,
+          obstacles: extra ? [...layout.positions].filter(([id]) => id !== parent.id && id !== child.id).map(([, position]) => position) : undefined,
+        }),
+        port: ports.length > 1 ? `${decimal(ports.length)} ports` : ports[0] ?? '',
+        wireless: shownEdges.every((edge) => radio(edge.medium)),
+        signal: signal == null ? '' : dbm(signal),
+      })
+    }
+    for (const id of map.order) {
+      const child = map.nodes.get(id)!
+      const parent = child.parent ? map.nodes.get(child.parent) : undefined
+      if (parent) add(child.kind === 'clients' ? `group:${id}` : `link:${child.edges[0]?.id}`, parent, child, child.edges, child.collapsible === true)
+    }
+    for (const edge of map.extraEdges) {
+      const parent = map.nodes.get(edge.parent_id)
+      const child = map.nodes.get(edge.child_id)
+      if (parent && child) add(`link:${edge.id}`, parent, child, [edge], false, true)
+    }
+    return result
+  }, [layout, map, nodeByID, signalOf, visible])
+  const highlighted = (link: MapLink) => openEdge
+    ? link.edges.length === 1 && link.edges[0].id === openEdge.id
+    : selectedPath.has(link.child) && selectedPath.has(link.parent)
+  const mapLinkOrder = useMemo(() => links.filter((link) => link.edges.length === 1 && link.key.startsWith('link:')).map((link) => String(link.edges[0].id)), [links])
+  // Previous and next follow the order on screen: the table's own, or the map's tree order.
+  const linkOrder = view === 'table' ? tableOrder : mapLinkOrder
+
+  const openLink = (link: MapLink) => {
+    if (arranging) return
+    const owner = map.nodes.get(link.child)
+    if (owner?.kind === 'clients') toggleGroup(owner)
+    else show(`link:${link.edges[0].id}`)
+  }
+
+  const toggleGroup = (group: MapNode) => {
+    const parent = group.parent
+    if (!parent) return
+    setExpanded((current) => {
+      const next = new Set(current)
+      if (next.has(parent)) next.delete(parent)
+      else next.add(parent)
+      return next
+    })
+  }
+
+  // ---- the keyboard model of the tree (4.6) ----
+
+  const active = map.nodes.has(activeID) ? activeID : (map.order[0] ?? '')
+  const siblingsOf = (id: string) => {
+    const node = map.nodes.get(id)
+    return node?.parent ? map.nodes.get(node.parent)!.children : map.roots
+  }
+  const focusItem = (id: string | undefined) => {
+    if (!id) return
+    setActiveID(id)
+    requestAnimationFrame(() => {
+      const item = Array.from(pageRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []).find((el) => el.dataset.mapId === id)
+      item?.focus()
+    })
+  }
+  const activate = (id: string) => {
+    const node = map.nodes.get(id)
+    if (!node) return
+    if (node.kind === 'clients') toggleGroup(node)
+    else if (node.node) show(node.node.id)
+  }
+  const onItemKey = (event: ReactKeyboardEvent<HTMLElement>, id: string) => {
+    if (arranging) {
+      const directions: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
+      const direction = directions[event.key]
+      if (direction) {
+        event.preventDefault()
+        setLayoutNodeID(id)
+        const step = event.shiftKey ? 6 : 24
+        moveNode(id, direction[0] * step, direction[1] * step)
+      } else if (event.key === 'Escape') {
+        event.preventDefault()
+        nodeDrag.current = null
+        setPreviewPosition(null)
+      }
+      return
+    }
+    const node = map.nodes.get(id)!
+    const siblings = siblingsOf(id)
+    const at = siblings.indexOf(id)
+    switch (event.key) {
+      case 'ArrowDown': focusItem(siblings[at + 1]); break
+      case 'ArrowUp': focusItem(siblings[at - 1]); break
+      case 'ArrowLeft':
+        if (node.kind === 'clients' && node.children.length) toggleGroup(node)
+        else focusItem(node.parent ?? undefined)
+        break
+      case 'ArrowRight':
+        if (node.kind === 'clients' && !node.children.length) toggleGroup(node)
+        else focusItem(node.children[0])
+        break
+      case 'Home': focusItem(siblings[0]); break
+      case 'End': focusItem(siblings[siblings.length - 1]); break
+      case 'Enter':
+      case ' ':
+        activate(id)
+        break
+      case '+':
+      case '=':
+        zoomBy(ZOOM_STEP)
+        break
+      case '-':
+      case '−':
+        zoomBy(1 / ZOOM_STEP)
+        break
+      case '0':
+        fit()
+        break
+      case 'Escape':
+        if (!open) return
+        close()
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+  }
+
+  const capabilityDeviceCount = mode === 'current' && data ? topologyCapabilityDeviceCount(data.gaps) : 0
+  const lldpDeviceCount = mode === 'current' && data ? lldpCapabilityDeviceCount(data.gaps) : 0
+  const coverageIncomplete = data != null && (!data.complete || data.gaps.length > 0)
+  const coverageNote = data && data.gaps.length > 0 ? `${plural(data.gaps.length, 'source')} not observed` : 'Coverage incomplete'
+  const unplaced = data ? map.unplaced : []
+
+  const linkLabelOf = (link: MapLink) => {
+    const parent = map.nodes.get(link.parent)
+    const name = parent?.node ? subjectOf(parent.node).name : ''
+    return [`linked to ${name}`, link.port && `on ${link.port}`, confidenceWords[link.confidence].toLowerCase()].filter(Boolean).join(', ')
+  }
+
+  const stage = () => {
+    if (!data) {
+      if (error) {
+        return (
+          <div className="topology-state" role="alert">
+            <span className="topology-dot" data-tone="critical" aria-hidden="true" />
+            <span>{error} — no graph is available for this request.</span>
+            <button type="button" className="topology-text-button" onClick={() => void load()}>Retry</button>
+          </div>
+        )
+      }
+      return (
+        <div className="topology-skeleton">
+          <span role="status" className="dg-sr-only">Loading topology…</span>
+          <div className="topology-skeleton-tree" aria-hidden="true">
+            <span /><span /><span />
+          </div>
+          <div className="topology-still-loading" aria-hidden="true">Still loading…</div>
+        </div>
+      )
+    }
+    if (data.nodes.length === 0) {
+      return (
+        <div className="topology-state">
+          {data.complete ? 'No devices adopted yet.' : 'Topology is unknown until at least one source can be observed.'}
+        </div>
+      )
+    }
+    const unplacedList = unplaced.length > 0 ? (
+      <div className="topology-unplaced" data-open={unplacedOpen || undefined}>
+        <button type="button" className="topology-unplaced-handle" aria-expanded={unplacedOpen} aria-controls={unplacedID}
+          onClick={() => setUnplacedOpen((value) => !value)}>
+          <span>Not currently placed</span>
+          <span className="topology-count">{decimal(unplaced.length)}</span>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true" focusable="false">
+            <path d={unplacedOpen ? 'm4 10 4-4 4 4' : 'm4 6 4 4 4-4'} />
+          </svg>
+        </button>
+        {unplacedOpen && (
+          <ul id={unplacedID} className="topology-unplaced-list" aria-label="Not currently placed">
+            {unplaced.map((node) => {
+              const subject = subjectOf(node)
+              const last = lastKnown.get(node.id)
+              const parent = last ? nodeByID.get(last.parent_id) : undefined
+              return (
+                <li key={node.id}>
+                  <button type="button" className="topology-unplaced-item" onClick={() => show(node.id)}>
+                    <span className="topology-node-glyph">{subject.glyph}</span>
+                    <span className="topology-node-text">
+                      <span className="topology-node-name">{subject.name}</span>
+                      <span className="topology-node-line">
+                        {last
+                          ? `last on ${[parent ? subjectOf(parent).name : '', last.parent_port].filter(Boolean).join(' ')}, ${age(Math.floor((last.valid_to ?? last.last_seen) / 1000), now)}`
+                          : mode === 'current' ? 'No current link evidence' : 'No link at the selected time'}
+                      </span>
+                    </span>
+                    {subject.offline && <span className="topology-dot" data-tone="critical" aria-hidden="true" />}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+    ) : null
+    if (view === 'table') {
+      return (
+        <>
+        <TopologyTable
+          mode={mode}
+          nodes={data.nodes}
+          edges={mode === 'history' ? data.edges : intervalEdges}
+          map={map}
+          visible={visible}
+          showClients={showClients}
+          subjectOf={subjectOf}
+          signalOf={signalOf}
+          complete={data.complete}
+          openLinkID={openLinkID}
+          docked={panelMode === 'docked'}
+          onOpen={(id) => show(`link:${id}`)}
+          onFollow={(id) => { if (!pinned.current) setQuery({ open: `link:${id}` }) }}
+          onClose={close}
+          onOrder={setTableOrder}
+        />
+        {/* The table has no "Not currently placed" column, so the list follows it. */}
+        {unplacedList}
+        </>
+      )
+    }
+    return (
+      <div className="topology-stage" data-unplaced={unplaced.length > 0 ? (unplacedOpen ? 'open' : 'closed') : undefined}>
+
+        {unplacedList}
+        <div
+          ref={viewportRef}
+          className="topology-viewport"
+          data-panning={panning || undefined}
+          data-arranging={arranging || undefined}
+          onPointerDown={startPan}
+          onPointerMove={movePan}
+          onPointerUp={stopPan}
+          onPointerCancel={stopPan}
+        >
+          {map.order.length === 0 ? (
+            <div className="topology-state">
+              {mode === 'current' ? 'No links were observed; every node is listed under Not currently placed.' : 'No links at the selected time.'}
+            </div>
+          ) : (
+            <div className="topology-world">
+            <div className="topology-sizer" style={{ width: layout.width * zoom, height: layout.height * zoom }}>
+              <div className="topology-plane" style={{ width: layout.width, height: layout.height, transform: `scale(${zoom})` }}>
+                <svg className="topology-links" width={layout.width} height={layout.height} aria-hidden="true" focusable="false">
+                  {links.map((link) => (
+                    <g key={link.key} className="topology-link" data-confidence={link.confidence} data-highlighted={highlighted(link) || undefined}
+                      data-edges={link.edges.map((edge) => edge.id).join(' ')}>
+                      <path className="topology-link-hit" d={link.route.path} onClick={() => openLink(link)} />
+                      <path className="topology-link-line" d={link.route.path} />
+                    </g>
+                  ))}
+                </svg>
+                <div className="topology-labels" aria-hidden="true">
+                  {links.map((link) => (link.port || link.wireless || link.signal || link.confidence !== 'measured') && (
+                    <div key={link.key} className="topology-link-label" data-highlighted={highlighted(link) || undefined}
+                      style={{ left: link.route.label.x, top: link.route.label.y }} onClick={() => openLink(link)}>
+                      {link.wireless && <DeviceGlyph kind="wireless" size={12} />}
+                      {link.port && <span>{link.port}</span>}
+                      {link.confidence === 'inferred' && <span className="topology-label-inferred">inferred</span>}
+                      {link.confidence === 'ambiguous' && <span className="topology-label-ambiguous">?</span>}
+                      {link.signal && <span className="topology-label-signal">{link.signal}</span>}
+                    </div>
+                  ))}
+                </div>
+                <div role="tree" aria-label={mode === 'current' ? 'Network map' : `Network map at ${dateTimeMs(historyAt)}`}
+                  aria-describedby={arranging ? layoutHelpID : undefined} className="topology-tree">
+                  {map.order.map((id) => {
+                    const node = map.nodes.get(id)!
+                    const position = layout.positions.get(id)
+                    if (!position) return null
+                    const siblings = siblingsOf(id)
+                    const subject: Subject = node.node ? subjectOf(node.node) : {
+                      name: plural(node.members.length, 'client'),
+                      glyph: <DeviceGlyph kind="client" size={16} />,
+                      line: node.edges.every((edge) => radio(edge.medium)) ? 'Wireless'
+                        : node.edges.every((edge) => edge.medium === 'wired') ? 'Wired' : 'Wired and wireless',
+                      offline: false,
+                    }
+                    const uplink = links.find((link) => link.child === id && link.parent === node.parent)
+                    const selected = id === selectedMapID
+                    return (
+                      <div
+                        key={id}
+                        role="treeitem"
+                        data-map-id={id}
+                        data-kind={node.kind === 'clients' ? 'clients' : node.node?.kind}
+                        data-selected={selected || undefined}
+                        data-on-path={(selectedPath.has(id) && !selected) || undefined}
+                        data-arranging={arranging && editableNode === id ? 'true' : undefined}
+                        className="topology-node"
+                        tabIndex={id === active ? 0 : -1}
+                        aria-level={node.depth + 1}
+                        aria-setsize={siblings.length}
+                        aria-posinset={siblings.indexOf(id) + 1}
+                        aria-expanded={node.kind === 'clients' ? node.children.length > 0 : node.children.length ? true : undefined}
+                        aria-selected={selected}
+                        aria-label={[
+                          arranging ? `Arrange ${subject.name}` : subject.name,
+                          subject.line,
+                          uplink ? linkLabelOf(uplink) : '',
+                        ].filter(Boolean).join(', ')}
+                        style={{ left: position.x - NODE_W / 2, top: position.y - NODE_H / 2 }}
+                        onFocus={() => setActiveID(id)}
+                        onClick={() => {
+                          if (draggedRecently.current) {
+                            draggedRecently.current = false
+                            return
+                          }
+                          setActiveID(id)
+                          if (arranging) setLayoutNodeID(id)
+                          else activate(id)
+                        }}
+                        onKeyDown={(event) => onItemKey(event, id)}
+                        onPointerDown={(event) => startNodeDrag(event, id)}
+                        onPointerMove={moveNodeDrag}
+                        onPointerUp={(event) => finishNodeDrag(event)}
+                        onPointerCancel={(event) => finishNodeDrag(event, true)}
+                        onLostPointerCapture={(event) => finishNodeDrag(event, true)}
+                      >
+                        <span className="topology-node-glyph">{subject.glyph}</span>
+                        <span className="topology-node-text">
+                          <span className="topology-node-name">{subject.name}</span>
+                          <span className="topology-node-line">{subject.line}</span>
+                        </span>
+                        {subject.offline && <span className="topology-dot" data-tone="critical" aria-hidden="true" />}
+                        {node.kind === 'clients' && (
+                          <svg className="topology-node-chevron" data-open={node.children.length > 0 || undefined} width="16" height="16" viewBox="0 0 16 16"
+                            fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                            <path d="m6 4 4 4-4 4" />
+                          </svg>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            </div>
+            </div>
+          )}
+        </div>
+
+        {arranging && editableNode && (
+          <div className="topology-arrange" role="group" aria-label="Move topology node">
+            <label>
+              <span>Node to arrange</span>
+              <select aria-label="Node to arrange" value={editableNode} onChange={(event) => setLayoutNodeID(event.target.value)}>
+                {map.order.map((id) => {
+                  const node = map.nodes.get(id)!
+                  const name = node.node ? subjectOf(node.node).name : `${plural(node.members.length, 'client')} of ${subjectOf(map.nodes.get(node.parent!)!.node!).name}`
+                  return <option key={id} value={id}>{name}</option>
+                })}
               </select>
             </label>
-          )}
-          <Button onClick={() => void load()} disabled={loading}>Refresh</Button>
-          </>
+            <div className="topology-arrange-buttons">
+              <Button aria-label="Move selected node left" onClick={() => moveNode(editableNode, -24, 0)}>←</Button>
+              <Button aria-label="Move selected node up" onClick={() => moveNode(editableNode, 0, -24)}>↑</Button>
+              <Button aria-label="Move selected node down" onClick={() => moveNode(editableNode, 0, 24)}>↓</Button>
+              <Button aria-label="Move selected node right" onClick={() => moveNode(editableNode, 24, 0)}>→</Button>
+            </div>
+            <span id={layoutHelpID}>Drag a node or use its arrow keys; Shift makes a smaller move. Appearance only: no router or link changes.</span>
+          </div>
         )}
-      />
+
+        <div className="topology-legend" role="group" aria-label="Link evidence">
+          {(['measured', 'inferred', 'ambiguous'] as const).map((confidence) => <Evidence key={confidence} confidence={confidence} />)}
+          <span className="topology-evidence"><DeviceGlyph kind="wireless" size={12} />Wireless</span>
+        </div>
+        {map.order.length > 0 && (
+          <div className="topology-zoom" role="group" aria-label="Zoom">
+            <button type="button" className="topology-icon-button" aria-label="Zoom out" onClick={() => zoomBy(1 / ZOOM_STEP)} disabled={zoom <= ZOOM_MIN}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M3.5 8h9" /></svg>
+            </button>
+            <button type="button" className="topology-icon-button" aria-label="Zoom in" onClick={() => zoomBy(ZOOM_STEP)} disabled={zoom >= ZOOM_MAX}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M3.5 8h9M8 3.5v9" /></svg>
+            </button>
+            <button type="button" className="topology-icon-button" aria-label="Fit to view" onClick={fit}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" />
+              </svg>
+            </button>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // ---- the property panel ----
+
+  const reportOpen = useContext(OpenPanelContext)
+  const nameOf = useCallback((id: string) => {
+    const node = nodeByID.get(id)
+    return node ? subjectOf(node).name : id
+  }, [nodeByID, subjectOf])
+  const linkName = (edge: TopologyEdge) => `${nameOf(edge.child_id)} to ${nameOf(edge.parent_id)}`
+  const panelEdges = intervalEdges
+  const selfNamed = openEdge ? linkName(openEdge) : openNode && openNode.device_id == null ? subjectOf(openNode).name : ''
+  useEffect(() => {
+    if (!selfNamed) return
+    reportOpen({ name: selfNamed, close })
+    return () => reportOpen(null)
+  }, [selfNamed, close, reportOpen])
+
+  const linkButton = (edge: TopologyEdge, from: string) => {
+    const other = edge.child_id === from ? edge.parent_id : edge.child_id
+    return (
+      <li key={edge.id}>
+        <button type="button" className="topology-text-button" onClick={() => show(`link:${edge.id}`)}>
+          <LineSample confidence={edge.confidence} />
+          <span>{[edge.child_id === from ? `To ${nameOf(other)}` : `From ${nameOf(other)}`, edge.parent_port, mediumWords[edge.medium]].filter(Boolean).join(' · ')}</span>
+        </button>
+      </li>
+    )
+  }
+  const nodeLinks = (id: string) => {
+    const touching = panelEdges.filter((edge) => edge.child_id === id || edge.parent_id === id)
+    return (
+      <PanelSection title="Links">
+        {touching.length > 0
+          ? <ul className="topology-panel-list">{touching.map((edge) => linkButton(edge, id))}</ul>
+          : <p className="topology-panel-note">{mode === 'current' ? 'No current link evidence.' : 'No link at the selected time.'}</p>}
+      </PanelSection>
+    )
+  }
+
+  const panel = () => {
+    if (!data) return null
+    const common = { onClose: close, focusRow: focusSubject, focusRequest }
+    if (openEdge) {
+      const at = linkOrder.indexOf(String(openEdge.id))
+      const child = nodeByID.get(openEdge.child_id)
+      const signal = signalOf(child)
+      const wireless = radio(openEdge.medium)
+      return (
+        <PropertyPanel
+          // One panel for every link: following rows in the table must not remount it,
+          // since a mount puts focus on its heading.
+          key="link-panel"
+          {...common}
+          name={linkName(openEdge)}
+          glyph={wireless ? <DeviceGlyph kind="wireless" size={20} /> : <LineSample confidence={openEdge.confidence} />}
+          meta={<span>{confidenceWords[openEdge.confidence]} · {mediumWords[openEdge.medium]}</span>}
+          stepper={at >= 0 ? {
+            noun: 'link',
+            onPrevious: at > 0 ? () => show(`link:${linkOrder[at - 1]}`) : undefined,
+            onNext: at < linkOrder.length - 1 ? () => show(`link:${linkOrder[at + 1]}`) : undefined,
+          } : undefined}
+        >
+          <PanelSection title="Ends">
+            <PropList>
+              {(['parent_id', 'child_id'] as const).map((end) => {
+                const node = nodeByID.get(openEdge[end])
+                const subject = node ? subjectOf(node) : undefined
+                return (
+                  <PropRow key={end} label={end === 'parent_id' ? 'Parent' : 'Child'}>
+                    {node && subject ? (
+                      <button type="button" className="topology-text-button" onClick={() => show(node.id)}>
+                        {subject.glyph}<span>{subject.name}</span>
+                      </button>
+                    ) : openEdge[end]}
+                  </PropRow>
+                )
+              })}
+            </PropList>
+          </PanelSection>
+          <PanelSection title="Link">
+            <PropList>
+              <PropRow label="Port">{openEdge.parent_port || <Unknown why="The source did not report the parent's port for this link." />}</PropRow>
+              <PropRow label="Medium">
+                <span className="topology-inline">{wireless && <DeviceGlyph kind="wireless" size={12} />}{mediumWords[openEdge.medium]}</span>
+              </PropRow>
+              {child?.kind === 'client' && wireless && mode === 'current' && (
+                <PropRow label="Signal">{signal == null ? <Unknown why={noSignalWhy} /> : dbm(signal)}</PropRow>
+              )}
+              <PropRow label="Evidence"><Evidence confidence={openEdge.confidence} /></PropRow>
+              <PropRow label="VLAN">{edgeVLAN(openEdge) === 'unknown' ? <Unknown why="No evidence item for this link carries VLAN metadata." /> : edgeVLAN(openEdge)}</PropRow>
+              <PropRow label="First seen">{dateTimeMs(openEdge.valid_from)}</PropRow>
+              <PropRow label="Last seen"><Age ms={openEdge.last_seen} now={now} /></PropRow>
+              {openEdge.valid_to != null && <PropRow label="Ended">{dateTimeMs(openEdge.valid_to)}</PropRow>}
+            </PropList>
+          </PanelSection>
+          <PanelSection title="Evidence">
+            {openEdge.evidence.length > 0 ? (
+              <ul className="topology-evidence-list">
+                {openEdge.evidence.map((evidence, index) => (
+                  <li key={`${evidence.source}-${evidence.kind}-${index}`}>
+                    <span className="topology-evidence-kind">{evidence.kind}</span>
+                    <span className="topology-evidence-source">via {evidence.source}</span>
+                    {Object.keys(evidence.detail).length > 0 && <span className="topology-evidence-detail">{detailText(evidence.detail)}</span>}
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="topology-panel-note">The source returned no evidence items for this link.</p>}
+          </PanelSection>
+          {openEdge.ambiguities.length > 0 && (
+            <PanelSection title="Alternatives">
+              <ul className="topology-evidence-list">
+                {openEdge.ambiguities.map((ambiguity) => <li key={ambiguity}>{ambiguity}</li>)}
+              </ul>
+            </PanelSection>
+          )}
+        </PropertyPanel>
+      )
+    }
+    if (!openNode) return null
+    if (openNode.device_id != null) {
+      return (
+        <DeviceDetailPanel
+          key={open}
+          id={openNode.device_id}
+          listed={deviceByID.get(openNode.device_id)}
+          onPinned={(value) => { pinned.current = value; setHeld(value) }}
+          {...common}
+          onChanged={() => void load()}
+          onRemoved={() => {
+            close()
+            void load()
+          }}
+        />
+      )
+    }
+    const subject = subjectOf(openNode, 20)
+    const client = openNode.kind === 'client' && openNode.mac ? clientByMAC.get(openNode.mac.toLowerCase()) : undefined
+    const uplink = panelEdges.find((edge) => edge.child_id === openNode.id)
+    const signal = signalOf(openNode)
+    return (
+      <PropertyPanel
+        key={open}
+        {...common}
+        name={subject.name}
+        glyph={subject.glyph}
+        meta={(
+          <span className="topology-inline">
+            {subject.offline && <span className="topology-dot" data-tone="critical" aria-hidden="true" />}
+            {subject.line}
+          </span>
+        )}
+      >
+        <PanelSection>
+          <PropList>
+            {openNode.mac && <PropRow label="MAC" copy><span className="topology-mono">{openNode.mac}</span></PropRow>}
+            {openNode.kind === 'client' && (
+              <PropRow label="Connected to">
+                {uplink ? [nameOf(uplink.parent_id), uplink.parent_port].filter(Boolean).join(' · ') : 'Not currently placed'}
+              </PropRow>
+            )}
+            {openNode.kind === 'client' && uplink && radio(uplink.medium) && mode === 'current' && (
+              <PropRow label="Signal">{signal == null ? <Unknown why={noSignalWhy} /> : dbm(signal)}</PropRow>
+            )}
+          </PropList>
+          {client && onOpenClient && (
+            <div className="topology-panel-actions">
+              <Button onClick={() => onOpenClient(client)}>Open in Clients</Button>
+            </div>
+          )}
+        </PanelSection>
+        {nodeLinks(openNode.id)}
+      </PropertyPanel>
+    )
+  }
+
+  // ---- the page ----
+
+  const coverageButton = coverageIncomplete && (
+    <>
+      <button ref={coverageRef} type="button" className="topology-coverage" aria-expanded={coverageOpen} aria-haspopup="dialog"
+        onClick={() => setCoverageOpen((value) => !value)}>
+        <span className="topology-dot" data-tone="warning" aria-hidden="true" />
+        {coverageNote}
+      </button>
+      {coverageOpen && (
+        <GridPopover anchor={coverageRef} label="Topology coverage" sheet={narrow} width={360} onClose={() => setCoverageOpen(false)}>
+          <div className="topology-coverage-body" role="status">
+            <p><strong>Topology is partial.</strong> Missing evidence is not treated as an empty network.</p>
+            {data!.gaps.length > 0
+              ? <ul>{data!.gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul>
+              : <p>The source did not return a per-source explanation for this snapshot.</p>}
+          </div>
+        </GridPopover>
+      )}
+    </>
+  )
+
+  const freshness = () => {
+    if (!bounds) return null
+    if (error) {
+      return (
+        <span className="topology-freshness">
+          <span className="topology-dot" data-tone="critical" aria-hidden="true" />
+          <span role="alert">Refresh failed: {error}.</span> Showing <Age ms={bounds.receivedAt} now={now} prefix="the map from " />
+          <button type="button" className="topology-text-button" onClick={() => void load()}>Retry</button>
+        </span>
+      )
+    }
+    if (stale) return <span className="topology-freshness"><Age ms={bounds.receivedAt} now={now} prefix="Updated " /></span>
+    return null
+  }
+
+  const toggleArranging = () => {
+    nodeDrag.current = null
+    setPreviewPosition(null)
+    setArranging((value) => !value)
+  }
+
+  return (
+    <div ref={pageRef} className="topology-screen" data-view={view}>
+      <div className="topology-toolbar" role="group" aria-label="Topology controls">
+        <div className="topology-segment" role="group" aria-label="Time">
+          <button type="button" aria-pressed={mode === 'current'} disabled={held} title={held ? HELD : undefined} onClick={() => setMode('current')}>Current</button>
+          <button type="button" aria-pressed={mode === 'history'} disabled={held} title={held ? HELD : undefined} onClick={() => setMode('history')}>History</button>
+        </div>
+        {mode === 'history' && (
+          <select className="topology-select" aria-label="Topology history range" value={rangeChoice} disabled={held} title={held ? HELD : undefined}
+            onChange={(event) => selectHistoryRange(event.target.value as HistoryPreset)}>
+            <option value={1}>1 hour</option>
+            <option value={24}>24 hours</option>
+            <option value={168}>7 days</option>
+            <option value={744}>31 days</option>
+            <option value="custom">Custom…</option>
+          </select>
+        )}
+        <label className="topology-check">
+          <input type="checkbox" checked={showClients} onChange={(event) => setShowClients(event.target.checked)} />
+          Show clients
+        </label>
+        {knownVLANs.length > 0 && (
+          <select className="topology-select" aria-label="Network" value={vlan} onChange={(event) => setVLAN(event.target.value)}>
+            <option value="all">All networks</option>
+            {vlanOptions.map((value) => (
+              <option key={value} value={value}>
+                {value === 'unknown' ? `No VLAN metadata (${plural(unknownVLANCount, 'link')})` : `VLAN ${value}`}
+              </option>
+            ))}
+          </select>
+        )}
+        {coverageButton}
+        {freshness()}
+        <span className="topology-toolbar-end">
+          {view === 'map' && map.order.length > 0 && (
+            <>
+              <button type="button" className="topology-tool" aria-pressed={arranging} onClick={toggleArranging}>
+                {arranging ? 'Done arranging' : 'Arrange layout'}
+              </button>
+              <button type="button" className="topology-tool" disabled={Object.keys(positions).length === 0} onClick={() => {
+                nodeDrag.current = null
+                setPreviewPosition(null)
+                savePositions({})
+              }}>Reset layout</button>
+            </>
+          )}
+          <button type="button" className="topology-tool" onClick={() => {
+            setArranging(false)
+            setQuery({ view: view === 'map' ? 'table' : 'map' })
+          }}>{view === 'map' ? 'View as table' : 'View as map'}</button>
+          <button type="button" className="topology-tool" onClick={() => void load()} disabled={loading}>Refresh</button>
+        </span>
+      </div>
 
       {mode === 'history' && rangeChoice === 'custom' && (
-        <fieldset style={{ display: 'flex', alignItems: 'end', gap: 8, flexWrap: 'wrap', margin: 0, padding: 10, border: '1px solid var(--border)', borderRadius: 8 }}>
-          <legend style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Custom topology history range (maximum 31 days)</legend>
-          <label style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+        <fieldset className="topology-custom-range">
+          <legend>Custom topology history range (maximum 31 days)</legend>
+          <label>
             From
-            <input
-              aria-label="Custom topology history start"
-              type="datetime-local"
-              value={customFrom}
-              max={customTo || undefined}
+            <input aria-label="Custom topology history start" type="datetime-local" value={customFrom} max={customTo || undefined}
               onChange={(event) => {
                 setCustomFrom(event.target.value)
                 setCustomRangeError('')
-              }}
-              style={{ display: 'block' }}
-            />
+              }} />
           </label>
-          <label style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+          <label>
             To
-            <input
-              aria-label="Custom topology history end"
-              type="datetime-local"
-              value={customTo}
-              min={customFrom || undefined}
+            <input aria-label="Custom topology history end" type="datetime-local" value={customTo} min={customFrom || undefined}
               onChange={(event) => {
                 setCustomTo(event.target.value)
                 setCustomRangeError('')
-              }}
-              style={{ display: 'block' }}
-            />
+              }} />
           </label>
-          <Button onClick={applyCustomRange}>Apply custom range</Button>
-          {customRangeError && <div role="alert" style={{ color: 'var(--critical)', fontSize: 12 }}>{customRangeError}</div>}
+          <Button onClick={applyCustomRange} disabled={held}>Apply custom range</Button>
+          {customRangeError && <div role="alert" className="topology-error">{customRangeError}</div>}
         </fieldset>
       )}
-
-      {error && (
-        <Banner tone="critical">
-          <div role="alert">
-            {error} — {data ? 'showing the last topology that loaded successfully.' : 'no graph is available for this request.'}
-          </div>
-        </Banner>
+      {mode === 'history' && data && bounds && (
+        <label className="topology-time">
+          <span>Selected time <strong>{dateTimeMs(historyAt)}</strong></span>
+          <input
+            aria-label="Selected topology history time"
+            type="range"
+            min={bounds.from}
+            max={Math.max(bounds.from, bounds.to - 1)}
+            step={1000}
+            value={historyAt}
+            aria-valuetext={dateTimeMs(historyAt)}
+            onChange={(event) => setHistoryAt(Number(event.target.value))}
+          />
+        </label>
       )}
+      {data?.truncated && (
+        <div role="status" className="topology-note">
+          Topology history reached its retained or response limit. The graph and interval details are truncated.
+        </div>
+      )}
+
       {capabilityDeviceCount > 0 && (
         <Notice
           tone="accent"
@@ -712,492 +1419,138 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey }: {
             : undefined}
         />
       )}
-      {data && !data.complete && (
-        <Notice
-          component="Topology coverage"
-          summary={(
-            <div role="status">
-              <strong>Topology is partial.</strong>{' '}
-              {data.gaps.length > 0
-                ? `${decimal(data.gaps.length)} coverage ${data.gaps.length === 1 ? 'issue is' : 'issues are'} recorded; `
-                : 'Source coverage is incomplete; '}
-              missing evidence is not treated as an empty network.
-            </div>
-          )}
-          closedLabel="More information about coverage"
-          openLabel="Hide coverage information"
-          details={data.gaps.length > 0
-            ? (
-              <ul style={{ margin: '6px 0 0', paddingLeft: 20, overflowWrap: 'anywhere' }}>
-                {data.gaps.map((gap) => <li key={gap}>{gap}</li>)}
-              </ul>
-            )
-            : 'The source did not return a per-source explanation for this snapshot.'}
-        />
-      )}
-      {data?.truncated && (
-        <Banner>
-          <div role="status">
-            Topology history reached its retained or response limit. The graph and interval details are truncated.
-          </div>
-        </Banner>
-      )}
+      {layoutMessage && <div role="status" className="topology-note">{layoutMessage}</div>}
 
-      <div className="topology-stat-grid">
-        <Card><Stat label="Nodes" value={decimal(data?.nodes.length)} /></Card>
-        <Card><Stat label={mode === 'current' ? 'Active links' : 'Link intervals'} value={decimal(data?.edges.length)} /></Card>
-        <Card>
-          <Stat
-            label="Evidence coverage"
-            value={data ? (data.complete ? 'Complete' : 'Partial') : '—'}
-            tone={data?.complete ? 'good' : data ? 'warning' : 'muted'}
-            sub={data ? `As of ${when(data.at)}` : undefined}
-          />
-        </Card>
-      </div>
-
-      <Card
-        title={mode === 'current'
-          ? 'Current infrastructure'
-          : `Infrastructure at ${historyAt ? when(historyAt) : 'selected time'}`}
-        actions={(
-          <div aria-label="Topology confidence legend" className="card-inline-legend">
-            <ConfidenceLegendItem confidence="measured" />
-            <ConfidenceLegendItem confidence="inferred" />
-            <ConfidenceLegendItem confidence="ambiguous" />
-            {mode === 'current' && (data?.last_known_edges?.length ?? 0) > 0 && <LastKnownLegendItem />}
-          </div>
-        )}
-      >
-        {data && (
-          <div aria-label="Topology filters" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'end', marginBottom: 10 }}>
-            <label style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
-              Confidence
-              <select aria-label="Filter topology by confidence" value={confidence} onChange={(event) => setConfidence(event.target.value as Confidence | 'all')} style={{ display: 'block' }}>
-                <option value="all">All</option>
-                <option value="measured">Measured</option>
-                <option value="inferred">Inferred</option>
-                <option value="ambiguous">Ambiguous</option>
-              </select>
-            </label>
-            <label style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
-              Medium
-              <select aria-label="Filter topology by medium" value={medium} onChange={(event) => setMedium(event.target.value as Medium | 'all')} style={{ display: 'block' }}>
-                <option value="all">All</option>
-                {(['wired', 'wireless', 'mesh', 'uplink', 'unknown'] as Medium[]).map((value) => <option key={value} value={value}>{value}</option>)}
-              </select>
-            </label>
-            {knownVLANs.length > 0 ? (
-              <div aria-label="VLAN filter" role="group" style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
-                <span style={{ color: 'var(--text-secondary)', fontSize: 11 }}>VLAN</span>
-                <Button aria-pressed={vlan === 'all'} kind={vlan === 'all' ? 'primary' : 'default'} onClick={() => setVLAN('all')}>All</Button>
-                {vlanOptions.map((value) => (
-                  <Button aria-pressed={vlan === value} key={value} kind={vlan === value ? 'primary' : 'default'} onClick={() => setVLAN(value)}>
-                    {value === 'unknown' ? 'Unknown' : value}
-                  </Button>
-                ))}
-                {unknownVLANCount > 0 && (
-                  <div role="note" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
-                    {decimal(unknownVLANCount)} of {decimal(intervalEdges.length)} links {unknownVLANCount === 1 ? 'has' : 'have'} no VLAN metadata. Use the Unknown filter to isolate {unknownVLANCount === 1 ? 'it' : 'them'}.
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div role="note" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
-                VLAN evidence is unavailable; no VLAN path filter is shown.
-              </div>
-            )}
-          </div>
-        )}
-        {mode === 'history' && data && bounds && (
-          <label style={{ display: 'grid', gap: 4, marginBottom: 10, color: 'var(--text-secondary)', fontSize: 11 }}>
-            Selected time: <strong style={{ color: 'var(--text-primary)' }}>{when(historyAt)}</strong>
-            <input
-              aria-label="Selected topology history time"
-              type="range"
-              min={bounds.from}
-              max={Math.max(bounds.from, bounds.to - 1)}
-              step={1000}
-              value={historyAt}
-              aria-valuetext={when(historyAt)}
-              onChange={(event) => setHistoryAt(Number(event.target.value))}
-            />
-          </label>
-        )}
-        {mode === 'current' && visibleLastKnown.length > 0 && (
-          <div role="note" style={{ color: 'var(--text-secondary)', fontSize: 11, marginBottom: 10 }}>
-            Dashed gray links are expired placements, not current proof.{' '}
-            {visibleLastKnown.map((edge) => {
-              const child = nodeByID.get(edge.child_id)?.name ?? edge.child_id
-              const parent = nodeByID.get(edge.parent_id)?.name ?? edge.parent_id
-              return `${child} → ${parent}${edge.parent_port ? ` ${edge.parent_port}` : ''} ended ${when(edge.valid_to ?? edge.last_seen)}`
-            }).join(' · ')}
-          </div>
-        )}
-        {data && visibleNodes.length > 0 && (
-          <div className="topology-layout-tools">
-            <div className="topology-layout-intro">
-              <span className="topology-map-kicker">{mode === 'current' ? 'Observed network' : 'Historical network'}</span>
-              <span id={layoutHelpID}>
-                {arranging
-                  ? 'Drag a node or use its arrow keys. Shift + arrow makes a smaller move. Escape cancels a drag.'
-                  : 'Select a node to inspect it. Arrange the map to match how you think about your network.'}
-              </span>
-            </div>
-            <div className="topology-layout-actions">
-              <Button aria-pressed={arranging} kind={arranging ? 'primary' : 'default'} onClick={() => {
-                nodeDrag.current = null
-                setPreviewPosition(null)
-                setArranging((value) => !value)
-              }}>{arranging ? 'Done arranging' : 'Arrange layout'}</Button>
-              <Button disabled={Object.keys(positions).length === 0} onClick={() => {
-                nodeDrag.current = null
-                setPreviewPosition(null)
-                savePositions({})
-              }}>Reset layout</Button>
-            </div>
-            {arranging && editableNode && (
-              <div className="topology-position-controls" role="group" aria-label="Move topology node">
-                <label>
-                  Node to arrange
-                  <select aria-label="Node to arrange" value={editableNode.id} onChange={(event) => setLayoutNodeID(event.target.value)}>
-                    {visibleNodes.map((node) => <option key={node.id} value={node.id}>{node.name}{(nodeNameCounts.get(node.name) ?? 0) > 1 ? ` (${node.id})` : ''}</option>)}
-                  </select>
-                </label>
-                <div className="topology-direction-buttons">
-                  <Button aria-label="Move selected node left" onClick={() => moveNode(editableNode.id, -24, 0)}>←</Button>
-                  <Button aria-label="Move selected node up" onClick={() => moveNode(editableNode.id, 0, -24)}>↑</Button>
-                  <Button aria-label="Move selected node down" onClick={() => moveNode(editableNode.id, 0, 24)}>↓</Button>
-                  <Button aria-label="Move selected node right" onClick={() => moveNode(editableNode.id, 24, 0)}>→</Button>
-                </div>
-                <span>Appearance only · No router or link changes</span>
-              </div>
-            )}
-            <div className="topology-layout-note" role="status">
-              {layoutMessage || (storageKey
-                ? 'Arrangements are saved only for your account in this browser, separately for Current and History.'
-                : 'Arrangement is available for this view. A signed-in account is required for browser persistence.')}
-            </div>
-          </div>
-        )}
-        {loading && !data ? (
-          <div role="status" style={{ color: 'var(--text-secondary)' }}>Loading topology…</div>
-        ) : data && data.nodes.length > 0 ? (
-          <div
-            role="region"
-            aria-label="Topology graph viewport"
-            className="topology-canvas"
-            data-arranging={arranging}
-            onPointerDown={startPan}
-            onPointerMove={movePan}
-            onPointerUp={stopPan}
-            onPointerCancel={stopPan}
-            style={{
-              overflow: 'auto', position: 'relative', width: '100%', maxWidth: '100%', maxHeight: 520, minWidth: 0,
-              cursor: panning ? 'grabbing' : 'grab', userSelect: 'none', touchAction: 'none',
-            }}
-          >
-            <svg
-              aria-label={`${decimal(visibleNodes.length)} topology nodes and ${decimal(visibleEdges.length)} links${visibleLastKnown.length ? `, plus ${decimal(visibleLastKnown.length)} last-known placement` : ''}`}
-              role="group"
-              className="topology-graph"
-              viewBox={`0 0 ${layout.width} ${layout.height}`}
-              style={{ display: 'block', width: `${zoom * 100}%`, minWidth: 620, maxWidth: 'none', height: 'auto', margin: zoom < 1 ? '0 auto' : 0 }}
-            >
-              {layout.unplacedStartX != null && (
-                <g aria-hidden>
-                  <rect
-                    x={layout.unplacedStartX + 8} y="8" width={layout.width - layout.unplacedStartX - 16} height={layout.height - 16}
-                    rx="18" fill="var(--surface-1)" stroke="var(--border)" strokeDasharray="5 6"
-                  />
-                  <line
-                    x1={layout.unplacedStartX} y1="24"
-                    x2={layout.unplacedStartX} y2={layout.height - 24}
-                    stroke="var(--border-strong)"
-                    strokeDasharray="5 6"
-                  />
-                  <text
-                    x={layout.unplacedStartX + 20} y="28"
-                    fill="var(--text-secondary)" fontSize="11" fontWeight="600"
-                  >
-                    Unplaced
-                  </text>
-                  <text x={layout.unplacedStartX + 20} y="44" fill="var(--text-muted)" fontSize="9">No current link evidence</text>
-                </g>
-              )}
-              {visibleLastKnown.map((edge) => {
-                const parent = layout.positions.get(edge.parent_id)
-                const child = layout.positions.get(edge.child_id)
-                if (!parent || !child) return null
-                const route = topologyLastKnownRoute(parent, child, layout.unplacedStartX ?? 820)
-                return (
-                  <g key={`last-known-path-${edge.id}`} aria-hidden>
-                    <path d={route.path} fill="none" stroke="var(--surface-1)" strokeWidth="9" strokeLinejoin="round" />
-                    <path d={route.path} fill="none" stroke="var(--text-muted)" strokeWidth="3" strokeDasharray="7 5" strokeLinejoin="round" />
-                  </g>
-                )
-              })}
-              {visibleEdges.map((edge) => {
-                const parent = layout.positions.get(edge.parent_id)
-                const child = layout.positions.get(edge.child_id)
-                if (!parent || !child) return null
-                const visual = edgeVisuals[edge.confidence]
-                const route = topologyEdgeRoute(parent, child, edgeOffsets.get(edge.id) ?? 0)
-                return (
-                  <g key={`edge-path-${edge.id}`} className="topology-link" data-confidence={edge.confidence}>
-                    <title>{nodeLabel(nodeByID, edge.parent_id)} → {nodeLabel(nodeByID, edge.child_id)} · {edge.medium} · {edge.confidence}</title>
-                    <path
-                      d={route.path}
-                      fill="none"
-                      stroke="var(--surface-1)"
-                      strokeWidth={visual.width + 8}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d={route.path}
-                      fill="none"
-                      stroke={visual.stroke}
-                      strokeWidth={visual.width}
-                      strokeDasharray={visual.dash}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </g>
-                )
-              })}
-              {visibleLastKnown.map((edge) => {
-                const parent = layout.positions.get(edge.parent_id)
-                const child = layout.positions.get(edge.child_id)
-                if (!parent || !child) return null
-                const route = topologyLastKnownRoute(parent, child, layout.unplacedStartX ?? 820)
-                const label = `last known${edge.parent_port ? ` · ${edge.parent_port}` : ''}`
-                const labelWidth = Math.max(72, label.length * 6.5 + 16)
-                return (
-                  <g key={`last-known-label-${edge.id}`} transform={`translate(${route.label.x},${route.label.y})`} aria-hidden>
-                    <rect x={-labelWidth / 2} y="-11" width={labelWidth} height="22" rx="7" fill="var(--surface-1)" stroke="var(--text-muted)" />
-                    <text textAnchor="middle" y="4" fill="var(--text-secondary)" fontSize="10" fontWeight="600">{label}</text>
-                  </g>
-                )
-              })}
-              {visibleEdges.map((edge) => {
-                if (!edge.parent_port) return null
-                const parent = layout.positions.get(edge.parent_id)
-                const child = layout.positions.get(edge.child_id)
-                if (!parent || !child) return null
-                const visual = edgeVisuals[edge.confidence]
-                const route = topologyEdgeRoute(parent, child, edgeOffsets.get(edge.id) ?? 0)
-                const portWidth = Math.max(38, edge.parent_port.length * 7 + 14)
-                return (
-                  <g key={`edge-label-${edge.id}`} transform={`translate(${route.label.x},${route.label.y})`}>
-                    <rect
-                      x={-portWidth / 2} y="-11" width={portWidth} height="22" rx="7"
-                      fill="var(--surface-1)" stroke={visual.stroke} strokeWidth="1.5"
-                    />
-                    <text textAnchor="middle" y="4" fill="var(--text-primary)" fontSize="11" fontWeight="600">
-                      {edge.parent_port}
-                    </text>
-                  </g>
-                )
-              })}
-              {visibleNodes.map((node) => {
-                const pos = layout.positions.get(node.id)
-                if (!pos) return null
-                const labelLines = topologyNodeLabelLines(node.name)
-                const unplaced = layout.unplaced.includes(node.id)
-                const connectionLabel = unplaced
-                  ? `Unplaced${node.online === false ? ' · offline' : ''}`
-                  : node.online === false ? 'Offline' : node.online === true ? 'Online' : 'Status unknown'
-                return (
-                  <g
-                    key={node.id}
-                    transform={`translate(${pos.x},${pos.y})`}
-                    role="button"
-                    tabIndex={0}
-                    className="topology-node"
-                    data-kind={node.kind}
-                    data-unplaced={unplaced}
-                    data-selected={arranging && editableNode?.id === node.id}
-                    data-position={`${pos.x},${pos.y}`}
-                    aria-label={`${arranging ? 'Arrange' : 'Open details for'} ${node.name}${(nodeNameCounts.get(node.name) ?? 0) > 1 ? ` (${node.id})` : ''}`}
-                    aria-describedby={arranging ? layoutHelpID : undefined}
-                    onClick={() => {
-                      if (arranging) setLayoutNodeID(node.id)
-                      else if (node.device_id != null) setSelectedDeviceID(node.device_id)
-                      else setSelectedNodeID(node.id)
-                    }}
-                    onPointerDown={(event) => startNodeDrag(event, node.id)}
-                    onPointerMove={moveNodeDrag}
-                    onPointerUp={(event) => finishNodeDrag(event)}
-                    onPointerCancel={(event) => finishNodeDrag(event, true)}
-                    onLostPointerCapture={(event) => finishNodeDrag(event, true)}
-                    onKeyDown={(event) => {
-                      if (arranging) {
-                        const directions: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
-                        const direction = directions[event.key]
-                        if (direction) {
-                          event.preventDefault()
-                          setLayoutNodeID(node.id)
-                          const step = event.shiftKey ? 6 : 24
-                          moveNode(node.id, direction[0] * step, direction[1] * step)
-                        } else if (event.key === 'Escape') {
-                          event.preventDefault()
-                          nodeDrag.current = null
-                          setPreviewPosition(null)
-                        }
-                        return
-                      }
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault()
-                        if (node.device_id != null) setSelectedDeviceID(node.device_id)
-                        else setSelectedNodeID(node.id)
-                      }
-                    }}
-                    style={{ cursor: arranging ? 'move' : 'pointer' }}
-                  >
-                    <title>{node.name} · {node.synthetic ? 'Synthetic endpoint' : node.kind} · {connectionLabel}</title>
-                    <rect
-                      className="topology-node-card"
-                      x="-112" y="-46" width="224" height="92" rx="6"
-                      fill="var(--surface-1)"
-                      stroke={node.online === false ? 'var(--critical)' : 'var(--border-strong)'}
-                      strokeDasharray={unplaced ? '4 4' : undefined}
-                    />
-                    <svg x="-96" y="-29" width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="var(--accent)" strokeWidth="1.5" aria-hidden>
-                      {node.synthetic ? <>
-                        <circle cx="16" cy="16" r="11" />
-                        <ellipse cx="16" cy="16" rx="5" ry="11" />
-                        <path d="M5 16h22M7 10h18M7 22h18" />
-                      </> : node.kind === 'client' ? <DeviceGlyph kind="client" size={32} /> : <>
-                        <rect x="4" y="5" width="24" height="9" rx="3" />
-                        <rect x="4" y="18" width="24" height="9" rx="3" />
-                        <path d="M9 9.5h1m4 0h1m-6 13h1m4 0h1M23 9.5h1m-1 13h1" strokeLinecap="round" />
-                      </>}
-                    </svg>
-                    <text fill="var(--text-primary)" fontSize="11" fontWeight="500">
-                      {labelLines.map((line, index) => (
-                        <tspan key={line} x="-52" y={labelLines.length > 1 ? -19 + index * 14 : -11}>{line}</tspan>
-                      ))}
-                    </text>
-                    <line x1="-98" x2="98" y1="13" y2="13" stroke="var(--border)" />
-                    <text x="-98" y="32" fill="var(--text-secondary)" fontSize="9">{node.synthetic ? 'Synthetic endpoint' : node.kind === 'device' ? 'Device' : 'Client'}</text>
-                    <text x="98" y="32" textAnchor="end" fill={node.online === false ? 'var(--critical)' : unplaced || node.online == null ? 'var(--text-muted)' : 'var(--good)'} fontSize="9">{node.synthetic ? 'Reference node' : connectionLabel}</text>
-                  </g>
-                )
-              })}
-            </svg>
-            <div aria-label="Topology zoom controls" className="topology-zoom-controls">
-              <Button aria-label="Zoom out topology" onClick={() => setZoom((value) => Math.max(.75, value - .25))}>−</Button>
-              <Button aria-label="Reset topology zoom" onClick={() => setZoom(1)}>{percent(zoom * 100)}</Button>
-              <Button aria-label="Zoom in topology" onClick={() => setZoom((value) => Math.min(2, value + .25))}>+</Button>
-              <span style={{ alignSelf: 'center', color: 'var(--text-muted)', fontSize: 11 }}>Drag background to pan</span>
-            </div>
-          </div>
-        ) : data?.complete ? (
-          <div>No topology nodes were observed.</div>
-        ) : (
-          <div>Topology is unknown until at least one source can be observed.</div>
-        )}
-      </Card>
-
-      {selectedDeviceID != null && (
-        <DeviceDetailPanel
-          id={selectedDeviceID}
-          onClose={() => setSelectedDeviceID(null)}
-          onChanged={() => {}}
-          onRemoved={() => setSelectedDeviceID(null)}
-        />
-      )}
-
-      {selectedNode && (
-        <Card
-          title={selectedNode.name}
-          actions={<Button onClick={() => setSelectedNodeID(null)}>Close details</Button>}
-        >
-          <div role="region" aria-label={`Topology details for ${selectedNode.name}`} style={{ display: 'grid', gap: 6 }}>
-            <div>{selectedNode.kind}{selectedNode.online === false ? ' · offline' : selectedNode.online ? ' · online' : ' · status unknown'}</div>
-            <div style={{ color: 'var(--text-secondary)' }}>{selectedNode.id}</div>
-            <div>{decimal(selectedNodeEdges.length)} observed link interval{selectedNodeEdges.length === 1 ? '' : 's'}</div>
-          </div>
-        </Card>
-      )}
-
-      <Card title="Accessible topology details" pad={false}>
-        <TopologyEdgeTable
-          edges={visibleEdges}
-          nodes={nodeByID}
-          caption={mode === 'current' ? 'Matching active parent-child links' : `Links active at ${when(historyAt)}`}
-          empty={data?.edges.length
-            ? 'No links match the selected time and filters.'
-            : data?.complete ? 'No links in this interval.' : 'Links unknown because required evidence is unavailable.'}
-        />
-      </Card>
-
-      {mode === 'history' && data && (
-        <Card title="Complete interval list for this request" pad={false}>
-          <TopologyEdgeTable
-            edges={data.edges}
-            nodes={nodeByID}
-            caption="All link intervals intersecting the selected range"
-            empty={data.complete ? 'No links in this range.' : 'Links unknown because required evidence is unavailable.'}
-          />
-        </Card>
-      )}
+      {stage()}
+      {panel()}
     </div>
   )
 }
 
-function TopologyEdgeTable({ edges, nodes, caption, empty }: {
+interface LinkRow {
+  edge: TopologyEdge
+  depth: number
+}
+
+/**
+ * "View as table" (4.6): the same links as the map, one row each, in the
+ * order of the tree with the child indented under its parent. Below 720 px the
+ * grid draws them as list rows, so this is also the indented list.
+ */
+function TopologyTable({
+  mode, nodes, edges, map, visible, showClients, subjectOf, signalOf, complete, openLinkID, docked, onOpen, onFollow, onClose, onOrder,
+}: {
+  mode: Mode
+  nodes: TopologyNode[]
   edges: TopologyEdge[]
-  nodes: Map<string, TopologyNode>
-  caption: string
-  empty: string
+  map: TopologyMap
+  visible: (edge: TopologyEdge) => boolean
+  showClients: boolean
+  subjectOf: (node: TopologyNode, glyphSize?: number) => Subject
+  signalOf: (node: TopologyNode | undefined) => number | undefined
+  complete: boolean
+  openLinkID: string | null
+  docked: boolean
+  onOpen: (id: string) => void
+  onFollow: (id: string) => void
+  onClose: () => void
+  onOrder: (ids: string[]) => void
 }) {
+  const byID = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes])
+  const rows = useMemo(() => {
+    const rank = new Map(map.order.map((id, index) => [id, index]))
+    const depthOf = (id: string) => map.nodes.get(map.shownAs.get(id) ?? id)?.depth
+    const primaryOf = (edge: TopologyEdge) => map.nodes.get(edge.child_id)?.edges[0]?.id === edge.id
+      || map.nodes.get(map.shownAs.get(edge.child_id) ?? '')?.kind === 'clients'
+    const memberIndex = (edge: TopologyEdge) => {
+      const group = map.nodes.get(map.shownAs.get(edge.child_id) ?? '')
+      return group?.kind === 'clients' ? group.members.findIndex((member) => member.id === edge.child_id) : 0
+    }
+    const isClient = (id: string) => byID.get(id)?.kind === 'client'
+    return edges
+      .filter((edge) => visible(edge) && byID.has(edge.parent_id) && byID.has(edge.child_id)
+        && (showClients || (!isClient(edge.child_id) && !isClient(edge.parent_id))))
+      .map((edge): LinkRow & { rank: number; primary: boolean; member: number } => {
+        const parentDepth = depthOf(edge.parent_id)
+        return {
+          edge,
+          depth: parentDepth == null ? 0 : parentDepth + 1,
+          rank: rank.get(map.shownAs.get(edge.child_id) ?? '') ?? Number.MAX_SAFE_INTEGER,
+          primary: primaryOf(edge),
+          member: memberIndex(edge),
+        }
+      })
+      .sort((a, b) => a.rank - b.rank || Number(b.primary) - Number(a.primary) || a.member - b.member
+        || a.edge.valid_from - b.edge.valid_from || String(a.edge.id).localeCompare(String(b.edge.id), undefined, { numeric: true }))
+  }, [byID, edges, map, showClients, visible])
+
+  const nameOf = (id: string) => {
+    const node = byID.get(id)
+    return node ? subjectOf(node).name : id
+  }
+  const columns: Column<LinkRow>[] = [
+    {
+      key: 'child', header: 'Child', kind: 'name', required: true,
+      render: (row) => {
+        const node = byID.get(row.edge.child_id)!
+        const subject = subjectOf(node)
+        return (
+          <span className="topology-table-child" data-link-row={String(row.edge.id)} style={{ paddingInlineStart: Math.max(0, Math.min(row.depth - 1, 6)) * 16 }}>
+            {subject.offline && <span className="topology-dot" data-tone="critical" aria-hidden="true" />}
+            {subject.glyph}
+            <span className="topology-table-name">{subject.name}</span>
+          </span>
+        )
+      },
+    },
+    { key: 'parent', header: 'Parent', kind: 'text', render: (row) => nameOf(row.edge.parent_id) },
+    { key: 'port', header: 'Port', kind: 'text', width: 96, render: (row) => row.edge.parent_port || '—' },
+    {
+      key: 'medium', header: 'Medium', kind: 'text', width: 112,
+      render: (row) => (
+        <span className="topology-inline">{radio(row.edge.medium) && <DeviceGlyph kind="wireless" size={12} />}{mediumWords[row.edge.medium]}</span>
+      ),
+    },
+    { key: 'evidence', header: 'Evidence', kind: 'state', width: 120, render: (row) => <Evidence confidence={row.edge.confidence} /> },
+    ...(mode === 'current' ? [{
+      key: 'signal', header: 'Signal', kind: 'number' as const, priority: 2 as const,
+      render: (row: LinkRow) => {
+        const signal = radio(row.edge.medium) ? signalOf(byID.get(row.edge.child_id)) : undefined
+        return signal == null ? '—' : dbm(signal)
+      },
+    }] : [
+      { key: 'from', header: 'From', kind: 'text' as const, width: 168, render: (row: LinkRow) => dateTimeMs(row.edge.valid_from) },
+      { key: 'until', header: 'Until', kind: 'text' as const, width: 168, render: (row: LinkRow) => row.edge.valid_to == null ? 'Still current' : dateTimeMs(row.edge.valid_to) },
+    ]),
+    { key: 'seen', header: 'Last seen', kind: 'age', render: (row) => <Age ms={row.edge.last_seen} /> },
+  ]
+
   return (
-    <div style={{ overflowX: 'auto' }}>
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-        <caption style={{ textAlign: 'left', padding: '10px 14px', color: 'var(--text-secondary)' }}>
-          {caption}
-        </caption>
-        <thead>
-          <tr style={{ textAlign: 'left', borderTop: '1px solid var(--border)', borderBottom: '1px solid var(--border)' }}>
-            {['Child', 'Parent', 'Port', 'Medium', 'Confidence', 'Interval', 'Evidence'].map((label) => (
-              <th key={label} scope="col" style={{ padding: '8px 10px' }}>{label}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {edges.map((edge) => (
-            <tr key={edge.id} style={{ borderBottom: '1px solid var(--border)' }}>
-              <td style={{ padding: '8px 10px' }}>{nodeLabel(nodes, edge.child_id)}</td>
-              <td style={{ padding: '8px 10px' }}>{nodeLabel(nodes, edge.parent_id)}</td>
-              <td style={{ padding: '8px 10px' }}>{edge.parent_port || 'Unknown'}</td>
-              <td style={{ padding: '8px 10px' }}>{edge.medium}</td>
-              <td style={{ padding: '8px 10px' }}><Status value={edge.confidence} /></td>
-              <td className="num" style={{ padding: '8px 10px', textAlign: 'left', whiteSpace: 'nowrap' }}>
-                {when(edge.valid_from)} → {when(edge.valid_to)}
-              </td>
-              <td style={{ padding: '8px 10px', minWidth: 220 }}>
-                <details>
-                  <summary>{decimal(edge.evidence.length)} source{edge.evidence.length === 1 ? '' : 's'}{edge.ambiguities.length ? ` · ${decimal(edge.ambiguities.length)} ${edge.ambiguities.length === 1 ? 'ambiguity' : 'ambiguities'}` : ''}</summary>
-                  <ul style={{ margin: '6px 0', paddingLeft: 18 }}>
-                    {edge.evidence.map((evidence, index) => (
-                      <li key={`${evidence.source}-${evidence.kind}-${index}`}>
-                        {evidence.kind} via {evidence.source}
-                        {Object.keys(evidence.detail).length > 0 ? ` · ${detailText(evidence.detail)}` : ''}
-                      </li>
-                    ))}
-                    {edge.ambiguities.map((ambiguity) => <li key={ambiguity}>Ambiguous: {ambiguity}</li>)}
-                  </ul>
-                </details>
-              </td>
-            </tr>
-          ))}
-          {edges.length === 0 && (
-            <tr><td colSpan={7} style={{ padding: 16, color: 'var(--text-secondary)' }}>{empty}</td></tr>
-          )}
-        </tbody>
-      </table>
+    <div className="topology-table">
+      <DataGrid
+        tableLabel="Topology links"
+        noun="links"
+        count={plural(rows.length, 'link')}
+        rows={rows}
+        columns={columns}
+        rowKey={(row) => String(row.edge.id)}
+        onRowClick={(row) => onOpen(String(row.edge.id))}
+        empty={complete ? 'No links were observed.' : 'No links could be observed; coverage is incomplete.'}
+        list={{
+          state: 'evidence',
+          facts: [{
+            header: 'Connected to',
+            render: (row) => [nameOf(row.edge.parent_id), row.edge.parent_port, radio(row.edge.medium) ? mediumWords[row.edge.medium] : ''].filter(Boolean).join(' · '),
+          }],
+        }}
+        panel={{
+          key: openLinkID,
+          docked,
+          onFollow: (row) => onFollow(String(row.edge.id)),
+          onClose,
+          onOrder: (ordered) => onOrder(ordered.map((row) => String(row.edge.id))),
+        }}
+      />
     </div>
   )
 }

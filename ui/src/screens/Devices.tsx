@@ -430,7 +430,7 @@ function DeviceTrendCell({ device, trend, loaded, error }: { device: Device; tre
   )
 }
 
-function deviceGlyph(device: Pick<Device, 'functions' | 'role'>): 'gateway' | 'ap' | 'switch' | 'unknown' {
+export function deviceGlyph(device: Pick<Device, 'functions' | 'role'>): 'gateway' | 'ap' | 'switch' | 'unknown' {
   const functions = deviceFunctions(device)
   return functions.includes('gateway') ? 'gateway' : functions.includes('ap') ? 'ap' : functions.includes('switch') ? 'switch' : 'unknown'
 }
@@ -1158,7 +1158,7 @@ function PanelVitals({ stats, listed }: { stats: LiveStats | null; listed?: Devi
 
 /** Older inventory rows carry one role. Preserve their historical behavior
  * while presenting the same additive model as newly adopted devices. */
-function deviceFunctions(device: Pick<Device, 'functions' | 'role'>): DeviceFunction[] {
+export function deviceFunctions(device: Pick<Device, 'functions' | 'role'>): DeviceFunction[] {
   if (device.functions !== undefined) return device.functions
   if (device.role === 'gateway') return ['gateway', 'ap', 'switch']
   if (device.role === 'ap') return ['ap', 'switch']
@@ -1166,7 +1166,7 @@ function deviceFunctions(device: Pick<Device, 'functions' | 'role'>): DeviceFunc
   return []
 }
 
-function functionNames(functions: DeviceFunction[]): string {
+export function functionNames(functions: DeviceFunction[]): string {
   if (functions.length === 0) return 'None — invalid record'
   const labels: Record<DeviceFunction, string> = {
     gateway: 'Gateway',

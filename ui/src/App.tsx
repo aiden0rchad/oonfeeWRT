@@ -1039,7 +1039,12 @@ export function App() {
             {screen === 'reports' && insightsPanel(<Reports />)}
             {screen === 'alerts' && session && insightsPanel(<Alerts devices={devices} session={session} />)}
             {screen === 'topology' && (
-              <Topology userKey={session ? `${session.admin_id}:${session.username}` : undefined} onReviewCapabilities={() => navigate('devices')} />
+              <Topology
+                userKey={session ? `${session.admin_id}:${session.username}` : undefined}
+                devices={devices}
+                onReviewCapabilities={() => navigate('devices')}
+                onOpenClient={(client) => openPaletteTarget({ type: 'client', client })}
+              />
             )}
             {screen === 'radios' && <Radios />}
             {screen === 'devices' && (

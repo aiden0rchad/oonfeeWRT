@@ -1633,6 +1633,57 @@ test('Topology keeps review actions visible while technical detail is collapsed'
   expect(unexpectedRequests).toEqual([])
 })
 
+test('Topology opens a deep-linked link in the docked panel and stays usable after closing it', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const unexpectedRequests = await installControllerFixture(page)
+  await page.goto('/topology?open=link:1')
+
+  const panel = page.getByRole('complementary', { name: 'Details: Access point to Gateway' })
+  await expect(panel).toBeVisible()
+  await expect.poll(() => panel.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+  await expect(panel.getByRole('button', { name: 'Gateway' })).toBeVisible()
+  await expect(panel.getByText('lan2', { exact: true })).toBeVisible()
+
+  // The map starts 16 px under the top bar and fills the rest of the page.
+  const [bar, toolbar, stage] = await Promise.all([
+    page.locator('.app-topbar').boundingBox(),
+    page.getByRole('group', { name: 'Topology controls' }).boundingBox(),
+    page.locator('.topology-stage').boundingBox(),
+  ])
+  expect(Math.round(toolbar!.y - (bar!.y + bar!.height))).toBe(16)
+  expect(toolbar!.height).toBe(40)
+  expect(Math.round(stage!.y + stage!.height)).toBeGreaterThan(900 - 32)
+
+  await panel.getByRole('button', { name: 'Close' }).click()
+  await expect(panel).toHaveCount(0)
+  await expect(page).toHaveURL(/\/topology$/)
+  await expect(page.getByRole('treeitem', { name: /^Access point/ })).toBeFocused()
+  await page.locator('.topology-link-label', { hasText: 'lan2' }).click()
+  await expect(page.getByRole('complementary', { name: 'Details: Access point to Gateway' })).toBeVisible()
+  const overflow = await readOverflow(page)
+  expect(overflow.document).toBeLessThanOrEqual(1)
+  expect(unexpectedRequests).toEqual([])
+})
+
+test('Topology overlay panel closes with Escape and leaves the map clickable', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 })
+  const unexpectedRequests = await installControllerFixture(page)
+  await page.goto('/topology')
+  const label = page.locator('.topology-link-label', { hasText: 'lan2' })
+  await label.click()
+  const dialog = page.getByRole('dialog', { name: 'Access point to Gateway' })
+  await expect(dialog).toBeVisible()
+  await expect(page.locator('#main-content')).toHaveAttribute('inert', '')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('#main-content')).not.toHaveAttribute('inert', '')
+  await page.getByRole('button', { name: /Not currently placed/ }).click()
+  await expect(page.getByRole('list', { name: 'Not currently placed' }).getByText('Internet')).toBeVisible()
+  await label.click()
+  await expect(dialog).toBeVisible()
+  expect(unexpectedRequests).toEqual([])
+})
+
 test('Settings sits at the rail foot and stays reachable when the rail scrolls', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 })
   const unexpectedRequests = await installControllerFixture(page)
@@ -2054,10 +2105,12 @@ test('390x844 responsive routes keep controls and state in view', async ({ page 
 
   await page.goto('/topology')
   await expect(page.getByRole('heading', { level: 1, name: 'Topology' })).toBeVisible()
-  expect(await page.locator('.topology-stat-grid').evaluate((element) =>
-    getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)).toBe(1)
-  await expectWithinMain(page, page.getByText('Evidence coverage').locator('..'))
-  await expectWithinMain(page, page.getByLabel('Topology confidence legend'))
+  // Below 720 px the indented list is the default view; the map is one button away.
+  await expectWithinMain(page, page.getByRole('button', { name: 'View as map' }))
+  await expectWithinMain(page, page.getByText('Access point', { exact: true }).first())
+  await page.getByRole('button', { name: 'View as map' }).click()
+  await expectWithinMain(page, page.getByRole('treeitem', { name: /^Gateway/ }))
+  await expectWithinMain(page, page.getByRole('group', { name: 'Link evidence' }))
 
   await page.goto('/policy')
   const policyTabs = page.getByRole('tablist', { name: 'Policy Engine views' })
