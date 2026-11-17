@@ -1,7 +1,7 @@
 import { render } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type uPlot from 'uplot'
-import { TimeChart } from './Chart'
+import { TimeChart, yRange } from './Chart'
 
 const drawn = vi.hoisted(() => ({ options: null as uPlot.Options | null, data: null as uPlot.AlignedData | null }))
 vi.mock('uplot', () => ({
@@ -48,7 +48,7 @@ describe('TimeChart presentation', () => {
   it('preserves a lone measured zero and its min/max band', () => {
     const options = draw([null, 0, null])
     expect(options.series[3].points?.filter).toEqual([1])
-    expect(options.bands).toEqual([{ series: [1, 2], fill: 'rgba(51, 102, 170, 0.1)' }])
+    expect(options.bands).toEqual([{ series: [1, 2], fill: expect.stringMatching(/^rgba\(51, 102, 170, /) }])
     expect(drawn.data?.[1]).toEqual([null, 0, null])
     expect(drawn.data?.[2]).toEqual([null, 0, null])
   })
@@ -71,5 +71,22 @@ describe('TimeChart presentation', () => {
     expect(options.axes?.[1]).toMatchObject({ gap: 5, ticks: { size: 10 } })
     expect(options.scales?.y).toEqual({})
     expect(drawn.data?.[3]).toEqual([200_000, 210_000])
+  })
+})
+
+describe('yRange', () => {
+  it('starts a rate or loss axis at zero however high the readings sit, and keeps a share under its ceiling', () => {
+    expect(yRange(40_000_000, 41_000_000, { floor: 'zero' })[0]).toBe(0)
+    expect(yRange(0, 0, { floor: 'zero' })).toEqual([0, 1])
+    expect(yRange(60, 98, { floor: 'zero', ceiling: 100 })).toEqual([0, 100])
+    expect(yRange(0.1, 0.4, { floor: 'zero', minSpan: 1, ceiling: 100 })).toEqual([0, 1.1])
+  })
+
+  it('lets a latency axis start above zero only when that buys real room', () => {
+    const [low, high] = yRange(30, 34, { floor: 'break' })
+    expect(low).toBeGreaterThan(0)
+    expect(low).toBeLessThan(30)
+    expect(high).toBeGreaterThan(34)
+    expect(yRange(2, 40, { floor: 'break' })[0]).toBe(0)
   })
 })

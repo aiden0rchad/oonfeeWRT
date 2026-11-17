@@ -1,21 +1,20 @@
-.reports-page { display: grid; gap: 22px; max-width: 1600px; margin: 0 auto; }
-.reports-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; color: var(--text-muted); font-size: 12px; }
-.reports-range { display: flex; gap: 5px; padding: 5px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-1); }
-.reports-intro { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 28px; border: 1px solid var(--border); border-radius: 16px; background: linear-gradient(115deg, var(--surface-1), var(--surface-2)); }
-.reports-eyebrow { color: var(--accent-text); font-size: var(--text-xs); font-weight: 600; letter-spacing: .14em; }
-.reports-intro h2 { margin: 8px 0; font-size: 25px; letter-spacing: -.04em; }
-.reports-intro p { color: var(--text-secondary); margin: 0; }
-.reports-intro-note { color: var(--text-muted); line-height: 1.8; text-align: right; }
-.reports-intro-note strong { color: var(--text-secondary); font-weight: 500; }
-.reports-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
-.report-metric { border: 1px solid var(--border); border-radius: 14px; background: var(--surface-1); padding: 21px; min-width: 0; }
-.report-metric h3 { color: var(--text-secondary); font-size: 12px; margin: 0 0 14px; font-weight: 500; }
-.report-value { font-size: clamp(24px, 2.5vw, 32px); font-weight: 600; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
-.report-comparison { min-height: 34px; color: var(--text-secondary); font-size: var(--text-xs); }
-.report-coverage-track { height: 4px; margin-top: 20px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
-.report-coverage-track span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
-.report-coverage, .report-prior-coverage { font-size: var(--text-xs); color: var(--text-muted); margin: 7px 0 0; }
-.report-explanations { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; padding: 6px; }
-.report-explanations h3 { font-size: 13px; margin: 0 0 8px; }
-.report-explanations p { color: var(--text-secondary); line-height: 1.7; font-size: 12px; margin: 0; }
-@media (max-width: 800px) { .report-explanations { grid-template-columns: 1fr; gap: 20px; } .reports-intro { align-items: flex-start; flex-direction: column; padding: 20px; } .reports-intro-note { text-align: left; } }
+/* Reports (design direction section 2): no hero and no cards. The period and
+   its caveats in two lines, then the five metrics on the shared table. */
+.reports-context { display: grid; gap: var(--space-1); min-width: 0; margin-top: calc(var(--space-3) * -1); }
+.reports-period { min-width: 0; margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-medium); line-height: var(--leading-sm); overflow-wrap: anywhere; }
+/* Two separate caveats: a wider gap rather than a separator that could end a line on its own. */
+.reports-page .reports-context .insights-caveat { margin-top: 0; column-gap: var(--space-4); }
+
+.reports-page { max-width: 880px; }
+.reports-value, .reports-coverage, .reports-prior-coverage { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.reports-muted { color: var(--text-muted); }
+.reports-nowrap { white-space: nowrap; }
+
+/* Five rows, not a long list: line two may wrap, so both periods' coverage stays whole at 320 px. */
+.reports-page .dg[data-mode='list'] .dg-table tr[data-row] { height: auto; grid-template-rows: 20px auto; }
+.reports-page .dg[data-mode='list'] td[data-slot='fact'] { max-width: none; }
+.reports-page .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { height: auto; white-space: normal; }
+.reports-page .dg[data-mode='list'] td[data-slot='fact']:last-child { grid-column: 2 / 4; }
+.reports-failed { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-secondary); }
+/* A narrow cell beside a long Change label: wrap the coverage words rather than clip them. */
+.reports-page .dg[data-mode='list'] td[data-slot='fact'] .reports-nowrap { white-space: normal; }

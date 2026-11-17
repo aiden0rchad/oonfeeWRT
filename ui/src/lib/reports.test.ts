@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { reportCSV, summarizeSeries } from './reports'
+import { describeChange, reportCSV, reportMetrics, summarizeSeries } from './reports'
 import type { Point, Series } from './api'
 
 const series = (points: Point[]): Series => ({ device_id: 1, kind: 'site_wan_up', key: '', resolution: '5m', points })
@@ -20,5 +20,13 @@ describe('report evidence', () => {
   })
   it('escapes CSV cells and prevents formula injection without changing numbers', () => {
     expect(reportCSV([[' =SUM(A1)', 'a,"b', -2, null]])).toBe('"\' =SUM(A1)","a,""b","-2",""\r\n')
+  })
+})
+
+describe('describeChange at rounding boundaries', () => {
+  const loss = reportMetrics.find((metric) => metric.id === 'site_wan_loss_pct')!
+  it('says "No change" when the readings print the same, and the shown difference otherwise', () => {
+    expect(describeChange(loss, 0.001, 0)).toBe('No change')
+    expect(describeChange(loss, 0.05, 0.04)).toBe('+0.1 pp')
   })
 })

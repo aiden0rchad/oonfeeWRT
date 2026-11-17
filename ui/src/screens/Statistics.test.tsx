@@ -119,6 +119,7 @@ function storedSeries(kind: string, deviceID: number, key: string, from: number,
 describe('Statistics', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    window.history.replaceState(null, '', '/statistics')
     apiMocks.dashboard.mockResolvedValue(dashboard())
     apiMocks.devices.mockResolvedValue({ devices: [device] })
     apiMocks.deviceSeries.mockResolvedValue({ series: { sys_load1: [''] } })
@@ -176,23 +177,71 @@ describe('Statistics', () => {
     expect(screen.getByTestId('chart-Download traffic').getAttribute('data-observed')).toBe('1')
   })
 
-  it('keeps partial history neutral and discloses exact missing counts and remedies on demand', async () => {
+  it('keeps partial history neutral, with the misreading caveat on screen and the detail behind popovers', async () => {
     render(<Statistics />)
-    const summary = await screen.findByLabelText('Download traffic history coverage')
-    expect(summary.textContent).toBe('History gaps')
-    const details = summary.closest('details')!
-    expect(details.open).toBe(false)
-    fireEvent.click(summary)
-    expect(details.open).toBe(true)
-    expect(details.textContent).toMatch(/1 of \d+ completed intervals/)
-    expect(details.textContent).toContain('blank space does not mean zero activity or downtime')
+    await waitFor(() => expect(screen.getByTestId('chart-Download traffic').getAttribute('data-observed')).toBe('1'))
+    expect(screen.getByText('Blank intervals are missing observations, not zero traffic or downtime.')).toBeTruthy()
+    expect(screen.getAllByText('History gaps').length).toBeGreaterThan(0)
     expect(screen.queryByRole('alert')).toBeNull()
-    const help = screen.getByText('About history and missing samples').closest('details')!
-    expect(help.open).toBe(false)
-    fireEvent.click(screen.getByText('About history and missing samples'))
-    expect(help.open).toBe(true)
-    expect(help.textContent).toContain('Keep the controller running and its devices reachable')
-    expect(help.textContent).toContain('Past gaps cannot be filled retrospectively')
+
+    fireEvent.click(screen.getByRole('button', { name: 'What is this? Download traffic' }))
+    const what = screen.getByRole('dialog', { name: 'Download traffic' })
+    expect(what.textContent).toMatch(/1 of \d+ completed intervals have stored samples/)
+    expect(what.textContent).toContain('blank space does not mean zero activity or downtime')
+    expect(what.textContent).toContain('bits per second')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Why? About these charts' }))
+    const why = screen.getByRole('dialog', { name: 'About these charts' })
+    expect(why.textContent).toContain('Keep the controller running and its devices reachable')
+    expect(why.textContent).toContain('Past gaps cannot be filled retrospectively')
+  })
+
+  it('puts the latest reading and its age in each chart header, flagging an old one', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    apiMocks.dashboard.mockResolvedValue(dashboard(null))
+    apiMocks.stats.mockImplementation((kind: string, deviceID: number, key: string, from: number, to: number) => {
+      const series = storedSeries(kind, deviceID, key, from, to)
+      // Latency is current; loss stopped being stored two hours ago.
+      const ts = kind === 'site_wan_loss_pct' ? Math.floor((now - 2 * 3600) / 300) * 300 : Math.floor(now / 300) * 300 - 300
+      const value = kind === 'site_wan_latency_ms' ? 18.25 : kind === 'site_wan_loss_pct' ? 0.25 : 1
+      return Promise.resolve({ ...series, points: [{ ts, avg: value, min: value, max: value, cnt: 3 }] })
+    })
+    render(<Statistics />)
+
+    const latency = (await screen.findByRole('heading', { name: 'ICMP latency' })).closest('article')!
+    await waitFor(() => expect(latency.querySelector('.statistics-latest strong')?.textContent).toBe('18.3\u00a0ms'))
+    expect(latency.querySelector('time')?.textContent).toMatch(/^(now|\d+ s ago|\d+ min ago)$/)
+    expect(latency.textContent).not.toContain('Updated')
+
+    const loss = screen.getByRole('heading', { name: 'ICMP loss' }).closest('article')!
+    expect(loss.querySelector('.statistics-latest strong')?.textContent).toBe('0.3%')
+    expect(loss.querySelector('time')?.textContent).toMatch(/^Updated (1|2) h ago$/)
+  })
+
+  it('opens on the range in the link, and a slower answer for an older range never replaces the newer one', async () => {
+    window.history.replaceState(null, '', '/statistics?range=7d')
+    const pending: Array<{ span: number; resolve: () => void }> = []
+    apiMocks.stats.mockImplementation((kind: string, deviceID: number, key: string, from: number, to: number) =>
+      new Promise<Series>((resolve) => {
+        pending.push({ span: to - from, resolve: () => resolve(storedSeries(kind, deviceID, key, from, to)) })
+      }))
+    render(<Statistics />)
+
+    expect(screen.getByRole('button', { name: '7 days' }).getAttribute('aria-pressed')).toBe('true')
+    await waitFor(() => expect(pending.some((request) => request.span === 7 * 86400)).toBe(true))
+
+    fireEvent.click(screen.getByRole('button', { name: '24 hours' }))
+    expect(window.location.search).toBe('?range=24h')
+    await waitFor(() => expect(pending.some((request) => request.span === 86400)).toBe(true))
+
+    await act(async () => { pending.filter((request) => request.span === 86400).forEach((request) => request.resolve()) })
+    await act(async () => { pending.filter((request) => request.span === 7 * 86400).forEach((request) => request.resolve()) })
+
+    // 24 hours of five-minute intervals is 287 or 288; the late 7-day answer would claim about 2,016.
+    const download = screen.getByRole('heading', { name: 'Download traffic' }).closest('article')!
+    await waitFor(() => expect(download.textContent).toContain('History gaps'))
+    fireEvent.click(screen.getByRole('button', { name: 'What is this? Download traffic' }))
+    expect(screen.getByRole('dialog', { name: 'Download traffic' }).textContent).toMatch(/1 of 28[78] completed intervals/)
   })
 
   it('does not invent a WAN interface when the dashboard has no exact series match', async () => {

@@ -323,15 +323,20 @@ for (const width of [320, 1280]) {
     await page.goto('/reports')
     await expect(page.getByRole('heading', { level: 1, name: 'Insights' })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Reports', exact: true })).toHaveAttribute('aria-selected', 'true')
-    await expect(page.locator('.report-metric')).toHaveCount(5)
+    await expect(page.getByRole('button', { name: '7 days', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    const metrics = ['Observed reachability', 'Average latency', 'Average packet loss', 'Average download', 'Average upload']
+    const row = (name: string) => page.getByRole('row', { name: new RegExp(`^${name}`) })
+    await expect(page.getByText('Completed intervals only', { exact: true })).toBeVisible()
     await expect(page.getByText('Unknown is not downtime', { exact: true })).toBeVisible()
-    for (const metric of await page.locator('.report-metric').all()) {
-      await expectWithinMain(page, metric)
-      await expect(metric.locator('.report-coverage')).toContainText(/^\d{1,3}(,\d{3})* \/ \d{1,3}(,\d{3})* intervals observed$/)
-      await expect(metric.locator('.report-value')).not.toHaveText('—')
+    for (const name of metrics) {
+      await expectWithinMain(page, row(name))
+      await expect(row(name)).toContainText(/\d{1,3}(,\d{3})* \/ \d{1,3}(,\d{3})* intervals/)
+      await expect(row(name).locator('.reports-value')).not.toHaveText('—')
     }
+    await expect(row('Average download').locator('.reports-value')).toHaveText(/\u00a0(kbps|Mbps)$/)
     await page.getByRole('button', { name: '30 days', exact: true }).click()
-    await expect(page.locator('.report-coverage')).toHaveText(Array(5).fill('719 / 720 intervals observed'))
+    await expect(page).toHaveURL(/\/reports\?range=30d$/)
+    for (const name of metrics) await expect(row(name)).toContainText('719 / 720 intervals')
     const exportButton = page.getByRole('button', { name: 'Export CSV' })
     await expect(exportButton).toBeEnabled()
     const downloadPromise = page.waitForEvent('download')
@@ -1856,7 +1861,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 320, height: 568 
   }
 }
 
-test('Statistics renders gap-aware stored history in dark and light themes and switches 30 days to hourly', async ({ page }) => {
+test('Statistics renders gap-aware stored history in dark and light themes and switches 30 days to hourly', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   const unexpectedRequests = await installControllerFixture(page, topology, { statistics: true })
   const statisticRequests: URL[] = []
@@ -1870,17 +1875,24 @@ test('Statistics renders gap-aware stored history in dark and light themes and s
   await expect(page.getByRole('heading', { level: 1, name: 'Insights' })).toBeVisible()
   await expect(page.getByRole('tab', { name: 'Statistics', exact: true })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByRole('group', { name: 'Statistics time range' })).toBeVisible()
-  await expect(page.getByLabel('Device detail')).toHaveValue('1')
-  await expect(page.getByLabel('Network interface')).toHaveValue('wan')
-  await expect(page.getByLabel('Stable radio')).toHaveValue('radio0')
-  await expect(page.locator('.statistics-chart-card')).toHaveCount(9)
+  await expect(page.getByLabel('Device', { exact: true })).toHaveValue('1')
+  await expect(page.getByLabel('Interface', { exact: true })).toHaveValue('wan')
+  await expect(page.getByLabel('Radio', { exact: true })).toHaveValue('radio0')
+  await expect(page.locator('.statistics-chart:not(.statistics-reachability)')).toHaveCount(9)
   await expect(page.getByText('History gaps', { exact: true }).first()).toBeVisible()
   await expect(page.getByRole('button', { name: '6 hours', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  const coverageDetail = page.getByLabel('Download traffic history coverage')
-  await coverageDetail.click()
-  await expect(coverageDetail.locator('..')).toContainText('intervals are unobserved')
-  await expectWithinMain(page, coverageDetail.locator('..'))
-  await coverageDetail.click()
+  // No KPI tiles: the latest reading and its age sit in the chart's own header, in bits per second.
+  const download = page.locator('.statistics-chart').filter({ has: page.getByRole('heading', { name: 'Download traffic' }) })
+  await expect(download.locator('.statistics-latest strong')).toHaveText(/^\d+(\.\d+)?\u00a0(kbps|Mbps)$/)
+  await expect(download.locator('.statistics-latest time')).toHaveText(/ago$|^now$/)
+  await download.getByRole('button', { name: 'What is this? Download traffic' }).click()
+  await expect(page.getByRole('dialog', { name: 'Download traffic' })).toContainText(/\d+ of \d+ completed intervals have stored samples in this range\. 1 interval is unobserved/)
+  await page.keyboard.press('Escape')
+  // Rates and loss start at zero; this latency sits near 18 ms, so its axis starts above zero and says so.
+  await expect(page.getByRole('img', { name: /^ICMP loss:/ })).not.toHaveAttribute('aria-label', /not zero/)
+  await expect(page.getByRole('img', { name: /^ICMP latency:/ })).toHaveAttribute('aria-label', /The axis starts at \d+(\.\d)?\u00a0ms, not zero\./)
+  await page.locator('.statistics-chart').filter({ has: page.getByRole('heading', { name: 'ICMP latency' }) })
+    .screenshot({ path: testInfo.outputPath('latency-axis-break.png') })
   await expect(page.getByRole('img', {
     name: /ICMP reachability: \d+ all-reply buckets, 0 mixed-reply buckets, 1 no-reply bucket, and 1 missing bucket/,
   })).toBeVisible()
@@ -1912,7 +1924,9 @@ test('Statistics renders gap-aware stored history in dark and light themes and s
   expect(Number(request.searchParams.get('to')) - Number(request.searchParams.get('from')))
     .toBe(30 * 24 * 60 * 60)
   await expect(page.getByRole('button', { name: '30 days' })).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.getByText(/hourly rollup/).first()).toBeVisible()
+  await page.getByRole('button', { name: 'What is this? Download traffic' }).click()
+  await expect(page.getByRole('dialog', { name: 'Download traffic' })).toContainText('Hourly averages')
+  await page.keyboard.press('Escape')
   await expect(page.getByText('History gaps', { exact: true }).first()).toBeVisible()
   expect(unexpectedRequests).toEqual([])
 })
@@ -1944,16 +1958,21 @@ test('320px Statistics controls and charts stay within the content viewport', as
   await page.goto('/statistics')
   await expect(page.getByRole('heading', { level: 1, name: 'Insights' })).toBeVisible()
   await expect(page.getByText('History gaps', { exact: true }).first()).toBeVisible()
-  const coverageDetail = page.getByLabel('Download traffic history coverage')
-  await coverageDetail.click()
-  await expectWithinMain(page, coverageDetail.locator('..'))
-  await page.getByText('About history and missing samples', { exact: true }).click()
-  await expectWithinMain(page, page.locator('.statistics-history-help'))
+  await expect(page.getByText('Blank intervals are missing observations, not zero traffic or downtime.')).toBeVisible()
+  for (const [trigger, dialog] of [['What is this? Download traffic', 'Download traffic'], ['Why? About these charts', 'About these charts']]) {
+    await page.getByRole('button', { name: trigger }).click()
+    const panel = page.getByRole('dialog', { name: dialog })
+    await expect(panel).toBeVisible()
+    const box = (await panel.boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(320)
+    await page.keyboard.press('Escape')
+    await expect(panel).toBeHidden()
+  }
   await expectWithinMain(page, page.getByRole('group', { name: 'Statistics time range' }))
-  await expectWithinMain(page, page.getByLabel('Device detail'))
-  await expectWithinMain(page, page.locator('.statistics-chart-card').first())
-  expect(await page.locator('.statistics-chart-grid').first().evaluate((element) =>
-    getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)).toBe(1)
+  await expectWithinMain(page, page.getByLabel('Device', { exact: true }))
+  for (const chart of await page.locator('.statistics-chart').all()) await expectWithinMain(page, chart)
+  for (const canvas of await page.locator('.statistics-chart canvas').all()) await expectWithinMain(page, canvas)
 
   const overflow = await readOverflow(page)
   expect(overflow.document).toBeLessThanOrEqual(1)
@@ -1970,7 +1989,7 @@ test.describe('Statistics axis-label gutters', () => {
       await page.addInitScript(() => {
         const original = CanvasRenderingContext2D.prototype.fillText
         CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
-          if (this.textAlign === 'right' && this.canvas.closest('.statistics-chart-card')) {
+          if (this.textAlign === 'right' && this.canvas.closest('.statistics-chart')) {
             const left = x - this.measureText(text).actualBoundingBoxLeft
             const previous = this.canvas.dataset.axisLabelMinLeft
             this.canvas.dataset.axisLabelMinLeft = String(Math.min(previous == null ? Infinity : Number(previous), left))
@@ -1990,14 +2009,14 @@ test.describe('Statistics axis-label gutters', () => {
       await expect(page.getByRole('img', { name: /^Download traffic:/ })).toBeVisible()
       for (const theme of ['dark', 'light'] as const) {
         await chooseTheme(page, theme)
-        const canvases = page.locator('.statistics-chart-card canvas')
+        const canvases = page.locator('.statistics-chart canvas')
         await expect.poll(() => canvases.evaluateAll((elements) => elements.filter((element) => (element as HTMLCanvasElement).dataset.axisLabelMinLeft != null).length)).toBeGreaterThan(0)
         const leftEdges = await canvases.evaluateAll((elements) => elements.map((element) => Number((element as HTMLCanvasElement).dataset.axisLabelMinLeft)))
         for (const left of leftEdges) expect(left).toBeGreaterThanOrEqual(0)
         const overflow = await readOverflow(page)
         expect(overflow.document).toBeLessThanOrEqual(1)
         expect(overflow.main).toBeLessThanOrEqual(1)
-        await page.locator('.statistics-chart-card').first().screenshot({ path: testInfo.outputPath(`axis-gutter-${theme}.png`) })
+        await page.locator('.statistics-chart').first().screenshot({ path: testInfo.outputPath(`axis-gutter-${theme}.png`) })
       }
       expect(unexpected).toEqual([])
     })
@@ -2040,7 +2059,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
 
       for (const route of [
         { name: 'Dashboard', control: 'Internet', heading: 'Recent warnings need review.' },
-        { name: 'Insights', control: '24h' },
+        { name: 'Insights', control: '24 h' },
         { name: 'Topology', control: 'Current' },
         { name: 'Radios', control: 'Refresh' },
         { name: 'Policy', control: 'Zone Matrix' },

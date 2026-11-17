@@ -766,6 +766,7 @@ export function DeviceDetailPanel({
           kind="iface_rx_bps"
           seriesKey={wanKey}
           format={rateFromBytes}
+          floor="zero"
           colour="var(--series-1)"
           range={24}
           height={96}
@@ -923,6 +924,7 @@ export function DeviceDetailPanel({
           kind="iface_rx_bps"
           seriesKey={wanKey}
           format={rateFromBytes}
+          floor="zero"
           colour="var(--series-1)"
           range={range}
         />
@@ -966,6 +968,8 @@ export function DeviceDetailPanel({
           kind="ap_airtime_pct"
           seriesKey={iface}
           format={axisPercent}
+          floor="zero"
+          ceiling={100}
           colour="var(--series-3)"
           minSpan={1}
           note="BSS load, as hostapd advertises it to clients"
@@ -981,6 +985,8 @@ export function DeviceDetailPanel({
           kind="chan_busy_pct"
           seriesKey={iface}
           format={axisPercent}
+          floor="zero"
+          ceiling={100}
           colour="var(--series-5)"
           minSpan={1}
           note="the driver's own busy/active ratio, read only while this panel is open"
@@ -1358,6 +1364,8 @@ function ChartBlock({
   note,
   emptyNote,
   minSpan,
+  floor,
+  ceiling,
   range,
   height = 120,
 }: {
@@ -1372,6 +1380,9 @@ function ChartBlock({
   note?: string
   emptyNote?: string
   minSpan?: number
+  /** 'zero' for rates and shares, as on Statistics. */
+  floor?: 'zero' | 'break'
+  ceiling?: number
   /** Hours shown; the Insights tab sets one range for all its charts. */
   range: ChartRange
   height?: number
@@ -1442,6 +1453,8 @@ function ChartBlock({
         note={note}
         emptyNote={emptyNote}
         minSpan={minSpan}
+        floor={floor}
+        ceiling={ceiling}
       />
     </div>
   )

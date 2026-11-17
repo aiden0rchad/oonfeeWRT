@@ -1,29 +1,36 @@
 import { useEffect, useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
 import { TimeChart } from '../components/Chart'
 import type { TimeChartPoint } from '../components/Chart'
-import { Banner, Button, PageHeader } from '../components/ui'
+import { Button, DetailsPopover } from '../components/ui'
 import { Age, Quantity } from '../components/Quantity'
-import { axisPercent, dbm, decimal, latency, loadAverage, rateFromBytes, volume } from '../lib/format'
+import { RangeControl, useRangeParam } from '../components/RangeControl'
+import type { RangeOption } from '../components/RangeControl'
+import { axisPercent, dbm, decimal, latency, loadAverage, percent, rateFromBytes, volume } from '../lib/format'
+import { NARROW_QUERY, useMedia } from '../lib/media'
 import { api } from '../lib/api'
 import type { Dashboard, Device, Point, Series } from '../lib/api'
+import { StateLine } from './InsightsState'
+import './Statistics.css'
 
 type RangeID = '6h' | '24h' | '7d' | '30d'
 type MetricGroup = 'system' | 'interface' | 'radio'
 
-interface RangeOption {
-  id: RangeID
-  label: string
-  shortLabel: string
-  seconds: number
-}
-
 interface MetricPresentation {
   label: string
+  /** What the series measures: the first line of the chart's "What is this?". */
   note: string
-  colour: string
+  /** The axis labels; given the tick spacing. */
   format: (value: number, step?: number) => string
+  /** The latest value in the header, where it differs from the axis (4.9: loss with one decimal). */
+  reading?: (value: number) => string
   bounds?: readonly [number, number]
   minSpan?: number
+  /** Rates, loss and shares start at zero; latency may start above it with a break mark. */
+  floor?: 'zero' | 'break'
+  ceiling?: number
+  /** Collected only in the focused polling tier, so history can be sparse. */
+  focused?: boolean
 }
 
 interface SeriesQuery extends MetricPresentation {
@@ -41,118 +48,86 @@ interface LoadedSeries {
   error?: string
 }
 
-const ranges: readonly RangeOption[] = [
-  { id: '6h', label: '6 hours', shortLabel: '6h', seconds: 6 * 60 * 60 },
-  { id: '24h', label: '24 hours', shortLabel: '24h', seconds: 24 * 60 * 60 },
-  { id: '7d', label: '7 days', shortLabel: '7d', seconds: 7 * 24 * 60 * 60 },
-  { id: '30d', label: '30 days', shortLabel: '30d', seconds: 30 * 24 * 60 * 60 },
-]
+const ranges = [
+  { id: '6h', short: '6 h', label: '6 hours', seconds: 6 * 60 * 60 },
+  { id: '24h', short: '24 h', label: '24 hours', seconds: 24 * 60 * 60 },
+  { id: '7d', short: '7 d', label: '7 days', seconds: 7 * 24 * 60 * 60 },
+  { id: '30d', short: '30 d', label: '30 days', seconds: 30 * 24 * 60 * 60 },
+] as const satisfies readonly (RangeOption<RangeID> & { seconds: number })[]
+
+/** The page reloads its stored history this often; a reading older than twice this (or two buckets) is stale (4.10). */
+const REFRESH_SECONDS = 5 * 60
+
+const share = { format: axisPercent, reading: (value: number) => percent(value), bounds: [0, 100], minSpan: 1, floor: 'zero', ceiling: 100 } as const
+const fraction = { ...share, reading: (value: number) => percent(value, 1) } as const
 
 const presentations: Record<string, MetricPresentation> = {
   iface_rx_bps: {
     label: 'Download traffic',
-    note: 'Bytes received per second on the selected interface',
-    colour: 'var(--series-1)',
+    note: 'Data received per second on the selected interface, in bits per second.',
     format: rateFromBytes,
     bounds: [0, Number.MAX_VALUE],
+    floor: 'zero',
   },
   iface_tx_bps: {
     label: 'Upload traffic',
-    note: 'Bytes transmitted per second on the selected interface',
-    colour: 'var(--series-2)',
+    note: 'Data transmitted per second on the selected interface, in bits per second.',
     format: rateFromBytes,
     bounds: [0, Number.MAX_VALUE],
+    floor: 'zero',
   },
   site_wan_latency_ms: {
     label: 'ICMP latency',
-    note: 'Round-trip ICMP latency from the selected gateway to 1.1.1.1',
-    colour: 'var(--series-7)',
+    note: 'Round-trip ICMP latency from the selected gateway to the fixed target.',
     format: latency,
     bounds: [0, Number.MAX_VALUE],
+    floor: 'break',
   },
   site_wan_loss_pct: {
     label: 'ICMP loss',
-    note: 'ICMP packet loss from the selected gateway to 1.1.1.1',
-    colour: 'var(--series-3)',
-    format: axisPercent,
-    bounds: [0, 100],
-    minSpan: 1,
+    note: 'ICMP packet loss from the selected gateway to the fixed target.',
+    ...fraction,
   },
   sys_load1: {
     label: 'Load average',
-    note: 'One-minute device load average',
-    colour: 'var(--series-4)',
+    note: 'One-minute device load average.',
     format: loadAverage,
     bounds: [0, Number.MAX_VALUE],
+    floor: 'zero',
   },
   sys_mem_pct: {
     label: 'Memory in use',
-    note: 'Device memory in use, using the kernel available-memory figure when reported',
-    colour: 'var(--series-5)',
-    format: axisPercent,
-    bounds: [0, 100],
-    minSpan: 1,
+    note: 'Device memory in use, using the kernel available-memory figure when reported.',
+    ...share,
   },
   sys_mem_used: {
     label: 'Memory in use',
-    note: 'Bytes of device memory in use',
-    colour: 'var(--series-5)',
+    note: 'Bytes of device memory in use.',
     format: volume,
     bounds: [0, Number.MAX_VALUE],
+    floor: 'zero',
   },
-  radio_utilization_pct: {
-    label: 'Radio utilization',
-    note: 'Stable-radio utilization reported by the device',
-    colour: 'var(--series-3)',
-    format: axisPercent,
-    bounds: [0, 100],
-    minSpan: 1,
-  },
-  radio_interference_pct: {
-    label: 'Radio interference',
-    note: 'Interference reported for the stable radio',
-    colour: 'var(--series-7)',
-    format: axisPercent,
-    bounds: [0, 100],
-    minSpan: 1,
-  },
-  radio_rx_airtime_pct: {
-    label: 'Receive airtime',
-    note: 'Receive airtime reported for the stable radio',
-    colour: 'var(--series-1)',
-    format: axisPercent,
-    bounds: [0, 100],
-    minSpan: 1,
-  },
-  radio_tx_airtime_pct: {
-    label: 'Transmit airtime',
-    note: 'Transmit airtime reported for the stable radio',
-    colour: 'var(--series-2)',
-    format: axisPercent,
-    bounds: [0, 100],
-    minSpan: 1,
-  },
+  radio_utilization_pct: { label: 'Radio utilization', note: 'Stable-radio utilization reported by the device.', ...share, focused: true },
+  radio_interference_pct: { label: 'Radio interference', note: 'Interference reported for the stable radio.', ...share, focused: true },
+  radio_rx_airtime_pct: { label: 'Receive airtime', note: 'Receive airtime reported for the stable radio.', ...share, focused: true },
+  radio_tx_airtime_pct: { label: 'Transmit airtime', note: 'Transmit airtime reported for the stable radio.', ...share, focused: true },
   radio_retry_delta_pct: {
     label: 'Radio retries',
-    note: 'Transmit retries divided by packets over each observation interval',
-    colour: 'var(--series-4)',
-    format: axisPercent,
-    bounds: [0, 100],
-    minSpan: 1,
+    note: 'Transmit retries divided by packets over each observation interval.',
+    ...fraction,
+    focused: true,
   },
   radio_tx_fail_delta_pct: {
     label: 'Radio transmit failures',
-    note: 'Transmit failures divided by packets over each observation interval',
-    colour: 'var(--series-8)',
-    format: axisPercent,
-    bounds: [0, 100],
-    minSpan: 1,
+    note: 'Transmit failures divided by packets over each observation interval.',
+    ...fraction,
+    focused: true,
   },
   radio_signal_avg_dbm: {
     label: 'Average client signal',
-    note: 'Mean signal of stations associated with the stable radio; absent with no measured stations',
-    colour: 'var(--series-6)',
+    note: 'Mean signal of stations associated with the stable radio; absent with no measured stations.',
     format: dbm,
+    focused: true,
   },
 }
 
@@ -174,7 +149,7 @@ export function Statistics() {
   const [dashboardError, setDashboardError] = useState('')
   const [devicesError, setDevicesError] = useState('')
   const [coreLoading, setCoreLoading] = useState(true)
-  const [range, setRange] = useState<RangeID>('6h')
+  const [range, setRange] = useRangeParam(ranges, '6h')
   const [revision, setRevision] = useState(0)
   const [selectedDeviceID, setSelectedDeviceID] = useState<number | null>(null)
   const [catalogState, setCatalogState] = useState<{
@@ -186,6 +161,7 @@ export function Statistics() {
   const [selectedInterface, setSelectedInterface] = useState('')
   const [selectedRadio, setSelectedRadio] = useState('')
   const [themeRevision, setThemeRevision] = useState(0)
+  const narrow = useMedia(NARROW_QUERY)
 
   useEffect(() => {
     let active = true
@@ -215,7 +191,7 @@ export function Statistics() {
   }, [revision])
 
   useEffect(() => {
-    const timer = window.setInterval(() => setRevision((value) => value + 1), 5 * 60 * 1000)
+    const timer = window.setInterval(() => setRevision((value) => value + 1), REFRESH_SECONDS * 1000)
     return () => window.clearInterval(timer)
   }, [])
 
@@ -289,239 +265,178 @@ export function Statistics() {
   const selectedDevice = devices?.find((device) => device.id === selectedDeviceID) ?? null
   const refreshing = coreLoading || catalogLoading || wanSeries.loading || deviceSeries.loading
   const currentRange = ranges.find((option) => option.id === range)!
+  const target = dashboard?.wan.target || '1.1.1.1'
+  const refresh = () => setRevision((value) => value + 1)
+  const chartHeight = narrow ? 160 : 176
+  const chartProps = { requestedRange: range, themeRevision, height: chartHeight }
 
   return (
-    <div className="statistics-page">
-      <PageHeader
-        purpose="Historical network and device telemetry, with source coverage and missing evidence kept visible."
-        actions={<Button disabled={refreshing} onClick={() => setRevision((value) => value + 1)}>
-          {refreshing ? 'Refreshing…' : 'Refresh'}
-        </Button>}
-      />
-
-      <section className="statistics-toolbar" aria-label="Statistics controls">
-        <div>
-          <span className="statistics-control-label">Time range</span>
-          <div className="statistics-range-control" role="group" aria-label="Statistics time range">
-            {ranges.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                aria-label={option.label}
-                aria-pressed={range === option.id}
-                onClick={() => setRange(option.id)}
-              >
-                {option.shortLabel}
-              </button>
-            ))}
-          </div>
+    <div className="insights-page statistics-page">
+      <div className="insights-toolbar" role="group" aria-label="Statistics controls">
+        <RangeControl label="Statistics time range" options={ranges} value={range} onChange={setRange} />
+        <div className="insights-toolbar-end">
+          <Button disabled={refreshing} onClick={refresh}>{refreshing ? 'Refreshing…' : 'Refresh'}</Button>
         </div>
-        <label className="statistics-select-control">
-          <span className="statistics-control-label">Device detail</span>
-          <select
-            aria-label="Device detail"
-            value={selectedDeviceID ?? ''}
-            disabled={!devices?.length}
-            onChange={(event) => setSelectedDeviceID(Number(event.target.value))}
-          >
-            {!devices?.length && <option value="">No devices available</option>}
-            {devices?.map((device) => (
-              <option key={device.id} value={device.id}>{device.name || device.mac}</option>
-            ))}
-          </select>
-        </label>
-        <div className="statistics-read-boundary" role="note">
-          Stored rollups only · viewing this page does not focus devices or raise their polling rate.
-        </div>
-      </section>
+      </div>
 
-      <details className="statistics-history-help">
-        <summary>About history and missing samples</summary>
-        <p>
-          Charts show stored observations, not a continuous recording. A new or recently
-          restarted controller may have only a short stretch of history. Blank intervals
-          mean no stored measurement—not zero traffic or a confirmed outage.
-        </p>
-        <p>
-          Keep the controller running and its devices reachable to build history. Allow a
-          complete five-minute interval and the next storage flush; Refresh only reads
-          saved data. If an expected metric stays empty, check the device&apos;s connection
-          and capability details. Some sources need focused collection or are not exposed
-          by the device. Past gaps cannot be filled retrospectively.
-        </p>
-        <p>
-          Use 6h for recent trends or select a longer range to compare history. Lines show
-          averages, the subtle band retains the measured minimum and maximum, and a lone
-          dot means an isolated sample. Missing intervals are never joined by a line.
-        </p>
-      </details>
+      <div className="insights-caveat">
+        <span>Blank intervals are missing observations, not zero traffic or downtime.</span>
+        <DetailsPopover triggerLabel="Why?" triggerAriaLabel="Why? About these charts" openTriggerAriaLabel="Why? About these charts"
+          title="About these charts" className="insights-why" panelClassName="insights-why-panel">
+          <p>
+            Charts show stored observations, not a continuous recording. A new or recently restarted controller may
+            have only a short stretch of history. Blank intervals mean no stored measurement—not zero traffic or a
+            confirmed outage.
+          </p>
+          <p>
+            Keep the controller running and its devices reachable to build history. Allow a complete five-minute
+            interval and the next storage flush; Refresh only reads saved data. If an expected metric stays empty,
+            check the device&apos;s connection and capability details. Some sources need focused collection or are not
+            exposed by the device. Past gaps cannot be filled retrospectively.
+          </p>
+          <p>
+            Lines show averages, the tinted band keeps the measured minimum and maximum of each interval, and a lone
+            dot is an isolated sample. Missing intervals are never joined by a line. Rates, loss and shares start at
+            zero; an axis that starts above zero has a break mark at its foot.
+          </p>
+          <p>Stored rollups only: viewing this page does not focus devices or raise their polling rate.</p>
+          <p>
+            Traffic is read only from the selected gateway&apos;s exact default-route interface. ICMP measures
+            reachability to {target} from that gateway; it is not a claim about ISP or gateway uptime. Missing buckets
+            remain missing and are never converted to zero.
+          </p>
+          <p>
+            Only catalogued series are requested. Interface names and stable radio keys come from each device&apos;s
+            stored series inventory; this page does not infer, merge, or total them.
+          </p>
+        </DetailsPopover>
+      </div>
 
-      {dashboardError && <Banner tone={dashboard ? 'warning' : 'critical'}>
+      {dashboardError && <StateLine tone={dashboard ? 'warning' : 'critical'} onRetry={refresh}>
         Dashboard sources could not refresh: {dashboardError}.
         {dashboard && ' Showing the last successful gateway selection.'}
-      </Banner>}
-      {devicesError && <Banner tone={devices ? 'warning' : 'critical'}>
+      </StateLine>}
+      {devicesError && <StateLine tone={devices ? 'warning' : 'critical'} onRetry={refresh}>
         Device inventory could not refresh: {devicesError}.
         {devices && ' Showing the last successful inventory.'}
-      </Banner>}
+      </StateLine>}
 
       <section className="statistics-section" aria-labelledby="statistics-internet-title">
         <div className="statistics-section-heading">
-          <div>
-            <h2 id="statistics-internet-title">Internet history</h2>
-            <p>
-              {dashboard?.wan.gateway
-                ? `${dashboard.wan.gateway.name} · ${dashboard.wan.gateway.route_interface || 'route interface unavailable'} · ${currentRange.label}`
-                : `Selected managed gateway · ${currentRange.label}`}
-            </p>
-          </div>
-          {newestTimestamp(wanSeries.results) != null && (
-            <Age className="statistics-freshness" seconds={newestTimestamp(wanSeries.results)} unknown prefix="Newest bucket " />
-          )}
+          <h2 id="statistics-internet-title">Internet history</h2>
+          <p>
+            {dashboard?.wan.gateway
+              ? `${dashboard.wan.gateway.name} · ${dashboard.wan.gateway.route_interface || 'route interface unavailable'} · ${currentRange.label}`
+              : `Selected managed gateway · ${currentRange.label}`}
+          </p>
         </div>
 
-        {!dashboard && coreLoading && <div className="statistics-empty" role="status">Loading gateway telemetry…</div>}
+        {!dashboard && coreLoading && <p className="statistics-empty" role="status">Loading gateway telemetry…</p>}
         {dashboard && !dashboard.wan.gateway && (
-          <div className="statistics-empty">
+          <p className="statistics-empty">
             No managed gateway has current default-route evidence. WAN history is unavailable until the controller can
             select one without guessing.
-          </div>
+          </p>
         )}
         {dashboard?.wan.gateway && (
           <>
             {!dashboard.wan.gateway.series_key && (
-              <Banner tone="accent">
+              <p className="statistics-empty">
                 WAN throughput is unavailable because the route-interface name does not exactly match stored interface
                 series. ICMP history remains independent and is shown below.
-              </Banner>
+              </p>
             )}
-            {wanSeries.failures > 0 && (
-              <Banner tone="warning">
-                {wanSeries.failures} Internet metric {wanSeries.failures === 1 ? 'request' : 'requests'} failed.
-                Successful series are current; failed series retain and label their last response when available.
-              </Banner>
-            )}
-            <div className="statistics-summary-grid" aria-label="Latest Internet readings">
-              {wanQueries.filter((query) => query.kind !== 'site_wan_up').map((query) => (
-                <MetricSummary key={query.id} query={query} loaded={wanSeries.results[query.id]} />
-              ))}
-            </div>
+            {wanSeries.failures > 0 && <StateLine tone="warning" onRetry={refresh}>
+              {wanSeries.failures} Internet metric {wanSeries.failures === 1 ? 'request' : 'requests'} failed.
+              Successful series are current; failed series retain and label their last response when available.
+            </StateLine>}
             <div className="statistics-chart-grid">
               {wanQueries.filter((query) => query.kind !== 'site_wan_up').map((query) => (
-                <MetricCard
-                  key={query.id}
-                  query={query}
-                  loaded={wanSeries.results[query.id]}
-                  requestedRange={range}
-                  loading={wanSeries.loading}
-                  themeRevision={themeRevision}
-                />
+                <MetricChart key={query.id} query={query} loaded={wanSeries.results[query.id]} loading={wanSeries.loading}
+                  {...chartProps} level={3} />
               ))}
             </div>
             <ReachabilityStrip
               loaded={wanSeries.results['wan:reachability']}
               requestedRange={range}
               loading={wanSeries.loading}
+              target={target}
             />
-            <p className="statistics-source-note">
-              Traffic is read only from the selected gateway&apos;s exact default-route interface. ICMP measures
-              reachability to {dashboard.wan.target || '1.1.1.1'} from that gateway; it is not a claim about ISP or
-              gateway uptime. Missing buckets remain missing and are never converted to zero.
-            </p>
           </>
         )}
       </section>
 
       <section className="statistics-section" aria-labelledby="statistics-device-title">
         <div className="statistics-section-heading">
-          <div>
-            <h2 id="statistics-device-title">Device history</h2>
-            <p>{selectedDevice ? `${selectedDevice.name || selectedDevice.mac} · ${selectedDevice.status}` : 'Select a device with stored telemetry'}</p>
-          </div>
-          {newestTimestamp(deviceSeries.results) != null && (
-            <Age className="statistics-freshness" seconds={newestTimestamp(deviceSeries.results)} unknown prefix="Newest bucket " />
-          )}
+          <h2 id="statistics-device-title">Device history</h2>
+          <p>{selectedDevice ? `${selectedDevice.name || selectedDevice.mac} · ${selectedDevice.status}` : 'Select a device with stored telemetry'}</p>
         </div>
 
-        {catalogError && <Banner tone={catalogState?.deviceID === selectedDeviceID ? 'warning' : 'critical'}>
+        <div className="statistics-dimension-controls">
+          <label className="statistics-select-control">
+            <span>Device</span>
+            <select aria-label="Device" value={selectedDeviceID ?? ''} disabled={!devices?.length}
+              onChange={(event) => setSelectedDeviceID(Number(event.target.value))}>
+              {!devices?.length && <option value="">No devices available</option>}
+              {devices?.map((device) => (
+                <option key={device.id} value={device.id}>{device.name || device.mac}</option>
+              ))}
+            </select>
+          </label>
+          {selectedDeviceID != null && !(catalogLoading && catalogState?.deviceID !== selectedDeviceID) && <>
+            <label className="statistics-select-control">
+              <span>Interface</span>
+              <select aria-label="Interface" value={selectedInterface} disabled={interfaceKeys.length === 0}
+                onChange={(event) => setSelectedInterface(event.target.value)}>
+                {interfaceKeys.length === 0 && <option value="">No stored interface series</option>}
+                {interfaceKeys.map((key) => <option key={key} value={key}>{key}</option>)}
+              </select>
+            </label>
+            <label className="statistics-select-control">
+              <span>Radio</span>
+              <select aria-label="Radio" value={selectedRadio} disabled={radioKeys.length === 0}
+                onChange={(event) => setSelectedRadio(event.target.value)}>
+                {radioKeys.length === 0 && <option value="">No stored radio series</option>}
+                {radioKeys.map((key) => <option key={key} value={key}>{key}</option>)}
+              </select>
+            </label>
+          </>}
+        </div>
+
+        {catalogError && <StateLine tone={catalogState?.deviceID === selectedDeviceID ? 'warning' : 'critical'} onRetry={refresh}>
           Metric catalog could not refresh: {catalogError}.
           {catalogState?.deviceID === selectedDeviceID && ' Showing the last successful catalog.'}
-        </Banner>}
-        {deviceSeries.failures > 0 && <Banner tone="warning">
+        </StateLine>}
+        {deviceSeries.failures > 0 && <StateLine tone="warning" onRetry={refresh}>
           {deviceSeries.failures} device metric {deviceSeries.failures === 1 ? 'request' : 'requests'} failed.
           Successful series are current; failed series retain and label their last response when available.
-        </Banner>}
+        </StateLine>}
 
         {selectedDeviceID == null ? (
-          <div className="statistics-empty">No adopted devices are available.</div>
+          <p className="statistics-empty">No adopted devices are available.</p>
         ) : catalogLoading && catalogState?.deviceID !== selectedDeviceID ? (
-          <div className="statistics-empty" role="status">Discovering stored series for this device…</div>
+          <p className="statistics-empty" role="status">Discovering stored series for this device…</p>
+        ) : deviceQueries.length === 0 ? (
+          <p className="statistics-empty">
+            No stored system, interface, or stable-radio series are discoverable for this device. This is missing
+            evidence, not a zero reading.
+          </p>
         ) : (
-          <>
-            <div className="statistics-dimension-controls">
-              <label className="statistics-select-control">
-                <span className="statistics-control-label">Interface</span>
-                <select
-                  aria-label="Network interface"
-                  value={selectedInterface}
-                  disabled={interfaceKeys.length === 0}
-                  onChange={(event) => setSelectedInterface(event.target.value)}
-                >
-                  {interfaceKeys.length === 0 && <option value="">No stored interface series</option>}
-                  {interfaceKeys.map((key) => <option key={key} value={key}>{key}</option>)}
-                </select>
-              </label>
-              <label className="statistics-select-control">
-                <span className="statistics-control-label">Stable radio</span>
-                <select
-                  aria-label="Stable radio"
-                  value={selectedRadio}
-                  disabled={radioKeys.length === 0}
-                  onChange={(event) => setSelectedRadio(event.target.value)}
-                >
-                  {radioKeys.length === 0 && <option value="">No stored radio series</option>}
-                  {radioKeys.map((key) => <option key={key} value={key}>{key}</option>)}
-                </select>
-              </label>
-            </div>
-
-            {deviceQueries.length === 0 ? (
-              <div className="statistics-empty">
-                No stored system, interface, or stable-radio series are discoverable for this device. This is missing
-                evidence, not a zero reading.
+          (['system', 'interface', 'radio'] as const).map((group) => {
+            const queries = deviceQueries.filter((query) => query.group === group)
+            if (queries.length === 0) return null
+            return (
+              <div className="statistics-metric-group" key={group}>
+                <h3>{group === 'system' ? 'System' : group === 'interface' ? `Interface · ${selectedInterface}` : `Radio · ${selectedRadio}`}</h3>
+                <div className="statistics-chart-grid">
+                  {queries.map((query) => (
+                    <MetricChart key={query.id} query={query} loaded={deviceSeries.results[query.id]} loading={deviceSeries.loading}
+                      {...chartProps} level={4} />
+                  ))}
+                </div>
               </div>
-            ) : (
-              <>
-                {(['system', 'interface', 'radio'] as const).map((group) => {
-                  const queries = deviceQueries.filter((query) => query.group === group)
-                  if (queries.length === 0) return null
-                  return (
-                    <div className="statistics-metric-group" key={group}>
-                      <h3>{group === 'system' ? 'System' : group === 'interface' ? `Interface · ${selectedInterface}` : `Radio · ${selectedRadio}`}</h3>
-                      <div className="statistics-chart-grid">
-                        {queries.map((query) => (
-                          <MetricCard
-                            key={query.id}
-                            query={query}
-                            loaded={deviceSeries.results[query.id]}
-                            requestedRange={range}
-                            loading={deviceSeries.loading}
-                            themeRevision={themeRevision}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  )
-                })}
-              </>
-            )}
-            <p className="statistics-source-note">
-              Only catalogued series are requested. Interface names and stable radio keys come from this device&apos;s
-              stored series inventory; this page does not infer, merge, or total them. Radio history can be sparse
-              because survey and station telemetry is collected only while a device is in the focused polling tier;
-              Statistics never raises that polling rate.
-            </p>
-          </>
+            )
+          })
         )}
       </section>
     </div>
@@ -531,21 +446,21 @@ export function Statistics() {
 function buildWANQueries(dashboard: Dashboard | null): SeriesQuery[] {
   const gateway = dashboard?.wan.gateway
   if (!gateway) return []
+  const target = dashboard.wan.target || '1.1.1.1'
   const queries: SeriesQuery[] = []
   if (gateway.series_key) {
     queries.push(query('wan:download', gateway.device_id, 'iface_rx_bps', gateway.series_key))
     queries.push(query('wan:upload', gateway.device_id, 'iface_tx_bps', gateway.series_key))
   }
-  queries.push(query('wan:latency', gateway.device_id, 'site_wan_latency_ms', ''))
-  queries.push(query('wan:loss', gateway.device_id, 'site_wan_loss_pct', ''))
+  queries.push({ ...query('wan:latency', gateway.device_id, 'site_wan_latency_ms', ''), note: `Round-trip ICMP latency from the selected gateway to ${target}.` })
+  queries.push({ ...query('wan:loss', gateway.device_id, 'site_wan_loss_pct', ''), note: `ICMP packet loss from the selected gateway to ${target}.` })
   queries.push({
     id: 'wan:reachability',
     deviceID: gateway.device_id,
     kind: 'site_wan_up',
     key: '',
     label: 'ICMP reachability',
-    note: 'Whether the fixed ICMP target replied in each stored bucket',
-    colour: 'var(--good)',
+    note: 'Whether the fixed ICMP target replied in each stored bucket.',
     format: (value) => value >= 0.5 ? 'Reachable' : 'Unreachable',
     bounds: [0, 1],
   })
@@ -600,6 +515,9 @@ function useSeriesQueries(queries: SeriesQuery[], range: RangeID, revision: numb
       setLoading(false)
       return
     }
+    // Each run owns its responses: a range, source or refresh change ends the
+    // run, and whatever it still receives is dropped, so an older request can
+    // never overwrite the answer to a newer one.
     let active = true
     const option = ranges.find((item) => item.id === range)!
     const to = Math.floor(Date.now() / 1000)
@@ -634,68 +552,111 @@ function useSeriesQueries(queries: SeriesQuery[], range: RangeID, revision: numb
   }
 }
 
-function MetricSummary({ query, loaded }: { query: SeriesQuery; loaded?: LoadedSeries }) {
-  const points = usablePoints(loaded, query.bounds)
-  const latest = points.at(-1)
+/**
+ * A chart's latest reading and its age, right-aligned in its header. The age
+ * is the end of the newest stored bucket; past twice the page's refresh
+ * interval (or two buckets, for hourly history) it carries the warning dot.
+ */
+function LatestReading({ text, endsAt, resolution }: { text: string | null; endsAt: number | null; resolution?: Series['resolution'] }) {
+  if (text == null || endsAt == null) return <span className="statistics-latest statistics-latest-none">No stored bucket in this range</span>
+  const staleAfter = 2 * Math.max(REFRESH_SECONDS, resolutionSeconds(resolution))
+  const stale = Date.now() / 1000 - endsAt > staleAfter
   return (
-    <div className="statistics-summary-card">
-      <span>{query.label}</span>
-      <strong className="num">{latest ? <Quantity text={query.format(latest.avg)} /> : 'Unavailable'}</strong>
-      <small>{latest ? <Age seconds={latest.ts + resolutionSeconds(loaded?.data?.resolution)} unknown prefix="Bucket ended " /> : 'No stored bucket in this range'}</small>
+    <span className="statistics-latest">
+      <strong className="num"><Quantity text={text} /></strong>
+      <span className="statistics-age">
+        {stale && <span className="insights-dot" data-tone="warning" aria-hidden="true" />}
+        <Age seconds={endsAt} prefix={stale ? 'Updated ' : ''} />
+      </span>
+    </span>
+  )
+}
+
+/** The line under a chart's title: history coverage, the range being loaded, and "What is this?". */
+function ChartMeta({ coverage, loaded, requestedRange, loading, label, children }: {
+  coverage: ReturnType<typeof seriesCoverage>
+  loaded?: LoadedSeries
+  requestedRange: RangeID
+  loading: boolean
+  label: string
+  children: ReactNode
+}) {
+  const previousRange = loading && loaded?.range && loaded.range !== requestedRange ? loaded.range : null
+  return (
+    <div className="statistics-chart-meta">
+      <span>{coverageWord(coverage)}</span>
+      {previousRange && <span role="status">Loading {rangeName(requestedRange)}; showing {rangeName(previousRange)}</span>}
+      {loading && !loaded?.data && <span role="status">Loading stored buckets…</span>}
+      <DetailsPopover triggerLabel="What is this?" triggerAriaLabel={`What is this? ${label}`} openTriggerAriaLabel={`What is this? ${label}`}
+        title={label} className="insights-why statistics-what" panelClassName="insights-why-panel">
+        {children}
+        <p>{coverageSentence(coverage)}</p>
+      </DetailsPopover>
     </div>
   )
 }
 
-function MetricCard({
+function MetricChart({
   query,
   loaded,
   requestedRange,
   loading,
   themeRevision,
+  height,
+  level,
 }: {
   query: SeriesQuery
   loaded?: LoadedSeries
   requestedRange: RangeID
   loading: boolean
   themeRevision: number
+  height: number
+  level: 3 | 4
 }) {
   const points = usablePoints(loaded, query.bounds)
   const chartPoints = alignChartPoints(loaded, points)
   const coverage = seriesCoverage(loaded, points.length)
   const invalid = Math.max(0, (loaded?.data?.points.length ?? 0) - points.length)
-  const previousRange = loaded?.range && loaded.range !== requestedRange
+  const latest = points.at(-1)
+  const Heading = level === 3 ? 'h3' : 'h4'
+  const resolution = loaded?.data?.resolution
   return (
-    <article className="statistics-chart-card">
-      <header>
-        <div>
-          <h4>{query.label}</h4>
+    <article className="statistics-chart">
+      <header className="statistics-chart-head">
+        <div className="statistics-chart-title">
+          <Heading>{query.label}</Heading>
           {query.key && <code>{query.key}</code>}
         </div>
-        <CoveragePill coverage={coverage} label={query.label} />
+        <LatestReading text={latest ? (query.reading ?? query.format)(latest.avg) : null}
+          endsAt={latest ? latest.ts + resolutionSeconds(resolution) : null} resolution={resolution} />
       </header>
-      {loaded?.error && <div className="statistics-series-warning" role="alert">
-        Refresh failed: {loaded.error}.{loaded.data && ' Last successful response retained.'}
-      </div>}
-      {loading && !loaded?.data && <div className="statistics-series-loading" role="status">Loading stored buckets…</div>}
-      {loading && previousRange && <div className="statistics-series-loading" role="status">
-        Loading {rangeName(requestedRange)}; showing {rangeName(loaded.range!)} until it arrives.
-      </div>}
+      <ChartMeta coverage={coverage} loaded={loaded} requestedRange={requestedRange} loading={loading} label={query.label}>
+        <p>{query.note}</p>
+        {resolution && <p>{resolution === '1h' ? 'Hourly' : 'Five-minute'} averages; the tinted band is the lowest and highest value within each {resolution === '1h' ? 'hour' : 'interval'}.</p>}
+        {query.floor === 'zero' && <p>The axis starts at zero.</p>}
+        {query.floor === 'break' && <p>The axis is fitted to the readings; when it starts above zero, a break mark at its foot says so.</p>}
+        {query.focused && <p>Collected only while the device is in the focused polling tier, so this history can be sparse; Statistics never raises that polling rate.</p>}
+      </ChartMeta>
+      {loaded?.error && <StateLine tone="warning">
+        Refresh failed: {loaded.error}.{loaded.data && ` Last successful response retained${loaded.range && loaded.range !== requestedRange ? ` (${rangeName(loaded.range)})` : ''}.`}
+      </StateLine>}
       <TimeChart
         key={`${query.id}:${themeRevision}`}
         points={chartPoints}
         label={query.label}
-        format={query.format}
-        colour={query.colour}
-        height={176}
-        resolution={loaded?.data?.resolution}
+        // Ticks use the spacing-aware axis format; the summary prints values as the header does.
+        format={(value, step) => step == null ? (query.reading ?? query.format)(value) : query.format(value, step)}
+        colour="var(--accent)"
+        height={height}
         window={loaded?.window ? [loaded.window[0], loaded.window[1]] : undefined}
-        note={query.note}
         emptyNote={`No stored ${query.label.toLocaleLowerCase()} buckets in this range.`}
         minSpan={query.minSpan}
+        floor={query.floor}
+        ceiling={query.ceiling}
       />
-      {invalid > 0 && <div className="statistics-series-warning" role="note">
+      {invalid > 0 && <p className="statistics-chart-note" role="note">
         {invalid} invalid {invalid === 1 ? 'bucket was' : 'buckets were'} omitted.
-      </div>}
+      </p>}
     </article>
   )
 }
@@ -704,10 +665,12 @@ export function ReachabilityStrip({
   loaded,
   requestedRange,
   loading,
+  target = '1.1.1.1',
 }: {
   loaded?: LoadedSeries
   requestedRange: RangeID
   loading: boolean
+  target?: string
 }) {
   const points = usablePoints(loaded, [0, 1])
   const coverage = seriesCoverage(loaded, points.length)
@@ -716,39 +679,37 @@ export function ReachabilityStrip({
   const unreachable = points.filter((point) => reachabilityState(point) === 'down').length
   const missing = coverage?.missing ?? 0
   const runs = reachabilityRuns(points, loaded)
-  const previousRange = loaded?.range && loaded.range !== requestedRange
+  const latest = points.at(-1)
   const label = points.length > 0
     ? `ICMP reachability: ${bucketCount(reachable, 'all-reply')}, ${bucketCount(mixed, 'mixed-reply')}, ${bucketCount(unreachable, 'no-reply')}, and ${bucketCount(missing, 'missing')}.`
     : 'ICMP reachability: no stored buckets in this range.'
 
   return (
-    <article className="statistics-reachability-card">
-      <header>
-        <div>
-          <h3>ICMP reachability</h3>
-          <p>Fixed target reply evidence; blank intervals are missing observations</p>
-        </div>
-        <CoveragePill coverage={coverage} label="ICMP reachability" />
+    <article className="statistics-chart statistics-reachability">
+      <header className="statistics-chart-head">
+        <div className="statistics-chart-title"><h3>ICMP reachability</h3></div>
+        <LatestReading text={latest ? reachabilityWord(reachabilityState(latest)) : null}
+          endsAt={latest ? latest.ts + resolutionSeconds(loaded?.data?.resolution) : null} resolution={loaded?.data?.resolution} />
       </header>
-      {loaded?.error && <div className="statistics-series-warning" role="alert">
-        Refresh failed: {loaded.error}.{loaded.data && ' Last successful response retained.'}
-      </div>}
-      {loading && !loaded?.data && <div className="statistics-series-loading" role="status">Loading reachability buckets…</div>}
-      {loading && previousRange && <div className="statistics-series-loading" role="status">
-        Loading {rangeName(requestedRange)}; showing {rangeName(loaded.range!)} until it arrives.
-      </div>}
+      <ChartMeta coverage={coverage} loaded={loaded} requestedRange={requestedRange} loading={loading} label="ICMP reachability">
+        <p>Whether {target} replied to the gateway&apos;s ICMP probes in each stored bucket. A reply shows the path worked at that moment; it is not a claim about ISP or gateway uptime.</p>
+        <p>Mixed means some probes in the bucket were answered and some were not.</p>
+      </ChartMeta>
+      {loaded?.error && <StateLine tone="warning">
+        Refresh failed: {loaded.error}.{loaded.data && ` Last successful response retained${loaded.range && loaded.range !== requestedRange ? ` (${rangeName(loaded.range)})` : ''}.`}
+      </StateLine>}
       <div className="statistics-reachability-figure" role="img" aria-label={label}>
         {loaded?.window && points.length > 0 ? (
-          <svg viewBox="0 0 800 34" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-            <rect className="statistics-reachability-missing" x="0" y="4" width="800" height="26" rx="3" />
+          <svg viewBox="0 0 800 12" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            <rect className="statistics-reachability-missing" x="0" y="0" width="800" height="12" />
             {runs.map((run) => (
               <rect
                 key={`${run.start}:${run.state}`}
                 className={`statistics-reachability-${run.state}`}
                 x={run.x}
-                y="4"
+                y="0"
                 width={run.width}
-                height="26"
+                height="12"
               />
             ))}
           </svg>
@@ -764,21 +725,17 @@ export function ReachabilityStrip({
   )
 }
 
-function CoveragePill({ coverage, label }: { coverage: ReturnType<typeof seriesCoverage>; label: string }) {
-  if (!coverage) return <span className="statistics-coverage" data-state="unavailable">Awaiting data</span>
-  return (
-    <details className="statistics-coverage-disclosure" data-state={coverage.state}>
-      <summary className="statistics-coverage" aria-label={`${label} history coverage`}>
-        {coverage.state === 'complete' ? 'Full history' : coverage.state === 'partial' ? 'History gaps' : 'No history'}
-      </summary>
-      <p>
-        {decimal(coverage.observed)} of {decimal(coverage.expected)} completed intervals have stored samples
-        in this range. {coverage.missing > 0
-          ? `${decimal(coverage.missing)} intervals are unobserved; blank space does not mean zero activity or downtime.`
-          : 'Every completed interval in this range has a stored sample.'}
-      </p>
-    </details>
-  )
+function coverageWord(coverage: ReturnType<typeof seriesCoverage>): string {
+  if (!coverage) return 'Awaiting data'
+  return coverage.state === 'complete' ? 'Full history' : coverage.state === 'partial' ? 'History gaps' : 'No history'
+}
+
+function coverageSentence(coverage: ReturnType<typeof seriesCoverage>): string {
+  if (!coverage) return 'No stored history has loaded for this range yet.'
+  const head = `${decimal(coverage.observed)} of ${decimal(coverage.expected)} completed intervals have stored samples in this range.`
+  return coverage.missing > 0
+    ? `${head} ${decimal(coverage.missing)} ${coverage.missing === 1 ? 'interval is' : 'intervals are'} unobserved; blank space does not mean zero activity or downtime.`
+    : `${head} Every completed interval in this range has a stored sample.`
 }
 
 function usablePoints(loaded: LoadedSeries | undefined, bounds?: readonly [number, number]): Point[] {
@@ -857,13 +814,8 @@ function reachabilityState(point: Point): 'up' | 'mixed' | 'down' {
   return 'mixed'
 }
 
-function newestTimestamp(results: Record<string, LoadedSeries>): number | null {
-  let newest: number | null = null
-  for (const result of Object.values(results)) {
-    const point = result.data?.points.at(-1)
-    if (point && Number.isSafeInteger(point.ts) && (newest == null || point.ts > newest)) newest = point.ts
-  }
-  return newest
+function reachabilityWord(state: ReturnType<typeof reachabilityState>): string {
+  return state === 'up' ? 'All replied' : state === 'mixed' ? 'Mixed replies' : 'No replies'
 }
 
 function uniqueKeys(...groups: (string[] | undefined)[]): string[] {

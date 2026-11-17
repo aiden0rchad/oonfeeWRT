@@ -1,0 +1,36 @@
+/* What Statistics and Reports share: the toolbar row, the one-line caveat
+   with its "Why?", and the 4.10 state line (a dot, a sentence, a way forward). */
+.insights-page { display: grid; gap: var(--space-5); min-width: 0; max-width: 1400px; }
+
+.insights-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-width: 0; min-height: 40px; }
+.insights-toolbar-end { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-left: auto; }
+
+.insights-caveat, .insights-state {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); min-width: 0; margin: 0;
+  color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--leading-sm);
+}
+.insights-caveat { margin-top: calc(var(--space-3) * -1); }
+.insights-why .details-popover-trigger,
+.insights-text-button {
+  min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--accent-text);
+  font: inherit; font-weight: var(--weight-medium); cursor: pointer;
+}
+.insights-text-button:hover, .insights-text-button:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
+.insights-why-panel p { margin: 0 0 var(--space-3); color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--leading-sm); }
+.insights-why-panel p:last-child { margin-bottom: 0; }
+
+.insights-dot { display: inline-block; flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+.insights-dot[data-tone='warning'] { background: var(--warning); }
+.insights-dot[data-tone='critical'] { background: var(--critical); }
+
+@media (pointer: coarse) {
+  .insights-why .details-popover-trigger,
+  .insights-text-button { min-height: 44px; }
+}
+
+@media (forced-colors: active) {
+  .insights-dot { forced-color-adjust: none; background: CanvasText; }
+}
+
+/* Read as a sentence break by screen readers; takes no space on screen. */
+.insights-pause { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

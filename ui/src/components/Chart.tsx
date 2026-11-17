@@ -15,11 +15,12 @@ export type TimeChartPoint = Pick<Point, 'ts' | 'cnt'> & {
 /**
  * The shared time chart.
  *
- * Three things it does deliberately.
+ * Four things it does deliberately.
  *
  * It draws the min/max band behind the average. A five-minute rollup averages
  * away exactly the spike an operator is looking for, and a line without its
- * band silently claims a smoothness the data does not have.
+ * band silently claims a smoothness the data does not have. The band is a flat
+ * 12% tint of the line's own colour.
  *
  * It does NOT interpolate across gaps. A rate series produces no sample after a
  * reboot, a missed poll or a counter reset, and drawing a straight line over
@@ -28,6 +29,11 @@ export type TimeChartPoint = Pick<Point, 'ts' | 'cnt'> & {
  *
  * It never uses a status colour for a series. Those are reserved (UI-SPEC §3):
  * a red line must mean "critical", not "the fourth series".
+ *
+ * It does not let a fitted axis pass for a zero-based one. With `floor: 'zero'`
+ * the axis starts at zero (rates, loss, shares); with `floor: 'break'` it may
+ * start above zero, and then a break mark is drawn at its foot and the summary
+ * says where it starts.
  */
 export function TimeChart({
   points,
@@ -40,6 +46,8 @@ export function TimeChart({
   note,
   emptyNote,
   minSpan,
+  floor,
+  ceiling,
 }: {
   points: TimeChartPoint[]
   label: string
@@ -57,6 +65,12 @@ export function TimeChart({
    *  convincing line made of nothing. A flat series should look flat, so give
    *  percentages a floor of about a point. */
   minSpan?: number
+  /** Where the y-axis starts: 'zero' always at zero; 'break' fitted to the
+   *  data, with a break mark whenever that leaves zero off the axis. Omitted,
+   *  uPlot fits the axis (with `minSpan` applied). */
+  floor?: 'zero' | 'break'
+  /** The highest value the axis may show ("100" for a share), so headroom never prints "105%". */
+  ceiling?: number
   /** The requested [from, to] in unix seconds. */
   window?: [number, number]
   /** What this series measures, when two charts of the same quantity from
@@ -113,8 +127,8 @@ export function TimeChart({
       // with two hours of history looks identical to one with two weeks.
       scales: {
         x: { time: true, range: window ? () => window : undefined },
-        y: minSpan
-          ? { range: (_u, dMin, dMax) => widenTo(dMin, dMax, minSpan) }
+        y: floor || minSpan
+          ? { range: (_u, dMin, dMax) => yRange(dMin, dMax, { floor, minSpan, ceiling }) }
           : {},
       },
       axes: [
@@ -148,7 +162,7 @@ export function TimeChart({
       series: [
         { value: (_u, v) => (v == null ? '' : dateTime(v, { seconds: true })) },
         // The band, drawn first so the average sits on top of it.
-        { stroke: 'transparent', fill: hexWithAlpha(stroke, 0.10), points: { show: false } },
+        { stroke: 'transparent', fill: hexWithAlpha(stroke, BAND_ALPHA), points: { show: false } },
         { stroke: 'transparent', fill: 'transparent', points: { show: false } },
         {
           label,
@@ -159,7 +173,8 @@ export function TimeChart({
           value: (_u, v) => (v == null ? 'no data' : format(v)),
         },
       ],
-      bands: [{ series: [1, 2], fill: hexWithAlpha(stroke, 0.10) }],
+      bands: [{ series: [1, 2], fill: hexWithAlpha(stroke, BAND_ALPHA) }],
+      hooks: floor === 'break' ? { draw: [(u) => drawAxisBreak(u, ink)] } : undefined,
     }
 
     plot.current = new uPlot(opts, [xs, hi, lo, avg], el)
@@ -172,7 +187,7 @@ export function TimeChart({
       plot.current?.destroy()
       plot.current = null
     }
-  }, [points, label, format, height, colour, window, minSpan])
+  }, [points, label, format, height, colour, window, minSpan, floor, ceiling])
 
   const observed = points.filter((point): point is TimeChartPoint & {
     avg: number
@@ -197,8 +212,13 @@ export function TimeChart({
     </div>
   )
 
+  let axisNote = ''
+  if (floor === 'break' && observed.length > 0) {
+    const [start] = yRange(Math.min(...observed.map((point) => point.min)), Math.max(...observed.map((point) => point.max)), { floor, minSpan, ceiling })
+    if (start > 0) axisNote = ` The axis starts at ${format(start)}, not zero.`
+  }
   const chartSummary = observed.length > 0
-    ? `${label}: ${decimal(observed.length)} observed rollup bucket${observed.length === 1 ? '' : 's'} from ${dateTime(observed[0].ts, { seconds: true })} to ${dateTime(observed.at(-1)!.ts, { seconds: true })}. Latest average ${format(observed.at(-1)!.avg)}; observed range ${format(Math.min(...observed.map((point) => point.min)))} to ${format(Math.max(...observed.map((point) => point.max)))}.`
+    ? `${label}: ${decimal(observed.length)} observed rollup bucket${observed.length === 1 ? '' : 's'} from ${dateTime(observed[0].ts, { seconds: true })} to ${dateTime(observed.at(-1)!.ts, { seconds: true })}. Latest average ${format(observed.at(-1)!.avg)}; observed range ${format(Math.min(...observed.map((point) => point.min)))} to ${format(Math.max(...observed.map((point) => point.max)))}.${axisNote}`
     : `${label}: ${emptyNote ?? 'No data yet — telemetry is written every five minutes'}.`
 
   if (observed.length === 0) {
@@ -239,6 +259,65 @@ function hexWithAlpha(hex: string, alpha: number): string {
   if (!m) return hex
   const n = parseInt(m[1], 16)
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
+}
+
+const BAND_ALPHA = 0.12
+
+/**
+ * The y-range for an axis floor.
+ *
+ * 'zero' starts at zero and leaves a tenth of headroom over the highest value
+ * (at least `minSpan`), capped at `ceiling`. 'break' fits the data with a fifth
+ * of its span as margin, but starts at zero after all when the fitted floor
+ * would sit in the lower half of the axis: there the break would save little
+ * room and cost a mark. Without a floor, `minSpan` widens a flat series.
+ */
+export function yRange(
+  dMin: number,
+  dMax: number,
+  { floor, minSpan = 0, ceiling }: { floor?: 'zero' | 'break'; minSpan?: number; ceiling?: number },
+): [number, number] {
+  if (!Number.isFinite(dMin) || !Number.isFinite(dMax)) return [0, Math.max(1, minSpan)]
+  if (floor === 'zero') {
+    const top = Math.max(dMax, minSpan)
+    const high = top > 0 ? top * 1.1 : 1
+    return [0, ceiling != null && dMax <= ceiling ? Math.min(high, ceiling) : high]
+  }
+  if (floor === 'break') {
+    const span = Math.max(dMax - dMin, minSpan, Math.abs(dMax) * 0.1, Number.EPSILON)
+    const low = dMin - span * 0.2
+    const high = dMax + span * 0.2
+    return low <= high / 2 ? [0, high] : [low, high]
+  }
+  return widenTo(dMin, dMax, minSpan)
+}
+
+/**
+ * The axis-break mark: a short stub of the y-axis at the foot of the plot,
+ * crossed by two parallel slashes, drawn only while the scale starts above zero.
+ */
+function drawAxisBreak(u: uPlot, ink: string) {
+  const low = u.scales.y.min
+  if (low == null || !(low > 0)) return
+  const r = uPlot.pxRatio
+  const x = u.bbox.left
+  const y = u.bbox.top + u.bbox.height
+  const ctx = u.ctx
+  ctx.save()
+  ctx.strokeStyle = ink
+  ctx.lineWidth = 1.5 * r
+  ctx.lineCap = 'round'
+  ctx.beginPath()
+  ctx.moveTo(x, y)
+  ctx.lineTo(x, y - 4 * r)
+  ctx.moveTo(x, y - 11 * r)
+  ctx.lineTo(x, y - 22 * r)
+  ctx.moveTo(x - 5 * r, y - 4 * r)
+  ctx.lineTo(x + 5 * r, y - 8 * r)
+  ctx.moveTo(x - 5 * r, y - 7 * r)
+  ctx.lineTo(x + 5 * r, y - 11 * r)
+  ctx.stroke()
+  ctx.restore()
 }
 
 /**
