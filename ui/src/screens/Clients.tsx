@@ -9,7 +9,7 @@ import { useColumnPrefs, useUrlFilters } from '../components/gridHooks'
 import type { Column } from '../components/DataGrid'
 import { dateTime, dbm, decimal, percent } from '../lib/format'
 import { Age, Quantity } from '../components/Quantity'
-import { focusPageHeading, OpenPanelContext } from '../lib/pageHeading'
+import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { ClientObservability } from './ClientObservability'
 import { ClientPolicyForm } from './ClientPolicyForm'
 import { DeviceGlyph } from '../components/DeviceGlyph'
@@ -99,6 +99,8 @@ export function Clients({
   const [focusRequest, setFocusRequest] = useState(0)
   const shown = useRef(openMAC)
   if (openMAC) shown.current = openMAC
+  const panelOpen = useRef(false)
+  panelOpen.current = openMAC !== ''
 
   const show = useCallback((mac: string | null, nextTab: ClientTab | '' = '', nextWide = false) => {
     requestedAtMount.current = null
@@ -128,17 +130,14 @@ export function Clients({
     handled.current?.()
   }, [openClient, show])
 
-  // Focus goes back to the open client's row; when that row is not drawn, to
-  // the table's tab stop; with no rows at all, to the page heading.
+  // Focus goes back to the open client's row (see focusSubjectRow for a client with no row on this page).
   const focusRow = useCallback(() => {
     const page = pageRef.current
     if (!page) return false
     const mac = shown.current
-    const row = Array.from(page.querySelectorAll<HTMLElement>('[data-client]'))
+    const own = Array.from(page.querySelectorAll<HTMLElement>('[data-client]'))
       .find((el) => el.dataset.client === mac)?.closest<HTMLElement>('tr[data-row]')
-      ?? page.querySelector<HTMLElement>('tr[data-row][tabindex="0"]')
-    if (row) { row.focus({ preventScroll: true }); return true }
-    return focusPageHeading()
+    return focusSubjectRow(page, own ?? null, panelOpen.current)
   }, [])
 
   // Bind every response to the exact page and filters that started it. A slow

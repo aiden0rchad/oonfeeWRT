@@ -73,6 +73,12 @@
   white-space: nowrap;
 }
 
+/* A sentence, not a figure: it wraps, and reads a step quieter than the count. */
+.dg-toolbar-note {
+  min-width: 0;
+  color: var(--text-muted);
+}
+
 .dg-stale,
 .dg-refresh-error {
   display: inline-flex;

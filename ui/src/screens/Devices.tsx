@@ -27,7 +27,7 @@ import { TimeChart } from '../components/Chart'
 import { average, decimal, duration, loadAverage, percent, rate, rateFromBytes, axisPercent, volume, withUnit } from '../lib/format'
 import { Age, Quantity } from '../components/Quantity'
 import { REFRESH_MS } from '../lib/dashboardEvidence'
-import { focusPageHeading, OpenPanelContext } from '../lib/pageHeading'
+import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { live } from '../lib/live'
 import { Unadopt } from './Unadopt'
 import type { LiveStats } from '../lib/live'
@@ -72,6 +72,8 @@ export function Devices({
   // The device shown last, kept after closing: focus goes back to its row.
   const shown = useRef(openID)
   if (openID !== null) shown.current = openID
+  const panelOpen = useRef(false)
+  panelOpen.current = openID !== null
   // A change moves focus to the panel's heading: a row chosen with Enter or a click.
   const [focusRequest, setFocusRequest] = useState(0)
   // While the removal form is open the panel keeps its subject against the
@@ -91,16 +93,12 @@ export function Devices({
     show(openDeviceID)
     handled.current?.()
   }, [openDeviceID, show])
-  // Focus goes back to the open device's row; when that row is not drawn, to
-  // the table's tab stop; with no rows at all, to the page heading.
+  // Focus goes back to the open device's row (see focusSubjectRow for a device with no row).
   const focusRow = useCallback(() => {
     const page = pageRef.current
     if (!page) return false
-    const id = shown.current
-    const row = page.querySelector(`[data-device="${id}"]`)?.closest<HTMLElement>('tr[data-row]')
-      ?? page.querySelector<HTMLElement>('tr[data-row][tabindex="0"]')
-    if (row) { row.focus({ preventScroll: true }); return true }
-    return focusPageHeading()
+    const own = page.querySelector(`[data-device="${shown.current}"]`)?.closest<HTMLElement>('tr[data-row]')
+    return focusSubjectRow(page, own ?? null, panelOpen.current)
   }, [])
   const [order, setOrder] = useState<number[]>([])
   const onOrder = useCallback((rows: Device[]) => setOrder(rows.map((device) => device.id)), [])

@@ -124,6 +124,8 @@ export interface DataGridProps<T> {
   onPrefsChange?: (v: ColumnPrefs) => void
   /** Toolbar, left: the count as text ("7 clients"). */
   count?: ReactNode
+  /** Toolbar, left, after the count: one quiet line about the list as a whole, such as a column hidden because no row has it, and how to get it. */
+  note?: ReactNode
   filters?: GridFilters
   /** Toolbar, right: the "Filter this list" field. The caller filters its rows. */
   search?: { value: string; onChange: (value: string) => void; label?: string }
@@ -183,7 +185,7 @@ export interface GridPanel<T> {
  */
 export function DataGrid<T>({
   rows, columns, rowKey, noun, onRowClick, tableLabel, totalRows, rowOffset = 0, prefs, onPrefsChange,
-  count, filters, search, exportAction, action, empty = 'Nothing to show.', emptyAction, status, paging, list, panel, group,
+  count, note, filters, search, exportAction, action, empty = 'Nothing to show.', emptyAction, status, paging, list, panel, group,
 }: DataGridProps<T>) {
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
@@ -463,6 +465,9 @@ export function DataGrid<T>({
     const target = event.target as HTMLElement
     const rowEl = target.closest<HTMLElement>('tr[data-row]')
     if (!rowEl) return
+    // A popover opened inside a row owns its keys (Escape closes it and returns to its trigger; arrows are not row moves).
+    const popover = target.closest('.details-popover')
+    if (popover && (popover.querySelector('[aria-expanded="true"]') || popover.querySelector('.details-popover-panel')?.contains(target))) return
     const index = Number(rowEl.dataset.index)
     if (event.key === 'Escape') {
       hideTip()
@@ -594,6 +599,7 @@ export function DataGrid<T>({
   ) : (
     <>
       {count != null && <span className="dg-count">{count}</span>}
+      {note != null && <span className="dg-toolbar-note">{note}</span>}
       {stale && loadedAt != null && (
         <span className="dg-stale">
           <span className="dg-dot" data-tone="warning" aria-hidden="true" />
@@ -602,7 +608,7 @@ export function DataGrid<T>({
       )}
     </>
   )
-  const hasToolbar = count != null || filters !== undefined || search !== undefined || customizable ||
+  const hasToolbar = count != null || note != null || filters !== undefined || search !== undefined || customizable ||
     exportAction != null || action != null || (failed && rows.length > 0)
 
   const header = (

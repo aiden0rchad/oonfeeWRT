@@ -2077,7 +2077,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
         { name: 'Insights', control: '24 h' },
         { name: 'Topology', control: 'Current' },
         { name: 'Radios', control: 'Refresh' },
-        { name: 'Policy', control: 'Zone Matrix' },
+        { name: 'Policy', control: 'Zone matrix' },
         { name: 'Settings', control: 'Network' },
       ]) {
         await page.getByRole('button', { name: route.name, exact: true }).click()
@@ -2129,13 +2129,12 @@ test('390x844 responsive routes keep controls and state in view', async ({ page 
 
   await page.goto('/radios')
   await expect(page.getByRole('heading', { level: 1, name: 'Radios' })).toBeVisible()
-  expect(await page.locator('.radio-stat-grid').evaluate((element) =>
+  expect(await page.locator('.radio-band').first().evaluate((element) =>
     getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)).toBe(1)
-  expect(await page.locator('.radio-plan-row').evaluate((element) =>
-    getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)).toBe(1)
-  await expectWithinMain(page, page.getByLabel('Filter by access point'))
-  await expectWithinMain(page, page.getByLabel('Filter by band'))
-  await expectWithinMain(page, page.getByLabel('Channel Plan legend'))
+  await expectWithinMain(page, page.getByRole('combobox', { name: /^Access point/ }))
+  await expectWithinMain(page, page.getByRole('combobox', { name: /^Band/ }))
+  await expectWithinMain(page, page.getByLabel('Channel plan legend'))
+  await expectWithinMain(page, page.getByRole('table', { name: 'Per-radio observability' }))
 
   await page.goto('/topology')
   await expect(page.getByRole('heading', { level: 1, name: 'Topology' })).toBeVisible()
@@ -2147,7 +2146,7 @@ test('390x844 responsive routes keep controls and state in view', async ({ page 
   await expectWithinMain(page, page.getByRole('group', { name: 'Link evidence' }))
 
   await page.goto('/policy')
-  const policyTabs = page.getByRole('tablist', { name: 'Policy Engine views' })
+  const policyTabs = page.getByRole('tablist', { name: 'Policy views' })
   await expect(policyTabs).toBeVisible()
   await expectWithinMain(page, policyTabs)
   await page.getByRole('tab', { name: 'Objects' }).click()
@@ -2232,21 +2231,19 @@ test('320px narrow dashboard, Logs pager, and Channel Plan do not clip', async (
   const channel = page.locator('.radio-channel[data-state="in-use"]')
   await expect(channel).toBeVisible()
   await expectWithinMain(page, channel)
-  const classification = page.getByRole('group', { name: 'Information: Channel classification' })
-  const classificationDetails = classification.locator('details')
-  const classificationToggle = classificationDetails.locator('summary')
-  await expectWithinMain(page, classification)
-  await expectWithinMain(page, classification.locator('.notice-context'))
-  await expectWithinMain(page, classificationToggle)
-  await classificationToggle.click()
-  await expect(classificationDetails).toHaveAttribute('open', '')
-  await expectWithinMain(page, classificationDetails)
+  const caveat = page.locator('.radios-caveat', { hasText: 'DFS state is not reported' })
+  await expectWithinMain(page, caveat)
+  const why = caveat.getByRole('button', { name: 'Why? About channel states' })
+  await why.click()
+  const whyPanel = page.getByRole('dialog', { name: 'Channel states' })
+  await expect(whyPanel).toBeVisible()
+  await expectWithinMain(page, whyPanel)
   const expandedOverflow = await readOverflow(page)
   expect(expandedOverflow.document).toBeLessThanOrEqual(1)
   expect(expandedOverflow.main).toBeLessThanOrEqual(1)
-  await classificationToggle.click()
-  await expect(classificationDetails).not.toHaveAttribute('open')
-  expect(await page.locator('.radio-plan-row').evaluate((element) =>
+  await page.keyboard.press('Escape')
+  await expect(whyPanel).toBeHidden()
+  expect(await page.locator('.radio-band').first().evaluate((element) =>
     getComputedStyle(element).gridTemplateColumns.split(/\s+/).length)).toBe(1)
   overflow = await readOverflow(page)
   expect(overflow.document).toBeLessThanOrEqual(1)
@@ -2964,4 +2961,77 @@ function isColour(r: Raster, x: number, y: number, colour: number[]): boolean {
 function isInk(r: Raster, x: number, y: number, background: number[]): boolean {
   const at = (y * r.width + x) * 4
   return [0, 1, 2].some((c) => Math.abs(r.data[at + c] - background[c]) > 3)
+}
+
+// A fully populated table (every metric, a suggestion, scanning, a past scan) must still fit its page.
+for (const width of [768, 1024, 1440]) {
+  test(`${width}px a fully populated Radios table does not scroll sideways`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const unexpectedRequests = await installControllerFixture(page, topology, { statistics: true })
+    const populated = structuredClone(radios)
+    populated.devices[0].radios = ['radio0', 'radio1'].map((key, index) => ({
+      ...populated.devices[0].radios[0],
+      radio_key: key,
+      interfaces: [{ name: `phy${index}-ap0`, mode: 'ap' }],
+      scan_capability: 'present',
+      suggested: { channel: 44, mhz: 5220, score: 91.2, basis: 'scan-v1 spectral overlap', scan_id: 2, observed_at: 1_788_000_000_000 },
+      latest_scan: { id: 2, status: 'completed', started_at: 1_788_000_000_000, finished_at: 1_788_000_030_000 },
+    })) as never
+    await page.route('**/api/v1/radios', (route) => route.fulfill({ status: 200, json: populated }))
+    await page.goto('/radios')
+    await expect(page.getByRole('table', { name: 'Per-radio observability' })).toBeVisible()
+    await expect(page.getByRole('columnheader', { name: 'Utilization' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Scan…' }).first()).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Suggested channel for Fixture AP radio0' })).toBeVisible()
+    const overflow = await page.locator('.dg-scroll').first().evaluate((el) => el.scrollWidth - el.clientWidth)
+    expect(overflow).toBeLessThanOrEqual(1)
+    const page_ = await readOverflow(page)
+    expect(page_.document).toBeLessThanOrEqual(1)
+    expect(page_.main).toBeLessThanOrEqual(1)
+    expect(unexpectedRequests).toEqual([])
+  })
+}
+
+test('390px the Suggestion popover wraps its text inside the panel', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await installControllerFixture(page)
+  const withSuggestion = structuredClone(radios)
+  Object.assign(withSuggestion.devices[0].radios[0], {
+    suggested: { channel: 44, mhz: 5220, score: 91.2, basis: 'scan-v1 spectral overlap with neighbouring networks', scan_id: 2, observed_at: 1_788_000_000_000 },
+  })
+  await page.route('**/api/v1/radios', (route) => route.fulfill({ status: 200, json: withSuggestion }))
+  await page.goto('/radios')
+  await page.getByRole('button', { name: 'Suggested channel for Fixture AP radio0' }).click()
+  const panel = page.getByRole('dialog', { name: 'Suggested channel · Fixture AP radio0' })
+  await expect(panel).toBeVisible()
+  expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+})
+
+for (const width of [720, 768, 900]) {
+  test(`${width}px a long device name leaves the Suggestion button inside its cell and nothing scrolls sideways`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await installControllerFixture(page, topology, { statistics: true })
+    const long = structuredClone(radios)
+    long.devices[0].name = 'Workspace access point upstairs'
+    Object.assign(long.devices[0].radios[0], {
+      interfaces: [{ name: 'phy0-ap0', mode: 'ap' }], scan_capability: 'present',
+      suggested: { channel: 44, mhz: 5220, score: 91.2, basis: 'scan-v1 spectral overlap', scan_id: 2, observed_at: 1_788_000_000_000 },
+      latest_scan: { id: 2, status: 'failed', started_at: 1_788_000_000_000, finished_at: 1_788_000_030_000 },
+    })
+    await page.route('**/api/v1/radios', (route) => route.fulfill({ status: 200, json: long }))
+    await page.goto('/radios')
+    const button = page.getByRole('button', { name: 'Suggested channel for Workspace access point upstairs radio0' })
+    await expect(button).toBeVisible()
+    const inside = await button.evaluate((el) => {
+      const cell = el.closest('td')!.getBoundingClientRect()
+      const box = el.getBoundingClientRect()
+      return box.left >= cell.left - 1 && box.right <= cell.right + 1
+    })
+    expect(inside).toBe(true)
+    await expect(page.getByText('radio0').first()).toBeVisible()
+    expect(await page.locator('.dg-scroll').first().evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    const overflow = await readOverflow(page)
+    expect(overflow.document).toBeLessThanOrEqual(1)
+    expect(overflow.main).toBeLessThanOrEqual(1)
+  })
 }

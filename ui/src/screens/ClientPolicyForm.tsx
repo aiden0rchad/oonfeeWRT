@@ -76,4 +76,4 @@ export function ClientPolicyForm({ client, onSaved, onCancel, onBusy }: {
 }
 
 const checkStyle = { display: 'flex', alignItems: 'center', gap: 7, fontSize: 12 }
-const hintStyle = { color: 'var(--text-muted)', fontSize: 11 }
+const hintStyle = { color: 'var(--text-muted)', fontSize: 12 }

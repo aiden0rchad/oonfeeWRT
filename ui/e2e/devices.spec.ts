@@ -345,6 +345,20 @@ test('1440 px: the panel docks beside a list that stays usable; the arrow keys m
   await expect(page.getByRole('columnheader', { name: 'Load' })).toHaveCount(1)
 })
 
+test('1440 px: Escape closes the docked panel of a device the list does not hold, and focus goes to the table', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/devices?open=999')
+  await expect(page.locator('tr[data-row]')).toHaveCount(4)
+  const panel = page.locator('.property-panel')
+  await expect(panel).toBeVisible()
+  await panel.getByRole('button', { name: 'Close' }).first().focus()
+  await page.keyboard.press('Escape')
+  // Before: focus jumped to the first row and the panel stayed open.
+  await expect(panel).toHaveCount(0)
+  await expect(page).toHaveURL(/\/devices$/)
+  await expect(page.locator('tr[data-row][tabindex="0"]')).toBeFocused()
+})
+
 test('1440 px: a linked panel opens on its tab, and previous and next keep the tab and stop at the ends', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/devices?open=3&tab=insights')

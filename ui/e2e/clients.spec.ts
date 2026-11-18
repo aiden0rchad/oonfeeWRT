@@ -89,6 +89,18 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]] as const) {
   })
 }
 
+test('1440 px: Escape closes the docked panel of an offline client that has no row on the online list', async ({ page }) => {
+  await openClients(page, 1440, 900, '/clients?open=02:00:5e:10:00:27')
+  const panel = page.locator('.property-panel')
+  await expect(panel).toBeVisible()
+  await panel.getByRole('button', { name: 'Close' }).first().focus()
+  await page.keyboard.press('Escape')
+  // Before: focus jumped to the first online client's row and the panel stayed open.
+  await expect(panel).toHaveCount(0)
+  expect(new URL(page.url()).search).toBe('')
+  await expect(page.locator('tr[data-row][tabindex="0"]')).toBeFocused()
+})
+
 for (const density of ['Comfortable', 'Compact'] as const) {
   test(`390 x 844, ${density.toLowerCase()}: list rows leave room for at least ten clients on the first screen`, async ({ page }) => {
     await openClients(page, 390, 844)

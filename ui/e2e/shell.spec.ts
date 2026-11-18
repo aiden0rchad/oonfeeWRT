@@ -550,6 +550,30 @@ test.describe('command palette layout', () => {
     const outline = await heading.evaluate((element) => ({ style: getComputedStyle(element).outlineStyle, width: getComputedStyle(element).outlineWidth }))
     expect(outline.style === 'none' || outline.width === '0px').toBe(true)
   })
+
+  // Before Phase 1a, Policy rendered its h1 only after the site loaded, so the focus fallback took <main>
+  // during "Loading…" and ringed the whole region. The heading is now the shell's, mounted before any data.
+  test('Policy, loaded directly and reached from the rail by keyboard, focuses the bar heading and rings nothing', async ({ page }) => {
+    const ringed = () => page.evaluate(() => {
+      const active = document.activeElement as HTMLElement | null
+      const style = active ? getComputedStyle(active) : null
+      return { tag: active?.tagName ?? '', ring: style != null && style.outlineStyle !== 'none' && style.outlineWidth !== '0px' }
+    })
+    await page.goto('/policy')
+    const heading = page.locator('.app-topbar h1')
+    await expect(heading).toHaveText('Policy')
+    await expect(heading).toBeFocused()
+    expect(await ringed()).toEqual({ tag: 'H1', ring: false })
+
+    await page.goto('/')
+    const rail = page.getByRole('navigation').getByRole('button', { name: 'Policy', exact: true })
+    await rail.focus()
+    await page.keyboard.press('Enter')
+    await expect(heading).toHaveText('Policy')
+    await expect(heading).toBeFocused()
+    expect(await ringed()).toEqual({ tag: 'H1', ring: false })
+    await expect(page.locator('#main-content')).not.toBeFocused()
+  })
 })
 
 test('below 720 px the palette is a full-width sheet at the top', async ({ page }) => {
