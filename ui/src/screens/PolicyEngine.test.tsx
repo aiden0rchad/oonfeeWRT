@@ -92,8 +92,7 @@ describe('Policy Engine', () => {
       zone('Office', ['Guest']),
       zone('Guest', []),
     ]))
-    const reviewChanges = vi.fn()
-    render(<PolicyEngine onReviewChanges={reviewChanges} />)
+    render(<PolicyEngine />)
 
     expect(await screen.findByRole('button', {
       name: 'Office to Guest: Allowed. Edit Office policy',
@@ -109,9 +108,8 @@ describe('Policy Engine', () => {
     expect(diagonal.closest('button')).toBeNull()
     expect(diagonal.getAttribute('title')).toMatch(/Not firewall-controlled/i)
     expect(screen.getByText(/No router changes until you Preview and Apply/i)).toBeTruthy()
-    const review = screen.getByRole('button', { name: 'Review changes' })
-    fireEvent.click(review)
-    expect(reviewChanges).toHaveBeenCalledTimes(1)
+    // Staged changes are reviewed from the apply bar, on every screen: the page itself has no such button.
+    expect(screen.queryByRole('button', { name: 'Review changes' })).toBeNull()
     const why = screen.getByRole('button', { name: 'Why? About policy changes' })
     expect(why.getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(why)

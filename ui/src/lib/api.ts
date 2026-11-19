@@ -13,6 +13,7 @@
 import type { AlertDelivery, AlertResponse, AlertRule, AlertRuleInput } from './alerts'
 import type { FirmwareInventory, FirmwareResult } from './firmware'
 import type { AdGuardConfig, AdGuardResult, WireGuardResult } from './integrations'
+import { notifyInvalidated, notifyStaged } from './stagedChanges'
 
 export const isDemo = false
 
@@ -2265,4 +2266,51 @@ export const api = {
       `/stats/${kind}?device_id=${deviceID}&key=${encodeURIComponent(key)}` +
         `&from=${from}&to=${to}`,
     ),
+}
+
+// A successful write to desired state is announced, so the apply flow can drop
+// the preview computed before it and show the apply bar (see stagedChanges.ts).
+const desiredStateWrites = [
+  'setSiteName', 'saveWLAN', 'deleteWLAN', 'saveMesh', 'deleteMesh', 'saveGroup', 'deleteGroup',
+  'saveNetwork', 'deleteNetwork', 'saveZonePolicy', 'resetZonePolicy', 'savePolicy', 'deletePolicy',
+  'savePolicySet', 'deletePolicySet', 'saveClientPolicy', 'setOverride', 'saveUplink', 'deleteUplink',
+] as const
+for (const name of desiredStateWrites) {
+  const write = api[name] as (...args: unknown[]) => Promise<unknown>
+  ;(api as Record<string, unknown>)[name] = async (...args: unknown[]) => {
+    const result = await write(...args)
+    notifyStaged()
+    return result
+  }
+}
+
+// Writes that change the device set or what a plan would do invalidate a held
+// preview too, without showing the bar.
+const fleetWrites = [
+  'adopt', 'unadopt', 'confirmRestore', 'resumeRouterWrites', 'reprobe', 'refreshACL', 'renameDevice',
+] as const
+for (const name of fleetWrites) {
+  const write = api[name] as (...args: unknown[]) => Promise<unknown>
+  ;(api as Record<string, unknown>)[name] = async (...args: unknown[]) => {
+    try {
+      return await write(...args)
+    } finally {
+      // Even a partly failed un-adopt or restore may have changed the fleet.
+      notifyInvalidated()
+    }
+  }
+}
+
+// The LLDP capability endpoint is a read for `diagnose` and every `plan_*` action; only install, configure and remove
+// change the router, so only they invalidate a held preview.
+{
+  const write = api.changeLLDPCapability as (...args: unknown[]) => Promise<unknown>
+  ;(api as Record<string, unknown>).changeLLDPCapability = async (...args: unknown[]) => {
+    const action = (args[1] as { action?: string } | undefined)?.action
+    try {
+      return await write(...args)
+    } finally {
+      if (action === 'install' || action === 'configure' || action === 'remove') notifyInvalidated()
+    }
+  }
 }

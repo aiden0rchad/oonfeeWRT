@@ -414,7 +414,7 @@ test('firmware catalogue checks are explicit and a failed retry removes stale su
   await page.goto('/firmware')
   // Old: h1 "Settings". New: "Settings / Firmware", Firmware being the h1.
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Firmware')
-  await expect(page.getByRole('tab', { name: 'Firmware', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('link', { name: 'Firmware', exact: true })).toHaveAttribute('aria-current', 'page')
   const check = page.getByRole('button', { name: 'Check OpenWrt catalogue' })
   await expect(check).toBeVisible()
   expect(checks).toBe(0)
@@ -564,7 +564,7 @@ test('controller update modal traps focus, survives delayed dashboard data, snoo
   await expect(page).toHaveURL(/\/settings\?section=updates$/)
   // Old: h1 "Settings". New: "Settings / Updates", Updates being the h1.
   await expect(page.getByRole('heading', { level: 1, name: 'Updates', exact: true })).toBeFocused()
-  await expect(page.getByRole('tab', { name: 'Updates', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('link', { name: 'Updates', exact: true })).toHaveAttribute('aria-current', 'page')
   await expect(page.getByText('OONFEE_VERSION=v0.1.9', { exact: true })).toBeVisible()
   await expect(page.getByText(/docker compose pull oonfeewrt/)).toBeVisible()
   expect(unexpected).toEqual([])
@@ -729,7 +729,7 @@ test('Settings preserves firmware and integration deep links, history, and expli
     await page.goto(path)
     // Old: h1 "Settings". New: "Settings / <label>", the label being the h1.
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(label)
-    await expect(page.getByRole('tab', { name: label, exact: true })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByRole('link', { name: label, exact: true })).toHaveAttribute('aria-current', 'page')
     await expect(page).toHaveTitle(`${label} · Settings — oonfeeWRT`)
     await expect(navigation.getByRole('button', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'page')
     await expect(navigation.getByRole('button', { name: label, exact: true })).toHaveCount(0)
@@ -737,24 +737,24 @@ test('Settings preserves firmware and integration deep links, history, and expli
     else await expect(page.getByText('https://dns.example', { exact: true })).toBeVisible()
   }
 
-  await page.getByRole('tab', { name: 'Firmware', exact: true }).click()
+  const current = (name: string) => expect(page.getByRole('link', { name, exact: true })).toHaveAttribute('aria-current', 'page')
+  await page.getByRole('link', { name: 'Firmware', exact: true }).click()
   await expect(page).toHaveURL(/\/settings\?section=firmware$/)
-  await page.getByRole('tab', { name: 'Network', exact: true }).click()
+  await page.getByRole('link', { name: 'Site', exact: true }).click()
   await expect(page).toHaveURL(/\/settings$/)
   await page.goBack()
-  await expect(page.getByRole('tab', { name: 'Firmware', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await current('Firmware')
   await page.goBack()
-  await expect(page.getByRole('tab', { name: 'Integrations', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await current('Integrations')
   await page.goForward()
-  await expect(page.getByRole('tab', { name: 'Firmware', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await current('Firmware')
   await page.reload()
-  await expect(page.getByRole('tab', { name: 'Firmware', exact: true })).toHaveAttribute('aria-selected', 'true')
-  await page.getByRole('tab', { name: 'Firmware', exact: true }).focus()
-  await page.getByRole('tab', { name: 'Firmware', exact: true }).press('ArrowRight')
-  await expect(page).toHaveURL(/\/settings\?section=integrations$/)
-  await expect(page.getByText('https://dns.example', { exact: true })).toBeVisible()
-  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-  await expect(page.getByRole('tab', { name: 'Integrations', exact: true })).toBeFocused()
+  await current('Firmware')
+  // Every section has its own URL, and the old ?section= values keep working.
+  await page.goto('/settings?section=networks')
+  await current('Networks')
+  await page.goto('/settings?section=site')
+  await current('Site')
   expect(serviceRequests).toEqual([])
   expect(unexpected).toEqual([])
 })
@@ -764,15 +764,15 @@ test('viewer Settings links retain read-only firmware and integration controls',
   await page.goto('/settings?section=firmware')
   await expect(page.getByRole('heading', { name: 'Gateway', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Check OpenWrt catalogue' })).toHaveCount(0)
-  await page.getByRole('tab', { name: 'Integrations', exact: true }).click()
+  await page.getByRole('link', { name: 'Integrations', exact: true }).click()
   await expect(page.getByText('https://dns.example', { exact: true })).toBeVisible()
   for (const name of ['Edit connection', 'Check AdGuard', 'Check WireGuard']) {
     await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0)
   }
-  for (const name of ['Diagnostics', 'Backup & Restore']) {
-    await expect(page.getByRole('tab', { name, exact: true })).toHaveCount(0)
+  for (const name of ['Diagnostics', 'Backup and restore']) {
+    await expect(page.getByRole('link', { name, exact: true })).toHaveCount(0)
   }
-  await expect(page.getByRole('tab', { name: 'Updates', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Updates', exact: true })).toBeVisible()
   expect(unexpected).toEqual([])
 })
 
@@ -783,8 +783,8 @@ test('denied Settings links replace history so Back does not trap viewers', asyn
   const previousHistoryLength = await page.evaluate(() => history.length)
   await page.goto('/settings?section=backups')
   await expect(page).toHaveURL(/\/settings$/)
-  await expect(page.getByRole('tab', { name: 'Network', exact: true })).toHaveAttribute('aria-selected', 'true')
-  await expect(page.getByRole('tab', { name: 'Backup & Restore', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Site', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('link', { name: 'Backup and restore', exact: true })).toHaveCount(0)
   expect(await page.evaluate(() => history.length)).toBe(previousHistoryLength + 1)
 
   await page.goBack()
@@ -792,7 +792,7 @@ test('denied Settings links replace history so Back does not trap viewers', asyn
   await expect(page.getByRole('heading', { level: 1, name: 'Topology' })).toBeVisible()
   await page.goForward()
   await expect(page).toHaveURL(/\/settings$/)
-  await expect(page.getByRole('tab', { name: 'Network', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('link', { name: 'Site', exact: true })).toHaveAttribute('aria-current', 'page')
   await page.goBack()
   await expect(page).toHaveURL(/\/topology$/)
   expect(unexpected).toEqual([])
@@ -1596,19 +1596,19 @@ for (const viewport of [
       expect(borders.perimeter).not.toBe(borders.rail)
     }
 
-    await page.goto('/settings')
-    const uplinks = page.getByRole('group', { name: 'Information: Wireless uplinks' })
-    const neighbours = page.getByRole('group', { name: 'Information: 802.11k neighbour reports' })
-    for (const notice of [uplinks, neighbours]) {
-      await expect(notice).toHaveAttribute('data-compact', 'true')
-      await expectWithinMain(page, notice)
+    await page.goto('/settings?section=wireless')
+    const uplinks = page.locator('[data-setting="uplinks"]')
+    const neighbours = page.locator('[data-setting="neighbours"]')
+    for (const group of [uplinks, neighbours]) {
+      await expect(group).toBeVisible()
+      await expectWithinMain(page, group)
     }
-    const uplinkDisclosure = uplinks.getByRole('button', {
-      name: 'More information about wireless uplinks',
-    })
+    // The one-line purpose stays; the mechanics are behind "Why?" in a nonmodal popover.
+    await expect(uplinks).toContainText('Bridges an uncabled device over Wi-Fi; the target network must allow wireless bridges.')
+    const uplinkDisclosure = uplinks.getByRole('button', { name: 'Why? About wireless uplinks' })
     await uplinkDisclosure.focus()
     await uplinkDisclosure.press('Enter')
-    const uplinkDialog = page.getByRole('dialog', { name: 'Information: Wireless uplinks' })
+    const uplinkDialog = page.getByRole('dialog', { name: 'Wireless uplinks' })
     await expect(uplinkDialog).toBeVisible()
     await expectWithinMain(page, uplinkDialog)
     await page.keyboard.press('Escape')
@@ -2078,7 +2078,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
         { name: 'Topology', control: 'Current' },
         { name: 'Radios', control: 'Refresh' },
         { name: 'Policy', control: 'Zone matrix' },
-        { name: 'Settings', control: 'Network' },
+        { name: 'Settings', control: 'Router changes' },
       ]) {
         await page.getByRole('button', { name: route.name, exact: true }).click()
         // The dashboard's h1 is its headline sentence, in the page; everywhere else it is the top-bar title.
@@ -2415,8 +2415,8 @@ test('command palette jumps to a screen and opens a client from the keyboard', a
   await page.keyboard.press('ControlOrMeta+k')
   await expect(field).toBeFocused()
   // Fourteen screens (the eight destinations, the four Insights tabs, Adopt and
-  // Accounts) and the six Settings tabs an owner may open.
-  await expect(page.getByRole('option')).toHaveCount(20)
+  // Accounts). The Settings sections and controls are their own group, found by typing.
+  await expect(page.getByRole('option')).toHaveCount(14)
   await field.fill('fixture')
   await expect(page.getByRole('option', { name: /Fixture phone/ })).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('Enter')

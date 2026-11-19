@@ -30,6 +30,7 @@ import { REFRESH_MS } from '../lib/dashboardEvidence'
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { live } from '../lib/live'
 import { Unadopt } from './Unadopt'
+import { DeviceOverrides } from './DeviceOverrides'
 import type { LiveStats } from '../lib/live'
 import { DeviceGlyph } from '../components/DeviceGlyph'
 import './Inventory.css'
@@ -1047,6 +1048,12 @@ export function DeviceDetailPanel({
       managementModeError={detail.management_mode_error}
       onUpdated={refresh}
       onBusy={onBusy}
+    />
+
+    <DeviceOverrides
+      deviceID={id}
+      managed={(detail.management_mode ?? 'managed') === 'managed'}
+      active={tab === 'manage'}
     />
 
     {/* Spelled out rather than hidden in a hover title. A tooltip is

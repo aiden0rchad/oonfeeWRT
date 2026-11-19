@@ -125,6 +125,24 @@ const { Logs } = await import('./Logs')
 const { Discover } = await import('./Discover')
 const { Adopt } = await import('./Adopt')
 
+// "Preview changes" is on the Settings Site section; once the review sheet is open the sheet carries it too,
+// and the sheet is the live one.
+function previewButtonNow(): HTMLButtonElement {
+  const sheet = screen.queryByRole('dialog', { name: 'Review changes' })
+  return (sheet ? within(sheet) : screen).getByText(/^(Preview changes|Checking every device…)$/).closest('button') as HTMLButtonElement
+}
+async function previewButton(): Promise<HTMLButtonElement> {
+  await waitFor(() => previewButtonNow())
+  return previewButtonNow()
+}
+
+const { ApplyFlowProvider, ApplyHost, useApplyFlow } = await import('./ApplyFlow')
+/** A stand-in for the Preview entry points that live elsewhere in the shell. */
+function PreviewNow() {
+  const flow = useApplyFlow()
+  return <button type="button" onClick={flow.previewChanges}>test: preview</button>
+}
+
 const emptyFacets = { presence: [], connection: [], scope: [] }
 
 function clientPage(over: Record<string, unknown> = {}) {
@@ -1713,19 +1731,19 @@ describe('Settings — mesh editor', () => {
   // key, so a round-trip sends an empty one — and treating that as open would
   // strip encryption from a backhaul during a rename.
   it('does not warn about an open mesh when editing an encrypted one', async () => {
-    render(<Settings devices={[]} />)
-    expectNoScreenHeading(/Desired network state and controller operations/)
+    render(<Settings devices={[]} initialTab="wireless" />)
+    expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0) // the shell owns the page's h1
     await waitFor(() => expect(screen.getByText('backhaul')).toBeTruthy())
 
-    fireEvent.click(screen.getAllByText('Edit')[0])
-    await waitFor(() => expect(screen.getByText(/Edit backhaul/)).toBeTruthy())
+    fireEvent.click(screen.getByText('backhaul'))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'backhaul', level: 2 })).toBeTruthy())
 
     expect(screen.queryByText(/this mesh is open/i)).toBeNull()
     expect(screen.queryByText(/anyone in radio range/i)).toBeNull()
   })
 
   it('keeps monitor-only devices out of desired-state controls', async () => {
-    render(<Settings devices={[
+    render(<Settings initialTab="groups" devices={[
       {
         id: 1, name: 'managed-ap', role: 'ap', functions: ['ap'], adopted: true,
         management_mode: 'managed',
@@ -1736,6 +1754,7 @@ describe('Settings — mesh editor', () => {
       },
     ] as never} />)
 
+    fireEvent.click(await screen.findByText('all'))
     expect(await screen.findByLabelText('managed-ap')).toBeTruthy()
     expect(screen.queryByLabelText('remote-router')).toBeNull()
     const notice = screen.getByRole('group', { name: 'Information: Monitor-only devices' })
@@ -1745,11 +1764,11 @@ describe('Settings — mesh editor', () => {
   // And a NEW mesh with no passphrase really will be open, so it says so before
   // the fact rather than after.
   it('warns that a new mesh with no passphrase will be open', async () => {
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getByText('Add a mesh')).toBeTruthy())
 
     fireEvent.click(screen.getByText('Add a mesh'))
-    await waitFor(() => expect(screen.getByText('New mesh backhaul')).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'New mesh backhaul' })).toBeTruthy())
 
     expect(screen.getByText(/any device in radio range/i)).toBeTruthy()
   })
@@ -1758,11 +1777,11 @@ describe('Settings — mesh editor', () => {
   // holds the secret, which is why a round-trip is safe in the first place.
   it('sends no passphrase when the field is untouched', async () => {
     api.saveMesh.mockResolvedValue({ mesh: site.meshes[0], problems: [] })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getByText('backhaul')).toBeTruthy())
 
-    fireEvent.click(screen.getAllByText('Edit')[0])
-    await waitFor(() => expect(screen.getByText(/Edit backhaul/)).toBeTruthy())
+    fireEvent.click(screen.getByText('backhaul'))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'backhaul', level: 2 })).toBeTruthy())
     fireEvent.click(screen.getByText('Save'))
 
     await waitFor(() => expect(api.saveMesh).toHaveBeenCalled())
@@ -1774,10 +1793,10 @@ describe('Settings — mesh editor', () => {
       mesh: { ...site.meshes[0], has_key: false },
       problems: [],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getByText('backhaul')).toBeTruthy())
 
-    fireEvent.click(screen.getAllByText('Edit')[0])
+    fireEvent.click(screen.getByText('backhaul'))
     const clear = await screen.findByLabelText('Remove the passphrase and make this mesh open')
     fireEvent.click(clear)
     expect(screen.getByText(/any device in radio range/i)).toBeTruthy()
@@ -1797,15 +1816,15 @@ describe('Settings — mesh editor', () => {
       ...site,
       meshes: [{ ...site.meshes[0], has_key: false }],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getByText(/anyone in range can join/i)).toBeTruthy())
   })
 
   it('requires a non-empty mesh ID before saving', async () => {
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     fireEvent.click(await screen.findByText('Add a mesh'))
 
-    const editor = screen.getByText('New mesh backhaul').closest('section') as HTMLElement
+    const editor = screen.getByRole('heading', { name: 'New mesh backhaul' }).closest('[role]') as HTMLElement
     const save = within(editor).getByRole('button', {
       name: 'Save',
     }) as HTMLButtonElement
@@ -1828,10 +1847,11 @@ describe('Settings — mesh editor', () => {
         rejectDelete = reject
       }),
     )
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
-    const card = (await screen.findByText('Mesh backhauls')).closest('section') as HTMLElement
-    fireEvent.click(within(card).getByRole('button', { name: 'Delete mesh backhaul' }))
+    fireEvent.click(await screen.findByText('backhaul'))
+    const card = (await screen.findByRole('heading', { name: 'backhaul', level: 2 })).closest('[role]') as HTMLElement
+    fireEvent.click(within(card).getByRole('button', { name: 'Delete backhaul' }))
     expect(api.deleteMesh).not.toHaveBeenCalled()
 
     const confirm = within(card).getByRole('button', {
@@ -1906,7 +1926,7 @@ describe('Settings — desired-state controls', () => {
     api.site.mockResolvedValue(site)
   })
 
-  it('summarizes configuration blockers and keeps their exact reasons in an alert disclosure', async () => {
+  it('summarizes configuration blockers and shows their exact reasons in full in an alert', async () => {
     api.site.mockResolvedValue({
       ...site,
       problems: ['A managed network needs a firewall zone.', 'An AP group has no devices.'],
@@ -1916,12 +1936,10 @@ describe('Settings — desired-state controls', () => {
     const alert = await screen.findByRole('alert')
     const notice = within(alert).getByRole('group', { name: 'Warning: Configuration readiness' })
     expect(within(notice).getByText('2 configuration problems block Apply.')).toBeTruthy()
-    const toggle = within(notice).getByText('More information about configuration problems')
-    const details = toggle.closest('details') as HTMLDetailsElement
-    expect(details.open).toBe(false)
+    // The reasons are part of the notice, in full: nothing to open.
     expect(within(notice).getByText('A managed network needs a firewall zone.')).toBeTruthy()
-    fireEvent.click(toggle)
-    expect(details.open).toBe(true)
+    expect(within(notice).getByText('An AP group has no devices.')).toBeTruthy()
+    expect(notice.querySelector('details')).toBeNull()
   })
 
   it('requires a named confirmation and surfaces a WLAN deletion failure', async () => {
@@ -1931,12 +1949,13 @@ describe('Settings — desired-state controls', () => {
         rejectDelete = reject
       }),
     )
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
-    const card = (await screen.findByText('Add a WLAN')).closest('section') as HTMLElement
+    fireEvent.click((await screen.findAllByText('fixture-roam'))[0])
+    const card = (await screen.findByRole('heading', { name: 'fixture-roam', level: 2 })).closest('[role]') as HTMLElement
     fireEvent.click(
       within(card).getByRole('button', {
-        name: 'Delete wireless network fixture-roam',
+        name: 'Delete fixture-roam',
       }),
     )
     expect(api.deleteWLAN).not.toHaveBeenCalled()
@@ -1974,8 +1993,9 @@ describe('Settings — desired-state controls', () => {
       { id: 1, name: 'AP one', adopted: true },
       { id: 2, name: 'AP two', adopted: true },
     ] as never
-    render(<Settings devices={devices} />)
+    render(<Settings devices={devices} initialTab="groups" />)
 
+    fireEvent.click(await screen.findByText('all'))
     fireEvent.click(await screen.findByLabelText('AP one'))
     fireEvent.click(screen.getByLabelText('AP two'))
     await waitFor(() => expect(api.saveGroup).toHaveBeenCalledTimes(1))
@@ -1994,23 +2014,21 @@ describe('Settings — desired-state controls', () => {
     })
   })
 
-  it('keeps inline network controls from opening the network editor', async () => {
+  it('opens a network in the panel, deletes it from there, and has no inline zone control', async () => {
     api.deleteNetwork.mockReturnValue(new Promise(() => {}))
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    const zone = await screen.findByLabelText('Firewall zone for lan')
-    fireEvent.click(zone)
-    expect(screen.queryByRole('dialog')).toBeNull()
-
-    const networkCard = zone.closest('section') as HTMLElement
-    fireEvent.click(within(networkCard).getByRole('button', { name: 'Delete network lan' }))
+    await screen.findByText('Add a network')
+    expect(screen.queryByLabelText('Firewall zone for lan')).toBeNull()
+    fireEvent.click(await screen.findByText('lan', { selector: 'strong' }))
+    const panel = await screen.findByRole('dialog', { name: 'lan' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Delete network lan' }))
     expect(api.deleteNetwork).toHaveBeenCalledWith(1)
-    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('makes LAN IPv6 policy explicit without silently changing upgraded sites', async () => {
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
     const status = await screen.findByText('Router managed')
     expect(status.closest('table')).toBeTruthy()
@@ -2050,7 +2068,7 @@ describe('Settings — desired-state controls', () => {
         zone: 'guest',
       }],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
     fireEvent.click(await screen.findByText('Router managed'))
     const dialog = screen.getByRole('dialog', { name: 'guest' })
@@ -2075,7 +2093,7 @@ describe('Settings — desired-state controls', () => {
         ipv6: { mode: 'prefix_delegation', assignment_length: 60 },
       }],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
     fireEvent.click(await screen.findByText('Prefix delegation · /60'))
     const dialog = screen.getByRole('dialog', { name: 'guest' })
@@ -2094,6 +2112,7 @@ describe('Settings — desired-state controls', () => {
     render(
       <Settings
         devices={[]}
+        initialTab="networks"
         initialNetworkSection="ipv6"
         onInitialNetworkSectionHandled={handled}
       />,
@@ -2107,10 +2126,10 @@ describe('Settings — desired-state controls', () => {
   })
 
   it('labels selected WLAN controls and the AP-group name input', async () => {
-    render(<Settings devices={[]} />)
-    expect(await screen.findByLabelText('New AP group name')).toBeTruthy()
+    render(<Settings devices={[]} initialTab="wireless" />)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Edit wireless network fixture-roam' }))
+    fireEvent.click((await screen.findAllByText('fixture-roam'))[0])
+    await screen.findByRole('heading', { name: 'fixture-roam', level: 2 })
     const selected = [
       ['Bands', '5 GHz'],
       ['Security', 'WPA2 only'],
@@ -2122,43 +2141,6 @@ describe('Settings — desired-state controls', () => {
       const group = screen.getByRole('group', { name: groupName })
       expect(within(group).getByRole('button', { name: buttonName }).getAttribute('aria-pressed')).toBe('true')
     }
-  })
-
-  it('keeps an override toggle at the requested value while its refresh is pending', async () => {
-    const overridden = {
-      ...site,
-      overrides: [
-        {
-          device_id: 1,
-          wlan_id: 1,
-          key: 'disabled',
-          value: '1',
-          describe: 'fixture-roam is not published here',
-        },
-      ],
-    }
-    const cleared = { ...site, overrides: [] }
-    api.site.mockResolvedValueOnce(overridden).mockResolvedValueOnce(cleared)
-    let finish!: () => void
-    api.setOverride.mockReturnValueOnce(
-      new Promise((resolve) => {
-        finish = () => resolve({})
-      }),
-    )
-    render(<Settings devices={[{ id: 1, name: 'AP one', adopted: true }] as never} />)
-
-    const toggle = (await screen.findByLabelText('Do not publish here')) as HTMLInputElement
-    expect(toggle.checked).toBe(true)
-    fireEvent.click(toggle)
-    expect(toggle.checked).toBe(false)
-    expect(toggle.disabled).toBe(true)
-    expect(api.setOverride).toHaveBeenCalledWith(1, 1, 'disabled', '')
-
-    await act(async () => finish())
-    await waitFor(() => {
-      expect(toggle.checked).toBe(false)
-      expect(toggle.disabled).toBe(false)
-    })
   })
 })
 
@@ -2208,6 +2190,41 @@ describe('Devices — re-probe panel', () => {
     expect(within(panel).getByText('Access point · Switch')).toBeTruthy()
     fireEvent.click(within(panel).getByRole('button', { name: 'Rename ap-1' }))
     expect(within(panel).getByLabelText('New name for ap-1')).toBeTruthy()
+  })
+
+  it('keeps a per-device override toggle at the requested value while its refresh is pending', async () => {
+    const model = {
+      name: 'Site', uuid: 'abcdef01-2345-6789-abcd-ef0123456789', meshes: [], uplinks: [], groups: [], networks: [],
+      zones: [], problems: [], overridable: [], override_note: 'SSID and passphrase are not overridable',
+      wlans: [{
+        id: 1, ssid: 'fixture-roam', network_id: 1, group_id: 1, bands: ['5g'], security_mode: 'psk2', pmf: '1',
+        has_key: true, enabled: true, roaming: { ft: true, ft_over_ds: true, kv: true, ft_with_psk2: true },
+        hidden: false, isolate: false, max_assoc: 0, allow_uplink: false,
+      }],
+    }
+    const overridden = {
+      ...model,
+      overrides: [{ device_id: 1, wlan_id: 1, key: 'disabled', value: '1', describe: 'fixture-roam is not published here' }],
+    }
+    api.site.mockResolvedValueOnce(overridden).mockResolvedValueOnce({ ...model, overrides: [] })
+    let finish!: () => void
+    api.setOverride.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve({}) }))
+    await openPanel('Manage')
+    const panel = screen.getByRole('dialog', { name: 'ap-1' })
+
+    const toggle = (await within(panel).findByLabelText('Do not publish here')) as HTMLInputElement
+    expect(within(panel).getByText('fixture-roam is not published here')).toBeTruthy()
+    expect(toggle.checked).toBe(true)
+    fireEvent.click(toggle)
+    expect(toggle.checked).toBe(false)
+    expect(toggle.disabled).toBe(true)
+    expect(api.setOverride).toHaveBeenCalledWith(1, 1, 'disabled', '')
+
+    await act(async () => finish())
+    await waitFor(() => {
+      expect(toggle.checked).toBe(false)
+      expect(toggle.disabled).toBe(false)
+    })
   })
 
   it('uses the proved PPPoE device for throughput', async () => {
@@ -3274,7 +3291,7 @@ describe('Settings — neighbour reports', () => {
   // is not there.
   it('offers nothing when no network asked for 802.11k', async () => {
     api.site.mockResolvedValue(siteWith([wlan({ roaming: { ft: true, kv: false } })]))
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
     await waitFor(() => expect(screen.getByText(/Neighbour reports/)).toBeTruthy())
     expect(screen.getByText(/No wireless network has neighbour reports/)).toBeTruthy()
@@ -3283,7 +3300,7 @@ describe('Settings — neighbour reports', () => {
 
   it('names the networks it would distribute across', async () => {
     api.site.mockResolvedValue(siteWith([wlan()]))
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
     await waitFor(() => expect(screen.getByText(/Neighbour reports/)).toBeTruthy())
     // Scoped to the card: the SSID also appears in the WLAN list above, and a
@@ -3293,26 +3310,17 @@ describe('Settings — neighbour reports', () => {
     expect((screen.getByText('Distribute now') as HTMLButtonElement).disabled).toBe(false)
   })
 
-  it('keeps the automatic purpose visible while neighbour mechanics stay collapsed', async () => {
+  it('keeps the automatic purpose on screen and the neighbour mechanics behind Why?', async () => {
     api.site.mockResolvedValue(siteWith([wlan()]))
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
-    const notice = await screen.findByRole('group', {
-      name: 'Information: 802.11k neighbour reports',
-    })
-    expect(notice.getAttribute('data-compact')).toBe('true')
-    expect(within(notice).getByText(/every 15 minutes and after Apply/)).toBeTruthy()
-    const toggle = within(notice).getByRole('button', {
-      name: 'More information about neighbour reports',
-    })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(notice.querySelector('details')).toBeNull()
+    const heading = await screen.findByRole('heading', { name: 'Neighbour reports (802.11k)' })
+    const group = heading.closest('section') as HTMLElement
+    expect(within(group).getByText(/every 15 minutes and after Apply/)).toBeTruthy()
+    const toggle = within(group).getByRole('button', { name: 'Why? About neighbour reports' })
     expect(screen.getByRole('button', { name: 'Distribute now' }).closest('.details-popover-panel')).toBeNull()
     fireEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    const details = screen.getByRole('dialog', {
-      name: 'Information: 802.11k neighbour reports',
-    })
+    const details = screen.getByRole('dialog', { name: '802.11k neighbour reports' })
     expect(within(details).getByText(/An AP that restarts comes back with an empty list/)).toBeTruthy()
   })
 
@@ -3360,7 +3368,7 @@ describe('Settings — neighbour reports', () => {
       ],
     })
 
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getByText(/Neighbour reports/)).toBeTruthy())
     fireEvent.click(screen.getByText('Distribute now'))
 
@@ -3383,7 +3391,7 @@ describe('Settings — neighbour reports', () => {
       devices: [],
     })
 
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getByText(/Neighbour reports/)).toBeTruthy())
     fireEvent.click(screen.getByText('Distribute now'))
 
@@ -3552,11 +3560,11 @@ describe('Settings — wireless uplinks', () => {
       wlans: [wlan({ security_mode: 'psk2' })],
     })
     api.saveWLAN.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getAllByText('fixture-roam').length).toBeGreaterThan(0))
 
     // The row's own Edit button; the SSID text is not the control.
-    fireEvent.click(screen.getAllByText('Edit')[0])
+    fireEvent.click(screen.getAllByText('fixture-roam')[0])
     await waitFor(() => expect(screen.getByText('Protected management frames')).toBeTruthy())
     expect(screen.getByText('Isolate clients on this access point')).toBeTruthy()
     expect(screen.getByText(/Verify client behavior after applying/i)).toBeTruthy()
@@ -3619,9 +3627,9 @@ describe('Settings — wireless uplinks', () => {
       wlans: [wlan({ security_mode: 'psk2' })],
     })
     api.saveWLAN.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getAllByText('fixture-roam').length).toBeGreaterThan(0))
-    fireEvent.click(screen.getAllByText('Edit')[0])
+    fireEvent.click(screen.getAllByText('fixture-roam')[0])
     await waitFor(() => expect(screen.getByText('Protected management frames')).toBeTruthy())
 
     fireEvent.click(screen.getByText('Required'))
@@ -3651,9 +3659,9 @@ describe('Settings — wireless uplinks', () => {
       wlans: [wlan({ security_mode: 'sae-mixed', pmf: '0' })],
     })
     api.saveWLAN.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getAllByText('fixture-roam').length).toBeGreaterThan(0))
-    fireEvent.click(screen.getAllByText('Edit')[0])
+    fireEvent.click(screen.getAllByText('fixture-roam')[0])
     await waitFor(() => expect(screen.getByText('Protected management frames')).toBeTruthy())
 
     // Saving without touching PMF must not write back the unshowable value.
@@ -3693,7 +3701,7 @@ describe('Settings — wireless uplinks', () => {
         ],
       },
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
     await waitFor(() => expect(screen.getByText(/reported an error/)).toBeTruthy())
     expect(screen.getByText(/access denied/)).toBeTruthy()
@@ -3708,9 +3716,9 @@ describe('Settings — wireless uplinks', () => {
   // device stays dark.
   it('offers nothing to join until a network accepts bridges', async () => {
     api.site.mockResolvedValue({ ...base, wlans: [wlan()] })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
-    expect(await screen.findByRole('group', { name: 'Information: Wireless uplinks' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Wireless uplinks' })).toBeTruthy()
     expect(screen.getByText(/No network accepts wireless bridges yet/)).toBeTruthy()
     expect(screen.queryByText('Add uplink')).toBeNull()
   })
@@ -3720,32 +3728,27 @@ describe('Settings — wireless uplinks', () => {
       ...base,
       wlans: [wlan({ allow_uplink: true })],
     })
-    render(<Settings devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
+    render(<Settings initialTab="wireless" devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
 
-    expect(await screen.findByRole('group', { name: 'Information: Wireless uplinks' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Wireless uplinks' })).toBeTruthy()
     expect(screen.getByText('Add uplink')).toBeTruthy()
     expect(screen.getByText(/No device is using a wireless uplink/)).toBeTruthy()
   })
 
-  it('keeps the uplink purpose visible while 4-address mechanics stay collapsed', async () => {
+  it('keeps the uplink purpose on screen and the 4-address mechanics behind Why?', async () => {
     api.site.mockResolvedValue({
       ...base,
       wlans: [wlan({ allow_uplink: true })],
     })
-    render(<Settings devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
+    render(<Settings initialTab="wireless" devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
 
-    const notice = await screen.findByRole('group', { name: 'Information: Wireless uplinks' })
-    expect(notice.getAttribute('data-compact')).toBe('true')
-    expect(within(notice).getByText(/target network must allow wireless bridges/)).toBeTruthy()
-    const toggle = within(notice).getByRole('button', {
-      name: 'More information about wireless uplinks',
-    })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(notice.querySelector('details')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Add uplink' }).closest('.details-popover-panel')).toBeNull()
+    const heading = await screen.findByRole('heading', { name: 'Wireless uplinks' })
+    const group = heading.closest('section') as HTMLElement
+    expect(within(group).getByText(/target network must allow wireless bridges/)).toBeTruthy()
+    const toggle = within(group).getByRole('button', { name: 'Why? About wireless uplinks' })
+    expect(within(group).getByRole('button', { name: 'Add uplink' }).closest('.details-popover-panel')).toBeNull()
     fireEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    const details = screen.getByRole('dialog', { name: 'Information: Wireless uplinks' })
+    const details = screen.getByRole('dialog', { name: 'Wireless uplinks' })
     expect(within(details).getByText(/joins as a 4-address bridge/)).toBeTruthy()
   })
 
@@ -3757,9 +3760,9 @@ describe('Settings — wireless uplinks', () => {
       wlans: [wlan({ allow_uplink: true })],
       uplinks: [{ id: 1, device_id: 7, wlan_id: 1, band: '5g', enabled: true }],
     })
-    render(<Settings devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
+    render(<Settings initialTab="wireless" devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
 
-    expect(await screen.findByRole('group', { name: 'Information: Wireless uplinks' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Wireless uplinks' })).toBeTruthy()
     expect(screen.getByText(/joins fixture-roam on 5g/)).toBeTruthy()
     expect(screen.getByText(/loop rather than redundancy/)).toBeTruthy()
     expect(screen.queryByText('Add uplink')).toBeNull()
@@ -3777,7 +3780,7 @@ describe('Settings — wireless uplinks', () => {
       deleted: 1,
       note: 'applying this removes the station interface — acknowledge it',
     })
-    render(<Settings devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
+    render(<Settings initialTab="wireless" devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
 
     await waitFor(() => expect(screen.getByText('Remove')).toBeTruthy())
     fireEvent.click(screen.getByText('Remove'))
@@ -3789,7 +3792,7 @@ describe('Settings — wireless uplinks', () => {
   // product could create asked for a second zone named lan beside the device's
   // own, and nothing in the UI could change it. Found on the operator's own
   // testvlan, stuck that way.
-  it('lets a firewall zone be edited, and warns about one the device owns', async () => {
+  it('lets a firewall zone be edited in the panel, and warns about one the device owns', async () => {
     api.site.mockResolvedValue({
       ...base,
       wlans: [],
@@ -3813,35 +3816,29 @@ describe('Settings — wireless uplinks', () => {
       ],
     })
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    const field = await screen.findByLabelText('Firewall zone for testvlan')
-    expect((field as HTMLInputElement).value).toBe('lan')
-
-    // Flagged where it can be fixed, and the flag says WHAT TO DO. The first
-    // version named the problem only, and the operator's reply was "I'm not
-    // actually sure what to do".
-    const note = screen.getByRole('note')
-    const advice = note.getAttribute('title') ?? ''
-    expect(advice).toMatch(/belongs to the device/)
+    // Flagged under the list where it can be fixed, and the flag says WHAT TO
+    // DO. The first version named the problem only, and the operator's reply
+    // was "I'm not actually sure what to do". VLAN 1 is NOT flagged: a network
+    // on VLAN 0 or 1 renders no firewall zone at all, so its zone is inert and
+    // a warning there is noise on a row nobody can act on. Only testvlan has one.
+    const advice = (await screen.findAllByText(/belongs to the device/))[0].textContent ?? ''
     expect(advice).toMatch(/To fix it: type a different name/)
     expect(advice).toMatch(/for example "testvlan"/)
+    expect(document.querySelectorAll('.settings-warning-line')).toHaveLength(1)
 
-    // And VLAN 1 is NOT flagged: a network on VLAN 0 or 1 renders no firewall
-    // zone at all, so its zone is inert and a warning there is noise on a row
-    // nobody can act on. Only testvlan carries one.
-    expect(screen.getAllByRole('note')).toHaveLength(1)
-
+    fireEvent.click(screen.getAllByText('testvlan')[0])
+    const dialog = await screen.findByRole('dialog', { name: 'testvlan' })
+    const field = within(dialog).getByLabelText('Firewall zone') as HTMLInputElement
+    expect(field.value).toBe('lan')
     fireEvent.change(field, { target: { value: 'iot' } })
-    fireEvent.keyDown(field, { key: 'Enter' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(api.saveNetwork).toHaveBeenCalled())
     const sent = api.saveNetwork.mock.calls[0][0]
-    expect(sent.zone).toBe('iot')
-    // Only the intended field is sent. The server merges it under one mutation
-    // gate, so a stale editor cannot overwrite an unrelated DHCP/address edit.
     expect(sent.id).toBe(2)
-    expect(sent).toEqual({ id: 2, zone: 'iot' })
+    expect(sent.zone).toBe('iot')
   })
 
   it('states the legacy WAN-only policy before moving a network into an unconfigured zone', async () => {
@@ -3864,9 +3861,10 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    const field = await screen.findByLabelText('Firewall zone for iot')
+    fireEvent.click((await screen.findAllByText('iot'))[0])
+    const field = within(await screen.findByRole('dialog', { name: 'iot' })).getByLabelText('Firewall zone')
     fireEvent.change(field, { target: { value: 'guest' } })
     const warning = await screen.findByText(/uses the legacy policy/i)
     expect(warning.textContent ?? '').toMatch(/Internet\/WAN is allowed/i)
@@ -3900,15 +3898,12 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    const notes = await screen.findAllByRole('note')
-    expect(notes.map((note) => note.getAttribute('title')).join('\n')).toMatch(
-      /renders as "wan".*belongs to the device/i,
-    )
-    expect(notes.map((note) => note.getAttribute('title')).join('\n')).toMatch(
+    await screen.findAllByText(/renders as "wan".*belongs to the device/i)
+    expect(screen.getAllByText(
       /starts with a digit.*rejected by current OpenWrt fw4.*for example "net_20_gues"/i,
-    )
+    ).length).toBeGreaterThan(0)
   })
 
   // A network could be created and deleted and nothing else. A typo in a VLAN
@@ -3930,9 +3925,9 @@ describe('Settings — wireless uplinks', () => {
       ],
     })
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    fireEvent.click(await screen.findByText('testvlan'))
+    fireEvent.click((await screen.findAllByText('testvlan'))[0])
     await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())
 
     // The facts UniFi shows, derived from the address rather than stored.
@@ -3974,9 +3969,9 @@ describe('Settings — wireless uplinks', () => {
       ],
     })
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    fireEvent.click(await screen.findByText('iot'))
+    fireEvent.click((await screen.findAllByText('iot'))[0])
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('10.0.20.20 – 10.0.20.99')).toBeTruthy()
 
@@ -4017,7 +4012,7 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
     fireEvent.click(await screen.findByText('lan', { selector: 'strong' }))
     const dialog = await screen.findByRole('dialog')
@@ -4059,21 +4054,32 @@ describe('Settings — wireless uplinks', () => {
       site_errors: [],
     })
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(
+      <ApplyFlowProvider>
+        <Settings devices={[]} initialTab="networks" />
+        <PreviewNow />
+        <ApplyHost />
+      </ApplyFlowProvider>,
+    )
 
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await screen.findByText('test: preview'))
     await waitFor(() => expect(api.preview).toHaveBeenCalled())
-    const apply = () => screen.getAllByText(/^Apply/)[0].closest('button')!
+    const apply = () => screen.getAllByText(/^Apply/).map((n) => n.closest('button')).find(Boolean)!
     await waitFor(() => {
       if (apply().disabled) throw new Error('precondition: preview did not enable Apply')
     })
+    expect(await screen.findByText(/oowrt_dhcp_iot/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
 
-    fireEvent.click(screen.getByText('iot'))
+    fireEvent.click(screen.getAllByText('iot')[0])
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByText('DHCP server'))
     fireEvent.click(within(dialog).getByText('Save'))
     await waitFor(() => expect(api.saveNetwork).toHaveBeenCalled())
 
+    // The bar now says nothing has been sent, and Apply is off: the plan it
+    // held was computed before the edit.
+    expect(await screen.findByText('Settings changed. Nothing has been sent to a device.')).toBeTruthy()
     if (!apply().disabled) {
       throw new Error('Apply remained enabled for a DHCP edit the preview never saw')
     }
@@ -4096,9 +4102,9 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    fireEvent.click(await screen.findByText('small'))
+    fireEvent.click((await screen.findAllByText('small'))[0])
     const warning = await within(screen.getByRole('dialog')).findByRole('alert')
     expect(warning.textContent ?? '').toMatch(/do not fit this \/25/i)
     expect(warning.textContent ?? '').toMatch(/Applying is blocked/i)
@@ -4130,9 +4136,9 @@ describe('Settings — wireless uplinks', () => {
       ],
     })
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    fireEvent.click(await screen.findByText('legacy-small'))
+    fireEvent.click((await screen.findAllByText('legacy-small'))[0])
     const dialog = await screen.findByRole('dialog')
     const warning = await within(dialog).findByRole('alert')
     expect(warning.textContent ?? '').toMatch(/upgraded network still inherits/i)
@@ -4167,9 +4173,9 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    fireEvent.click(await screen.findByText('iot'))
+    fireEvent.click((await screen.findAllByText('iot'))[0])
     const dialog = await screen.findByRole('dialog')
     fireEvent.change(within(dialog).getByLabelText('Address'), {
       target: { value: '10.0.20.0/24' },
@@ -4204,8 +4210,8 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('iot'))
+    render(<Settings devices={[]} initialTab="networks" />)
+    fireEvent.click((await screen.findAllByText('iot'))[0])
     const dialog = await screen.findByRole('dialog')
     fireEvent.change(within(dialog).getByLabelText('Address'), {
       target: { value: '10.0.4.1' },
@@ -4218,8 +4224,8 @@ describe('Settings — wireless uplinks', () => {
     expect((within(dialog).getByText('Save').closest('button') as HTMLButtonElement).disabled).toBe(true)
   })
 
-  // An unchanged zone must not fire a write on every blur.
-  it('does not save a zone that was not changed', async () => {
+  // A network that was not changed cannot be saved: no write for nothing.
+  it('does not offer to save a network that was not changed', async () => {
     api.site.mockResolvedValue({
       ...base,
       wlans: [],
@@ -4234,10 +4240,10 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
-    const field = await screen.findByLabelText('Firewall zone for iot')
-    fireEvent.blur(field)
-    await waitFor(() => expect(screen.getByLabelText('Firewall zone for iot')).toBeTruthy())
+    render(<Settings devices={[]} initialTab="networks" />)
+    fireEvent.click((await screen.findAllByText('iot'))[0])
+    const dialog = await screen.findByRole('dialog', { name: 'iot' })
+    expect((within(dialog).getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
     expect(api.saveNetwork).not.toHaveBeenCalled()
   })
 })
@@ -5683,7 +5689,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     api.preview.mockResolvedValue({ devices: [], site_errors: [] })
     render(<Settings devices={[]} />)
 
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
 
     expect(await screen.findByText(/no adopted devices to compare or apply/)).toBeTruthy()
     expect(screen.queryByText(/every device already matches/)).toBeNull()
@@ -5719,16 +5725,15 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     api.site.mockResolvedValue(site)
   })
 
-  it('keeps durable Apply truth visible while rollout mechanics stay collapsed', async () => {
+  it('keeps durable Apply truth and the rollout mechanics on screen in the review sheet', async () => {
+    api.preview.mockResolvedValue(previewWith([]))
     render(<Settings devices={[]} />)
+    fireEvent.click(await previewButton())
 
     const notice = await screen.findByRole('group', { name: 'Information: Apply behavior' })
     expect(within(notice).getByText(/Nothing above has touched a device/)).toBeTruthy()
-    const toggle = within(notice).getByText('More information about Apply')
-    const details = toggle.closest('details') as HTMLDetailsElement
-    expect(details.open).toBe(false)
-    fireEvent.click(toggle)
-    expect(details.open).toBe(true)
+    // The mechanics are part of the notice, in full: there is nothing to open.
+    expect(notice.querySelector('details')).toBeNull()
     expect(within(notice).getByText(/stops at the first device that fails/)).toBeTruthy()
     expect(within(notice).getByText(/rollback armed/)).toBeTruthy()
   })
@@ -5736,8 +5741,8 @@ describe('Settings — the hazard a rollback cannot undo', () => {
   async function previewThen(defects: unknown[]) {
     api.preview.mockResolvedValue(previewWith(defects))
     render(<Settings devices={[]} />)
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
-    fireEvent.click(screen.getByText('Preview changes'))
+    await previewButton()
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalled())
   }
 
@@ -5745,11 +5750,11 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     api.preview.mockResolvedValueOnce(previewWith([])).mockRejectedValueOnce(new Error('preview unavailable'))
     render(<Settings devices={[]} />)
 
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     expect(await screen.findByText('ap-wrt')).toBeTruthy()
     if (applyBtn().disabled) throw new Error('first preview did not enable Apply')
 
-    fireEvent.click(screen.getByText('Preview changes'))
+    fireEvent.click(previewButtonNow())
     expect(screen.queryByText('ap-wrt')).toBeNull()
     expect(await screen.findByText('preview unavailable')).toBeTruthy()
     if (!applyBtn().disabled) throw new Error('failed refresh left the old plan applicable')
@@ -5763,19 +5768,29 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       }),
     )
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(
+      <ApplyFlowProvider>
+        <Settings devices={[]} initialTab="networks" />
+        <PreviewNow />
+        <ApplyHost />
+      </ApplyFlowProvider>,
+    )
 
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await screen.findByText('test: preview'))
     await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(1))
-    const zone = screen.getByLabelText('Firewall zone for lan')
-    fireEvent.change(zone, { target: { value: 'managed_lan' } })
-    fireEvent.keyDown(zone, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click((await screen.findAllByText('lan', { selector: 'strong' }))[0])
+    const dialog = await screen.findByRole('dialog', { name: 'lan' })
+    fireEvent.change(within(dialog).getByLabelText('Firewall zone'), { target: { value: 'managed_lan' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.saveNetwork).toHaveBeenCalled())
 
     await act(async () => finishPreview(previewWith([])))
     expect(screen.queryByText('ap-wrt')).toBeNull()
     if (!applyBtn().disabled) throw new Error('a stale response re-enabled Apply')
-    expect((screen.getByText('Preview changes').closest('button') as HTMLButtonElement).disabled).toBe(false)
+    // The bar says so, and Preview is available again rather than stuck busy.
+    expect(await screen.findByText('Settings changed. Nothing has been sent to a device.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Preview changes' }).hasAttribute('disabled')).toBe(false)
   })
 
   it('shows additive functions in the per-device apply preview', async () => {
@@ -5790,7 +5805,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
           device_id: 1,
           name: 'old-gateway',
           role: 'gateway',
-          changes: [],
+          changes: [{ config: 'network', section: 's', action: 'update', options: ['x'] }],
           blocked: false,
           touches_traversal: false,
           driver_defects: [],
@@ -5799,7 +5814,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       site_errors: [],
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     expect(await screen.findByText(/Gateway · AP · Switch/)).toBeTruthy()
   })
 
@@ -5811,7 +5826,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
           name: 'invalid-gateway',
           role: 'gateway',
           functions: [],
-          changes: [],
+          changes: [{ config: 'network', section: 's', action: 'update', options: ['x'] }],
           blocked: false,
           touches_traversal: false,
           driver_defects: [],
@@ -5820,7 +5835,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       site_errors: [],
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     expect(await screen.findByText(/None — invalid record/)).toBeTruthy()
     expect(screen.queryByText(/Gateway · AP · Switch/)).toBeNull()
   })
@@ -5855,22 +5870,21 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       site_errors: [],
     })
     render(<Settings devices={[]} />)
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
-    fireEvent.click(screen.getByText('Preview changes'))
+    await previewButton()
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalled())
 
     const plan = screen.getByRole('group', { name: 'Warning: Apply preview · ap-1' })
     expect(within(plan).getByText(/0 planned changes · 1 caution · 1 omission · 1 undetermined item/)).toBeTruthy()
-    const technicalToggle = within(plan).getByText('Show technical details for ap-1')
-    const technicalDetails = technicalToggle.closest('details') as HTMLDetailsElement
-    expect(technicalDetails.open).toBe(false)
+    // The technical details are part of the device's section, in full.
+    expect(plan.querySelector('details')).toBeNull()
 
     // The hazard is present, and is NOT under the heading that calls it fine.
     await waitFor(() => expect(screen.getAllByText(/layer-2 loop/).length).toBeGreaterThan(0))
     expect(screen.getByText(/worth a look first/)).toBeTruthy()
     const visibleCautions = screen.getAllByText(/ALSO connected by ethernet/)
     expect(visibleCautions.length).toBeGreaterThanOrEqual(2)
-    expect(visibleCautions.every((item) => item.closest('.notice-disclosure') == null)).toBe(true)
+    expect(visibleCautions.every((item) => item.closest('details') == null)).toBe(true)
     expect(screen.queryByText(/hardware or firmware cannot take it/)).toBeNull()
 
     // A section kept in place is not described as left out.
@@ -5879,8 +5893,6 @@ describe('Settings — the hazard a rollback cannot undo', () => {
 
     // And a genuine omission still shows.
     expect(screen.getByText(/no 6g radio/)).toBeTruthy()
-    fireEvent.click(technicalToggle)
-    expect(technicalDetails.open).toBe(true)
   })
 
   it('keeps blocking, management-path and drift-overwrite consequences outside device details', async () => {
@@ -5896,18 +5908,18 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       }],
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
 
     const plan = await screen.findByRole('group', { name: 'Critical: Apply preview · ap-wrt' })
-    const details = within(plan).getByText('Show technical details for ap-wrt').closest('details')
-    expect(details?.open).toBe(false)
+    expect(plan.querySelector('details')).toBeNull()
     for (const text of [
       'device planning failed',
       /Nothing will be applied to this device/,
       /Edits this device's network or firewall configuration/,
       /Applying will put it back to the site model/,
     ]) {
-      expect(screen.getByText(text).closest('.notice-disclosure')).toBeNull()
+      // Each consequence is its own notice, outside the device's technical details.
+      expect(screen.getByText(text).closest('.notice-details-static')).toBeNull()
     }
     expect(within(plan).getByText(/1 planned change · 1 drift item · management path affected/)).toBeTruthy()
   })
@@ -5950,8 +5962,8 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       site_errors: [],
     })
     render(<Settings devices={[]} />)
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
-    fireEvent.click(screen.getByText('Preview changes'))
+    await previewButton()
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalled())
 
     // The option is named, and the word is not "remove".
@@ -5987,8 +5999,8 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       site_errors: [],
     })
     render(<Settings devices={[]} />)
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
-    fireEvent.click(screen.getByText('Preview changes'))
+    await previewButton()
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalled())
     await waitFor(() => expect(screen.getByText('remove')).toBeTruthy())
   })
@@ -6010,7 +6022,9 @@ describe('Settings — the hazard a rollback cannot undo', () => {
 
     await waitFor(() => expect(screen.getByText(/take the radio down until someone power-cycles it/)).toBeTruthy())
     const risk = screen.getByRole('group', { name: 'Critical: Driver risk' })
-    expect((within(risk).getByText('Hide driver risk information').closest('details') as HTMLDetailsElement).open).toBe(true)
+    // Open and inline: no disclosure to close, no popover.
+    expect(risk.querySelector('details')).toBeNull()
+    expect(risk.closest('.details-popover-panel')).toBeNull()
     expect(risk.textContent ?? '').toMatch(/rollback does not cover this/i)
     expect(risk.textContent ?? '').toMatch(/physically power-cycles the device/i)
     expect(screen.getByText(/take the radio down until someone power-cycles it/).closest('.notice-disclosure')).toBeNull()
@@ -6040,7 +6054,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     const consequence = screen.getByText(/Silently ignored: Apply will write this setting/)
     expect(consequence.textContent ?? '').toContain(`fixture-roam: ${summary}`)
     expect(consequence.closest('.notice-disclosure')).toBeNull()
-    expect(screen.getByText(detail).closest('.notice-disclosure')).not.toBeNull()
+    expect(screen.getByText(detail).closest('.notice-details-static')).not.toBeNull()
     expect(screen.queryByRole('group', { name: 'Critical: Driver risk' })).toBeNull()
     if (applyBtn().disabled) throw new Error('Apply was gated by a nonfatal driver defect')
   })
@@ -6056,7 +6070,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       }),
     )
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
 
     fireEvent.click(await screen.findByText(/apply the network changes/))
     fireEvent.click(await screen.findByText(/reviewed these cautions/))
@@ -6078,7 +6092,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     expect(await screen.findByText(/preview is stale/i)).toBeTruthy()
     if (!applyBtn().disabled) throw new Error('rejected preview remained applicable')
 
-    fireEvent.click(screen.getByText('Preview changes'))
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2))
     if (!applyBtn().disabled) {
       throw new Error('acknowledgements survived a rejected apply')
@@ -6096,7 +6110,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       ],
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     expect(await screen.findByText(/could not reach this device/)).toBeTruthy()
     if (!applyBtn().disabled) throw new Error('Apply was enabled for an unplanned device')
   })
@@ -6118,7 +6132,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       },
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     await waitFor(() => {
       if (applyBtn().disabled) throw new Error('preview did not enable Apply')
     })
@@ -6163,7 +6177,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       },
     }))
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     await waitFor(() => {
       if (applyBtn().disabled) throw new Error('preview did not enable Apply')
     })
@@ -6202,11 +6216,14 @@ describe('Settings — the hazard a rollback cannot undo', () => {
 
     render(<Settings devices={[]} />)
 
+    // The bar carries what the recovery found, on whatever screen this is, and the sheet has the record.
+    expect(await screen.findByText(/outcome of operation .* is unknown/i)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Check status' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }))
     expect(await screen.findByText(id)).toBeTruthy()
-    const status = screen.getByRole('status')
+    const status = screen.getByText(id).closest('[role="status"]') as HTMLElement
     expect(status.getAttribute('aria-live')).toBe('polite')
     await waitFor(() => expect(status.textContent ?? '').toMatch(/unknown/i))
-    expect(await screen.findByText(/outcome of operation .* is unknown/i)).toBeTruthy()
     expect(screen.getByText(/router: unknown/i)).toBeTruthy()
     expect(screen.queryByText(/Nothing above has touched a device/)).toBeNull()
     expect(screen.getByText(/Durable write state: possible/)).toBeTruthy()
@@ -6223,7 +6240,8 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     expect(await screen.findByText(/Cleared a saved Apply reference/)).toBeTruthy()
     expect(localStorage.getItem('oonfee_last_apply_operation')).toBeNull()
     expect(screen.queryByText(id)).toBeNull()
-    expect(screen.getByText(/Nothing above has touched a device/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }))
+    expect(await screen.findByText(/Nothing above has touched a device/)).toBeTruthy()
   })
 
   it('polls a retained running operation until its terminal result is durable', async () => {
@@ -6258,6 +6276,10 @@ describe('Settings — the hazard a rollback cannot undo', () => {
 
     render(<Settings devices={[]} />)
 
+    // While it runs the bar is a progress line that has no dismiss control.
+    expect(await screen.findByText('Applying. Rollback armed.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }))
     expect(await screen.findByText(/request was accepted and its durable status above is authoritative/)).toBeTruthy()
     expect(screen.queryByText(/Nothing above has touched a device/)).toBeNull()
     await waitFor(() => expect(api.applyOperation).toHaveBeenCalledTimes(2), {
@@ -6266,7 +6288,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     finish()
     expect(await screen.findByText('Previous result: 1 change applied to 1 device.')).toBeTruthy()
     expect(localStorage.getItem('oonfee_last_apply_operation')).toBeNull()
-    expect(screen.getByRole('status').textContent ?? '').toMatch(/completed/i)
+    expect(screen.getByText('Previous Apply operation').closest('[role="status"]')?.textContent ?? '').toMatch(/completed/i)
   })
 
   it('hides a completed previous Apply when a new Preview is loaded', async () => {
@@ -6289,9 +6311,10 @@ describe('Settings — the hazard a rollback cannot undo', () => {
 
     render(<Settings devices={[]} />)
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Review' }))
     expect(await screen.findByText('Previous Apply operation')).toBeTruthy()
     expect(localStorage.getItem('oonfee_last_apply_operation')).toBeNull()
-    fireEvent.click(screen.getByText('Preview changes'))
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(1))
     expect(screen.queryByText(id)).toBeNull()
     expect(screen.getByText(/Nothing above has touched a device/)).toBeTruthy()
@@ -6313,7 +6336,8 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     render(<Settings devices={[]} />)
 
     expect((await screen.findAllByText(/no device write began/i)).length).toBeGreaterThan(0)
-    expect(screen.getByText(/Durable write state: none/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }))
+    expect(await screen.findByText(/Durable write state: none/)).toBeTruthy()
     expect(screen.queryByText(/outcome of operation .* is unknown/i)).toBeNull()
   })
 
@@ -6324,7 +6348,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       aborted: false,
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     await waitFor(() => {
       if (applyBtn().disabled) throw new Error('preview did not enable Apply')
     })
@@ -6345,7 +6369,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       aborted: false,
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     await waitFor(() => {
       if (applyBtn().disabled) throw new Error('preview did not enable Apply')
     })
@@ -6381,30 +6405,27 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       site_errors: [],
     })
     render(<Settings devices={[]} />)
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
-    fireEvent.click(screen.getByText('Preview changes'))
+    await previewButton()
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalled())
 
     await waitFor(() => expect(screen.getByText(/apply the network changes/)).toBeTruthy())
     const managementPath = screen.getByRole('group', { name: 'Warning: Management path' })
-    const managementDetails = within(managementPath)
-      .getByText('More information about management-path rollback')
-      .closest('details') as HTMLDetailsElement
-    expect(managementDetails.open).toBe(false)
+    expect(managementPath.querySelector('details')).toBeNull()
     const unreachable = within(managementPath).getByText(/may become temporarily unreachable/)
-    expect(unreachable.closest('.notice-disclosure')).toBeNull()
+    expect(unreachable.closest('details')).toBeNull()
     expect(within(managementPath).getByText(/armed rollback restores it to its prior configuration/)
-      .closest('.notice-disclosure')).toBeNull()
-    expect(screen.getByText(/apply the network changes/).closest('.notice-disclosure')).toBeNull()
+      .closest('details')).toBeNull()
+    expect(screen.getByText(/apply the network changes/).closest('details')).toBeNull()
     expect(within(managementPath).getByText(/restores itself within 90 seconds/)).toBeTruthy()
     fireEvent.click(screen.getByText(/apply the network changes/))
     await waitFor(() => {
       if (applyBtn().disabled) throw new Error('still disabled after acknowledging')
     })
 
-    fireEvent.click(screen.getByText('Preview changes'))
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
+    await previewButton()
     if (!applyBtn().disabled) {
       throw new Error('a stale traversal acknowledgement carried to a fresh preview')
     }
@@ -6417,7 +6438,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
   it('does not gate on a hardware defect no configuration asked for', async () => {
     await previewThen([defect({ wlan: undefined })])
 
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
+    await previewButton()
     expect(screen.queryByText(/take the radio down until someone power-cycles it/)).toBeNull()
     expect(applyBtn().disabled).toBe(false)
   })
@@ -6432,13 +6453,13 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       if (applyBtn().disabled) throw new Error('still disabled after acknowledging')
     })
 
-    fireEvent.click(screen.getByText('Preview changes'))
+    fireEvent.click(previewButtonNow())
     // Wait for the preview to FINISH first. Apply is also disabled while
     // busy==='preview', so asserting straight after the click passes on the
     // transient state and says nothing about the acknowledgement — which is
     // exactly how the first version of this test passed with the reset removed.
     await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
+    await previewButton()
     if (!applyBtn().disabled) {
       throw new Error('a stale acknowledgement carried to a fresh preview')
     }

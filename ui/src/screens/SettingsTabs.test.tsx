@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionInfo } from '../lib/api'
 import { Settings } from './Settings'
@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   checkAdguard: vi.fn(),
   checkWireGuard: vi.fn(),
   saveAdguard: vi.fn(),
+  lastNeighbours: vi.fn(),
+  meshHealth: vi.fn(),
 }))
 
 vi.mock('../lib/api', async (importOriginal) => {
@@ -36,6 +38,8 @@ describe('Settings sections', () => {
       name: 'Default', uuid: 'site-uuid', wlans: [], meshes: [], uplinks: [], groups: [],
       networks: [], zones: [], problems: [], overrides: [], overridable: [], override_note: '',
     })
+    mocks.lastNeighbours.mockResolvedValue({ ran: false })
+    mocks.meshHealth.mockResolvedValue({ links: [], note: 'No configured mesh links.' })
     mocks.firmware.mockResolvedValue({
       devices: [{
         device_id: 7, name: 'Gateway', status: 'online', management_mode: 'managed',
@@ -80,23 +84,47 @@ describe('Settings sections', () => {
     })
   })
 
-  it('keeps Network first and separates account management from controller settings', async () => {
+  const sectionNames = () => within(screen.getByRole('navigation', { name: 'Settings sections' }))
+    .getAllByRole('link').map((link) => link.textContent)
+  const current = () => within(screen.getByRole('navigation', { name: 'Settings sections' }))
+    .getByRole('link', { current: 'page' }).textContent
+
+  it('keeps Site first and separates controller settings under their own heading', async () => {
     render(<Settings devices={[]} devicesLoaded={false} session={owner} />)
 
-    const network = screen.getByRole('tab', { name: 'Network' })
-    expect(network.getAttribute('aria-selected')).toBe('true')
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
-      'Network', 'Updates', 'Firmware', 'Integrations', 'Diagnostics', 'Backup & Restore',
+    expect(current()).toBe('Site')
+    expect(sectionNames()).toEqual([
+      'Site', 'Networks', 'Wireless', 'Access point groups', 'Integrations', 'Firmware',
+      'Updates', 'Diagnostics', 'Backup and restore',
     ])
-    expect(screen.getByRole('tab', { name: 'Diagnostics' })).toBeTruthy()
-    expect(screen.getByRole('tab', { name: 'Backup & Restore' })).toBeTruthy()
+    expect(screen.getByText('Controller')).toBeTruthy()
 
-    fireEvent.keyDown(network, { key: 'ArrowRight' })
-    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe('settings-tab-updates')
+    fireEvent.click(screen.getByRole('link', { name: 'Updates' }))
+    expect(current()).toBe('Updates')
+    expect(screen.getByRole('region', { name: 'Updates' }).id).toBe('settings-panel-updates')
     expect(screen.getByText('Checking…')).toBeTruthy()
-    fireEvent.keyDown(screen.getByRole('tab', { name: 'Updates' }), { key: 'ArrowRight' })
+    fireEvent.click(screen.getByRole('link', { name: 'Firmware' }))
     await waitFor(() => expect(mocks.firmware).toHaveBeenCalledOnce())
-    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe('settings-tab-firmware')
+    expect(screen.getByRole('region', { name: 'Firmware' }).id).toBe('settings-panel-firmware')
+  })
+
+  it('links every section to its own URL, so the browser can open it elsewhere', () => {
+    render(<Settings devices={[]} devicesLoaded={false} session={owner} />)
+    const hrefs = Object.fromEntries(
+      within(screen.getByRole('navigation', { name: 'Settings sections' })).getAllByRole('link')
+        .map((link) => [link.textContent, link.getAttribute('href')]),
+    )
+    expect(hrefs).toEqual({
+      Site: '/settings',
+      Networks: '/settings?section=networks',
+      Wireless: '/settings?section=wireless',
+      'Access point groups': '/settings?section=groups',
+      Integrations: '/settings?section=integrations',
+      Firmware: '/settings?section=firmware',
+      Updates: '/settings?section=updates',
+      Diagnostics: '/settings?section=diagnostics',
+      'Backup and restore': '/settings?section=backups',
+    })
   })
 
   it('shows Diagnostics to administrators while hiding owner-only backups', async () => {
@@ -106,11 +134,9 @@ describe('Settings sections', () => {
       session={{ ...owner, role: 'admin', role_label: 'Administrator' }}
     />)
 
-    await screen.findByRole('status')
-    expect(screen.queryByRole('tab', { name: 'My account' })).toBeNull()
-    expect(screen.queryByRole('tab', { name: 'Manage accounts' })).toBeNull()
-    expect(screen.getByRole('tab', { name: 'Diagnostics' })).toBeTruthy()
-    expect(screen.queryByRole('tab', { name: 'Backup & Restore' })).toBeNull()
+    expect(sectionNames()).toContain('Diagnostics')
+    expect(sectionNames()).not.toContain('Backup and restore')
+    expect(sectionNames()).not.toContain('Accounts')
   })
 
   it('hides Diagnostics from operators without treating visibility as authorization', async () => {
@@ -120,24 +146,23 @@ describe('Settings sections', () => {
       session={{ ...owner, role: 'operator', role_label: 'Operator' }}
     />)
 
-    await screen.findByRole('status')
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Network', 'Updates', 'Firmware', 'Integrations'])
-    expect(screen.queryByRole('tab', { name: 'Diagnostics' })).toBeNull()
-    expect(screen.queryByRole('tab', { name: 'Backup & Restore' })).toBeNull()
+    expect(sectionNames()).toEqual([
+      'Site', 'Networks', 'Wireless', 'Access point groups', 'Integrations', 'Firmware', 'Updates',
+    ])
   })
 
-  it('returns to Network when an active privileged section is no longer available', async () => {
+  it('returns to Site when an active privileged section is no longer available', async () => {
     const onTabChange = vi.fn()
     const view = render(<Settings devices={[]} devicesLoaded={false} session={owner} onTabChange={onTabChange} />)
-    fireEvent.click(screen.getByRole('tab', { name: 'Diagnostics' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Diagnostics' }))
     await waitFor(() => expect(mocks.diagnostics).toHaveBeenCalledOnce())
 
     view.rerender(<Settings devices={[]} devicesLoaded={false} session={{ ...owner, role: 'viewer' }} onTabChange={onTabChange} />)
 
-    expect(screen.queryByRole('tab', { name: 'Backup & Restore' })).toBeNull()
-    expect(screen.queryByRole('tab', { name: 'Diagnostics' })).toBeNull()
-    expect(screen.getByRole('tab', { name: 'Network' }).getAttribute('aria-selected')).toBe('true')
-    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe('settings-tab-network')
+    expect(sectionNames()).not.toContain('Backup and restore')
+    expect(sectionNames()).not.toContain('Diagnostics')
+    expect(current()).toBe('Site')
+    expect(screen.getByRole('region', { name: 'Site' }).id).toBe('settings-panel-network')
     expect(onTabChange).toHaveBeenLastCalledWith('network', 'replace')
   })
 
@@ -146,8 +171,7 @@ describe('Settings sections', () => {
 
     await screen.findByRole('heading', { name: 'Gateway' })
     expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0) // the shell owns the page's h1
-    expect(screen.getByText(/Stored firmware identity and official maintenance updates/).closest('.page-header')).toBeTruthy()
-    expect(screen.getByRole('tab', { name: 'Firmware' }).getAttribute('aria-selected')).toBe('true')
+    expect(current()).toBe('Firmware')
     expect(screen.getByRole('button', { name: 'Refresh inventory' })).toBeTruthy()
     expect(mocks.site).not.toHaveBeenCalled()
     expect(mocks.checkFirmware).not.toHaveBeenCalled()
@@ -163,7 +187,7 @@ describe('Settings sections', () => {
 
     await screen.findByText('https://dns.example')
     expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0) // the shell owns the page's h1
-    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe('settings-tab-integrations')
+    expect(screen.getByRole('region', { name: 'Integrations' }).id).toBe('settings-panel-integrations')
     expect(mocks.site).not.toHaveBeenCalled()
     expect(mocks.checkAdguard).not.toHaveBeenCalled()
     expect(mocks.checkWireGuard).not.toHaveBeenCalled()
@@ -184,7 +208,7 @@ describe('Settings sections', () => {
       }}
     />)
 
-    expect(screen.getByRole('tab', { name: 'Updates' }).getAttribute('aria-selected')).toBe('true')
+    expect(current()).toBe('Updates')
     expect(screen.getByText("Can't tell which version this is")).toBeTruthy()
     expect(screen.queryByText(/Device inventory is unavailable/)).toBeNull()
     expect(mocks.site).not.toHaveBeenCalled()
@@ -204,33 +228,89 @@ describe('Settings sections', () => {
     }
   })
 
-  it('announces selected sections through the routing callback and supports wrapping keyboard focus', async () => {
+  it('announces selected sections through the routing callback', async () => {
     const onTabChange = vi.fn()
     render(<Settings devices={[]} devicesLoaded={false} session={{ ...owner, role: 'admin' }} onTabChange={onTabChange} />)
-    fireEvent.click(screen.getByRole('tab', { name: 'Integrations' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Integrations' }))
     await screen.findByText('https://dns.example')
     expect(onTabChange).toHaveBeenLastCalledWith('integrations')
 
-    fireEvent.keyDown(screen.getByRole('tab', { name: 'Integrations' }), { key: 'Home' })
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Network' })))
+    fireEvent.click(screen.getByRole('link', { name: 'Site' }))
     expect(onTabChange).toHaveBeenLastCalledWith('network')
+    expect(current()).toBe('Site')
+  })
 
-    fireEvent.keyDown(screen.getByRole('tab', { name: 'Network' }), { key: 'ArrowLeft' })
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Diagnostics' })))
-    expect(onTabChange).toHaveBeenLastCalledWith('diagnostics')
-
-    fireEvent.keyDown(screen.getByRole('tab', { name: 'Diagnostics' }), { key: 'ArrowRight' })
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Network' })))
-    expect(onTabChange).toHaveBeenLastCalledWith('network')
+  it('leaves a modified click on a section link to the browser', () => {
+    const onTabChange = vi.fn()
+    render(<Settings devices={[]} devicesLoaded={false} session={owner} onTabChange={onTabChange} />)
+    fireEvent.click(screen.getByRole('link', { name: 'Firmware' }), { ctrlKey: true })
+    expect(onTabChange).not.toHaveBeenCalled()
+    expect(current()).toBe('Site')
   })
 
   it('never mounts an unauthorized privileged deep link', async () => {
     const onTabChange = vi.fn()
     render(<Settings devices={[]} devicesLoaded={false} session={{ ...owner, role: 'viewer' }} initialTab="backups" onTabChange={onTabChange} />)
 
-    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe('settings-tab-network')
+    expect(screen.getByRole('region', { name: 'Site' }).id).toBe('settings-panel-network')
     await waitFor(() => expect(onTabChange).toHaveBeenCalledWith('network', 'replace'))
     expect(mocks.backups).not.toHaveBeenCalled()
     expect(mocks.diagnostics).not.toHaveBeenCalled()
+  })
+
+  describe('search', () => {
+    it('finds a section and a control from a static index, without asking the server', async () => {
+      const onTabChange = vi.fn()
+      render(<Settings devices={[]} devicesLoaded={false} session={owner} onTabChange={onTabChange} />)
+      const search = screen.getByRole('searchbox', { name: 'Search settings' })
+
+      fireEvent.change(search, { target: { value: 'passphrase' } })
+      const results = within(screen.getByRole('list', { name: 'Search results' }))
+      expect(results.getByRole('button', { name: /Wireless passphrase/ })).toBeTruthy()
+      fireEvent.click(results.getByRole('button', { name: /Wireless passphrase/ }))
+      expect(onTabChange).toHaveBeenLastCalledWith('wireless')
+      expect((search as HTMLInputElement).value).toBe('')
+      expect(mocks.site).not.toHaveBeenCalled()
+    })
+
+    it('offers only the sections this role can open, and says when nothing matches', () => {
+      render(<Settings devices={[]} devicesLoaded={false} session={{ ...owner, role: 'viewer' }} />)
+      const search = screen.getByRole('searchbox', { name: 'Search settings' })
+
+      fireEvent.change(search, { target: { value: 'restore' } })
+      expect(screen.queryByRole('button', { name: /Restore the controller/ })).toBeNull()
+      expect(screen.getByText('No setting matches “restore”.')).toBeTruthy()
+    })
+
+    it('goes to the first result on Enter and clears on Escape', () => {
+      const onTabChange = vi.fn()
+      render(<Settings devices={[]} devicesLoaded={false} session={owner} onTabChange={onTabChange} />)
+      const search = screen.getByRole('searchbox', { name: 'Search settings' })
+
+      fireEvent.change(search, { target: { value: 'vlan' } })
+      fireEvent.keyDown(search, { key: 'Enter' })
+      expect(onTabChange).toHaveBeenLastCalledWith('networks')
+
+      fireEvent.change(search, { target: { value: 'mesh' } })
+      fireEvent.keyDown(search, { key: 'Escape' })
+      expect((search as HTMLInputElement).value).toBe('')
+    })
+
+    it('marks the control it found for two seconds, then removes the mark', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        render(<Settings devices={[]} session={owner} initialTab="wireless" initialAnchor="wlan-list" />)
+        const target = await waitFor(() => {
+          const found = document.querySelector('[data-setting="wlan-list"]')
+          if (!found) throw new Error('not drawn yet')
+          return found
+        })
+        await waitFor(() => expect(target.getAttribute('data-highlight')).toBe('true'))
+        await act(async () => { vi.advanceTimersByTime(2100) })
+        expect(target.getAttribute('data-highlight')).toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 })

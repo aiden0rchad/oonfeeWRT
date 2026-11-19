@@ -2,11 +2,11 @@ import type { Client, Device } from './api'
 
 /** Where choosing a result goes. `screen` and `tab` are the shell's own ids. */
 export type PaletteTarget =
-  | { type: 'screen'; screen: string; tab?: string }
+  | { type: 'screen'; screen: string; tab?: string; anchor?: string }
   | { type: 'device'; id: number }
   | { type: 'client'; client: Client }
 
-export type PaletteGroupID = 'screens' | 'devices' | 'clients'
+export type PaletteGroupID = 'screens' | 'settings' | 'devices' | 'clients'
 
 export interface PaletteEntry {
   key: string
@@ -41,7 +41,7 @@ export interface PaletteGroup {
 
 export const PALETTE_GROUP_LIMIT = 8
 
-const GROUP_ORDER: PaletteGroupID[] = ['screens', 'devices', 'clients']
+const GROUP_ORDER: PaletteGroupID[] = ['screens', 'settings', 'devices', 'clients']
 const MAC = /^[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}$/i
 const HEX_QUERY = /^[0-9a-f:.-]+$/i
 const WORD_CHARACTER = /[\p{L}\p{N}]/u
@@ -161,7 +161,7 @@ export function searchPalette(entries: PaletteEntry[], query: string, limit = PA
     if (found.length === 0) return []
     found.sort((a, b) => {
       if (a.score !== b.score) return b.score - a.score
-      if (id === 'screens') return a.order - b.order
+      if (id === 'screens' || id === 'settings') return a.order - b.order
       const online = Number(b.match.entry.online === true) - Number(a.match.entry.online === true)
       return online || a.match.entry.label.localeCompare(b.match.entry.label) || a.order - b.order
     })

@@ -656,15 +656,10 @@ textarea::placeholder {
   }
 }
 
-.settings-page,
 .account-page {
   display: grid;
   gap: 14px;
   min-width: 0;
-}
-
-.settings-page {
-  max-width: 1100px;
 }
 
 .account-help,
@@ -673,47 +668,6 @@ textarea::placeholder {
 .account-picker small {
   color: var(--text-muted);
   font-size: var(--text-xs);
-}
-
-.settings-tabs {
-  display: flex;
-  gap: 14px;
-  padding: 0;
-  width: 100%;
-  max-width: 100%;
-  overflow-x: auto;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  border-radius: 0;
-  background: transparent;
-}
-
-.settings-tabs button {
-  flex: 0 0 auto;
-  min-height: 36px;
-  padding: 6px 1px 9px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  font: inherit;
-  font-weight: 500;
-}
-
-.settings-tabs button[aria-selected='true'] {
-  background: transparent;
-  border-bottom-color: var(--accent-text);
-  color: var(--accent-text);
-}
-
-.settings-panel {
-  min-width: 0;
-}
-
-.settings-compact-notice {
-  margin-bottom: 6px;
 }
 
 .ipv6-mode-picker,
@@ -1264,14 +1218,6 @@ textarea::placeholder {
 }
 
 @media (max-width: 720px) {
-  .settings-tabs {
-    width: 100%;
-  }
-
-  .settings-tabs button {
-    min-height: 44px;
-  }
-
   .ipv6-assignment-field,
   .ipv6-warning-solutions {
     grid-template-columns: minmax(0, 1fr);

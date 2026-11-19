@@ -11,7 +11,7 @@ const CLIENT_CACHE_MS = 30_000
 // The server's page ceiling. Clients are searched in the browser, so one page
 // is the whole searchable set; a larger inventory is reported, not hidden.
 const CLIENT_LIMIT = 5000
-const GROUP_LABELS: Record<PaletteGroupID, string> = { screens: 'Screens', devices: 'Devices', clients: 'Clients' }
+const GROUP_LABELS: Record<PaletteGroupID, string> = { screens: 'Screens', settings: 'Settings', devices: 'Devices', clients: 'Clients' }
 // Space between the search field and the palette opened under it.
 const ANCHOR_GAP = 4
 

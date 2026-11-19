@@ -176,17 +176,42 @@ describe('App command palette', () => {
   })
 
   it.each([
-    ['owner', ['Diagnostics', 'Backup & Restore'], []],
-    ['admin', ['Diagnostics'], ['Backup & Restore']],
-    ['viewer', [], ['Diagnostics', 'Backup & Restore']],
-  ] as const)('lists the Settings tabs a %s may open', async (role, listed, withheld) => {
+    ['owner', ['Diagnostics', 'Backup and restore'], []],
+    ['admin', ['Diagnostics'], ['Backup and restore']],
+    ['viewer', [], ['Diagnostics', 'Backup and restore']],
+  ] as const)('lists the Settings sections a %s may open', async (role, listed, withheld) => {
     signedIn(role)
     await start()
     chord()
     await flush()
-    const names = screen.getAllByRole('option').map((row) => row.querySelector('.command-palette-option-label')?.textContent)
-    for (const name of ['Dashboard', 'Clients', 'Insights', 'Statistics', 'Logs', 'Adopt a device', 'Accounts', 'Network', 'Updates', 'Firmware', 'Integrations', ...listed]) expect(names).toContain(name)
-    for (const name of withheld) expect(names).not.toContain(name)
+    const labels = () => screen.queryAllByRole('option').map((row) => row.querySelector('.command-palette-option-label')?.textContent)
+    for (const name of ['Dashboard', 'Clients', 'Insights', 'Statistics', 'Logs', 'Adopt a device', 'Accounts']) expect(labels()).toContain(name)
+    // Settings has its own group, found by typing, one entry per section.
+    const search = async (text: string) => {
+      fireEvent.change(field(), { target: { value: text } })
+      await flush()
+      return labels()
+    }
+    for (const name of ['Site', 'Networks', 'Wireless', 'Access point groups', 'Updates', 'Firmware', 'Integrations', ...listed]) {
+      expect(await search(name)).toContain(name)
+    }
+    for (const name of withheld) expect(await search(name)).not.toContain(name)
+  })
+
+  it('finds a Settings control and opens its section with the control to mark', async () => {
+    signedIn('owner')
+    await start()
+    chord()
+    await flush()
+    fireEvent.change(field(), { target: { value: 'passphrase' } })
+    await flush()
+    const group = screen.getByRole('group', { name: 'Settings' })
+    // The match is marked inside the label, so the label is read as the group's text.
+    expect(group.textContent).toContain('Wireless passphrase')
+    fireEvent.keyDown(field(), { key: 'Enter' })
+    await flush()
+    expect(window.location.pathname + window.location.search).toBe('/settings?section=wireless')
+    expect(screen.getByText('Settings: wireless')).toBeTruthy()
   })
 
   it('opens a device on the Devices screen, and the panel keeps the focus', async () => {

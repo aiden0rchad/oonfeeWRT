@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { DOCKED_QUERY, NARROW_QUERY, useMedia } from '../lib/media'
@@ -20,6 +20,21 @@ export interface PanelHost {
   hosted?: boolean
 }
 export const PanelHostContext = createContext<PanelHost>({ slot: null, setModal: () => {} })
+
+/**
+ * Whether any dialog is open, for the shell to make the content inert. Each dialog reports that it opened (true) and
+ * that it closed (false); the page is inert until every one that opened has closed, so one closing never frees the
+ * page from another still open.
+ */
+export function useModalCounter(): [boolean, (modal: boolean) => void] {
+  const open = useRef(0)
+  const [modal, setModalState] = useState(false)
+  const report = useCallback((next: boolean) => {
+    open.current = Math.max(0, open.current + (next ? 1 : -1))
+    setModalState(open.current > 0)
+  }, [])
+  return [modal, report]
+}
 
 /** Docked and non-modal at 1280 px and wider, a modal overlay from 720 px, a full-screen sheet below. */
 export type PanelMode = 'docked' | 'overlay' | 'sheet'

@@ -644,7 +644,7 @@ function ClientPanel({
       {saved && sameMAC(saved.mac, mac) && (
         <div className="client-saved">
           <Banner tone="accent">{saved.text} Preview and Apply are still required.</Banner>
-          {onReviewChanges && <Button onClick={onReviewChanges}>Go to Preview / Apply</Button>}
+          {onReviewChanges && <Button onClick={onReviewChanges}>Review changes</Button>}
         </div>
       )}
       <ClientPolicyForm

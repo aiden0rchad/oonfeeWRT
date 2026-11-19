@@ -1,5 +1,5 @@
 import { Component, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
+import type { ComponentProps, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { api, ApiError, isDemo, onControllerRestart, onUnauthorized } from './lib/api'
 import type { ControllerUpdateStatus, Dashboard as DashboardData, Device, SessionInfo } from './lib/api'
 import { nextAlertsRequest, openIncidentCount } from './lib/alerts'
@@ -14,7 +14,10 @@ import { Clients } from './screens/Clients'
 import { Logs } from './screens/Logs'
 import { Adopt } from './screens/Adopt'
 import { Settings } from './screens/Settings'
+import { settingsWriteAccess } from './lib/writeAccess'
 import type { SettingsTab } from './screens/Settings'
+import { ApplyFlowProvider, ApplyHost, useApplyFlow } from './screens/ApplyFlow'
+import { SETTINGS_SECTIONS, SETTINGS_INDEX } from './lib/settingsIndex'
 import { AccountsPage } from './screens/AccountsPage'
 import { PolicyEngine } from './screens/PolicyEngine'
 import { Topology } from './screens/Topology'
@@ -33,7 +36,7 @@ import { focusPageHeading, OpenPanelContext } from './lib/pageHeading'
 import type { OpenPanel } from './lib/pageHeading'
 import { applyDensity, densityChoices, readDensity } from './lib/density'
 import type { Density } from './lib/density'
-import { PanelHostContext } from './components/PropertyPanel'
+import { PanelHostContext, useModalCounter } from './components/PropertyPanel'
 import './Shell.css'
 
 /** Every routable screen. The four Insights tabs keep their own paths. */
@@ -114,15 +117,13 @@ function documentTitle(screen: Screen, settingsTab: SettingsTab): string {
   return screenNames[screen]
 }
 
-const settingsLabels: Record<SettingsTab, string> = {
-  network: 'Network', updates: 'Updates', firmware: 'Firmware', integrations: 'Integrations',
-  diagnostics: 'Diagnostics', backups: 'Backup & Restore',
-}
+const settingsLabels = Object.fromEntries(SETTINGS_SECTIONS.map((item) => [item.id, item.label])) as Record<SettingsTab, string>
 
 function settingsTabFromLocation(): SettingsTab {
   const legacy = window.location.pathname.replace(/^\/+|\/+$/g, '')
   if (legacy === 'firmware' || legacy === 'integrations') return legacy
   const section = new URLSearchParams(window.location.search).get('section')
+  if (section === 'site') return 'network'
   return section && Object.hasOwn(settingsLabels, section) ? section as SettingsTab : 'network'
 }
 
@@ -308,6 +309,17 @@ function AvatarMenu({ username, roleLabel, themePreference, onThemeChange, densi
   )
 }
 
+/** Policy and Clients end their saves with "Review changes", which opens the apply flow's review sheet. */
+function PolicyScreen() {
+  const flow = useApplyFlow()
+  return <PolicyEngine onReviewChanges={flow.openReview} />
+}
+
+function ClientsScreen(props: Omit<NonNullable<ComponentProps<typeof Clients>>, 'onReviewChanges'>) {
+  const flow = useApplyFlow()
+  return <Clients {...props} onReviewChanges={flow.openReview} />
+}
+
 export function App() {
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
   const navigationRef = useRef<HTMLElement | null>(null)
@@ -344,6 +356,9 @@ export function App() {
   const username = session?.username ?? null
   const [screen, setScreen] = useState<Screen>(() => screenFromPath(window.location.pathname))
   const [settingsIntent, setSettingsIntent] = useState<SettingsIntent>(null)
+  // A control a Settings search result named: scrolled to and marked once its section is open.
+  const [settingsAnchor, setSettingsAnchor] = useState<string | null>(null)
+  const clearSettingsAnchor = useCallback(() => setSettingsAnchor(null), [])
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(settingsTabFromLocation)
   const [themePreference, setThemePreference] = useState<ThemePreference>(readThemePreference)
   const [systemDark, setSystemDark] = useState(systemPrefersDark)
@@ -390,8 +405,9 @@ export function App() {
   // The property panel's place in the shell: beside the content when docked,
   // and while it is a modal overlay or sheet the content behind it is inert.
   const [panelSlot, setPanelSlot] = useState<HTMLDivElement | null>(null)
-  const [panelModal, setPanelModal] = useState(false)
-  const panelHost = useMemo(() => ({ slot: panelSlot, setModal: setPanelModal, hosted: true }), [panelSlot])
+  // The content is inert while any dialog (a modal property panel, the review sheet) is open.
+  const [panelModal, countModal] = useModalCounter()
+  const panelHost = useMemo(() => ({ slot: panelSlot, setModal: countModal, hosted: true }), [panelSlot, countModal])
   // A palette result that names one device or client: the destination screen
   // opens it and reports back, exactly as Settings does with `settingsIntent`.
   const [itemRequest, setItemRequest] = useState<Exclude<PaletteTarget, { type: 'screen' }> | null>(null)
@@ -429,9 +445,11 @@ export function App() {
     updateCheckedAt.current = undefined
   }, [])
 
-  const navigate = useCallback((next: Screen, intent: SettingsIntent = null, tab: SettingsTab = 'network', replace = false) => {
+  const navigate = useCallback((next: Screen, intent: SettingsIntent = null, requestedTab: SettingsTab = 'network', replace = false) => {
     setMobileNavigationOpen(false)
     setItemRequest(null)
+    // The IPv6 intent opens the primary network's editor, which lives under Networks.
+    const tab: SettingsTab = next === 'settings' && intent === 'ipv6' ? 'networks' : requestedTab
     const path = screenPath(next, tab)
     // A list keeps its applied filters in the query string (useUrlFilters). Going to
     // the screen that is already shown must not push a bare path over them.
@@ -442,6 +460,7 @@ export function App() {
     }
     if (next === 'settings') setSettingsTab(tab)
     setSettingsIntent(next === 'settings' ? intent : null)
+    if (next !== 'settings') setSettingsAnchor(null)
     setScreen(next)
   }, [])
 
@@ -478,6 +497,7 @@ export function App() {
 
   const openPaletteTarget = useCallback((target: PaletteTarget) => {
     if (target.type === 'screen') {
+      setSettingsAnchor(target.screen === 'settings' ? target.anchor ?? null : null)
       navigate(target.screen as Screen, null, (target.tab as SettingsTab | undefined) ?? 'network')
       return
     }
@@ -489,11 +509,12 @@ export function App() {
 
   const role = session?.role
   const paletteScreens = useMemo<PaletteEntry[]>(() => {
-    // The same role rule as the tab strip in screens/Settings.tsx. A tab listed
-    // here that Settings withholds falls back to Network there, never to an error.
-    const tabs: SettingsTab[] = ['network', 'updates', 'firmware', 'integrations']
-    if (role === 'owner' || role === 'admin') tabs.push('diagnostics')
-    if (role === 'owner') tabs.push('backups')
+    // The same role rule as the section list in screens/Settings.tsx. A section listed
+    // here that Settings withholds falls back to Site there, never to an error.
+    const tabs = new Set<SettingsTab>(['network', 'networks', 'wireless', 'groups'])
+    if (role) { tabs.add('updates'); tabs.add('firmware'); tabs.add('integrations') }
+    if (role === 'owner' || role === 'admin') tabs.add('diagnostics')
+    if (role === 'owner') tabs.add('backups')
     const entry = (id: Screen, label: string, detail: string, terms: string[], key: string = id): PaletteEntry => ({
       key: `screen:${key}`,
       group: 'screens',
@@ -517,14 +538,17 @@ export function App() {
       entry('logs', 'Logs', 'Insights', ['logs']),
       entry('adopt', 'Adopt a device', 'Devices', ['adopt']),
       entry('accounts', 'Accounts', 'Controller', ['accounts']),
-      ...tabs.map((tab): PaletteEntry => ({
-        key: `settings:${tab}`,
-        group: 'screens',
-        label: settingsLabels[tab],
-        detail: 'Settings',
-        terms: [`Settings ${settingsLabels[tab]}`],
-        target: { type: 'screen', screen: 'settings', tab },
-      })),
+      ...SETTINGS_INDEX.filter((item) => tabs.has(item.tab)).map((item): PaletteEntry => {
+        const section = item.key.startsWith('section:')
+        return {
+          key: `settings:${item.key}`,
+          group: 'settings',
+          label: item.label,
+          detail: section ? 'Settings' : `Settings · ${settingsLabels[item.tab]}`,
+          terms: [`Settings ${item.label}`, ...item.terms],
+          target: { type: 'screen', screen: 'settings', tab: item.tab, anchor: item.anchor },
+        }
+      }),
     ]
   }, [role])
 
@@ -950,13 +974,16 @@ export function App() {
       ? { parent: { label: screenNames.devices, href: screenPath('devices'), go: () => navigate('devices') }, current: title }
     : openPanel && openPanelName && (screen === 'devices' || screen === 'topology' || screen === 'clients')
       ? { parent: { label: title, href: screenPath(screen), go: openPanel.close }, current: openPanelName }
-    : openPanel && openPanelName && (screen === 'alerts' || screen === 'logs')
+    : openPanel && openPanelName && (screen === 'alerts' || screen === 'logs' || screen === 'settings')
       ? { parent: { label: screenNames[screen], href: screenPath(screen), go: openPanel.close }, current: openPanelName }
     : screen === 'settings' && settingsTab !== 'network'
       ? { parent: { label: title, href: screenPath('settings'), go: () => navigate('settings') }, current: settingsLabels[settingsTab] }
     : null
 
+  const writeAccess = settingsWriteAccess(session ?? undefined)
+
   return (
+    <ApplyFlowProvider canWrite={writeAccess.canWrite} readOnlyReason={writeAccess.reason}>
     <div className="app-shell">
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <div className="app-layout">
@@ -1119,12 +1146,11 @@ export function App() {
               />
             )}
             {screen === 'clients' && (
-              <Clients
-                openClient={itemRequest?.type === 'client' ? itemRequest.client : null} onOpenClientHandled={clearItemRequest}
-                onReviewChanges={() => navigate('settings')} />
+              <ClientsScreen
+                openClient={itemRequest?.type === 'client' ? itemRequest.client : null} onOpenClientHandled={clearItemRequest} />
             )}
             {screen === 'policy' && (
-              <PolicyEngine onReviewChanges={() => navigate('settings')} />
+              <PolicyScreen />
             )}
             {screen === 'settings' && session && (
               <Settings
@@ -1136,6 +1162,8 @@ export function App() {
                 onTabChange={(tab, navigation) => navigate('settings', null, tab, navigation === 'replace')}
                 initialNetworkSection={settingsIntent}
                 onInitialNetworkSectionHandled={() => setSettingsIntent(null)}
+                initialAnchor={settingsAnchor}
+                onInitialAnchorHandled={clearSettingsAnchor}
                 updateStatus={updateStatus}
                 updateError={updateError}
                 updateRefreshing={updateRefreshing}
@@ -1162,6 +1190,10 @@ export function App() {
         </main>
         <div ref={setPanelSlot} className="app-panel-slot" inert={mobileNavigationOpen || undefined} />
         </div>
+        {/* The apply bar sits under the content row, so it is the bottom of the content area and never over the rail. */}
+        <PanelHostContext.Provider value={panelHost}>
+          <ApplyHost />
+        </PanelHostContext.Provider>
         </div>
       </div>
       {session && <ControllerUpdateNotice
@@ -1181,5 +1213,6 @@ export function App() {
       />}
       {tooltip && <div className="app-tooltip" aria-hidden="true" style={{ top: tooltip.top, left: tooltip.left }}>{tooltip.label}</div>}
     </div>
+    </ApplyFlowProvider>
   )
 }

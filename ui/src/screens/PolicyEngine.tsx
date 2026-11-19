@@ -235,7 +235,7 @@ export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void
         </div>
       )}
       {saved && <p className="policy-notice" role="status">{saved} Preview and Apply are still required.</p>}
-      {/* "Review changes" stays here until Phase 3d moves staged changes into the apply bar. */}
+      {/* Staged changes are in the apply bar (every screen); its Review opens the change review. */}
       <div className="policy-lifecycle">
         <div className="policy-line">
           <span>Edits here change desired state only. No router changes until you Preview and Apply.</span>
@@ -247,7 +247,6 @@ export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void
             </p>
           </Why>
         </div>
-        {onReviewChanges && <Button onClick={onReviewChanges}>Review changes</Button>}
       </div>
       <section className="policy-content" role="tabpanel" id="policy-panel" aria-labelledby={`policy-tab-${tab}`}>
         {tab === 'objects' && (
@@ -489,7 +488,7 @@ function MasterTable({
       sortBy: (row) => row.enabled ? 1 : 0,
     },
     {
-      key: 'order', header: 'Display order', width: 140,
+      key: 'order', header: 'Display order', width: 140, priority: 3,
       render: (row) => `${scopeLabel(row.order_scope)} · ${row.order}`,
       sortBy: (row) => `${row.order_scope}:${String(row.order).padStart(10, '0')}`,
     },
@@ -1310,7 +1309,7 @@ function ObjectsPanel({
               </section>
             ))}
             {onReviewChanges && compiledResult.drafts.some((_, index) => savedDrafts.has(index)) && (
-              <div><Button onClick={onReviewChanges}>Go to Preview / Apply</Button></div>
+              <div><Button onClick={onReviewChanges}>Review changes</Button></div>
             )}
           </div>
         </Card>

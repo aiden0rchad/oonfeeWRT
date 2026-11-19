@@ -426,6 +426,7 @@ export function Notice({
   closedLabel = 'More information',
   openLabel = 'Hide information',
   popoverDetails = false,
+  alwaysOpen = false,
 }: {
   tone?: NoticeTone
   component: string
@@ -441,6 +442,10 @@ export function Notice({
   /** Move supplemental detail into a nonmodal popover. The summary, severity,
    *  and actions remain visible. Critical notices and active plans stay inline. */
   popoverDetails?: boolean
+  /** The details are part of the notice and are drawn in place, with no
+   *  disclosure to close. For safety notices in the apply flow, whose full text
+   *  must stay on screen. */
+  alwaysOpen?: boolean
 }) {
   const [inlineOpen, setInlineOpen] = useState(defaultOpen)
   const detailsID = useId()
@@ -468,7 +473,9 @@ export function Notice({
         <span>{component}</span>
       </div>
       <div className="notice-summary">{summary}</div>
-      {!popover ? (
+      {alwaysOpen ? (
+        <div className="notice-inline-details notice-details-static">{details}</div>
+      ) : !popover ? (
         <details
           className="notice-disclosure"
           data-mode="inline"
@@ -506,13 +513,16 @@ export function Notice({
 export function Banner({
   tone = 'warning',
   children,
+  expanded = false,
 }: {
   tone?: 'warning' | 'critical' | 'accent'
   children: ReactNode
+  /** Never collapse, however long. For safety text that must be read in full. */
+  expanded?: boolean
 }) {
   const colour = tone === 'accent' ? 'var(--accent)' : `var(--${tone})`
   const text = bannerText(children).replace(/\s+/g, ' ').trim()
-  const collapsible = text.length > 260 && !bannerHasAction(children)
+  const collapsible = !expanded && text.length > 260 && !bannerHasAction(children)
   return (
     <div
       style={{

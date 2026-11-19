@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from './lib/api'
 import { App } from './App'
+import { notifyStaged } from './lib/stagedChanges'
 import { Auth } from './screens/Auth'
 
 const mocks = vi.hoisted(() => ({
@@ -22,6 +23,7 @@ const mocks = vi.hoisted(() => ({
     device: vi.fn(() => new Promise(() => {})),
     deviceSeries: vi.fn(() => new Promise(() => {})),
     overhead: vi.fn(() => new Promise(() => {})),
+    preview: vi.fn(),
   },
   live: { connect: vi.fn(), close: vi.fn(), watch: vi.fn(() => () => {}), on: vi.fn(() => () => {}) },
   radioCrash: false,
@@ -278,9 +280,10 @@ describe('App session boundaries', () => {
     expect(window.location.pathname).toBe('/logs')
     fireEvent.click(await screen.findByRole('button', { name: 'Configure network IPv6' }))
 
-    expect(await screen.findByRole('heading', { name: 'Settings' })).toBeTruthy()
-    expect(window.location.pathname).toBe('/settings')
-    expect(screen.getByRole('tab', { name: 'Network' }).getAttribute('aria-selected')).toBe('true')
+    // The primary network's IPv6 controls are under Networks; the section is in the URL and the trail.
+    expect(await screen.findByRole('heading', { level: 1, name: 'Networks' })).toBeTruthy()
+    expect(window.location.pathname + window.location.search).toBe('/settings?section=networks')
+    expect(screen.getByRole('link', { name: 'Networks' }).getAttribute('aria-current')).toBe('page')
   })
 
   it('opens Accounts from navigation with its own route, title, and focus', async () => {
@@ -378,7 +381,7 @@ describe('App session boundaries', () => {
     const crumbs = await screen.findByRole('navigation', { name: 'Breadcrumb' })
     expect(within(crumbs).getByRole('link', { name: 'Settings' }).getAttribute('href')).toBe('/settings')
     expect(within(crumbs).getByRole('heading', { level: 1, name: 'Updates' })).toBeTruthy()
-    expect(screen.getByRole('tab', { name: 'Updates' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByRole('link', { name: 'Updates' }).getAttribute('aria-current')).toBe('page')
     expect(window.location.pathname + window.location.search).toBe('/settings?section=updates')
     expect(screen.getByText('Update available — v0.1.9')).toBeTruthy()
     expect(dot()).toBeTruthy()
@@ -426,7 +429,7 @@ describe('App session boundaries', () => {
     await waitFor(() => expect(settings.getAttribute('aria-describedby')).toBe('controller-update-navigation-status'))
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(settings)
-    fireEvent.click(screen.getByRole('tab', { name: 'Updates' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Updates' }))
     expect(screen.getByText(/Ask the deployment owner/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull()
   })
@@ -461,7 +464,7 @@ describe('App session boundaries', () => {
     const crumbs = await screen.findByRole('navigation', { name: 'Breadcrumb' })
     expect(within(crumbs).getByRole('link', { name: 'Settings' }).getAttribute('href')).toBe('/settings')
     expect(within(crumbs).getByRole('heading', { level: 1, name: 'Updates' })).toBeTruthy()
-    expect(screen.getByRole('tab', { name: 'Updates' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByRole('link', { name: 'Updates' }).getAttribute('aria-current')).toBe('page')
     expect(await screen.findByText("Can't tell which version this is")).toBeTruthy()
     expect(screen.queryByText(/Device inventory is unavailable/)).toBeNull()
     await waitFor(() => expect(document.title).toBe('Updates · Settings — oonfeeWRT'))
@@ -739,17 +742,18 @@ describe('App session boundaries', () => {
     expect(within(crumbs).getByRole('link', { name: 'Settings' }).getAttribute('href')).toBe('/settings')
     expect(within(crumbs).getByRole('heading', { level: 1, name: tab })).toBeTruthy()
     expect(await screen.findByRole('heading', { name: heading })).toBeTruthy()
-    expect(screen.getByRole('tab', { name: tab }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByRole('link', { name: tab }).getAttribute('aria-current')).toBe('page')
     expect(screen.getByRole('button', { name: 'Settings' }).getAttribute('aria-current')).toBe('page')
     await waitFor(() => expect(document.title).toBe(`${tab} · Settings — oonfeeWRT`))
-    expect(screen.queryByRole('button', { name: tab })).toBeNull()
+    // No rail item of its own (below 720 px the section list has a toggle named after the section, outside the rail).
+    expect(within(screen.getByRole('navigation', { name: 'Main navigation' })).queryByRole('button', { name: tab })).toBeNull()
   })
 
   it('updates Settings URLs and follows history without losing the selected section', async () => {
     signedIn()
     window.history.replaceState(null, '', '/settings?section=firmware')
     render(<App />)
-    fireEvent.click(await screen.findByRole('tab', { name: 'Integrations' }))
+    fireEvent.click(await screen.findByRole('link', { name: 'Integrations' }))
     expect(window.location.pathname + window.location.search).toBe('/settings?section=integrations')
     expect(await screen.findByRole('heading', { name: 'Integration connections' })).toBeTruthy()
     act(() => {
@@ -757,7 +761,7 @@ describe('App session boundaries', () => {
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
     expect(await screen.findByRole('heading', { name: 'Firmware inventory' })).toBeTruthy()
-    expect(screen.getByRole('tab', { name: 'Firmware' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByRole('link', { name: 'Firmware' }).getAttribute('aria-current')).toBe('page')
     fireEvent.click(within(openAvatarMenu()).getByRole('link', { name: 'Account' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'Accounts' })).toBeTruthy()
     expect(window.location.pathname).toBe('/accounts')
@@ -992,7 +996,7 @@ describe('Shell navigation', () => {
     render(<App />)
     expect((await screen.findByRole('heading', { level: 1, name: 'Settings' })).closest('nav')).toBeNull()
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Firmware' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Firmware' }))
     const crumbs = await screen.findByRole('navigation', { name: 'Breadcrumb' })
     const link = within(crumbs).getByRole('link', { name: 'Settings' })
     expect(link.getAttribute('href')).toBe('/settings')
@@ -1004,7 +1008,7 @@ describe('Shell navigation', () => {
     fireEvent.click(link)
     expect(window.location.pathname + window.location.search).toBe('/settings')
     expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull()
-    expect(screen.getByRole('tab', { name: 'Network' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByRole('link', { name: 'Site' }).getAttribute('aria-current')).toBe('page')
     const heading = await screen.findByRole('heading', { level: 1, name: 'Settings' })
     await waitFor(() => expect(document.activeElement).toBe(heading))
     expect(document.title).toBe('Settings — oonfeeWRT')
@@ -1016,7 +1020,7 @@ describe('Shell navigation', () => {
     render(<App />)
     await screen.findByRole('heading', { level: 1, name: 'Settings' })
     for (const tab of ['Updates', 'Integrations', 'Firmware']) {
-      fireEvent.click(screen.getByRole('tab', { name: tab }))
+      fireEvent.click(screen.getByRole('link', { name: tab }))
       const crumbs = await screen.findByRole('navigation', { name: 'Breadcrumb' })
       expect(within(crumbs).getByRole('heading', { level: 1, name: tab })).toBeTruthy()
     }
@@ -1111,6 +1115,58 @@ describe('Shell navigation', () => {
 
     fireEvent.keyDown(document.body, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+})
+
+describe('The apply bar', () => {
+  beforeEach(() => {
+    window.history.replaceState(null, '', '/')
+  })
+  const barRegion = () => screen.queryByRole('region', { name: 'Router changes' })
+
+  it('appears on every screen once a desired-state edit is saved, at the bottom of the content area, not over the rail', async () => {
+    signedIn()
+    render(<App />)
+    await screen.findByText('dashboard data')
+    expect(barRegion()).toBeNull()
+
+    act(() => notifyStaged())
+    expect(await screen.findByText('Settings changed. Nothing has been sent to a device.')).toBeTruthy()
+    expect(barRegion()!.closest('.app-workspace')).toBeTruthy()
+    expect(barRegion()!.closest('.app-rail')).toBeNull()
+    expect(barRegion()!.closest('.app-body')).toBeNull()
+
+    const rail = () => within(screen.getByRole('navigation', { name: 'Main navigation' }))
+    for (const name of ['Devices', 'Clients', 'Insights', 'Settings']) {
+      fireEvent.click(rail().getByRole('button', { name }))
+      await waitFor(() => expect(rail().getByRole('button', { name }).getAttribute('aria-current')).toBe('page'))
+      expect(barRegion()).toBeTruthy()
+    }
+  })
+
+  it('gives a read-only account Preview and Apply disabled with the reason, on any screen', async () => {
+    signedIn('viewer')
+    render(<App />)
+    await screen.findByText('dashboard data')
+    act(() => notifyStaged())
+    const region = await screen.findByRole('region', { name: 'Router changes' })
+    expect((within(region).getByRole('button', { name: 'Preview changes' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((within(region).getByRole('button', { name: 'Apply' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(within(region).getByText(/Your account is read-only here/)).toBeTruthy()
+  })
+
+  it('opens the review sheet from the bar, over the page, and puts the page behind it out of reach', async () => {
+    signedIn()
+    render(<App />)
+    await screen.findByText('dashboard data')
+    act(() => notifyStaged())
+    mocks.api.preview.mockResolvedValue({ site_name: 's', preview_token: 't', devices: [], site_errors: [] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Review' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Review changes' })
+    expect(sheet.getAttribute('aria-modal')).toBe('true')
+    await waitFor(() => expect(document.querySelector('#main-content')!.hasAttribute('inert')).toBe(true))
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(document.querySelector('#main-content')!.hasAttribute('inert')).toBe(false))
   })
 })
 

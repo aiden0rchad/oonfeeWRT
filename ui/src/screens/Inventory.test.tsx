@@ -779,7 +779,7 @@ describe('Opening an item on request', () => {
       apiMocks.clients.mockResolvedValue(clientPage([{ ...found, blocked: true }, printer]))
       await act(async () => finish({ client: { mac: found.mac, blocked: true, fixed_ip: '', group: '' }, note: '' }))
       expect(await within(dialog).findByText(/client policy saved as desired state\. Preview and Apply are still required\./)).toBeTruthy()
-      expect(within(dialog).getByRole('button', { name: 'Go to Preview / Apply' })).toBeTruthy()
+      expect(within(dialog).getByRole('button', { name: 'Review changes' })).toBeTruthy()
       expect(within(await rowOf('Kitchen sensor')).getByText('Blocked')).toBeTruthy()
       fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
       expect(screen.queryByRole('dialog')).toBeNull()

@@ -11,6 +11,41 @@
 .app-body { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .app-panel-slot { display: contents; }
 
+/* ---- apply bar (design direction 4.8) ----
+ * One place, on every screen, for the fact that desired state and the routers may differ. A flex item of the
+ * workspace under the content row, so it sits at the bottom of the content area and never over the rail; the
+ * content above it scrolls. 56 px; below 720 px two lines with the buttons at full width. */
+.apply-bar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4) var(--space-5);
+  min-height: 56px;
+  padding: var(--space-3) var(--space-6);
+  border-top: 1px solid var(--border);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-raised);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+.apply-bar[data-empty='true'] { min-height: 0; height: 0; padding: 0; border: 0; box-shadow: none; overflow: hidden; }
+.apply-bar-text { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-4); min-width: 0; }
+.apply-bar-dot { flex: none; align-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+.apply-bar[data-tone='critical'] .apply-bar-dot { background: var(--critical); }
+.apply-bar[data-tone='warning'] .apply-bar-dot { background: var(--warning); }
+.apply-bar[data-tone='good'] .apply-bar-dot { background: var(--good); }
+.apply-bar[data-kind='preview'] .apply-bar-dot, .apply-bar[data-kind='staged'] .apply-bar-dot { background: var(--accent); }
+.apply-bar-message { min-width: 0; overflow-wrap: anywhere; font-weight: var(--weight-medium); }
+.apply-bar-reason { color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.apply-bar-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3); }
+@media (max-width: 719.98px) {
+  .apply-bar { flex-direction: column; align-items: stretch; min-height: 88px; padding: var(--space-3) var(--space-5); padding-bottom: max(var(--space-3), env(safe-area-inset-bottom)); }
+  .apply-bar-actions { justify-content: stretch; }
+  .apply-bar-actions > * { flex: 1 1 auto; }
+}
+
 /* ---- rail ---- */
 
 .app-rail {
