@@ -762,7 +762,8 @@ test('Settings preserves firmware and integration deep links, history, and expli
 test('viewer Settings links retain read-only firmware and integration controls', async ({ page }) => {
   const unexpected = await installControllerFixture(page, topology, { statistics: true, accountRole: 'viewer' })
   await page.goto('/settings?section=firmware')
-  await expect(page.getByRole('heading', { name: 'Gateway', exact: true })).toBeVisible()
+  // Old: a card heading. New: the device is a row of the Installed firmware table.
+  await expect(page.getByRole('table', { name: 'Installed firmware' }).getByText('Gateway', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Check OpenWrt catalogue' })).toHaveCount(0)
   await page.getByRole('link', { name: 'Integrations', exact: true }).click()
   await expect(page.getByText('https://dns.example', { exact: true })).toBeVisible()

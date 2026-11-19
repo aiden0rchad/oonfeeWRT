@@ -140,3 +140,37 @@
   .settings-content { max-width: none; padding-left: 0; border-left: 0; }
   .settings-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 }
+
+/* ---- text behind one quiet line ---- */
+.settings-disclosure { color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.settings-disclosure > summary { display: flex; align-items: center; gap: var(--space-2); width: fit-content; min-height: 24px; color: var(--text-secondary); cursor: pointer; list-style: none; }
+.settings-disclosure > summary::-webkit-details-marker { display: none; }
+.settings-disclosure > summary::before { box-sizing: border-box; flex: none; width: 6px; height: 6px; margin-right: var(--space-1); border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); content: ''; }
+.settings-disclosure[open] > summary::before { transform: rotate(45deg); }
+.settings-disclosure > summary:hover { color: var(--text-primary); }
+@media (pointer: coarse) { .settings-disclosure > summary { min-height: 44px; } }
+.settings-disclosure-body { display: grid; gap: var(--space-3); padding-top: var(--space-2); }
+.settings-disclosure-body p, .settings-disclosure-body ul { margin: 0; }
+.settings-disclosure-body ul { padding-left: var(--space-6); }
+.settings-sections + .settings-sections-after { margin-top: var(--space-7); padding-top: var(--space-7); border-top: 1px solid var(--border); }
+/* Standing text that must not be quieter than the list under it. */
+.settings-text { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); line-height: calc(20 / 13); }
+/* A line that belongs to the whole section, not to a group: room before what follows it. */
+.settings-sections > .settings-note { margin-bottom: var(--space-6); }
+/* The age after a state word in a history row: same size, quieter colour. */
+.settings-history-age { color: var(--text-secondary); }
+
+/* A job history row is one cell of up to three lines; a failure's reason wraps in full at every width. */
+.history-subject { display: grid; min-width: 0; font-size: var(--text-sm); line-height: calc(20 / 13); }
+.history-meta, .history-reason { font-size: var(--text-xs); line-height: var(--leading-xs); overflow-wrap: anywhere; white-space: normal; }
+.history-meta { color: var(--text-secondary); }
+.history-reason { color: var(--text-primary); }
+.dg .dg-table td:has(.history-subject) > .dg-cell { height: auto; padding-block: var(--space-2); overflow: visible; white-space: normal; text-overflow: clip; }
+.dg[data-mode='list'] .dg-table tr[data-row]:has(.history-subject) { grid-template-rows: auto; height: auto; min-height: 56px; }
+.dg[data-mode='list'] td[data-slot='face']:has(.history-subject) { grid-area: 1 / 1 / 2 / 3; }
+
+/* A history row's Download may wrap and grow downward (enlarged text); it is never cut by its column. */
+.history-download { display: block; min-width: 0; max-width: 100%; }
+.dg-table td .history-download .ui-button, .history-download .ui-button { max-width: 100%; height: auto; padding-block: var(--space-2); white-space: normal; overflow-wrap: anywhere; text-align: center; }
+.dg .dg-table td:has(.history-download) > .dg-cell { height: auto; padding-block: var(--space-2); overflow: visible; }
+.dg[data-mode='list'] td[data-slot='state']:has(.history-download) { max-width: 45vw; }

@@ -987,190 +987,164 @@ textarea::placeholder {
   font-size: var(--text-xs);
 }
 
-.diagnostics-page,
 .diagnostics-disclosure,
-.diagnostics-active,
-.diagnostics-history {
+.diagnostics-active {
   display: grid;
-  gap: 12px;
-}
-
-.diagnostics-page {
-  max-width: 920px;
-}
-
-.diagnostics-mode {
-  padding: 2px 7px;
-  border: 1px solid var(--accent);
-  border-radius: var(--radius-2);
-  color: var(--accent-text);
-  font-size: var(--text-xs);
-  font-weight: 600;
+  gap: var(--space-3);
 }
 
 .diagnostics-disclosure ul {
   margin: 0;
-  padding-left: 18px;
+  padding-left: var(--space-6);
 }
 
-.backup-export-form {
+.backup-export-form,
+.restore-secret-form {
   display: grid;
-  gap: 10px;
-  max-width: 700px;
+  gap: var(--space-4);
+  width: min(100%, 460px);
 }
 
 .backup-export-form > .notice-actions {
   margin-top: 0;
 }
 
+.backup-page,
 .backup-restore-page,
-.restore-section,
-.restore-secret-form {
-  display: grid;
-  gap: 12px;
+.restore-section {
+  min-width: 0;
 }
 
-.backup-restore-page {
-  max-width: 920px;
-}
-
-.restore-section button,
-.restore-section input:not([type='checkbox']) {
-  min-height: 44px;
-}
-
-.restore-section summary,
-.restore-reconnect summary,
-.restore-reconnect button {
-  min-height: 44px;
-}
-
-.restore-section summary,
-.restore-reconnect summary {
-  display: flex;
-  align-items: center;
+/* The two top-level blocks of Backup and restore are each their own section frame; a hairline between them. */
+.backup-restore-page > .settings-sections + .settings-sections {
+  margin-top: var(--space-7);
+  padding-top: var(--space-7);
+  border-top: 1px solid var(--border);
 }
 
 .restore-upload-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
-  gap: 10px;
-  margin-top: 12px;
+  gap: var(--space-3);
 }
 
 .restore-file-field {
   display: grid;
-  gap: 4px;
+  gap: var(--space-2);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
 }
 
 .restore-file-field input {
+  box-sizing: border-box;
   width: 100%;
-  padding: 7px;
+  min-height: 32px;
+  padding: var(--space-2);
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius-2);
   background: var(--surface-0);
   color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
 }
 
-.restore-secret-form {
-  width: min(100%, 700px);
+/* A step of the restore the person is part-way through: no box, a heading when it has one, then what is true. */
+.restore-block {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.restore-block-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  line-height: calc(20 / 13);
+}
+
+.restore-block-line {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+  overflow-wrap: anywhere;
 }
 
 .restore-ack {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr);
-  align-items: center;
-  min-height: 44px;
-  gap: 10px;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
 }
 
 .restore-ack input {
   width: 20px;
   height: 20px;
+  margin: 0;
 }
 
 .restore-preview-counts {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--space-2);
   margin: 0;
 }
 
-.restore-preview-counts div {
-  min-width: 0;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface-2);
-}
-
-.restore-preview-counts dt {
-  color: var(--text-muted);
+.restore-preview-notes {
+  color: var(--text-secondary);
   font-size: var(--text-xs);
-}
-
-.restore-preview-counts dd {
-  margin: 2px 0 0;
-  font-size: 16px;
-  font-weight: 600;
+  line-height: var(--leading-xs);
 }
 
 .diagnostics-flags {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--space-2);
   margin: 0;
 }
 
 .diagnostics-flags div {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: var(--space-4);
   min-width: 0;
 }
 
 .diagnostics-flags dt,
 .diagnostics-limit-note,
-.diagnostics-job-detail,
-.diagnostics-empty,
 .diagnostics-active-heading > div > div {
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: var(--text-xs);
+  line-height: var(--leading-xs);
 }
 
 .diagnostics-flags dd {
-  margin: 2px 0 0;
+  margin: 0;
   overflow-wrap: anywhere;
 }
 
 .diagnostics-active {
-  margin-top: 12px;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface-2);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
 }
 
-.diagnostics-disabled-action {
+.diagnostics-active-heading {
   display: flex;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.diagnostics-active-heading,
-.diagnostics-history-row,
-.diagnostics-job-title {
-  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
 }
 
 .diagnostics-progress {
-  height: 7px;
+  height: 4px;
   overflow: hidden;
   border-radius: var(--radius-2);
-  background: var(--surface-0);
+  background: var(--surface-2);
 }
 
 .diagnostics-progress span {
@@ -1181,40 +1155,18 @@ textarea::placeholder {
   transition: width var(--motion-base) var(--ease);
 }
 
-.diagnostics-history {
-  gap: 0;
-}
+@media (pointer: coarse) {
+  .restore-section button,
+  .restore-section input:not([type='checkbox']),
+  .restore-reconnect button,
+  .restore-file-field input {
+    min-height: 44px;
+  }
 
-.diagnostics-history-row {
-  min-width: 0;
-  padding: 11px 14px;
-  border-top: 1px solid var(--border);
-}
-
-.diagnostics-history-row:first-child {
-  border-top: 0;
-}
-
-.diagnostics-history-row > div:first-child {
-  min-width: 0;
-}
-
-.diagnostics-job-title {
-  justify-content: flex-start;
-}
-
-.diagnostics-job-title span {
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-}
-
-.diagnostics-job-detail {
-  margin-top: 2px;
-  overflow-wrap: anywhere;
-}
-
-.diagnostics-empty {
-  padding: 14px;
+  .restore-ack {
+    min-height: 44px;
+    align-items: center;
+  }
 }
 
 @media (max-width: 720px) {
@@ -1231,8 +1183,9 @@ textarea::placeholder {
   .account-create-form,
   .account-reauth,
   .restore-upload-form,
-  .diagnostics-flags {
+  .diagnostics-flags div {
     grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
   }
 
   .account-reauth {
@@ -1240,19 +1193,13 @@ textarea::placeholder {
     max-width: 100%;
   }
 
-  .restore-preview-counts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .account-list-row,
-  .diagnostics-active-heading,
-  .diagnostics-history-row {
+  .diagnostics-active-heading {
     align-items: flex-start;
     flex-direction: column;
   }
 
-  .account-row-actions,
-  .diagnostics-disabled-action {
+  .account-row-actions {
     justify-content: flex-start;
     width: 100%;
     flex-wrap: wrap;
@@ -1356,4 +1303,13 @@ textarea::placeholder {
   }
   .client-observability-events { position: sticky; top: 96px; }
   .client-observability-event-list { max-height: calc(100vh - 320px); }
+}
+
+.diagnostics-disclosure,
+.diagnostics-disclosure code,
+.restore-preview-notes,
+.restore-preview-notes code,
+.restore-block-line {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

@@ -17,9 +17,10 @@ import type {
   WLAN,
 } from '../lib/api'
 import {
-  Banner, Button, DetailsPopover, Field, Notice, Toggle, Unknown,
+  Banner, Button, Field, Notice, Toggle, Unknown,
 } from '../components/ui'
 import { DataGrid } from '../components/DataGrid'
+import { Group, Row, Why } from '../components/SettingsParts'
 import type { Column } from '../components/DataGrid'
 import { PanelSection, PropertyPanel, usePanelMode } from '../components/PropertyPanel'
 import { Age } from '../components/Quantity'
@@ -28,6 +29,7 @@ import { SETTINGS_SECTIONS, searchSettings } from '../lib/settingsIndex'
 import { settingsWriteAccess } from '../lib/writeAccess'
 import type { SettingsSectionID } from '../lib/settingsIndex'
 import { Diagnostics } from './Diagnostics'
+import { ControllerFacts } from './ControllerFacts'
 import { Backups } from './Backups'
 import { Firmware } from './Firmware'
 import { Integrations } from './Integrations'
@@ -148,7 +150,7 @@ function SettingsView({
     const find = () => {
       const target = document.querySelector<HTMLElement>(`.settings-content [data-setting="${CSS.escape(anchor)}"]`)
       if (!target) {
-        if (++tries < 40) frame = requestAnimationFrame(find)
+        if (++tries < 600) frame = requestAnimationFrame(find)
         else onInitialAnchorHandled?.()
         return
       }
@@ -275,7 +277,10 @@ function SettingsView({
                 Device inventory is unavailable: {devicesError}. Account settings remain available in Accounts in the sidebar.
               </Banner></div>
             : <div role="status">Loading device inventory…</div>)}
-        {tab === 'diagnostics' && diagnosticsTab && <Diagnostics />}
+        {tab === 'diagnostics' && diagnosticsTab && <>
+          <Diagnostics />
+          <div className="settings-sections settings-sections-after"><ControllerFacts /></div>
+        </>}
         {tab === 'backups' && backupsTab && session && <Backups session={session} />}
         {tab === 'updates' && session && <ControllerUpdates
           status={updateStatus}
@@ -293,51 +298,6 @@ function SettingsView({
 }
 
 // ---- layout pieces ----
-
-/** A heading, an optional one-line description and a hairline above it: the whole of a "card" now. */
-function Group({
-  title, description, actions, anchor, children,
-}: {
-  title: React.ReactNode
-  description?: React.ReactNode
-  actions?: React.ReactNode
-  anchor?: string
-  children: React.ReactNode
-}) {
-  return (
-    <section className="settings-group" data-setting={anchor}>
-      <div className="settings-group-header">
-        <h2 className="settings-group-title">{title}</h2>
-        {actions != null && <div className="settings-group-actions">{actions}</div>}
-      </div>
-      {description != null && <div className="settings-group-description">{description}</div>}
-      <div className="settings-group-body">{children}</div>
-    </section>
-  )
-}
-
-/** A label at the left, the control at the right, help under it. */
-function Row({ label, anchor, help, children }: { label: string; anchor?: string; help?: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <div className="settings-row" data-setting={anchor}>
-      <div className="settings-row-label">{label}</div>
-      <div className="settings-row-control">
-        {children}
-        {help != null && <div className="settings-row-help">{help}</div>}
-      </div>
-    </div>
-  )
-}
-
-/** "Why?" after a one-line caveat: the full text in a nonmodal popover. Never used for a safety notice of the apply flow. */
-function Why({ label, title, children }: { label: string; title: string; children: React.ReactNode }) {
-  return (
-    <DetailsPopover triggerLabel="Why?" triggerAriaLabel={label} openTriggerAriaLabel={label} title={title}
-      className="settings-why" panelClassName="settings-why-panel">
-      {children}
-    </DetailsPopover>
-  )
-}
 
 function ReadOnlyLine({ reason }: { reason: string }) {
   return reason ? <p className="settings-readonly" role="note">{reason}</p> : null

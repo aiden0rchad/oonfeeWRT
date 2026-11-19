@@ -34,7 +34,7 @@ vi.mock('../lib/api', () => ({
   onUnauthorized: new Set<() => void>(),
 }))
 
-const { ApplyFlowProvider, ApplyHost, useApplyFlow, applyResultVisibleMs, barStatus, siteWriteLine } = await import('./ApplyFlow')
+const { ApplyFlowProvider, ApplyHost, useApplyFlow, applyResultVisibleMs, barStatus, siteWriteLine, applyReason } = await import('./ApplyFlow')
 const { ApiError } = await import('../lib/api')
 
 const change = { config: 'wireless', section: 'wifinet0', action: 'update', options: ['ssid'] }
@@ -808,6 +808,46 @@ describe('round 5: edit generations and the post-Apply refresh', () => {
     fireEvent.click(within(bar()!).getByRole('button', { name: 'Check status' }))
     await waitFor(() => expect(screen.getByTestId('site-line').textContent).toBe('Checking the status of the last Apply.'))
   })
+
+  function SiteLine() {
+    const flow = useApplyFlow()
+    return <p data-testid="site-line">{siteWriteLine(flow.writeState)}</p>
+  }
+
+  it('phase 3e: after a reload, before the receipt arrives, Site says it is checking, not that an Apply is running', async () => {
+    localStorage.setItem('oonfee_last_apply_operation', 'op-r')
+    let deliver!: (value: unknown) => void
+    api.applyOperation.mockReturnValueOnce(new Promise((resolve) => { deliver = resolve }))
+      .mockImplementation(() => new Promise(() => {}))
+    render(<ApplyFlowProvider><SiteLine /><Controls /><ApplyHost /></ApplyFlowProvider>)
+    await waitFor(() => expect(api.applyOperation).toHaveBeenCalled())
+    expect(screen.getByTestId('site-line').textContent).toBe('Checking the status of the last Apply.')
+    // The sheet's reason for a disabled Apply says the same.
+    fireEvent.click(screen.getByText('test: review'))
+    const dialog = await screen.findByRole('dialog', { name: 'Review changes' })
+    expect(within(dialog).queryByText('An Apply is in progress.')).toBeNull()
+    expect(within(dialog).getByText('Checking the status of the last Apply.')).toBeTruthy()
+    // Once a receipt says it is running, it is running.
+    await act(async () => { deliver({ operation_id: 'op-r', state: 'running', created_at: 1, write_state: 'possible', devices: [] }) })
+    await waitFor(() => expect(screen.getByTestId('site-line').textContent).toBe('An Apply is running.'))
+    expect(within(dialog).getByText('An Apply is in progress.')).toBeTruthy()
+  })
+
+  it('phase 3e: during Check status of a completed Apply, the Review sheet footer does not say an Apply is in progress', async () => {
+    localStorage.setItem('oonfee_last_apply_operation', 'op-c')
+    api.applyOperation.mockResolvedValueOnce({ operation_id: 'op-c', state: 'unknown', created_at: 1, write_state: 'possible', devices: [] })
+    render(<ApplyFlowProvider><SiteLine /><Controls /><ApplyHost /></ApplyFlowProvider>)
+    await screen.findByText(/The outcome of operation op-c is unknown/)
+    let deliver!: (value: unknown) => void
+    api.applyOperation.mockReturnValueOnce(new Promise((resolve) => { deliver = resolve }))
+    fireEvent.click(within(bar()!).getByRole('button', { name: 'Check status' }))
+    fireEvent.click(screen.getByText('test: review'))
+    const dialog = await screen.findByRole('dialog', { name: 'Review changes' })
+    await waitFor(() => expect(within(dialog).getByText('Checking the status of the last Apply.')).toBeTruthy())
+    expect(within(dialog).queryByText('An Apply is in progress.')).toBeNull()
+    await act(async () => { deliver({ operation_id: 'op-c', state: 'completed', created_at: 1, write_state: 'possible', devices: [], result: { aborted: false, devices: [{ device_id: 1, name: 'Studio gateway', outcome: 'applied', changes: 2 }] } }) })
+    await waitFor(() => expect(within(dialog).queryByText('Checking the status of the last Apply.')).toBeNull())
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -822,6 +862,7 @@ describe('write state: no sequence of events shows a false line', () => {
     promise.catch(() => {})
     return { promise, resolve, reject }
   }
+  /** opLive: the page holds an operation that says queued or running (a submitted Apply is queued until its result or a receipt replaces it); after a reload it holds none until the first receipt arrives. */
   interface Model { hasApplied: boolean; opLive: boolean; opKnown: boolean; unsent: boolean; unsentBefore: boolean; inflightApply: boolean; recovering: boolean; unsettled: boolean }
   interface H {
     flow: ApplyFlowValue | null
@@ -890,7 +931,7 @@ describe('write state: no sequence of events shows a false line', () => {
       can: (h) => Boolean(h.flow!.preview) && !h.flow!.applyDisabled && !h.m.inflightApply && !h.m.recovering,
       run: async (h) => {
         await act(async () => { void h.flow!.runApply() })
-        h.m.unsentBefore = h.m.unsent; h.m.unsent = false; h.m.inflightApply = true; h.m.unsettled = false; h.m.opKnown = false; h.m.opLive = true
+        h.m.unsentBefore = h.m.unsent; h.m.unsent = false; h.m.inflightApply = true; h.m.unsettled = false; h.m.opKnown = false; h.m.opLive = false
       },
     },
     applySuccess: { can: (h) => h.m.inflightApply && h.applies.length > 0, run: async (h) => { next(h.applies).resolve(result(false)); await flush(); staleAll(h); h.m.inflightApply = false; h.m.opKnown = true; h.m.opLive = false; h.m.hasApplied = true } },
@@ -929,7 +970,7 @@ describe('write state: no sequence of events shows a false line', () => {
         const retained = localStorage.getItem('oonfee_last_apply_operation')
         await mount(h)
         h.m.unsent = false; h.m.unsentBefore = false; h.m.inflightApply = false
-        h.m.recovering = Boolean(retained); h.m.unsettled = false; h.m.opKnown = false; h.m.hasApplied = false; h.m.opLive = true
+        h.m.recovering = Boolean(retained); h.m.unsettled = false; h.m.opKnown = false; h.m.hasApplied = false; h.m.opLive = false
       },
     },
   }
@@ -967,6 +1008,10 @@ describe('write state: no sequence of events shows a false line', () => {
     // Site: the running / checking sentences are exact.
     expect(siteText === 'An Apply is running.', why).toBe(h.m.inflightApply || (h.m.recovering && h.m.opLive))
     expect(siteText === 'Checking the status of the last Apply.', why).toBe(!h.m.inflightApply && h.m.recovering && !h.m.opLive)
+    // The sheet's reason for a disabled Apply keeps the same distinction (carry-over 3d, 2).
+    const reason = applyReason(flow, 'sheet')
+    expect(reason === 'An Apply is in progress.', why).toBe(h.m.inflightApply || (h.m.recovering && h.m.opLive))
+    expect(reason === 'Checking the status of the last Apply.', why).toBe(!h.m.inflightApply && h.m.recovering && !h.m.opLive)
   }
 
   async function walk(names: string[]) {

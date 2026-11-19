@@ -80,13 +80,14 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { key: 'groups-list', tab: 'groups', anchor: 'groups-list', label: 'Add an access point group', help: 'Choose which access points belong to a group', terms: ['ap group', 'members', 'membership'] },
   { key: 'overrides', tab: 'groups', anchor: 'overrides', label: 'Per-device overrides', help: 'Set in each device panel, under Manage', terms: ['override', 'do not publish here', 'hide here', 'isolate clients here'] },
 
-  { key: 'integrations-adguard', tab: 'integrations', label: 'AdGuard Home', help: 'Connection and read-only check', terms: ['dns', 'adguard'] },
-  { key: 'integrations-wireguard', tab: 'integrations', label: 'WireGuard', help: 'Read-only check of a device', terms: ['vpn', 'wireguard'] },
-  { key: 'firmware-inventory', tab: 'firmware', label: 'Firmware inventory', help: 'Installed and latest available OpenWrt release per device', terms: ['openwrt', 'release', 'board'] },
-  { key: 'updates-check', tab: 'updates', label: 'Check for controller updates', help: 'Installed, latest and last checked', terms: ['version', 'release', 'upgrade'] },
-  { key: 'diagnostics-bundle', tab: 'diagnostics', label: 'Support bundle', help: 'Generate a redacted bundle for support', terms: ['logs', 'diagnostics'] },
-  { key: 'backups-export', tab: 'backups', label: 'Export a backup', help: 'An encrypted copy of controller state', terms: ['backup', 'export'] },
-  { key: 'backups-restore', tab: 'backups', label: 'Restore the controller', help: 'Preview and restore from a backup file', terms: ['restore', 'import'] },
+  { key: 'integrations-adguard', tab: 'integrations', anchor: 'integrations-adguard', label: 'AdGuard Home', help: 'Connection and read-only check', terms: ['dns', 'adguard'] },
+  { key: 'integrations-wireguard', tab: 'integrations', anchor: 'integrations-wireguard', label: 'WireGuard', help: 'Read-only check of a device', terms: ['vpn', 'wireguard'] },
+  { key: 'firmware-inventory', tab: 'firmware', anchor: 'firmware-inventory', label: 'Firmware inventory', help: 'Installed and latest available OpenWrt release per device', terms: ['openwrt', 'release', 'board'] },
+  { key: 'updates-check', tab: 'updates', anchor: 'updates-status', label: 'Check for controller updates', help: 'Installed, latest and last checked', terms: ['version', 'release', 'upgrade'] },
+  { key: 'diagnostics-bundle', tab: 'diagnostics', anchor: 'diagnostics-bundle', label: 'Support bundle', help: 'Generate a redacted bundle for support', terms: ['logs', 'diagnostics'] },
+  { key: 'diagnostics-polling', tab: 'diagnostics', anchor: 'diagnostics-polling', label: 'Poll focus and series count', help: 'Devices polled at the focus rate and time series stored', terms: ['polling', 'series', 'focus', 'telemetry'] },
+  { key: 'backups-export', tab: 'backups', anchor: 'backups-export', label: 'Export a backup', help: 'An encrypted copy of controller state', terms: ['backup', 'export'] },
+  { key: 'backups-restore', tab: 'backups', anchor: 'restore-controller', label: 'Restore the controller', help: 'Preview and restore from a backup file', terms: ['restore', 'import'] },
 ]
 
 /**

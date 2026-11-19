@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 import type { SessionInfo, ControllerUpdateStatus } from '../lib/api'
-import { Banner, Button, Card, CopyButton } from '../components/ui'
+import { Banner, Button, CopyButton } from '../components/ui'
+import { Disclosure, Group, Row } from '../components/SettingsParts'
 import { dateTimeIso, UNKNOWN } from '../lib/format'
 
 const upgradeGuide = 'https://aiden0rchad.github.io/oonfeeWRT/installation/upgrades'
@@ -42,29 +43,29 @@ export function ControllerUpdates({
   const readOnly = session.role === 'viewer'
   const canCheck = session.role === 'owner' || session.role === 'admin'
 
-  return <div className="controller-updates">
-    <Card title="Controller release status" actions={
+  return <div className="controller-updates settings-sections">
+    <Group title="Controller release status" anchor="updates-status" actions={
       canCheck && <Button disabled={refreshing} onClick={onRefresh}>{refreshing ? 'Checking…' : 'Check now'}</Button>
     }>
       <div className="controller-update-summary" aria-live="polite">
-        <span className="controller-update-state" data-state={error ? 'unavailable' : status?.state ?? 'loading'}>{stateLabel(status, error)}</span>
-        <dl className="controller-update-facts">
-          <div><dt>Installed version</dt><dd><code>{status?.current_version || 'Unknown'}</code></dd></div>
-          <div><dt>Latest release</dt><dd>{status?.latest_tag ? <code>{status.latest_tag}</code> : 'Unavailable'}</dd></div>
-          <div><dt>Last checked</dt><dd>{displayTime(status?.checked_at)}</dd></div>
-          <div><dt>Next automatic check</dt><dd>{displayTime(status?.next_check_at)}</dd></div>
-        </dl>
+        <p className="controller-update-state" data-state={error ? 'unavailable' : status?.state ?? 'loading'}>{stateLabel(status, error)}</p>
+        <div className="controller-update-facts">
+          <Row label="Installed version"><code>{status?.current_version || 'Unknown'}</code></Row>
+          <Row label="Latest release">{status?.latest_tag ? <code>{status.latest_tag}</code> : 'Unavailable'}</Row>
+          <Row label="Last checked">{displayTime(status?.checked_at)}</Row>
+          <Row label="Next automatic check">{displayTime(status?.next_check_at)}</Row>
+        </div>
         {error
           ? <div role="alert"><Banner tone="warning">The browser could not read controller release status: {error}. This installation is not being reported as current.</Banner></div>
-          : status && <p>{status.message}</p>}
+          : status && <p className="settings-note">{status.message}</p>}
         {status?.error && <div role="status"><Banner tone="warning">{status.error.message}</Banner></div>}
-        {status?.release_url && <p><a href={status.release_url} target="_blank" rel="noreferrer">View trusted release notes for {status.latest_tag}</a></p>}
-        {checkNote && !status?.error && !error && <p role="status">Checked a moment ago — try again in a minute.</p>}
-        <p className="controller-update-cache-note">Checks run automatically about twice a day.</p>
+        {status?.release_url && <p className="settings-note"><a href={status.release_url} target="_blank" rel="noreferrer">View trusted release notes for {status.latest_tag}</a></p>}
+        {checkNote && !status?.error && !error && <p role="status" className="settings-note">Checked a moment ago — try again in a minute.</p>}
+        <p className="settings-note controller-update-cache-note">Checks run automatically about twice a day.</p>
       </div>
-    </Card>
+    </Group>
 
-    {available ? <Card title={`Upgrade to ${status!.latest_tag}`}>
+    {available ? <Group title={`Upgrade to ${status!.latest_tag}`} anchor="updates-upgrade">
       <div className="controller-update-instructions">
         {readOnly && <Banner tone="warning">You have read-only controller access. Ask the deployment owner to review, back up, and perform the upgrade.</Banner>}
         <p>Read the release notes, then follow the steps below.</p>
@@ -89,17 +90,16 @@ export function ControllerUpdates({
         </>}
         <p><a href={upgradeGuide} target="_blank" rel="noreferrer">Read the complete upgrade and rollback guide</a></p>
       </div>
-    </Card> : <Card title="Upgrade guidance">
-      <p>No target-specific commands are shown until the controller has validated a strictly newer published stable release.</p>
-      <p>For planned binary or container maintenance, use the <a href={upgradeGuide} target="_blank" rel="noreferrer">upgrade and rollback guide</a> and retain a matching recovery unit.</p>
-    </Card>}
+    </Group> : <p className="settings-note">
+      No target-specific commands are shown until the controller has validated a strictly newer published stable release.
+      For planned binary or container maintenance, use the <a href={upgradeGuide} target="_blank" rel="noreferrer">upgrade and rollback guide</a> and retain a matching recovery unit.
+    </p>}
 
-    <details className="controller-update-scope">
-      <summary>What this check does and doesn't do</summary>
+    <Disclosure summary="What this check does and doesn't do">
       <p>The controller—not this browser—checks the public GitHub Releases API. It sends no credentials, account details, controller identity, or router inventory. GitHub and the network path can still observe the controller's ordinary public request IP and transport metadata.</p>
       <p>This checks only the oonfeeWRT controller executable's published stable version. It is separate from OpenWrt router firmware and cannot establish either the controller's or the routers' security posture.</p>
       <p>Read the release notes for security changes; an update notice does not establish that this controller is vulnerable or secure.</p>
       <p>This does not assess the controller's or the routers' security.</p>
-    </details>
+    </Disclosure>
   </div>
 }

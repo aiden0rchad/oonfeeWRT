@@ -1,28 +1,18 @@
-.firmware-page { display: grid; gap: 22px; max-width: 1500px; margin: 0 auto; }
-.firmware-intro { display: flex; justify-content: space-between; align-items: center; gap: 32px; border: 1px solid var(--border); border-radius: 16px; background: linear-gradient(120deg, var(--surface-1), var(--surface-2)); padding: 28px; }
-.firmware-eyebrow { color: var(--accent-text); font-size: var(--text-xs); letter-spacing: .14em; font-weight: 600; }
-.firmware-intro h2 { font-size: 24px; letter-spacing: -.03em; margin: 8px 0; }
-.firmware-intro p { color: var(--text-secondary); line-height: 1.7; max-width: 78ch; margin-bottom: 0; }
-.firmware-boundary { color: var(--text-muted); font-size: 12px; line-height: 1.9; flex-shrink: 0; }
-.firmware-boundary strong { color: var(--text-secondary); font-weight: 500; }
-.firmware-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr)); gap: 18px; }
-.firmware-device { border: 1px solid var(--border); border-radius: 15px; background: var(--surface-1); padding: 24px; min-width: 0; }
-.firmware-device > header { display: flex; gap: 12px; align-items: center; }
-.firmware-device > header > div { flex: 1; min-width: 0; }
-.firmware-device h2 { font-size: 15px; margin: 0; overflow-wrap: anywhere; }
-.firmware-device header p { color: var(--text-muted); margin: 5px 0 0; font-size: var(--text-xs); }
-.firmware-device-icon { color: var(--accent-text); background: var(--accent-soft); border-radius: 12px; padding: 10px; display: flex; }
-.firmware-version { font-size: 19px; margin: 24px 0 18px; font-weight: 500; }
-.firmware-device dl { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 9px 15px; font-size: 12px; }
-.firmware-device dt { color: var(--text-muted); }
-.firmware-device dd { margin: 0; overflow-wrap: anywhere; }
-.firmware-note { font-size: 12px; line-height: 1.7; color: var(--text-secondary); }
-.firmware-result { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border); font-size: 12px; }
-.firmware-result > strong { color: var(--accent-text); }
-.firmware-result p, .firmware-result li { color: var(--text-secondary); line-height: 1.7; }
-.firmware-result small { color: var(--text-muted); }
-.firmware-result details { margin-top: 14px; }
-.firmware-result summary { color: var(--accent-text); cursor: pointer; }
+/* Firmware (design direction 4.8): the table, one note, the results of the checks someone asked for, then the standing
+ * text about installation. The section frame is Settings.css. */
+.firmware-device-name { overflow-wrap: anywhere; }
+.firmware-boundary { color: var(--text-primary); font-weight: var(--weight-medium); }
+.firmware-result { display: grid; gap: var(--space-2); min-width: 0; font-size: var(--text-sm); line-height: calc(20 / 13); }
+.firmware-result + .firmware-result { padding-top: var(--space-4); border-top: 1px solid var(--border); }
+.firmware-result p { margin: 0; color: var(--text-secondary); }
+.firmware-result small { color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.firmware-result-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.firmware-result-subject { display: grid; min-width: 0; }
+.firmware-result-identity { color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); overflow-wrap: anywhere; }
+.firmware-result-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin: 0; font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.firmware-error { color: var(--critical); }
 .firmware-image-name { overflow-wrap: anywhere; }
-.firmware-checklist { display: grid; gap: 13px; color: var(--text-secondary); padding-left: 22px; max-width: 110ch; }
-@media (max-width: 720px) { .firmware-intro { flex-direction: column; align-items: flex-start; padding: 20px; gap: 16px; } .firmware-device { padding: 18px; } .firmware-device > header { flex-wrap: wrap; } }
+.firmware-image-facts { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: var(--space-2) var(--space-4); margin: 0; font-size: var(--text-xs); line-height: var(--leading-xs); }
+.firmware-image-facts dt { color: var(--text-secondary); }
+.firmware-image-facts dd { margin: 0; overflow-wrap: anywhere; }
+.firmware-checklist { display: grid; gap: var(--space-3); margin: 0; padding-left: var(--space-6); color: var(--text-secondary); font-size: var(--text-sm); line-height: calc(20 / 13); }

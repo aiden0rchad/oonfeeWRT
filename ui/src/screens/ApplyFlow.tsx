@@ -149,7 +149,8 @@ export function deriveWriteState(input: {
   // The Apply request's own lifetime (or a recovery that is polling), not the refresh that follows a result.
   if (applyInFlight || recoveringOperation) {
     // Recovery polling a receipt that is neither queued nor running is checking, not applying.
-    const checking = !applyInFlight && operation != null && operation.state !== 'queued' && operation.state !== 'running'
+    // No receipt yet (a reload, before the first read) is checking too: the page does not know it is running.
+    const checking = !applyInFlight && (operation == null || (operation.state !== 'queued' && operation.state !== 'running'))
     return { kind: 'applying', text: checking ? CHECKING_TEXT : RUNNING_TEXT, stagedText, staged: false }
   }
   const needsAttention = Boolean(operationID && input.canWrite && (
@@ -698,9 +699,9 @@ export function barStatus(flow: ApplyFlowValue): {
 }
 
 /** Why Apply is not available, in one line, or '' when it is. */
-function applyReason(flow: ApplyFlowValue, where: 'bar' | 'sheet' = 'bar'): string {
+export function applyReason(flow: ApplyFlowValue, where: 'bar' | 'sheet' = 'bar'): string {
   if (!flow.canWrite) return flow.readOnlyReason
-  if (flow.writeState.kind === 'applying') return 'An Apply is in progress.'
+  if (flow.writeState.kind === 'applying') return flow.writeState.text === CHECKING_TEXT ? CHECKING_TEXT : 'An Apply is in progress.'
   if (flow.busy === 'apply') return REFRESHING_TEXT
   if (flow.busy === 'preview') return 'Preview is running.'
   if (!flow.preview) return 'Preview first: Apply works on a plan you have read.'

@@ -149,6 +149,7 @@ export function Button({
   'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
   'aria-pressed': ariaPressed,
+  'aria-disabled': ariaDisabled,
 }: {
   children: ReactNode
   onClick?: MouseEventHandler<HTMLButtonElement>
@@ -159,6 +160,8 @@ export function Button({
   'aria-label'?: string
   'aria-describedby'?: string
   'aria-pressed'?: boolean
+  /** A control that stays focusable while it cannot act; the caller keeps its own click guard. */
+  'aria-disabled'?: boolean
 }) {
   return (
     <button
@@ -168,6 +171,7 @@ export function Button({
       aria-label={ariaLabel}
       aria-describedby={ariaDescribedBy}
       aria-pressed={ariaPressed}
+      aria-disabled={ariaDisabled}
       onClick={onClick}
       disabled={disabled}
       style={style}

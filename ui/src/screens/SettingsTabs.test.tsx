@@ -169,7 +169,7 @@ describe('Settings sections', () => {
   it('opens embedded Firmware directly without loading network settings or checking the catalogue', async () => {
     render(<Settings devices={[]} devicesLoaded={false} session={owner} initialTab="firmware" />)
 
-    await screen.findByRole('heading', { name: 'Gateway' })
+    await screen.findAllByText('Gateway')
     expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0) // the shell owns the page's h1
     expect(current()).toBe('Firmware')
     expect(screen.getByRole('button', { name: 'Refresh inventory' })).toBeTruthy()
@@ -181,7 +181,7 @@ describe('Settings sections', () => {
   it('follows routed section changes and loads only saved integration configuration', async () => {
     const onTabChange = vi.fn()
     const view = render(<Settings devices={[]} session={owner} initialTab="firmware" onTabChange={onTabChange} />)
-    await screen.findByRole('heading', { name: 'Gateway' })
+    await screen.findAllByText('Gateway')
 
     view.rerender(<Settings devices={[]} session={owner} initialTab="integrations" onTabChange={onTabChange} />)
 
@@ -218,7 +218,7 @@ describe('Settings sections', () => {
   it('retains viewer restrictions inside Firmware and Integrations', async () => {
     const viewer: SessionInfo = { ...owner, role: 'viewer', role_label: 'Read-only' }
     const view = render(<Settings devices={[]} session={viewer} initialTab="firmware" />)
-    await screen.findByRole('heading', { name: 'Gateway' })
+    await screen.findAllByText('Gateway')
     expect(screen.queryByRole('button', { name: 'Check OpenWrt catalogue' })).toBeNull()
 
     view.rerender(<Settings devices={[]} session={viewer} initialTab="integrations" />)
