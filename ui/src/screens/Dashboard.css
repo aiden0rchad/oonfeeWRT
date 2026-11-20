@@ -211,10 +211,16 @@
 
 .dash-fleet > li {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
   min-height: 32px;
+}
+
+/* A count stays with its word: "1 / paused" across two lines reads as two facts. */
+.dash-fleet .ui-status {
+  white-space: nowrap;
 }
 
 .dash-fleet > li:not(:last-child)::after {

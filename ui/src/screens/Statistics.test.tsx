@@ -63,7 +63,7 @@ function metric(kind: string): DashboardMetric {
 
 function dashboard(seriesKey: string | null = 'wan-proof-key'): Dashboard {
   return {
-    devices: { total: 1, online: 1, offline: 0, pending: 0, unknown: 0 },
+    devices: { total: 1, online: 1, offline: 0, pending: 0, paused: 0, unknown: 0 },
     wireless_clients: 0,
     wireless_clients_complete: true,
     known_devices: 0,

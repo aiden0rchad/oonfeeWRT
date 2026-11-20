@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS devices (
   last_seen    INTEGER,
   poll_state   TEXT NOT NULL DEFAULT 'baseline', -- 'baseline'|'focused'|'quiesced'|'backoff'
   poll_interval_s INTEGER NOT NULL DEFAULT 0,    -- per-device baseline; 0 = controller default (migration v4)
-  management_mode TEXT NOT NULL DEFAULT 'managed' CHECK (management_mode IN ('managed','monitor_only'))
+  management_mode TEXT NOT NULL DEFAULT 'managed' CHECK (management_mode IN ('managed','monitor_only')),
+  paused_at    INTEGER                   -- unix; NULL = polled, else an operator's pause began then (migration v26)
 );
 
 -- ===== site model (desired state) =====

@@ -168,7 +168,8 @@ const accessPoints: DashboardAccessPoint[] = devices.filter((device) => device.f
 const baseDashboard: Dashboard = {
   devices: {
     total: devices.length, online: devices.filter((device) => device.status === 'online').length,
-    offline: devices.filter((device) => device.status === 'offline').length, pending: 0, unknown: 0,
+    offline: devices.filter((device) => device.status === 'offline').length, pending: 0,
+    paused: devices.filter((device) => device.status === 'paused').length, unknown: 0,
   },
   wireless_clients: clients.filter((client) => client.online && client.connection === 'wireless').length,
   wireless_clients_complete: true, known_devices: clients.length, active_devices: clients.filter((client) => client.online).length,

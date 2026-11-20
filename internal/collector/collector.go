@@ -325,6 +325,35 @@ func (c *Collector) Remove(deviceID int64) {
 	}()
 }
 
+// Park stops polling a device without contacting it: the operator's pause.
+//
+// Remove hands the session back with session.destroy, which is a request to
+// the router, and a pause promises none. Park cancels a cycle already in
+// flight, waits for it to unwind, and closes only local connections; the
+// token expires on the router's own idle timer. When Park returns, no request
+// for this device starts and none is still being sent. A request that reached
+// the router before Park was called is not undone, and its snapshot is
+// discarded like any after Remove.
+func (c *Collector) Park(deviceID int64) {
+	c.mu.Lock()
+	p, ok := c.pollers[deviceID]
+	delete(c.pollers, deviceID)
+	c.mu.Unlock()
+	if !ok {
+		return
+	}
+	p.stop()
+	p.mu.Lock()
+	abort := p.abort
+	p.mu.Unlock()
+	if abort != nil {
+		abort()
+	}
+	p.cycleMu.Lock()
+	p.closeClient()
+	p.cycleMu.Unlock()
+}
+
 func (c *Collector) launch(p *poller) {
 	c.wg.Add(1)
 	go func() {
@@ -416,7 +445,8 @@ func (c *Collector) Rediscover(deviceID int64) {
 const ifaceSettleDelay = 10 * time.Second
 
 // Quiesced reports that polling is suspended for a device, which the UI shows
-// as "paused during a configuration change" rather than as a gap in the data.
+// as "suspended during an apply" rather than as a gap in the data. Not the
+// operator's pause: a paused device has no poller at all (see Park).
 func (c *Collector) Quiesced(deviceID int64) bool {
 	c.mu.Lock()
 	p := c.pollers[deviceID]
@@ -962,9 +992,12 @@ type poller struct {
 	// poll can still publish a snapshot under a device ID that may be reused.
 	emitMu sync.RWMutex
 
-	mu      sync.Mutex
-	target  Target
-	client  *ubus.Client
+	mu     sync.Mutex
+	target Target
+	client *ubus.Client
+	// abort cancels the running cycle's context. Set by run; only Park uses
+	// it, because Remove lets an in-flight poll finish.
+	abort   context.CancelFunc
 	ifaces  []string
 	ifaceAt time.Time
 	// ifaceRefetchAt schedules a SECOND re-read after an apply. See Rediscover:
@@ -1065,6 +1098,11 @@ func newPoller(c *Collector, t Target) *poller {
 }
 
 func (p *poller) run(ctx context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	p.mu.Lock()
+	p.abort = cancel
+	p.mu.Unlock()
 	initial := p.stagger()
 	timer := time.NewTimer(initial)
 	defer timer.Stop()
@@ -1213,6 +1251,9 @@ func (p *poller) stagger() time.Duration {
 func (p *poller) tick(ctx context.Context) {
 	p.cycleMu.Lock()
 	defer p.cycleMu.Unlock()
+	if p.stopped() {
+		return // a cycle that woke as Park or Remove closed done
+	}
 
 	p.mu.Lock()
 	if p.quiesce > 0 {
@@ -1318,6 +1359,9 @@ func (p *poller) tick(ctx context.Context) {
 func (p *poller) tickAux(ctx context.Context) {
 	p.cycleMu.Lock()
 	defer p.cycleMu.Unlock()
+	if p.stopped() {
+		return
+	}
 
 	p.mu.Lock()
 	if p.quiesce > 0 {
@@ -1638,6 +1682,15 @@ func (p *poller) stop() {
 	p.emitMu.Lock()
 	p.stopMu.Do(func() { close(p.done) })
 	p.emitMu.Unlock()
+}
+
+func (p *poller) stopped() bool {
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (p *poller) closeClient() {

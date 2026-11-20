@@ -24,7 +24,7 @@ import (
 
 // Provisioner is what the API needs from the daemon to preview and apply.
 type Provisioner interface {
-	Preview(ctx context.Context) (*PreviewResult, error)
+	Preview(ctx context.Context, includePaused []int64) (*PreviewResult, error)
 	ApplySite(ctx context.Context, req ApplyRequest) (*ApplyResult, error)
 }
 
@@ -125,6 +125,10 @@ type DevicePreview struct {
 	// Error means this device could not be planned at all. The others are still
 	// reported: one unreachable AP must not blank the whole screen.
 	Error string `json:"error,omitempty"`
+	// Paused means polling of this device is paused, so this preview did not
+	// contact it and an apply leaves it out. A preview that names it in
+	// include_paused plans it instead, for an apply that selects it by hand.
+	Paused bool `json:"paused,omitempty"`
 	// CapabilityCause names a recent capability change when this device has
 	// something unexplained — an omission, a block, a plan that does nothing.
 	// Present only when there is something to explain; a past change on a
@@ -958,7 +962,16 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "provisioning is not available")
 		return
 	}
-	res, err := s.Provision.Preview(r.Context())
+	var includePaused []int64
+	for _, raw := range r.URL.Query()["include_paused"] {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			writeErr(w, http.StatusBadRequest, "include_paused must be a device id")
+			return
+		}
+		includePaused = append(includePaused, id)
+	}
+	res, err := s.Provision.Preview(r.Context(), includePaused)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

@@ -20,6 +20,7 @@ canonicalizing the compatibility `role`, then rebuilds the guard from both
 `functions_json` and `role` so a disagreement cannot bypass it. Schema 24 adds
 bounded controller alert rules, incidents, delivery state, and an encrypted
 webhook destination. Schema 25 adds the encrypted AdGuard Home connection.
+Schema 26 adds `devices.paused_at`, an operator's pause of polling.
 The v0.1.5 release remains a schema-23 checkpoint; v0.1.6 uses schema 25.
 The published `v0.1.0-rc.1`, v40 artifact, and
 their hardware evidence remain historical schema-17 checkpoints; they do not
@@ -40,7 +41,7 @@ go run ./tools/applyone /absolute/path/to/oonfeewrt.db DEVICE_HOST
 ```
 
 The first five open SQLite with `mode=ro` plus `query_only`. This source build
-requires schema 25 and `secret_state.scrub_complete=1`; they never migrate,
+requires schema 26 and `secret_state.scrub_complete=1`; they never migrate,
 finish a scrub or
 repair a colliding/partial observability table. Start the controller writable
 first when upgrading an older database.

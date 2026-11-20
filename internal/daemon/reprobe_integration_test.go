@@ -183,7 +183,7 @@ func TestIntegrationPreviewExplainsItselfAfterACapabilityLoss(t *testing.T) {
 	}
 
 	// No capability history yet: the omission stands on its own.
-	res, err := d.Preview(ctx)
+	res, err := d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatalf("preview: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestIntegrationPreviewExplainsItselfAfterACapabilityLoss(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err = d.Preview(ctx)
+	res, err = d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatalf("second preview: %v", err)
 	}
@@ -356,7 +356,7 @@ func TestIntegrationMeshPreviewsAgainstRealHardware(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err := d.Preview(ctx)
+	prev, err := d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatalf("preview: %v", err)
 	}
@@ -504,7 +504,7 @@ func TestIntegrationMeshAppliesToRealHardware(t *testing.T) {
 	meshOK := caps.Can(capability.FeatMesh)
 	t.Logf("this device reports 802.11s: %s", caps.State(capability.FeatMesh))
 
-	prev, err := d.Preview(ctx)
+	prev, err := d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatalf("preview: %v", err)
 	}

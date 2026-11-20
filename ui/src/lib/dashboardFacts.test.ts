@@ -92,7 +92,7 @@ describe('reachability', () => {
 
 describe('device facts', () => {
   const counts = (over: Partial<Dashboard['devices']>): Dashboard['devices'] =>
-    ({ total: 4, online: 4, offline: 0, pending: 0, unknown: 0, ...over })
+    ({ total: 4, online: 4, offline: 0, pending: 0, paused: 0, unknown: 0, ...over })
 
   it('flags state counts that do not add up to the total', () => {
     expect(deviceStateMismatch(counts({}))).toBe(false)

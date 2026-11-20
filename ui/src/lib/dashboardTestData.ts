@@ -8,7 +8,7 @@ export const metric = (over: Partial<DashboardMetric> = {}): DashboardMetric => 
 })
 
 export const dashboard = (over: Partial<Dashboard> = {}): Dashboard => ({
-  devices: { total: 3, online: 3, offline: 0, pending: 0, unknown: 0 },
+  devices: { total: 3, online: 3, offline: 0, pending: 0, paused: 0, unknown: 0 },
   wireless_clients: 5,
   wireless_clients_complete: true,
   known_devices: 9,

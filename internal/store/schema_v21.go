@@ -26,6 +26,9 @@ func verifySchemaV21(ctx context.Context, q schemaInspector) error {
 		{name: "poll_state", typeName: "TEXT", notNull: 1, defaultSQL: schemaDefault("'baseline'")},
 		{name: "poll_interval_s", typeName: "INTEGER", notNull: 1, defaultSQL: schemaDefault("0")},
 		{name: "management_mode", typeName: "TEXT", notNull: 1, defaultSQL: schemaDefault("'managed'")},
+		// Added by migration 26 and verified here because the column list is
+		// exact: an operator's pause, NULL when the device is polled.
+		{name: "paused_at", typeName: "INTEGER"},
 	}); err != nil {
 		return fmt.Errorf("store: schema v21 attestation: %w", err)
 	}

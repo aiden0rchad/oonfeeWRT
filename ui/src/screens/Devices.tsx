@@ -349,7 +349,7 @@ function isDeviceTab(value: string): value is DeviceTab {
   return DEVICE_TABS.some((tab) => tab.id === value)
 }
 
-const DEVICE_STATES: Device['status'][] = ['online', 'offline', 'pending', 'unknown']
+const DEVICE_STATES: Device['status'][] = ['online', 'offline', 'pending', 'paused', 'unknown']
 /** Memory use at or above this share is drawn in the warning colour. */
 const MEMORY_WARN = 90
 /** The trend series are 5-minute buckets, so asking more often returns the same data. */
@@ -379,14 +379,18 @@ function matchesSearch(device: Device, term: string): boolean {
     .some((value) => value.toLocaleLowerCase().includes(term))
 }
 
-function faceTone(status: Device['status']): 'neutral' | 'warning' | 'critical' | 'unknown' {
-  return status === 'online' ? 'neutral' : status === 'offline' ? 'critical' : status === 'pending' ? 'warning' : 'unknown'
+function faceTone(status: Device['status']): 'neutral' | 'warning' | 'critical' | 'paused' | 'unknown' {
+  return status === 'online' ? 'neutral' : status === 'offline' ? 'critical' : status === 'pending' ? 'warning' : status === 'paused' ? 'paused' : 'unknown'
 }
 
 /** A vital the row cannot show, with the reason that fits the case. Never 0, never a bare dash. */
 function vitalGap(device: Device, missing: string) {
   if (device.vitals === undefined) return <Unknown why="this controller version does not report device vitals" />
-  if (device.vitals === null) return <Unknown why="this device has not been polled successfully since the controller started" />
+  if (device.vitals === null) {
+    return <Unknown why={device.status === 'paused'
+      ? 'polling of this device is paused, so it has not been polled since the controller started'
+      : 'this device has not been polled successfully since the controller started'} />
+  }
   return <Unknown why={missing || 'the device did not report this'} />
 }
 
@@ -398,7 +402,7 @@ function vitalGap(device: Device, missing: string) {
 function Stale({ device, children }: { device: Device; children: ReactNode }) {
   if (device.status === 'online') return <>{children}</>
   return (
-    <span className="device-stale" title="From the last successful poll; the device is not online now.">
+    <span className="device-stale" title={device.status === 'paused' ? 'From the last successful poll; polling of this device is paused.' : 'From the last successful poll; the device is not online now.'}>
       {children}
       {device.vitals && <span className="dg-sr-only">, <Age seconds={device.vitals.as_of} prefix="last polled " /></span>}
     </span>
@@ -559,7 +563,11 @@ export function DeviceDetailPanel({
         .then((report) => {
           if (generation === loadGeneration.current) setOverhead(report)
         })
-        .catch(() => {})
+        // A device with no poller (paused, or not polled yet) has no overhead:
+        // the section goes rather than showing the cost of a poller that is gone.
+        .catch(() => {
+          if (generation === loadGeneration.current) setOverhead(null)
+        })
     } else {
       setErr(detailResult.reason instanceof Error ? detailResult.reason.message : String(detailResult.reason))
     }
@@ -633,7 +641,9 @@ export function DeviceDetailPanel({
   const row = listed?.id === id ? listed : undefined
   const face = detail ?? row
   const name = face ? face.name || face.mac : 'Device'
-  const status = detail ? (stats ? 'online' : detail.status) : face?.status
+  // A paused device has no poller, so a live frame that is still in its 30 s
+  // window describes the time before the pause, not now.
+  const status = detail ? (detail.status === 'paused' ? 'paused' : stats ? 'online' : detail.status) : face?.status
   const meta = face && <>
     {status && <Status value={status} />}
     <span>{functionNames(deviceFunctions(face))}</span>
@@ -717,9 +727,14 @@ export function DeviceDetailPanel({
         detail.interfaces[0]
       : detail.wan_interface ?? undefined
   const foreign = stats ? stats.aps.filter((ap) => originOf.get(ap.iface)?.origin === 'foreign') : []
+  // Nothing is recorded while a device is paused, so the shared "telemetry is
+  // written every five minutes" would tell the operator to wait for nothing.
+  const pausedEmpty = detail.status === 'paused'
+    ? 'Nothing in this window — polling of this device is paused, so nothing is recorded until it is resumed'
+    : undefined
 
   const overview = <>
-    <PanelSection><PanelVitals stats={stats} listed={row} /></PanelSection>
+    <PanelSection><PanelVitals stats={detail.status === 'paused' ? null : stats} listed={row} /></PanelSection>
     <PanelSection title="Properties">
       <PropList>
         <PropRow label="Address" copy={!!detail.host}>{detail.host}</PropRow>
@@ -739,14 +754,25 @@ export function DeviceDetailPanel({
         <PropRow label="Poll rate">
           {/* The live frame wins: `detail` comes from a REST refresh every 30 s
               and would show the tier this panel had before it subscribed. */}
-          {detail.quiesced ? 'paused for an apply' : (stats?.tier ?? detail.tier ?? detail.poll_state)}
+          {detail.status === 'paused'
+            ? 'not polled (paused)'
+            : detail.quiesced ? 'suspended during an apply' : (stats?.tier ?? detail.tier ?? detail.poll_state)}
         </PropRow>
         <PropRow label="Last seen">
-          {stats ? 'just now (live)' : detail.last_seen ? <Age seconds={detail.last_seen} /> : <Unknown why="never polled" />}
+          {stats && detail.status !== 'paused'
+            ? 'just now (live)'
+            : detail.last_seen
+              ? <><Age seconds={detail.last_seen} />{detail.status === 'unknown' && ' · waiting for its first poll'}</>
+              : <Unknown why="never polled" />}
         </PropRow>
-        {stats && <PropRow label="Poll time">{stats.poll_ms} ms</PropRow>}
+        {stats && detail.status !== 'paused' && <PropRow label="Poll time">{stats.poll_ms} ms</PropRow>}
       </PropList>
-      {!stats && (
+      {detail.status === 'paused' ? (
+        <div className="panel-vitals-note">
+          Polling is paused, so opening this panel does not poll the device. The values above are from the last poll
+          before the pause. Resume polling on the Manage tab.
+        </div>
+      ) : !stats && (
         <div className="panel-vitals-note">
           Opening this panel subscribes to this device, which raises its poll rate. Live values appear on the next poll
           — a few seconds.
@@ -775,6 +801,7 @@ export function DeviceDetailPanel({
           colour="var(--series-1)"
           range={24}
           height={96}
+          emptyNote={pausedEmpty}
         />
       </PanelSection>
     )}
@@ -932,6 +959,7 @@ export function DeviceDetailPanel({
           floor="zero"
           colour="var(--series-1)"
           range={range}
+          emptyNote={pausedEmpty}
         />
       </PanelSection>
     )}
@@ -979,6 +1007,7 @@ export function DeviceDetailPanel({
           minSpan={1}
           note="BSS load, as hostapd advertises it to clients"
           range={range}
+          emptyNote={pausedEmpty}
         />
       </PanelSection>
     ))}
@@ -995,7 +1024,7 @@ export function DeviceDetailPanel({
           colour="var(--series-5)"
           minSpan={1}
           note="the driver's own busy/active ratio, read only while this panel is open"
-          emptyNote={
+          emptyNote={pausedEmpty ??
             'Nothing in this window. The survey this comes from is too ' +
             'expensive for the idle budget, so it is recorded only while this ' +
             'panel is open. Leave it open — waiting with it closed will not ' +
@@ -1014,6 +1043,7 @@ export function DeviceDetailPanel({
         format={loadAverage}
         colour="var(--series-4)"
         range={range}
+        emptyNote={pausedEmpty}
       />
     </PanelSection>
   </>
@@ -1023,7 +1053,19 @@ export function DeviceDetailPanel({
       <DeviceName detail={detail} onRenamed={refresh} />
     </PanelSection>
 
-    {overhead && (
+    {detail.adopted && (
+      <PausePolling
+        key={id}
+        deviceID={id}
+        pausedAt={detail.paused_at ?? null}
+        onChanged={async () => {
+          setStats(null)
+          await refresh()
+        }}
+      />
+    )}
+
+    {overhead && detail.status !== 'paused' && (
       <ManagementOverhead
         report={overhead}
         deviceID={id}
@@ -1167,7 +1209,7 @@ function PanelVitals({ stats, listed }: { stats: LiveStats | null; listed?: Devi
       <div>
         <dt>Uptime</dt>
         {/* An uptime from an old poll is not today's uptime: it stands in only while the device is online. */}
-        <dd>{cell(stats?.uptime, listed?.status === 'online' ? listed.vitals?.uptime_s : null, listed?.status === 'online' ? 'the device did not report its uptime' : 'the device is not online, so its last uptime is not current', duration)}</dd>
+        <dd>{cell(stats?.uptime, listed?.status === 'online' ? listed.vitals?.uptime_s : null, listed?.status === 'online' ? 'the device did not report its uptime' : listed?.status === 'paused' ? 'polling is paused, so its last uptime is not current' : 'the device is not online, so its last uptime is not current', duration)}</dd>
       </div>
     </dl>
   )
@@ -1247,7 +1289,7 @@ function ManagementOverhead({
     <PanelSection title="Management overhead">
       <PropList>
         <PropRow label="Poll interval">
-          {o.quiesced ? 'paused for an apply' : <><Quantity text={withUnit(o.interval_seconds, 's')} /> ({o.tier})</>}
+          {o.quiesced ? 'suspended during an apply' : <><Quantity text={withUnit(o.interval_seconds, 's')} /> ({o.tier})</>}
         </PropRow>
         <PropRow label="Scheduled poll rate">
           <span style={{ color: overBudget ? 'var(--warning)' : undefined }}>{decimal(o.polls_per_minute, 2)}/min</span>
@@ -1332,6 +1374,64 @@ function ManagementOverhead({
           </>
         )}
       </div>
+    </PanelSection>
+  )
+}
+
+/**
+ * Pause and resume, beside the poll interval they suspend. A pause writes
+ * nothing to the router: the controller stops asking the device and keeps its
+ * record, configuration and history. Persisted, so a restart does not resume it.
+ */
+function PausePolling({ deviceID, pausedAt, onChanged }: {
+  deviceID: number
+  pausedAt: number | null
+  onChanged: () => Promise<void>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const paused = pausedAt !== null
+
+  async function change(next: boolean) {
+    if (busy) return
+    setBusy(true)
+    setErr('')
+    try {
+      await api.setDevicePaused(deviceID, next)
+      await onChanged()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <PanelSection title="Polling">
+      <PropList>
+        <PropRow label="State">
+          {paused
+            ? <span className="panel-state"><Status value="paused" /><Age seconds={pausedAt} /></span>
+            : 'Polled by the controller'}
+        </PropRow>
+      </PropList>
+      <div>
+        {/* aria-disabled, not disabled: a disabled button drops keyboard focus to the page, and the person who
+            pressed it would have to find their place again once the change lands. */}
+        <Button onClick={() => void change(!paused)} aria-disabled={busy}>
+          {busy ? (paused ? 'Resuming…' : 'Pausing…') : paused ? 'Resume polling' : 'Pause polling'}
+        </Button>
+      </div>
+      {err && (
+        <div role="alert">
+          <Banner tone="critical">Polling was not {paused ? 'resumed' : 'paused'}: {err}</Banner>
+        </div>
+      )}
+      <p className="panel-note">
+        {paused
+          ? 'Nothing asks this device while it is paused. It is shown as paused, not offline, and it can neither raise nor clear an offline alert. Its record and history are kept. Explicit actions below still contact it.'
+          : 'Stops the controller asking this device, without removing it. Nothing is sent to the router; its record, configuration and history are kept, and the pause survives a controller restart.'}
+      </p>
     </PanelSection>
   )
 }
@@ -2211,7 +2311,7 @@ function Reprobe({ deviceID, onProbed, onBusy }: { deviceID: number; onProbed: (
       </Button>
       <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
         Re-reads what this device can do. Runs automatically after a firmware change; do it by hand after installing a
-        package or widening the ACL. It is a burst of reads, so polling pauses while it runs.
+        package or widening the ACL. It is a burst of reads, so routine polling is suspended while it runs.
       </div>
 
       {err && (

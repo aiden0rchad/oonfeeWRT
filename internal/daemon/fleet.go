@@ -17,12 +17,14 @@ import (
 	"github.com/aiden0rchad/oonfeewrt/internal/ubus"
 )
 
-// StartCollector begins polling every adopted device in the inventory.
+// StartCollector begins polling every adopted device in the inventory that an
+// operator has not paused.
 //
 // Devices that are not adopted are skipped rather than failed: a pending device
 // has no credential to unseal, and polling it would produce a stream of
 // authentication errors that look like a broken device instead of one that has
-// simply not been set up yet.
+// simply not been set up yet. A paused device is skipped because the pause is
+// persisted precisely so that a restart does not undo it.
 func (d *Daemon) StartCollector(ctx context.Context, opts collector.Options) error {
 	if opts.Log == nil {
 		opts.Log = d.Log
@@ -35,7 +37,7 @@ func (d *Daemon) StartCollector(ctx context.Context, opts collector.Options) err
 	}
 	adopted := 0
 	for _, dev := range devices {
-		if !dev.Adopted() {
+		if !dev.Adopted() || dev.Paused() {
 			continue
 		}
 		c.Add(d.target(dev))
@@ -105,11 +107,59 @@ func deviceConnectionKey(dev *store.Device) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// Track brings a newly adopted device into the poll loop.
+// Track brings an adopted device into the poll loop, or refreshes its target,
+// and takes a paused one out of it.
+//
+// The pause is read from the store under trackMu rather than taken from dev:
+// callers pass rows they read earlier (an ACL refresh, a re-probe, adoption's
+// in-memory record), and one read before a pause landed must not re-register
+// the poller the pause just removed. A pause commits before it re-tracks, so
+// whichever Track takes the lock after the commit sees it.
+//
+// It fails closed. When the stored pause cannot be read, no poller is added;
+// one already running is left alone unless the caller's own row says paused.
+// Taking a device out is always by Park, which sends the router nothing.
 func (d *Daemon) Track(dev *store.Device) {
-	if c := d.collectorRef(); c != nil && dev.Adopted() {
-		c.Add(d.target(dev))
+	c := d.collectorRef()
+	if c == nil || !dev.Adopted() {
+		return
 	}
+	d.trackMu.Lock()
+	defer d.trackMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	fresh, err := d.Store.DeviceByID(ctx, dev.ID)
+	cancel()
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		// Deleted since the caller read it; deletion removes its own poller.
+		return
+	case err != nil:
+		d.Log.Warn("could not re-read a device's pause, so it was not added to the poll loop",
+			"device", dev.ID, "err", err)
+		if dev.Paused() {
+			c.Park(dev.ID)
+		}
+		return
+	case fresh.Paused():
+		c.Park(dev.ID)
+		return
+	}
+	c.Add(d.target(dev))
+}
+
+// Park takes a device out of the poll loop without contacting it. The pause
+// endpoint calls it once the pause has committed and before anything re-reads
+// the row, so a store that cannot be read afterwards cannot leave the device
+// polled. Under trackMu, so a Track holding a row read before the pause either
+// finishes first and is undone here, or runs after and reads the pause.
+func (d *Daemon) Park(deviceID int64) {
+	c := d.collectorRef()
+	if c == nil {
+		return
+	}
+	d.trackMu.Lock()
+	defer d.trackMu.Unlock()
+	c.Park(deviceID)
 }
 
 // registerDevice makes inventory identity creation and collector registration

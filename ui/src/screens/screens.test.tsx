@@ -41,6 +41,7 @@ const api = {
   deviceTrends: vi.fn(() => new Promise(() => {})),
   overhead: vi.fn(),
   setPollInterval: vi.fn(),
+  setDevicePaused: vi.fn(),
   reprobe: vi.fn(),
   refreshACL: vi.fn(),
   lldpCapability: vi.fn(),
@@ -2191,6 +2192,75 @@ describe('Devices — re-probe panel', () => {
     expect(within(panel).getByText('Access point · Switch')).toBeTruthy()
     fireEvent.click(within(panel).getByRole('button', { name: 'Rename ap-1' }))
     expect(within(panel).getByLabelText('New name for ap-1')).toBeTruthy()
+  })
+
+  it('pauses polling from Manage and draws the device as paused, never offline or live', async () => {
+    const pausedAt = Math.floor(Date.now() / 1000) - 120
+    api.setDevicePaused.mockImplementation(async (_id: number, paused: boolean) => {
+      api.device.mockResolvedValue(paused ? { ...detail, status: 'paused', paused_at: pausedAt } : detail)
+      return { paused_at: paused ? pausedAt : null, changed: true }
+    })
+    await openPanel('Manage')
+    const panel = screen.getByRole('dialog', { name: 'ap-1' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Pause polling' }))
+    await within(panel).findByRole('button', { name: 'Resume polling' })
+    expect(api.setDevicePaused).toHaveBeenCalledWith(1, true)
+
+    const states = () => within(panel).getAllByText('paused', { selector: '.ui-status-word' })
+      .map((word) => word.closest('.ui-status')?.getAttribute('data-tone'))
+    expect(states().length).toBeGreaterThanOrEqual(2) // the panel header and the Polling section
+    expect(states().every((tone) => tone === 'paused')).toBe(true)
+    // The overhead of a poller that no longer exists is not shown.
+    expect(within(panel).queryByText('Management overhead')).toBeNull()
+
+    // A live frame from before the pause must not turn the header back to online.
+    act(() => pushLive({
+      type: 'stats', device_id: 1, ts: Math.floor(Date.now() / 1000), tier: 'focused',
+      uptime: 10, load1: 0.1, poll_ms: 5, clients: 0, degraded: 0, aps: [], stations: [],
+    }))
+    expect(within(panel).queryByText('online')).toBeNull()
+    expect(within(panel).queryByText('offline')).toBeNull()
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Resume polling' }))
+    await within(panel).findByRole('button', { name: 'Pause polling' })
+    expect(api.setDevicePaused).toHaveBeenLastCalledWith(1, false)
+  })
+
+  it('draws a paused row apart from offline in the face and the summary', async () => {
+    const { Devices } = await import('./Devices')
+    render(<Devices devices={[
+      { ...detail, id: 1, name: 'ap-1', status: 'paused', paused_at: 1 },
+      { ...detail, id: 2, mac: '02:00:00:00:00:02', name: 'ap-2', status: 'offline' },
+    ] as never} onAdopt={() => {}} onChanged={() => {}} />)
+    const tone = (name: string) => {
+      const face = screen.getByText(name).closest('.device-face')!
+      const state = face.querySelector('.device-face-state')!
+      return [state.textContent, state.getAttribute('data-tone'), face.querySelector('.device-face-dot')?.getAttribute('data-tone')]
+    }
+    expect(tone('ap-1')).toEqual(['paused', 'paused', 'paused'])
+    expect(tone('ap-2')).toEqual(['offline', 'critical', 'critical'])
+    expect(screen.getByText('2 devices · 1 offline · 1 paused')).toBeTruthy()
+  })
+
+  it('says nothing is recorded while paused, rather than asking the operator to wait for telemetry', async () => {
+    api.device.mockResolvedValue({ ...detail, status: 'paused', paused_at: Math.floor(Date.now() / 1000) - 7200 })
+    await openPanel('Overview')
+    const panel = screen.getByRole('dialog', { name: 'ap-1' })
+    const paused = /polling of this device is paused, so nothing is recorded until it is resumed/
+    expect((await within(panel).findAllByText(paused)).length).toBeGreaterThanOrEqual(1)
+    expect(within(panel).queryByText(/telemetry is written every five minutes/)).toBeNull()
+
+    fireEvent.click(within(panel).getByRole('tab', { name: 'Insights' }))
+    expect((await within(panel).findAllByText(paused)).length).toBeGreaterThanOrEqual(2) // throughput and load
+    expect(within(panel).queryByText(/telemetry is written every five minutes/)).toBeNull()
+  })
+
+  it('says a resumed device is waiting for its first poll, not that its old last-seen is current', async () => {
+    api.device.mockResolvedValue({ ...detail, status: 'unknown', last_seen: Math.floor(Date.now() / 1000) - 3600 })
+    await openPanel('Overview')
+    const panel = screen.getByRole('dialog', { name: 'ap-1' })
+    const row = (await within(panel).findByText('Last seen')).closest('div') as HTMLElement
+    expect(row.textContent).toMatch(/ago · waiting for its first poll/)
   })
 
   it('keeps a per-device override toggle at the requested value while its refresh is pending', async () => {

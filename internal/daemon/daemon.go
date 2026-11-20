@@ -98,6 +98,10 @@ type Daemon struct {
 	// operation may cross the other's boundary.
 	telemetryLifecycle sync.Mutex
 
+	// trackMu serialises Track, so that its read of a device's pause and the
+	// poller registration that follows are one step. See Track.
+	trackMu sync.Mutex
+
 	// api is built in routes(), which Open calls; it is kept so the maintenance
 	// tick can sweep expired sessions.
 	api *api.Server

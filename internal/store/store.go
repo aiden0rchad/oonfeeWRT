@@ -28,7 +28,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the migration level this build expects.
-const schemaVersion = 25
+const schemaVersion = 26
 
 // secretSchemaVersion is the one-time plaintext-to-ciphertext migration. Keep
 // it explicit: a future schema bump must never re-run it against already
@@ -512,6 +512,14 @@ var migrations = map[int][]string{
 		`CREATE INDEX IF NOT EXISTS client_observations_mac
 		   ON client_observations(mac)`,
 	},
+	26: {
+		// An operator's pause: the device keeps its record, history and
+		// configuration, and the collector registers no poller for it. NULL is
+		// "not paused"; the value is when the pause began, so a paused device
+		// can say since when it has not been polled. Every existing device is
+		// polled, so the column starts NULL for all of them.
+		`ALTER TABLE devices ADD COLUMN paused_at INTEGER`,
+	},
 }
 
 // DB is the controller's database handle.
@@ -994,7 +1002,14 @@ type Device struct {
 	// PollInterval is a per-device baseline interval in seconds; 0 uses the
 	// controller default. Only ever loosens the rate — see migration 4.
 	PollInterval int
+	// PausedAt is when an operator paused polling of this device, or nil
+	// when it is polled. A pause is not a reachability fact: a paused device
+	// is never offline, because nothing is asking it (migration 26).
+	PausedAt *int64
 }
+
+// Paused reports whether an operator has paused polling of this device.
+func (d Device) Paused() bool { return d.PausedAt != nil }
 
 // Adopted reports whether adoption completed.
 func (d Device) Adopted() bool { return d.AdoptedAt != nil }
@@ -1139,7 +1154,7 @@ func (db *DB) Devices(ctx context.Context) ([]*Device, error) {
 const deviceCols = `SELECT id, mac, host, port, scheme, COALESCE(cert_fp,''),
  COALESCE(host_key_fp,''), name, role, management_mode, adopted_at, cred_enc,
  COALESCE(class,''), caps_json, COALESCE(fw_release,''), last_seen, poll_state,
- COALESCE(poll_interval_s,0), COALESCE(functions_json,'') FROM devices`
+ COALESCE(poll_interval_s,0), COALESCE(functions_json,''), paused_at FROM devices`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -1149,7 +1164,7 @@ func scanDevice(s scanner) (*Device, error) {
 	err := s.Scan(&d.ID, &d.MAC, &d.Host, &d.Port, &d.Scheme, &d.CertFP,
 		&d.HostKeyFP, &d.Name, &d.Role, &d.ManagementMode, &d.AdoptedAt, &d.CredEnc, &d.Class,
 		&d.CapsJSON, &d.FWRelease, &d.LastSeen, &d.PollState, &d.PollInterval,
-		&functionsJSON)
+		&functionsJSON, &d.PausedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1210,6 +1225,38 @@ func (db *DB) SetPollInterval(ctx context.Context, id int64, seconds int) error 
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SetDevicePaused records an operator's pause (at is its time) or clears it
+// (at is nil), and reports whether the stored state changed. Pausing a paused
+// device keeps the original time: "paused since" must not move because a
+// second request arrived.
+//
+// A narrow write like SetPollInterval: the collector reads this column to
+// decide whether a device gets a poller, and nothing else about the row is the
+// pause's business.
+func (db *DB) SetDevicePaused(ctx context.Context, id int64, at *int64) (bool, error) {
+	query := `UPDATE devices SET paused_at=? WHERE id=? AND paused_at IS NULL`
+	args := []any{at, id}
+	if at == nil {
+		query = `UPDATE devices SET paused_at=NULL WHERE id=? AND paused_at IS NOT NULL`
+		args = []any{id}
+	}
+	res, err := db.sql.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, fmt.Errorf("store: set device %d paused: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return true, nil
+	}
+	var exists int
+	if err := db.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM devices WHERE id=?`, id).Scan(&exists); err != nil {
+		return false, fmt.Errorf("store: set device %d paused: %w", id, err)
+	}
+	if exists == 0 {
+		return false, ErrNotFound
+	}
+	return false, nil
 }
 
 // SetName renames a device.

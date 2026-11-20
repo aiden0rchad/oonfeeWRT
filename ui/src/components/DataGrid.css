@@ -67,10 +67,17 @@
 .dg-toolbar-right { margin-left: auto; }
 .dg-toolbar-right:empty { display: none; }
 
-.dg-count,
 .dg-stale {
   color: var(--text-secondary);
   white-space: nowrap;
+}
+
+/* The count can be a sentence of states ("3 devices · 1 offline · 1 paused"):
+   it wraps rather than being cut off by the toolbar's clipped edge. */
+.dg-count {
+  min-width: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 /* A sentence, not a figure: it wraps, and reads a step quieter than the count. */

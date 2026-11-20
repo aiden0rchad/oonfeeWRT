@@ -143,6 +143,10 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 				evidence.Reason = "The last observation is in the future; check the controller clock before inferring device state"
 				break
 			}
+			if device.Paused() {
+				evidence.Reason = "Polling of this device is paused; it is not polled, so no offline alarm is inferred and no incident is resolved"
+				break
+			}
 			if _, tracked := s.Fleet.Tier(device.ID); !tracked || s.Fleet.Quiesced(device.ID) {
 				evidence.Reason = "Polling is not active or is temporarily suspended; no offline alarm is inferred"
 				break

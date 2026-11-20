@@ -12,7 +12,7 @@ const line = (over: Partial<Parameters<typeof headline>[0]> = {}): Headline => h
   alerts: alertResponse({ evaluated_at: now / 1000 }), alertsFailed: false, now, ...over,
 })
 const offlineData = (offline: number, total = 6) =>
-  dashboard({ devices: { total, online: total - offline, offline, pending: 0, unknown: 0 } })
+  dashboard({ devices: { total, online: total - offline, offline, pending: 0, paused: 0, unknown: 0 } })
 
 describe('headline rules, first match wins', () => {
   it('rule 1, gateway_uplinks via missingWAN: names the gateway with a fresh observation of no default route', () => {
@@ -130,7 +130,7 @@ describe('headline rules, first match wins', () => {
     const everything = {
       data: {
         ...withWAN({ reachable: metric({ value: 0 }) }),
-        devices: { total: 3, online: 2, offline: 1, pending: 0, unknown: 0 },
+        devices: { total: 3, online: 2, offline: 1, pending: 0, paused: 0, unknown: 0 },
         gateway_uplinks: [{ device_id: 8, name: 'no-wan', state: 'missing' as const }],
       },
       devices: [device(1), device(2, { name: 'attic-ap', status: 'offline' as const }), device(3, { management_mode_error: 'bad' })],
@@ -143,7 +143,7 @@ describe('headline rules, first match wins', () => {
     expect(line(answering).rule).toBe(3)
     const online = {
       ...answering,
-      data: { ...answering.data, devices: { total: 3, online: 3, offline: 0, pending: 0, unknown: 0 } },
+      data: { ...answering.data, devices: { total: 3, online: 3, offline: 0, pending: 0, paused: 0, unknown: 0 } },
       devices: [device(1), device(3, { management_mode_error: 'bad' })],
     }
     expect(line(online).rule).toBe(4)
@@ -173,8 +173,14 @@ describe('gates of rule 6: a successful response is not proof of health', () => 
   })
 
   it('the device totals must be consistent', () => {
-    expect(gate({ data: dashboard({ devices: { total: 4, online: 2, offline: 0, pending: 0, unknown: 0 } }) }))
+    expect(gate({ data: dashboard({ devices: { total: 4, online: 2, offline: 0, pending: 0, paused: 0, unknown: 0 } }) }))
       .toEqual(['The reported device counts do not match the inventory total.'])
+  })
+
+  it('a paused device counts toward the total and is named, not treated as a problem', () => {
+    const result = line({ data: dashboard({ devices: { total: 3, online: 2, offline: 0, pending: 0, paused: 1, unknown: 0 } }) })
+    expect(result.rule).toBe(6)
+    expect(result.facts?.[0].text).toBe('2 of 3 devices online, 1 paused')
   })
 
   it('alert evaluation must be fresh', () => {
@@ -242,7 +248,7 @@ describe('headline subline', () => {
     expect(latency.facts?.[2].text).toBe('internet answering')
     const noWifi = line({ data: dashboard({ wireless_clients: 0 }) })
     expect(noWifi.facts?.[1].text).toBe('9 clients')
-    const empty = line({ data: dashboard({ devices: { total: 0, online: 0, offline: 0, pending: 0, unknown: 0 }, active_devices: 0, wireless_clients: 0 }) })
+    const empty = line({ data: dashboard({ devices: { total: 0, online: 0, offline: 0, pending: 0, paused: 0, unknown: 0 }, active_devices: 0, wireless_clients: 0 }) })
     expect(empty.facts?.map((fact) => fact.text).slice(0, 2)).toEqual(['no devices adopted yet', 'no clients connected'])
     for (const fact of [...(wifi.facts ?? []), ...(noWifi.facts ?? []), ...(empty.facts ?? [])]) {
       expect(fact.text).not.toMatch(/(^|\s)0(\s|$)/)

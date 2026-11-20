@@ -39,17 +39,19 @@ export function CopyButton({ target, label }: { target: RefObject<HTMLElement | 
 
 /** State as a dot and a word (design direction 3.1). The dot is never the only
  *  signal: the word always ships alongside, and the dot's shape differs for
- *  unknown (hollow ring) so colour is not the only cue either.
- *  Non-healthy states colour both dot and word; healthy states print the word
- *  in the primary text colour with a neutral dot (no green: `--good` is kept for
- *  "recovered" and passed verification). */
-export type StatusTone = 'accent' | 'neutral' | 'warning' | 'critical' | 'unknown'
+ *  unknown (hollow ring) and paused (two bars) so colour is not the only cue
+ *  either. Non-healthy states colour both dot and word; healthy states print
+ *  the word in the primary text colour with a neutral dot (no green: `--good`
+ *  is kept for "recovered" and passed verification). Paused is an operator's
+ *  choice, not a fault, so it is uncoloured. */
+export type StatusTone = 'accent' | 'neutral' | 'warning' | 'critical' | 'paused' | 'unknown'
 
 function statusTone(value: string): StatusTone {
   if (value === 'measured') return 'accent'
   if (value === 'online' || value === 'wireless') return 'neutral'
   if (value === 'offline' || value === 'blocked') return 'critical'
   if (value === 'pending' || value === 'ambiguous') return 'warning'
+  if (value === 'paused') return 'paused'
   return 'unknown'
 }
 

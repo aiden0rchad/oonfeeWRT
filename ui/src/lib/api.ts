@@ -207,7 +207,12 @@ export interface Device {
   /** null means never polled — NOT the epoch. */
   last_seen: number | null
   poll_state: string
-  status: 'online' | 'offline' | 'pending' | 'unknown'
+  /** 'paused' is an operator's choice, not an observation: the controller holds
+   *  no poller for the device, so it is neither online nor offline. */
+  status: 'online' | 'offline' | 'pending' | 'paused' | 'unknown'
+  /** Unix seconds when an operator paused polling; null when it is polled.
+   *  Absent on older servers. */
+  paused_at?: number | null
   tier?: string
   quiesced?: boolean
   /** What the device's newest SUCCESSFUL poll measured, held in controller
@@ -796,6 +801,7 @@ export interface Dashboard {
     online: number
     offline: number
     pending: number
+    paused: number
     unknown: number
   }
   /** Online, local Client Devices rows whose current hostapd state or recent
@@ -1565,6 +1571,9 @@ export interface DevicePreview {
   touches_traversal?: boolean
   /** This device could not be planned. The others are still reported. */
   error?: string
+  /** Polling of this device is paused, so the preview did not contact it and
+   *  Apply leaves it out. Resuming it brings it back into the next preview. */
+  paused?: boolean
 }
 
 export interface PreviewResult {
@@ -2051,6 +2060,10 @@ export const api = {
   overhead: (id: number) => get<OverheadReport>(`/devices/${id}/overhead`),
   setPollInterval: (id: number, seconds: number) =>
     post<{ poll_interval_s: number }>(`/devices/${id}/poll-interval`, { seconds }),
+  /** Pause or resume polling. Writes nothing to any router: the controller
+   *  stops (or restarts) asking the device, and keeps its record and history. */
+  setDevicePaused: (id: number, paused: boolean) =>
+    post<{ paused_at: number | null; changed: boolean }>(`/devices/${id}/paused`, { paused }),
   /** Rename a device. An empty name restores the default the device reports
    *  for itself — its board model — which is what adoption chose. */
   renameDevice: (id: number, name: string) =>

@@ -69,6 +69,7 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"POST /api/v1/devices/{id}/wireguard/check",
 		"POST /api/v1/devices/{id}/firmware/check",
 		"POST /api/v1/devices/{id}/poll-interval",
+		"POST /api/v1/devices/{id}/paused",
 		"POST /api/v1/devices/{id}/name",
 		"POST /api/v1/devices/adopt",
 		"POST /api/v1/devices/inspect",

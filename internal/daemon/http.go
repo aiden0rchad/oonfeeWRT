@@ -75,6 +75,7 @@ func (d *Daemon) routes() (http.Handler, error) {
 		}
 		d.Track(dev)
 	}
+	d.api.Park = d.Park
 	mux.Handle("/api/v1/", d.api.Routes())
 	d.mountUI(mux)
 	return securityHeaders(mux), nil

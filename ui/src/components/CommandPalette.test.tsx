@@ -58,6 +58,18 @@ describe('CommandPalette', () => {
     expect(apiMocks.clients).not.toHaveBeenCalled()
   })
 
+  it('draws a paused device with the paused mark, never as online or offline', async () => {
+    render(<CommandPalette open onClose={vi.fn()} screens={screens} devices={[device(3, 'Lab access point', 'paused'), ...devices]} onSelect={vi.fn()} />)
+    await settle()
+    type('access point')
+    const mark = (name: string) => screen.getAllByRole('option').find((row) => row.textContent?.includes(name))!
+      .querySelector('.command-palette-presence')!
+    expect(mark('Lab access point').getAttribute('data-paused')).toBe('true')
+    expect(mark('Lab access point').hasAttribute('data-online')).toBe(false)
+    expect(mark('Studio access point').getAttribute('data-online')).toBe('false')
+    expect(mark('Studio access point').hasAttribute('data-paused')).toBe(false)
+  })
+
   it('opens on the screens, focuses the field, and asks for the clients seen in the last day once', async () => {
     const { view } = mount()
     await settle()

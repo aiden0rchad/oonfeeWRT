@@ -26,7 +26,7 @@ type heldApplyProvisioner struct {
 	unexpectedRun chan struct{}
 }
 
-func (p *heldApplyProvisioner) Preview(context.Context) (*api.PreviewResult, error) {
+func (p *heldApplyProvisioner) Preview(context.Context, []int64) (*api.PreviewResult, error) {
 	return &api.PreviewResult{}, nil
 }
 

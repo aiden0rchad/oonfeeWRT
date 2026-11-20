@@ -155,21 +155,34 @@ interface Subject {
   /** The second line: role, client count, and the state word when not online. */
   line: string
   offline: boolean
+  /** An operator paused polling of this device: not offline, and drawn apart from it. */
+  paused: boolean
 }
 
 function describeNode(node: TopologyNode, device: Device | undefined, clientCount: number, glyphSize: number): Subject {
   const offline = node.online === false
-  const state = offline ? ' · offline' : ''
-  if (node.synthetic) return { name: node.name || node.id, glyph: <GlobeGlyph size={glyphSize} />, line: 'Upstream, not managed', offline }
-  if (node.kind === 'client') return { name: node.name || node.mac || node.id, glyph: <DeviceGlyph kind="client" size={glyphSize} />, line: `Client${state}`, offline }
+  // The state word leads the line: a map node truncates it, and a state cut off by the ellipsis would leave the
+  // mark as the only signal.
+  if (node.synthetic) return { name: node.name || node.id, glyph: <GlobeGlyph size={glyphSize} />, line: 'Upstream, not managed', offline, paused: false }
+  if (node.kind === 'client') return { name: node.name || node.mac || node.id, glyph: <DeviceGlyph kind="client" size={glyphSize} />, line: offline ? 'Offline · Client' : 'Client', offline, paused: false }
   const role = device ? functionNames(deviceFunctions(device)) : 'Device'
   const clients = clientCount > 0 ? ` · ${plural(clientCount, 'client')}` : ''
+  const paused = device?.status === 'paused'
+  const state = paused ? 'Paused · ' : offline ? 'Offline · ' : ''
   return {
     name: node.name || device?.name || node.id,
     glyph: <DeviceGlyph kind={device ? deviceGlyph(device) : 'unknown'} size={glyphSize} />,
-    line: `${role}${clients}${state}`,
-    offline,
+    line: `${state}${role}${clients}`,
+    offline: offline && !paused,
+    paused,
   }
+}
+
+/** The subject's state mark: a critical dot when offline, two bars when paused, nothing when online. */
+function SubjectMark({ subject }: { subject: Subject }) {
+  if (subject.paused) return <span className="topology-dot" data-tone="paused" aria-hidden="true" />
+  if (subject.offline) return <span className="topology-dot" data-tone="critical" aria-hidden="true" />
+  return null
 }
 
 /** One line drawn on the map: a snapshot link, or the summary of a collapsed group's links. */
@@ -864,7 +877,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
                           : mode === 'current' ? 'No current link evidence' : 'No link at the selected time'}
                       </span>
                     </span>
-                    {subject.offline && <span className="topology-dot" data-tone="critical" aria-hidden="true" />}
+                    <SubjectMark subject={subject} />
                   </button>
                 </li>
               )
@@ -954,6 +967,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
                       line: node.edges.every((edge) => radio(edge.medium)) ? 'Wireless'
                         : node.edges.every((edge) => edge.medium === 'wired') ? 'Wired' : 'Wired and wireless',
                       offline: false,
+                      paused: false,
                     }
                     const uplink = links.find((link) => link.child === id && link.parent === node.parent)
                     const selected = id === selectedMapID
@@ -999,9 +1013,11 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
                         <span className="topology-node-glyph">{subject.glyph}</span>
                         <span className="topology-node-text">
                           <span className="topology-node-name">{subject.name}</span>
+                          {/* A space, so the text read out is "name line" and is contained in the label (WCAG 2.5.3). */}
+                          {' '}
                           <span className="topology-node-line">{subject.line}</span>
                         </span>
-                        {subject.offline && <span className="topology-dot" data-tone="critical" aria-hidden="true" />}
+                        <SubjectMark subject={subject} />
                         {node.kind === 'clients' && (
                           <svg className="topology-node-chevron" data-open={node.children.length > 0 || undefined} width="16" height="16" viewBox="0 0 16 16"
                             fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
@@ -1209,7 +1225,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
         glyph={subject.glyph}
         meta={(
           <span className="topology-inline">
-            {subject.offline && <span className="topology-dot" data-tone="critical" aria-hidden="true" />}
+            <SubjectMark subject={subject} />
             {subject.line}
           </span>
         )}
@@ -1496,9 +1512,14 @@ function TopologyTable({
         const subject = subjectOf(node)
         return (
           <span className="topology-table-child" data-link-row={String(row.edge.id)} style={{ paddingInlineStart: Math.max(0, Math.min(row.depth - 1, 6)) * 16 }}>
-            {subject.offline && <span className="topology-dot" data-tone="critical" aria-hidden="true" />}
+            <SubjectMark subject={subject} />
             {subject.glyph}
             <span className="topology-table-name">{subject.name}</span>
+            {(subject.paused || subject.offline) && (
+              <span className="ui-status topology-table-state" data-tone={subject.paused ? 'paused' : 'critical'}>
+                <span className="ui-status-word">{subject.paused ? 'paused' : 'offline'}</span>
+              </span>
+            )}
           </span>
         )
       },

@@ -194,6 +194,8 @@ unavailable; it does not invalidate the rest of an otherwise useful poll.
 
 The per-device poll-interval control can make baseline polling slower, not faster than the controller default. Use it for constrained or remote hardware. After saving, the daemon re-registers the device so the new interval takes effect without restart.
 
+An administrator can pause polling of an adopted device from the Manage tab of its panel, and resume it there. A paused device keeps its record, configuration, stored history and alert rules; the controller holds no poller for it and sends it nothing. Pausing does not close the router's ubus session either: the controller drops its side, and the router expires the session itself. The automatic 802.11k neighbour cycle and the fleet-wide on-air check leave a paused device out, and so do the site preview and Apply: the review lists it as not checked, and nothing is written to it until it is resumed and previewed again. (The preview API can plan it anyway when the request names it in `include_paused`; the UI does not.) The pause is stored, so it survives a controller restart. A paused device is shown as paused, never as offline, and an offline alert rule on it neither raises nor resolves an incident. After a resume the device is shown as unknown, not offline, until its first poll attempt, so the old last-seen time cannot raise an offline alert. Explicit actions on that one device (re-probe, ACL refresh, LLDP, radio scan, un-adopt) still contact it. Pausing and resuming are recorded as `device.paused` and `device.resumed` audit events.
+
 ## Automatic retention
 
 The controller holds raw telemetry in memory temporarily and stores completed rollups in SQLite:

@@ -18,6 +18,8 @@ export interface PaletteEntry {
   /** Further text to match: MAC, addresses, group names. */
   terms: string[]
   online?: boolean
+  /** An operator's pause: drawn with the two-bar mark, not as online or offline. */
+  paused?: boolean
   target: PaletteTarget
 }
 
@@ -62,7 +64,9 @@ export function deviceEntries(devices: Device[]): PaletteEntry[] {
     label: device.name || device.mac,
     detail: [device.host || (device.name ? device.mac : ''), capitalised(device.status ?? 'unknown')].filter(Boolean).join(' · '),
     terms: [device.name, device.mac, device.host].filter(Boolean),
-    online: device.status === 'online',
+    // Paused is neither online nor offline: its own two-bar mark, and the detail line says "Paused".
+    online: device.status === 'paused' ? undefined : device.status === 'online',
+    paused: device.status === 'paused' || undefined,
     target: { type: 'device', id: device.id },
   }))
 }

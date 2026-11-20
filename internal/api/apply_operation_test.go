@@ -31,7 +31,7 @@ type applyOperationProvisioner struct {
 	apply func(context.Context, ApplyRequest) (*ApplyResult, error)
 }
 
-func (p applyOperationProvisioner) Preview(context.Context) (*PreviewResult, error) {
+func (p applyOperationProvisioner) Preview(context.Context, []int64) (*PreviewResult, error) {
 	return &PreviewResult{}, nil
 }
 

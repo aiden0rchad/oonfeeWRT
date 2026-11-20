@@ -40,6 +40,8 @@
 .command-palette-presence { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; }
 .command-palette-presence[data-online='true'] { background: var(--good); }
 .command-palette-presence[data-online='false'] { border: 1.5px solid var(--text-muted); }
+/* Paused: the two bars of the paused status mark, uncoloured, never a dot. */
+.command-palette-presence[data-paused='true'] { box-sizing: border-box; border-radius: 0; border-width: 0 3px; border-style: solid; border-color: var(--text-secondary); }
 .command-palette-more, .command-palette-empty, .command-palette-note { margin: 0; padding: var(--space-2) var(--space-3) var(--space-2) 28px; color: var(--text-muted); font-size: var(--text-xs); line-height: var(--leading-xs); }
 .command-palette-empty { padding: var(--space-6) var(--space-3); font-size: var(--text-sm); line-height: var(--leading-sm); text-align: center; }
 .command-palette-note { padding-left: var(--space-3); }

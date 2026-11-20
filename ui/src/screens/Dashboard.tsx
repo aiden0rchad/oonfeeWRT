@@ -174,7 +174,7 @@ function ScreenLink({ to, onNavigate, className = 'dash-link', focusKey, childre
 }
 
 /** State as a dot and a word, in the colours of `Status`, for words `Status` does not know. */
-function StateWord({ tone, children }: { tone: 'critical' | 'warning' | 'unknown'; children: ReactNode }) {
+function StateWord({ tone, children }: { tone: 'critical' | 'warning' | 'paused' | 'unknown'; children: ReactNode }) {
   return (
     <span className="ui-status" data-tone={tone}>
       <span className="ui-status-dot" aria-hidden />
@@ -377,11 +377,13 @@ function FleetSummary({ data, devices, devicesLoaded, onNavigate, onOpenDevice }
               </button>
               {invalid
                 ? <StateWord tone="critical">invalid configuration</StateWord>
-                : record?.status === 'offline'
-                  ? <StateWord tone="critical">offline</StateWord>
-                  : gateway.state === 'missing' && !monitor
-                    ? <StateWord tone="critical">no route</StateWord>
-                    : null}
+                : record?.status === 'paused'
+                  ? <StateWord tone="paused">paused</StateWord>
+                  : record?.status === 'offline'
+                    ? <StateWord tone="critical">offline</StateWord>
+                    : gateway.state === 'missing' && !monitor
+                      ? <StateWord tone="critical">no route</StateWord>
+                      : null}
               {!invalid && monitor && <span className="dash-fleet-note">monitor only</span>}
             </li>
           )
@@ -393,7 +395,8 @@ function FleetSummary({ data, devices, devicesLoaded, onNavigate, onOpenDevice }
             </ScreenLink>
             {count('offline') > 0 && <StateWord tone="critical">{decimal(count('offline'))} offline</StateWord>}
             {count('pending') > 0 && <StateWord tone="warning">{decimal(count('pending'))} not adopted</StateWord>}
-            {count('unknown') > 0 && <StateWord tone="unknown">{decimal(count('unknown'))} never polled</StateWord>}
+            {count('paused') > 0 && <StateWord tone="paused">{decimal(count('paused'))} paused</StateWord>}
+            {count('unknown') > 0 && <StateWord tone="unknown">{decimal(count('unknown'))} not polled yet</StateWord>}
           </li>
         ) : (
           <li>

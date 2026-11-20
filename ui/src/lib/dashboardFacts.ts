@@ -73,10 +73,10 @@ export function validCount(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0
 }
 
-/** True when any state count (or the total) is invalid or the four states do
+/** True when any state count (or the total) is invalid or the five states do
  *  not sum to the total — a distribution that must not be drawn or trusted. */
 export function deviceStateMismatch(devices: DeviceCounts): boolean {
-  const states = ['online', 'offline', 'pending', 'unknown'] as const
+  const states = ['online', 'offline', 'pending', 'paused', 'unknown'] as const
   const complete = validCount(devices.total) && states.every((state) => validCount(devices[state])) &&
     states.reduce((total, state) => total + devices[state], 0) === devices.total
   return !complete

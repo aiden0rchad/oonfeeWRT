@@ -35,7 +35,7 @@ function wanMetric(
 }
 
 const dashboard = {
-  devices: { total: 2, online: 2, offline: 0, pending: 0, unknown: 0 },
+  devices: { total: 2, online: 2, offline: 0, pending: 0, paused: 0, unknown: 0 },
   wireless_clients: 1,
   wireless_clients_complete: true,
   known_devices: 3,
@@ -3192,3 +3192,87 @@ for (const width of [720, 768, 900]) {
     expect(overflow.main).toBeLessThanOrEqual(1)
   })
 }
+
+// A paused device is drawn with its own mark, and pausing and resuming from Manage by keyboard keeps focus on the
+// control: a button that went disabled while the request ran would drop focus to the page.
+test('a paused device has its own mark, and pause and resume by keyboard keep focus on the control', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  const unexpected = await installControllerFixture(page)
+  const now = Math.floor(Date.now() / 1000)
+  const device = (id: number, name: string, status: string, pausedAt: number | null) => ({
+    id, name, mac: `02:00:00:00:10:0${id}`, host: `192.0.2.${id}`, role: 'ap', functions: ['ap', 'switch'],
+    management_mode: 'managed', adopted: true, adopted_at: 1, class: null, firmware: 'OpenWrt 24.10.2',
+    last_seen: now - 3600, poll_state: 'baseline', status, paused_at: pausedAt,
+    vitals: { as_of: now - 3600, uptime_s: 3600, load1: 0.1, mem_pct: 40, clients: 1 },
+  })
+  const office = device(1, 'Office AP', 'paused', now - 7200)
+  const garage = device(2, 'Garage AP', 'offline', null)
+  const lab = device(3, 'Lab AP', 'unknown', null)
+  const spare = { ...device(4, 'Spare router', 'pending', null), adopted: false, adopted_at: null, poll_state: '' }
+  const requests: boolean[] = []
+  let release: () => void = () => {}
+  await page.route('**/api/v1/devices**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/v1/devices') return route.fulfill({ json: { devices: [office, garage, lab, spare] } })
+    if (path === '/api/v1/devices/1') {
+      return route.fulfill({ json: { ...office, capabilities: null, interfaces: [], radios: [], stations: [], broadcast_known: true,
+        owned_sections: [], owned_sections_known: true } })
+    }
+    if (path === '/api/v1/devices/1/paused') {
+      const paused = (route.request().postDataJSON() as { paused: boolean }).paused
+      requests.push(paused)
+      await new Promise<void>((resolve) => { release = resolve })
+      Object.assign(office, paused ? { status: 'paused', paused_at: now } : { status: 'offline', paused_at: null })
+      return route.fulfill({ json: { paused_at: office.paused_at, changed: true } })
+    }
+    if (path === '/api/v1/devices/1/series') return route.fulfill({ json: { series: {} } })
+    if (path === '/api/v1/devices/1/overhead') return route.fulfill({ status: 404, json: { error: 'this device is not being polled' } })
+    if (path === '/api/v1/devices/1/capabilities/lldp') {
+      return route.fulfill({ json: { device_id: 1, name: 'Office AP', state: 'not_installed', requested_packages: ['lldpd'], added_packages: [] } })
+    }
+    return route.fallback()
+  })
+  await page.goto('/devices')
+
+  const mark = (name: string) => page.locator('tr[data-row]', { hasText: name }).locator('.device-face-dot .ui-status-dot')
+    .evaluate((dot) => { const s = getComputedStyle(dot); return { radius: s.borderTopLeftRadius, fill: s.backgroundColor } })
+  const critical = await resolveColour(page, 'var(--critical)')
+  expect(await mark('Office AP')).toEqual({ radius: '0px', fill: 'rgba(0, 0, 0, 0)' })
+  expect((await mark('Garage AP')).fill).toBe(critical)
+
+  // The count is a sentence of states; at 320 px it wraps inside the toolbar rather than being cut by a clipped edge.
+  await page.setViewportSize({ width: 320, height: 800 })
+  const count = page.locator('.dg-count').first()
+  await expect(count).toContainText('1 paused')
+  expect(await count.evaluate((el) => {
+    const own = el.getBoundingClientRect()
+    const cut: string[] = []
+    if (el.scrollWidth > el.clientWidth + 1) cut.push('count')
+    for (let at = el.parentElement; at; at = at.parentElement) {
+      if (getComputedStyle(at).overflowX === 'visible') continue
+      const box = at.getBoundingClientRect()
+      if (own.right > box.right + 1 || own.left < box.left - 1) cut.push(at.className || at.tagName)
+    }
+    return cut
+  })).toEqual([])
+  await page.setViewportSize({ width: 1440, height: 900 })
+
+  await page.goto('/devices?open=1&tab=manage')
+  const panel = page.locator('.property-panel')
+  const resume = panel.getByRole('button', { name: 'Resume polling' })
+  await resume.focus()
+  await page.keyboard.press('Enter')
+  const pending = panel.getByRole('button', { name: 'Resuming…' })
+  await expect(pending).toBeFocused()
+  await page.keyboard.press('Enter') // ignored while the first request runs
+  release()
+  const pause = panel.getByRole('button', { name: 'Pause polling' })
+  await expect(pause).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(panel.getByRole('button', { name: 'Pausing…' })).toBeFocused()
+  release()
+  await expect(resume).toBeFocused()
+  expect(requests).toEqual([false, true])
+  expect(unexpected).toEqual([])
+})

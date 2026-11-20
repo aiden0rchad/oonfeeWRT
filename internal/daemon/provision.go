@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -35,17 +36,26 @@ import (
 const previewTimeout = 60 * time.Second
 
 // Preview reports what applying the site model would change, per device.
-func (d *Daemon) Preview(ctx context.Context) (*api.PreviewResult, error) {
+//
+// A paused device is not contacted: its row says it is paused and a fleet
+// apply leaves it out. includePaused names paused devices the operator
+// selected by hand, which are planned like any other; an apply that selects
+// one must have been previewed with it included, or its token will not match.
+func (d *Daemon) Preview(ctx context.Context, includePaused []int64) (*api.PreviewResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, previewTimeout)
 	defer cancel()
-	state, err := d.buildPreview(ctx)
+	state, err := d.buildPreview(ctx, includePaused)
 	if err != nil {
 		return nil, err
 	}
 	return state.result, nil
 }
 
-func (d *Daemon) buildPreview(ctx context.Context) (*previewState, error) {
+// errPreviewPaused is bound into a skipped row's fingerprint, so resuming the
+// device between preview and apply makes the preview stale.
+var errPreviewPaused = errors.New("polling of this device is paused; it was not contacted")
+
+func (d *Daemon) buildPreview(ctx context.Context, includePaused []int64) (*previewState, error) {
 	site, err := d.Store.Site(ctx)
 	if err != nil {
 		return nil, err
@@ -81,6 +91,21 @@ func (d *Daemon) buildPreview(ctx context.Context) (*previewState, error) {
 	if len(out.SiteErrors) == 0 {
 		for _, dev := range state.devices {
 			if !dev.Adopted() {
+				continue
+			}
+			if dev.Paused() && !slices.Contains(includePaused, dev.ID) {
+				// Nothing automatic contacts a paused device, and a fleet-wide
+				// preview is not a request about this one.
+				fingerprint, err := planStateFingerprint(siteFingerprint, dev, nil, nil, errPreviewPaused)
+				if err != nil {
+					return nil, err
+				}
+				out.Devices = append(out.Devices, api.DevicePreview{
+					DeviceID: dev.ID, Name: dev.Name, Role: dev.Role,
+					Functions: deviceFunctions(dev).Strings(), Changes: []api.Change{},
+					Paused: true,
+				})
+				state.planFingerprints[dev.ID] = fingerprint
 				continue
 			}
 			view, fingerprint, err := d.previewDeviceBound(ctx, site, siteFingerprint, dev)
@@ -269,7 +294,9 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 		return nil, api.ErrPreviewRequired
 	}
 	preflightCtx, cancel := context.WithTimeout(ctx, previewTimeout)
-	state, err := d.buildPreview(preflightCtx)
+	// Paused devices the request names are planned like any other: selecting
+	// one by hand is the operator asking for it.
+	state, err := d.buildPreview(preflightCtx, req.DeviceIDs)
 	cancel()
 	if err != nil {
 		return nil, err
@@ -286,8 +313,17 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 		want[id] = true
 	}
 	previewed := make(map[int64]api.DevicePreview, len(state.result.Devices))
+	fullFleet := 0
 	for _, row := range state.result.Devices {
 		previewed[row.DeviceID] = row
+		if !row.Paused {
+			fullFleet++
+		}
+	}
+	// A paused row was not contacted and has no plan; no apply writes to it.
+	// The operator left it out by pausing it, so it is not a partial fleet.
+	skip := func(dev *store.Device) bool {
+		return !dev.Adopted() || (len(want) > 0 && !want[dev.ID]) || previewed[dev.ID].Paused
 	}
 	if len(want) > 0 {
 		for id := range want {
@@ -295,9 +331,9 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 				return nil, fmt.Errorf("device %d was not part of this adopted-fleet preview; nothing was written", id)
 			}
 		}
-		if len(want) < len(previewed) && !req.AcknowledgePartialFleet {
+		if len(want) < fullFleet && !req.AcknowledgePartialFleet {
 			return nil, fmt.Errorf("the selected apply skips %d adopted device(s); acknowledge the partial-fleet risk or apply the full fleet; nothing was written",
-				len(previewed)-len(want))
+				fullFleet-len(want))
 		}
 	}
 	for _, row := range state.result.Devices {
@@ -337,7 +373,7 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 	if req.OperationID != "" {
 		devices := []store.ApplyOperationDevice{}
 		for _, dev := range state.devices {
-			if !dev.Adopted() || (len(want) > 0 && !want[dev.ID]) {
+			if skip(dev) {
 				continue
 			}
 			operationOrdinals[dev.ID] = len(devices)
@@ -354,7 +390,7 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 	out := &api.ApplyResult{Devices: []api.DeviceApply{}}
 	err = d.TrackApply(ctx, 0, func(runCtx context.Context) error {
 		for _, dev := range state.devices {
-			if !dev.Adopted() || (len(want) > 0 && !want[dev.ID]) {
+			if skip(dev) {
 				continue
 			}
 			expected, ok := state.planFingerprints[dev.ID]

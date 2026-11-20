@@ -325,7 +325,8 @@ function PaletteBody({ screens, devices, inventory, onClose, onChoose }: {
       onMouseMove={() => { if (at !== highlighted) setActive(at) }}
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => onChoose(entry.target)}>
-      <span className="command-palette-presence" data-online={entry.online === undefined ? undefined : String(entry.online)} aria-hidden="true" />
+      <span className="command-palette-presence" data-online={entry.online === undefined ? undefined : String(entry.online)}
+        data-paused={entry.paused ? 'true' : undefined} aria-hidden="true" />
       <span className="command-palette-option-copy">
         <span className="command-palette-option-label"><Marked text={entry.label} range={range} /></span>
         {entry.detail && <span className="command-palette-option-detail"><Marked text={entry.detail} range={detailRange} /></span>}

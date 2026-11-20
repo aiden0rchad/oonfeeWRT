@@ -40,9 +40,13 @@ type deviceView struct {
 	FWRelease           string   `json:"firmware"`
 	LastSeen            *int64   `json:"last_seen"`
 	PollState           string   `json:"poll_state"`
+	// PausedAt is when an operator paused polling of this device, or null.
+	PausedAt *int64 `json:"paused_at"`
 
 	// Status is derived here rather than stored, so it cannot go stale: a device
-	// is only "online" relative to the moment someone asks.
+	// is only "online" relative to the moment someone asks. "paused" is an
+	// operator's choice, not an observation: nothing is asking the device, so
+	// it is neither online nor offline.
 	Status string `json:"status"`
 
 	// Tier and Quiesced come from the live collector, not the database. They
@@ -126,6 +130,7 @@ func (s *Server) viewDevice(d *store.Device, now time.Time) deviceView {
 		ManagementMode: managementMode, ManagementModeError: d.ManagementModeError,
 		Adopted: d.Adopted(), AdoptedAt: d.AdoptedAt,
 		FWRelease: d.FWRelease, LastSeen: d.LastSeen, PollState: d.PollState,
+		PausedAt: d.PausedAt,
 	}
 	if d.Class != "" {
 		c := d.Class
@@ -134,10 +139,15 @@ func (s *Server) viewDevice(d *store.Device, now time.Time) deviceView {
 	switch {
 	case !d.Adopted():
 		v.Status = "pending"
+	case d.Paused():
+		v.Status = "paused"
 	case d.LastSeen == nil:
 		v.Status = "unknown" // adopted but never successfully polled
 	case now.Sub(time.Unix(*d.LastSeen, 0)) > s.deviceOfflineAfter(d):
 		v.Status = "offline"
+		if s.awaitingFirstPoll(d) {
+			v.Status = "unknown"
+		}
 	default:
 		v.Status = "online"
 	}
@@ -152,6 +162,19 @@ func (s *Server) viewDevice(d *store.Device, now time.Time) deviceView {
 		}
 	}
 	return v
+}
+
+// awaitingFirstPoll reports a poller registered after the device's last
+// successful poll that has not attempted one yet: just resumed, or the
+// controller just started. The old last-seen says nothing about now, so
+// "offline" would be a guess, and an offline alert rule would hold that guess
+// toward an incident. The first attempt, failed or not, ends it.
+func (s *Server) awaitingFirstPoll(d *store.Device) bool {
+	if s.Fleet == nil || d.LastSeen == nil {
+		return false
+	}
+	o, ok := s.Fleet.Overhead(d.ID)
+	return ok && o.Polls == 0 && o.Since > *d.LastSeen
 }
 
 func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
@@ -686,6 +709,75 @@ func (s *Server) handlePollInterval(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"poll_interval_s": req.Seconds})
 }
 
+// handlePause pauses or resumes polling of one device, beside the poll
+// interval it suspends.
+//
+// Nothing is sent to the router. The row keeps its record, configuration and
+// history; the collector simply holds no poller for it until it is resumed,
+// and the flag is persisted so a restart does not quietly resume it. Only an
+// adopted device can be paused: a pending one is not polled to begin with.
+// Repeating the current state is a no-op that writes no audit event.
+func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	dev, err := s.deviceByID(r, id)
+	if handleStoreErr(w, err, "device") {
+		return
+	}
+	var req struct {
+		Paused *bool `json:"paused"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Paused == nil {
+		writeErr(w, http.StatusBadRequest, `say "paused": true to pause polling or false to resume it`)
+		return
+	}
+	if *req.Paused && !dev.Adopted() {
+		writeErr(w, http.StatusConflict,
+			"only an adopted device can be paused; a device that is not adopted is not polled")
+		return
+	}
+	var at *int64
+	if *req.Paused {
+		now := s.now().Unix()
+		at = &now
+	}
+	changed, err := s.Store.SetDevicePaused(r.Context(), id, at)
+	if handleStoreErr(w, err, "device") {
+		return
+	}
+	// Take a paused device out before anything re-reads the row: Retrack
+	// needs a store read, and one that fails must not leave it polled.
+	if *req.Paused && s.Park != nil {
+		s.Park(id)
+	}
+	// Re-register whether or not this request changed the row: the daemon reads
+	// the stored pause, so this also repairs a poller left by a lost race.
+	if s.Retrack != nil {
+		s.Retrack(id)
+	}
+	fresh, err := s.deviceByID(r, id)
+	if handleStoreErr(w, err, "device") {
+		return
+	}
+	if changed {
+		event := "device.resumed"
+		if *req.Paused {
+			event = "device.paused"
+		}
+		devID := id
+		_ = s.Store.LogEvent(r.Context(), store.Event{
+			DeviceID: &devID, Category: "audit", Severity: "info", Event: event,
+			Detail: map[string]any{"mac": dev.MAC, "name": dev.Name},
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"paused_at": fresh.PausedAt, "changed": changed})
+}
+
 // handleRename changes a device's display name.
 //
 // The default comes from the device's own model string at adoption, which is
@@ -981,6 +1073,7 @@ type dashboard struct {
 		Online  int `json:"online"`
 		Offline int `json:"offline"`
 		Pending int `json:"pending"`
+		Paused  int `json:"paused"`
 		Unknown int `json:"unknown"`
 	} `json:"devices"`
 
@@ -1114,6 +1207,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			d.Devices.Offline++
 		case "pending":
 			d.Devices.Pending++
+		case "paused":
+			d.Devices.Paused++
 		default:
 			d.Devices.Unknown++
 		}

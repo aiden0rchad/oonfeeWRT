@@ -148,7 +148,7 @@ rights within AdGuard Home itself. Restrict access to that credential accordingl
 
 The controller opens its existing authenticated router channel and reads the
 helper's fixed `wireguard` method. Reads are coordinated with per-device
-operations; baseline polling pauses briefly during the check. No tunnel is
+operations; baseline polling is suspended briefly during the check. No tunnel is
 started, stopped, modified, or actively probed.
 
 ### Understand peer evidence

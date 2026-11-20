@@ -1135,21 +1135,26 @@ function Preview({ p }: { p: PreviewResult }) {
     )
   }
   const total = p.devices.reduce((n, d) => n + d.changes.length, 0)
+  // A paused device was not contacted and Apply leaves it out: it was not
+  // checked, so it is neither "no changes" nor counted among those checked.
+  const paused = p.devices.filter((d) => d.paused)
+  const checked = p.devices.filter((d) => !d.paused)
   const quiet = (d: PreviewDevice) =>
     d.changes.length === 0 && !d.error && !d.blocked && !d.cautions?.length && !d.driver_defects?.length &&
     !d.drift?.length && !d.touches_traversal && !d.omitted?.length && !d.undetermined?.length &&
     !d.capability_cause && !d.deviations?.length
-  const unchanged = p.devices.filter(quiet)
+  const unchanged = checked.filter(quiet)
   return (
     <div className="review-preview">
       <div className="review-summary">
-        {p.devices.length} device{p.devices.length === 1 ? '' : 's'} checked ·{' '}
+        {checked.length} device{checked.length === 1 ? '' : 's'} checked ·{' '}
         {total} change{total === 1 ? '' : 's'} pending
         {p.devices.length === 0
           ? ' — no adopted devices to compare or apply'
-          : total === 0 && ' — every device already matches the site model'}
+          : checked.length > 0 && total === 0 &&
+            (paused.length > 0 ? ' — every device checked already matches the site model' : ' — every device already matches the site model')}
       </div>
-      {p.devices.filter((d) => !quiet(d)).map((d) => (
+      {checked.filter((d) => !quiet(d)).map((d) => (
         <section key={d.device_id} className="review-device" aria-label={`Apply preview · ${d.name}`}>
           <Notice
             tone={d.error || d.blocked || d.driver_defects?.some((f) => f.wlan && f.severity === 'radio-death')
@@ -1234,9 +1239,16 @@ function Preview({ p }: { p: PreviewResult }) {
           )}
         </section>
       ))}
-      {unchanged.length > 0 && p.devices.length > unchanged.length && (
+      {unchanged.length > 0 && checked.length > unchanged.length && (
         <p className="review-unchanged">
           No changes: {unchanged.map((d) => d.name).join(', ')}
+        </p>
+      )}
+      {paused.length > 0 && (
+        <p className="review-unchanged" data-paused="true">
+          Not checked, polling paused: {paused.map((d) => d.name).join(', ')}. The controller did not contact{' '}
+          {paused.length === 1 ? 'it' : 'them'} and Apply leaves {paused.length === 1 ? 'it' : 'them'} out; resume
+          polling to include {paused.length === 1 ? 'it' : 'them'}.
         </p>
       )}
     </div>

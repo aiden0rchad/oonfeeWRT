@@ -80,7 +80,9 @@ function facts(data: Dashboard): HeadlineFact[] {
       ? 'no devices adopted yet'
       : d.online === d.total
         ? `${plural(d.total, 'device')} online`
-        : `${decimal(d.online)} of ${plural(d.total, 'device')} online`
+        // A paused device is not counted as down: say so, so "2 of 3 online"
+        // is not read as one device missing.
+        : `${decimal(d.online)} of ${plural(d.total, 'device')} online${d.paused > 0 ? `, ${decimal(d.paused)} paused` : ''}`
 
   let clients: string
   if (!validCount(data.active_devices)) {

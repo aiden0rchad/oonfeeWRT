@@ -177,6 +177,11 @@ type Server struct {
 	// next start, which is worse but not wrong.
 	Retrack func(deviceID int64)
 
+	// Park takes a device out of the poll loop without sending it anything.
+	// The pause calls it right after the pause commits, so taking the device
+	// out never depends on reading the row back. Optional, like Retrack.
+	Park func(deviceID int64)
+
 	// Now is injectable for tests.
 	Now func() time.Time
 	// afterLoginPasswordVerified coordinates security-race tests. Production
@@ -332,6 +337,7 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"GET /api/v1/devices/{id}/overhead", store.RoleViewer, s.handleOverhead},
 		{"POST /api/v1/devices/{id}/focus", store.RoleViewer, s.handleFocus},
 		{"POST /api/v1/devices/{id}/poll-interval", store.RoleAdmin, s.handlePollInterval},
+		{"POST /api/v1/devices/{id}/paused", store.RoleAdmin, s.handlePause},
 		{"POST /api/v1/devices/{id}/name", store.RoleAdmin, s.handleRename},
 		{"POST /api/v1/devices/adopt", store.RoleAdmin, s.handleAdopt},
 		{"POST /api/v1/devices/inspect", store.RoleAdmin, s.handleInspect},

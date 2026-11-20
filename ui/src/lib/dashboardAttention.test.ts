@@ -43,7 +43,7 @@ describe('attention', () => {
   })
 
   it('names offline devices from the inventory, or counts them from the summary when it is not loaded', () => {
-    const data = dashboard({ devices: { total: 3, online: 1, offline: 2, pending: 0, unknown: 0 } })
+    const data = dashboard({ devices: { total: 3, online: 1, offline: 2, pending: 0, paused: 0, unknown: 0 } })
     const named = list({
       data,
       devices: [device(1), device(2, { name: 'attic-ap', status: 'offline' }), device(3, { name: 'shed-ap', status: 'offline' })],
@@ -110,7 +110,7 @@ describe('attention', () => {
   it('weighs a summary row by what it stands for, so the count and the group sums add up', () => {
     const result = list({
       alerts: alertResponse({ counts: { open_incidents: 5 } }),
-      data: dashboard({ devices: { total: 3, online: 1, offline: 2, pending: 0, unknown: 0 } }),
+      data: dashboard({ devices: { total: 3, online: 1, offline: 2, pending: 0, paused: 0, unknown: 0 } }),
       devices: [],
       devicesLoaded: false,
     })

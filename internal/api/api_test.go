@@ -66,7 +66,7 @@ type recordingProvisioner struct {
 	startOnce          sync.Once
 }
 
-func (p *recordingProvisioner) Preview(context.Context) (*PreviewResult, error) {
+func (p *recordingProvisioner) Preview(context.Context, []int64) (*PreviewResult, error) {
 	return &PreviewResult{}, nil
 }
 

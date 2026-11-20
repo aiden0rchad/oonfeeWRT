@@ -764,6 +764,94 @@ func TestAddAndRemove(t *testing.T) {
 	c.Quiesce(999)()
 }
 
+// A pause promises the router nothing. Park must not hand the session back
+// (session.destroy is a request), must cut a poll already on the wire short
+// rather than wait it out, and nothing may be sent once it returns.
+func TestParkSendsTheRouterNothing(t *testing.T) {
+	connect := func(host string) Connect {
+		return func(ctx context.Context) (*ubus.Client, error) {
+			c := ubus.New(ubus.Options{Host: host})
+			if err := c.Login(ctx, "controller", "secret"); err != nil {
+				return nil, err
+			}
+			return c, nil
+		}
+	}
+
+	t.Run("established session", func(t *testing.T) {
+		var batches atomic.Int32
+		host, _, singles := pollRPCServer(t, func(_ http.ResponseWriter, n int32) bool {
+			batches.Store(n)
+			return false
+		})
+		rec := newRecorder()
+		c := New(rec, fastOptions())
+		c.Add(Target{DeviceID: 1, MAC: "aa", Name: "ap", Connect: connect(host)})
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		c.Start(ctx)
+		t.Cleanup(c.Stop)
+		if snap := rec.next(t, 5*time.Second); !snap.OK() {
+			t.Fatalf("precondition: first poll failed: %v", snap.Err)
+		}
+
+		c.Park(1)
+		sentSingles, sentBatches := singles.Load(), batches.Load()
+		time.Sleep(300 * time.Millisecond)
+		if got := singles.Load(); got != sentSingles {
+			t.Fatalf("%d requests outside a poll batch after Park; session.destroy is one", got-sentSingles)
+		}
+		if got := batches.Load(); got != sentBatches {
+			t.Fatalf("%d polls after Park", got-sentBatches)
+		}
+		if _, ok := c.Tier(1); ok {
+			t.Fatal("a parked device is still registered")
+		}
+	})
+
+	t.Run("poll in flight", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var batches atomic.Int32
+		host, _, singles := pollRPCServer(t, func(_ http.ResponseWriter, n int32) bool {
+			batches.Store(n)
+			if n == 1 {
+				close(entered)
+				<-release
+				return true
+			}
+			return false
+		})
+		c := New(newRecorder(), fastOptions())
+		c.Add(Target{DeviceID: 1, MAC: "aa", Name: "ap", Connect: connect(host)})
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		c.Start(ctx)
+		t.Cleanup(c.Stop)
+		<-entered
+
+		parked := make(chan struct{})
+		go func() {
+			c.Park(1)
+			close(parked)
+		}()
+		select {
+		case <-parked:
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatal("Park waited for a poll on the wire instead of cancelling it")
+		}
+		close(release)
+		time.Sleep(300 * time.Millisecond)
+		if got := singles.Load(); got != 1 {
+			t.Fatalf("%d requests outside a poll batch, want only the login", got)
+		}
+		if got := batches.Load(); got != 1 {
+			t.Fatalf("%d polls, want only the one Park cancelled", got)
+		}
+	})
+}
+
 func TestAddInvalidatesClientWhenSameDeviceConnectionChanges(t *testing.T) {
 	host, _, _ := pollRPCServer(t, nil)
 	client := loggedTestClient(t, host)

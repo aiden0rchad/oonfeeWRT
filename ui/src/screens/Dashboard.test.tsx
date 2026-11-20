@@ -157,7 +157,7 @@ describe('dashboard headline', () => {
     await waitFor(() => expect(live?.textContent).toBe(allClear))
 
     rerender(element({
-      data: dashboard({ devices: { total: 3, online: 2, offline: 1, pending: 0, unknown: 0 } }),
+      data: dashboard({ devices: { total: 3, online: 2, offline: 1, pending: 0, paused: 0, unknown: 0 } }),
       devices: [device(1), device(4, { name: 'Lab switch', status: 'offline' })],
     }))
     await settled('Lab switch is offline.')
@@ -232,7 +232,7 @@ describe('dashboard needs attention', () => {
     mocks.alerts.mockResolvedValue(alertResponse({ counts: { open_incidents: 2 } }))
     show({
       data: dashboard({
-        devices: { total: 3, online: 2, offline: 1, pending: 0, unknown: 0 },
+        devices: { total: 3, online: 2, offline: 1, pending: 0, paused: 0, unknown: 0 },
         recent_alert_events: [feedEvent(1, 'warning')],
       }),
       devices: [device(1), device(4, { name: 'Lab switch', status: 'offline' })],
@@ -263,7 +263,7 @@ describe('dashboard needs attention', () => {
     mocks.alerts.mockResolvedValue(alertResponse({ counts: { open_incidents: 5 } }))
     show({
       data: dashboard({
-        devices: { total: 3, online: 1, offline: 2, pending: 0, unknown: 0 },
+        devices: { total: 3, online: 1, offline: 2, pending: 0, paused: 0, unknown: 0 },
         recent_alert_events: [feedEvent(1, 'warning')],
       }),
       devices: [], devicesLoaded: false,
@@ -279,7 +279,7 @@ describe('dashboard needs attention', () => {
   it('moves focus to the list from the headline’s "more things" link', async () => {
     show({
       data: dashboard({
-        devices: { total: 3, online: 2, offline: 1, pending: 0, unknown: 0 },
+        devices: { total: 3, online: 2, offline: 1, pending: 0, paused: 0, unknown: 0 },
         recent_alert_events: [feedEvent(1, 'warning'), feedEvent(2, 'error')],
       }),
       devices: [device(1), device(4, { name: 'Lab switch', status: 'offline' })],
@@ -317,7 +317,7 @@ describe('dashboard fleet summary', () => {
   it('groups the devices by function with their state words, and opens a gateway or a list', async () => {
     show({
       data: dashboard({
-        devices: { total: 4, online: 3, offline: 1, pending: 0, unknown: 0 },
+        devices: { total: 4, online: 3, offline: 1, pending: 0, paused: 0, unknown: 0 },
         gateway_uplinks: [{ device_id: 1, name: 'Studio gateway', state: 'up' }],
       }),
       devices: [
@@ -336,7 +336,7 @@ describe('dashboard fleet summary', () => {
     expect(onNavigate.mock.calls).toEqual([['devices'], ['clients']])
   })
 
-  it('marks only offline devices critical; not adopted is a warning, never polled is neutral, all online prints no state', () => {
+  it('marks only offline devices critical; not adopted is a warning, not polled yet is neutral, all online prints no state', () => {
     const tones = (devices: ReturnType<typeof device>[]) => {
       const view = show({ data: dashboard(), devices })
       const entry = within(section('Fleet summary')).getByRole('link', { name: /access point/ }).closest('li') as HTMLElement
@@ -347,12 +347,12 @@ describe('dashboard fleet summary', () => {
     expect(tones([device(2, { role: 'ap' }), device(3, { role: 'ap' })])).toEqual([])
     expect(tones([
       device(2, { role: 'ap', status: 'offline' }), device(3, { role: 'ap', status: 'pending' }), device(4, { role: 'ap', status: 'unknown' }),
-    ])).toEqual(['1 offline:critical', '1 not adopted:warning', '1 never polled:unknown'])
+    ])).toEqual(['1 offline:critical', '1 not adopted:warning', '1 not polled yet:unknown'])
   })
 
   it('withholds a device total that the state counts contradict', () => {
     show({
-      data: dashboard({ devices: { total: 4, online: 2, offline: 0, pending: 0, unknown: 0 } }),
+      data: dashboard({ devices: { total: 4, online: 2, offline: 0, pending: 0, paused: 0, unknown: 0 } }),
       devices: [], devicesLoaded: false,
     })
     const fleet = section('Fleet summary')

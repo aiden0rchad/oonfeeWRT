@@ -306,6 +306,20 @@ describe('the review sheet', () => {
     expect(apply().disabled).toBe(true)
   })
 
+  it('lists a paused device as not checked, never as matching the site model or among those checked', async () => {
+    api.preview.mockResolvedValue(preview([
+      device({ changes: [] }),
+      device({ device_id: 2, name: 'Lab access point', role: 'ap', functions: ['ap'], changes: [], paused: true }),
+    ]))
+    render(<Probe />)
+    fireEvent.click(await screen.findByText('test: preview'))
+    const review = await waitFor(() => sheet()!)
+    expect(within(review).getByText(/^1 device checked/)).toBeTruthy()
+    expect(within(review).getByText(/every device checked already matches the site model/)).toBeTruthy()
+    expect(within(review).getByText(/Not checked, polling paused: Lab access point\./)).toBeTruthy()
+    expect(within(review).queryByText(/No changes: .*Lab access point/)).toBeNull()
+  })
+
   it('shows the configuration problems the site model reports, in full, above Apply', async () => {
     api.preview.mockResolvedValue(preview([device()]))
     function Problems() {

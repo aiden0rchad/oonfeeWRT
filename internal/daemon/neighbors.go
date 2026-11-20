@@ -227,6 +227,16 @@ func (d *Daemon) DistributeNeighbours(ctx context.Context) (*api.NeighbourResult
 	obs := map[roaming.Target]*bssObservation{}
 	complete := true
 	for _, dev := range devices {
+		if dev.Paused() {
+			// A paused device is not contacted by anything automatic, and
+			// this cycle reads and writes routers. Its APs are still on the
+			// air, though, so the table is not the whole fleet: leaving it out
+			// as complete would strip its BSSes from every neighbour's list.
+			if dev.Adopted() && dev.Configurable() && deviceFunctions(dev).Wireless() {
+				complete = false
+			}
+			continue
+		}
 		row := d.readNeighbourState(ctx, dev, managed, obs)
 		if row == nil {
 			continue

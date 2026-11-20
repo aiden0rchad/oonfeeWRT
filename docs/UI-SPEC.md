@@ -426,11 +426,16 @@ included, is validated against the light surfaces separately.
 | `--warning` | `#c98500` | `#8f5e00` | degraded, pending, stale beyond its limit |
 | `--critical` | `#e66767` | `#b93a3a` | offline, failed, blocked |
 | unknown | hollow dot, `--text-muted` ring | | not measured, not reported |
+| paused | two vertical bars, `--text-secondary` | | an operator paused polling of a device |
 
 There are three severities and a neutral unknown; there is no fourth
-("serious") level. Status always ships with a word: the dot is hidden from
-assistive technology and the state is printed beside it. A dot alone is never
-the only signal.
+("serious") level. Paused is not a severity: it is an operator's choice, not
+an observation, so it is uncoloured and has its own mark, never the offline,
+pending or unknown dot. The automatic suspension during an apply is not a
+device state and is never drawn as one; where it is mentioned it is "suspended
+during an apply", never "paused". Status always ships with a word: the dot is
+hidden from assistive technology and the state is printed beside it. A dot
+alone is never the only signal.
 
 ### Categorical series palette (validated)
 

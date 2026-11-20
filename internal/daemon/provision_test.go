@@ -3,7 +3,13 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +26,7 @@ import (
 func boundApplyRequest(t testing.TB, d *Daemon, ctx context.Context,
 	req api.ApplyRequest) api.ApplyRequest {
 	t.Helper()
-	preview, err := d.Preview(ctx)
+	preview, err := d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatalf("preview before apply: %v", err)
 	}
@@ -130,7 +136,7 @@ func TestPreviewReportsSiteErrorsWithoutTouchingDevices(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := d.Preview(ctx)
+	res, err := d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatalf("Preview: %v", err)
 	}
@@ -169,7 +175,7 @@ func TestPreviewReportsCorruptManagementModeWithoutTouchingDevice(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	res, err := d.Preview(ctx)
+	res, err := d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatalf("Preview: %v", err)
 	}
@@ -200,7 +206,7 @@ func TestPreviewReportsAnUnreachableDeviceAsARow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := d.Preview(ctx)
+	res, err := d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatalf("Preview returned an error instead of reporting the device: %v", err)
 	}
@@ -209,6 +215,163 @@ func TestPreviewReportsAnUnreachableDeviceAsARow(t *testing.T) {
 	}
 	if res.Devices[0].Error == "" {
 		t.Error("an unreachable device reported no error on its row")
+	}
+}
+
+// A fleet preview does not contact a paused device: its row says it is
+// paused, a fleet apply leaves it out, and only naming it by hand plans it.
+func TestFleetPreviewAndApplyDoNotContactAPausedDevice(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, testConfig(t, "paused preview"), quietLogger())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer d.Close()
+
+	var requests atomic.Int32
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		http.Error(w, "not a router", http.StatusInternalServerError)
+	}))
+	defer router.Close()
+	blob, err := d.Keys.SealCredential("aa:bb:cc:dd:ee:31", "u", "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := int64(1)
+	dev := &store.Device{
+		MAC: "aa:bb:cc:dd:ee:31", Host: "127.0.0.1", Port: router.Listener.Addr().(*net.TCPAddr).Port,
+		Name: "paused-ap", Scheme: "http", AdoptedAt: &at, CredEnc: blob, CapsJSON: `{"Class":"A"}`,
+	}
+	if err := d.Store.UpsertDevice(ctx, dev); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Store.SetDevicePaused(ctx, dev.ID, &at); err != nil {
+		t.Fatal(err)
+	}
+
+	preview, err := d.Preview(ctx, nil)
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	if len(preview.Devices) != 1 || !preview.Devices[0].Paused || preview.Devices[0].Error != "" {
+		t.Fatalf("preview rows = %+v, want one paused row without an error", preview.Devices)
+	}
+	res, err := d.ApplySite(ctx, api.ApplyRequest{PreviewToken: preview.PreviewToken})
+	if err != nil {
+		t.Fatalf("a fleet apply refused because a device is paused: %v", err)
+	}
+	if len(res.Devices) != 0 {
+		t.Fatalf("a fleet apply wrote to a paused device: %+v", res.Devices)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("the paused device was contacted %d time(s) by a fleet preview and apply", n)
+	}
+
+	// Named by hand, it is planned like any other device.
+	selected, err := d.Preview(ctx, []int64{dev.ID})
+	if err != nil {
+		t.Fatalf("Preview including the paused device: %v", err)
+	}
+	if len(selected.Devices) != 1 || selected.Devices[0].Paused {
+		t.Fatalf("selected preview rows = %+v, want the device planned", selected.Devices)
+	}
+	if requests.Load() == 0 {
+		t.Fatal("a paused device the operator selected was not contacted")
+	}
+	if selected.PreviewToken == preview.PreviewToken {
+		t.Fatal("the fleet preview's token also binds an apply that selects the paused device")
+	}
+}
+
+// A fleet apply that is already running must not reach a device paused while
+// its turn waits in the queue. The pause lands after preflight, so only the
+// pre-connect fleet check can see it.
+func TestQueuedFleetApplyDoesNotContactADevicePausedWhileItWaits(t *testing.T) {
+	ctx := context.Background()
+	firstAddr, secondAddr := startMock(t), startMock(t)
+	var secondRequests atomic.Int32
+	proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: secondAddr})
+	counted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secondRequests.Add(1)
+		proxy.ServeHTTP(w, r)
+	}))
+	defer counted.Close()
+
+	d := openDaemon(t)
+	d.Config.ApplyDrain = applyengine.MinApplyBudget() + 5*time.Second
+	first := seedAP(t, d, "02:00:00:00:15:01", "first-ap", firstAddr, capability.Present)
+	second := seedAP(t, d, "02:00:00:00:15:02", "second-ap",
+		strings.TrimPrefix(counted.URL, "http://"), capability.Present)
+	for _, dev := range []*store.Device{first, second} {
+		if err := d.Store.SetCapabilities(ctx, dev.ID,
+			bindingCaps("Generic MAC80211"), string(capability.ClassA)); err != nil {
+			t.Fatal(err)
+		}
+		bindingSetOption(t, d, dev.ID, "wireless", "default_radio0", "oonfeewrt", "1")
+	}
+	bindingSaveWLAN(t, d, []int64{first.ID, second.ID}, "OpenWrt", "hunter22", model.PMFDisabled)
+	preview := bindingPreview(t, d)
+	if len(preview.Devices) != 2 {
+		t.Fatalf("preview rows = %+v, want two", preview.Devices)
+	}
+	for _, row := range preview.Devices {
+		if row.Error != "" || row.Paused || len(row.Changes) == 0 {
+			t.Fatalf("fixture did not give both devices pending changes: %+v", preview.Devices)
+		}
+	}
+	before := bindingConfigFingerprint(t, d, second.ID)
+
+	// Hold the second device's turn so the fleet apply waits on it.
+	releaseSecond, err := d.deviceOps.acquire(ctx, second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseSecond()
+	done := make(chan struct {
+		res *api.ApplyResult
+		err error
+	}, 1)
+	go func() {
+		res, err := d.ApplySite(ctx, api.ApplyRequest{PreviewToken: preview.PreviewToken})
+		done <- struct {
+			res *api.ApplyResult
+			err error
+		}{res, err}
+	}()
+	waitForGateUsers(t, &d.deviceOps, second.ID, 2)
+
+	pausedAt := time.Now().Unix()
+	if _, err := d.Store.SetDevicePaused(ctx, second.ID, &pausedAt); err != nil {
+		t.Fatal(err)
+	}
+	atPause := secondRequests.Load()
+	releaseSecond()
+
+	var got struct {
+		res *api.ApplyResult
+		err error
+	}
+	select {
+	case got = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the fleet apply did not finish after the second device was released")
+	}
+	if got.err != nil || len(got.res.Devices) != 2 {
+		t.Fatalf("fleet apply = %+v, %v; want a row for each device", got.res, got.err)
+	}
+	if row := got.res.Devices[0]; row.Outcome != string(applyengine.Applied) {
+		t.Fatalf("first device = %+v, want applied (else the second was never reached)", row)
+	}
+	row := got.res.Devices[1]
+	if row.Outcome != "error" || row.Changes != 0 || !strings.Contains(row.Reason, "stale") {
+		t.Fatalf("paused device row = %+v, want a stale refusal with no changes", row)
+	}
+	if n := secondRequests.Load() - atPause; n != 0 {
+		t.Fatalf("the device paused while its apply was queued got %d request(s)", n)
+	}
+	if after := bindingConfigFingerprint(t, d, second.ID); after != before {
+		t.Fatal("the device paused while its apply was queued was written to")
 	}
 }
 
@@ -247,7 +410,7 @@ func TestMonitorOnlyDeviceIsExcludedFromPreviewAndRefusedByDirectApply(t *testin
 		t.Fatal(err)
 	}
 
-	preview, err := d.Preview(ctx)
+	preview, err := d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -638,7 +801,7 @@ func TestFleetApplyStopsAfterAppliedDeviceOwnershipLedgerFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	preview, err := d.Preview(ctx)
+	preview, err := d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

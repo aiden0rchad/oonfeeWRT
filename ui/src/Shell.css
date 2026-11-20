@@ -249,6 +249,12 @@
 .ui-status[data-tone='critical'] .ui-status-word { color: var(--critical); }
 .ui-status[data-tone='unknown'] .ui-status-dot { border-color: var(--text-muted); background: transparent; }
 .ui-status[data-tone='unknown'] .ui-status-word { color: var(--text-secondary); }
+/* Paused: two bars in place of the dot — a shape of its own, so it is never
+ * read as the hollow unknown ring, the filled offline/pending dots, or the
+ * apply quiesce (which is not drawn as a state at all). Borders, not a
+ * gradient, so forced-colours mode keeps both bars. */
+.ui-status[data-tone='paused'] .ui-status-dot { box-sizing: border-box; border-radius: 0; border-width: 0 3px; border-style: solid; border-color: var(--text-secondary); background: transparent; }
+.ui-status[data-tone='paused'] .ui-status-word { color: var(--text-secondary); }
 
 /* ---- focus (4.12) ---- */
 

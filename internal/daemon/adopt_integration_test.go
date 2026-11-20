@@ -266,7 +266,7 @@ func TestIntegrationAdoptUnadoptLeavesNothing(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save the WLAN this test exists to revert: %v", err)
 	}
-	preview, err := d.Preview(ctx)
+	preview, err := d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatalf("Preview: %v", err)
 	}
