@@ -2,6 +2,7 @@ import { render } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type uPlot from 'uplot'
 import { TimeChart, yRange } from './Chart'
+import { axisTimes } from '../lib/format'
 
 const drawn = vi.hoisted(() => ({ options: null as uPlot.Options | null, data: null as uPlot.AlignedData | null }))
 vi.mock('uplot', () => ({
@@ -71,6 +72,43 @@ describe('TimeChart presentation', () => {
     expect(options.axes?.[1]).toMatchObject({ gap: 5, ticks: { size: 10 } })
     expect(options.scales?.y).toEqual({})
     expect(drawn.data?.[3]).toEqual([200_000, 210_000])
+  })
+
+  it('sizes the right gutter from the label drawn at the right edge, not from the window end', () => {
+    const options = draw([1, 2])
+    const pad = options.padding?.[1]
+    const values = options.axes?.[0].values
+    if (typeof pad !== 'function' || typeof values !== 'function') throw new Error('the right gutter must size itself from the x labels')
+    const ctx = { font: '', save: vi.fn(), restore: vi.fn(), measureText: vi.fn((line: string) => ({ width: line.length * 7 })) }
+    const plot = { ctx, valToPos: (v: number) => v / 100 } as unknown as uPlot
+    const sides = [true, true, true, true] as uPlot.SidesWithAxes
+    // Before any labels: the window end's own label stands in (its date is the wider line).
+    const edge = axisTimes([600])[0].split('\n')
+    expect(pad(plot, 1, sides, 0)).toBe(Math.ceil(Math.max(...edge.map((line) => line.length)) * 7 / 2) + 2)
+    // A multi-day axis whose rightmost tick falls in an earlier year carries the year: wider than the window end's.
+    const last = new Date(new Date().getFullYear() - 1, 11, 31).getTime() / 1000
+    const labels = values(plot, [last - 86_400, last], 0, 0, 0) as string[]
+    expect(labels.at(-1)).toBe(`31 Dec ${new Date().getFullYear() - 1}`)
+    expect(pad(plot, 1, sides, 1)).toBe(Math.ceil(labels.at(-1)!.length * 7 / 2) + 2)
+    expect(ctx.font).toBe('12px ui-sans-serif, system-ui, sans-serif')
+  })
+
+  it('leaves off a time label that would run into the one before it, keeping the day on the next one drawn', () => {
+    const options = draw([1, 2])
+    const values = options.axes?.[0].values
+    if (typeof values !== 'function') throw new Error('the x labels must be computed')
+    const ctx = { font: '', save: vi.fn(), restore: vi.fn(), measureText: vi.fn((line: string) => ({ width: line.length * 7 })) }
+    // A week of daily ticks 53 px apart, in past years: each "28 Dec 2024" is 77 px wide.
+    const year = new Date().getFullYear() - 2
+    const ticks = Array.from({ length: 7 }, (_, i) => new Date(year, 11, 26 + i).getTime() / 1000)
+    const plot = { ctx, valToPos: (v: number) => (v - ticks[0]) / 86_400 * 53 } as unknown as uPlot
+    const labels = values(plot, ticks, 0, 0, 0) as string[]
+    expect(labels).toEqual([`26 Dec ${year}`, '', `28 Dec ${year}`, '', `30 Dec ${year}`, '', `1 Jan ${year + 1}`])
+    // Hourly ticks crossing midnight: the skipped midnight tick does not take the new day with it.
+    const day = new Date(year, 11, 31, 22).getTime() / 1000
+    const hours = Array.from({ length: 4 }, (_, i) => day + i * 3600)
+    const tight = { ctx, valToPos: (v: number) => (v - day) / 3600 * 45 } as unknown as uPlot
+    expect(values(tight, hours, 0, 0, 0)).toEqual([`22:00\n31 Dec ${year}`, '', `00:00\n1 Jan ${year + 1}`, ''])
   })
 })
 

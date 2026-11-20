@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 )
 
 // expectVitals compares the "vitals" member of one device object with want,
@@ -67,26 +69,38 @@ func TestDeviceListVitalsCarryTheLastPollAndKeepUnknownAsNull(t *testing.T) {
 	partial := h.seedDevice("partial", true, &seen)
 	empty := h.seedDevice("zero-clients", true, &seen)
 	silent := h.seedDevice("no-uptime-no-load", true, &seen)
+	expired := h.seedDevice("expired-split", true, &seen)
 
 	at := time.Unix(1_800_000_000, 0)
 	mem, clients, none := 41.5, 3, 0
 	up, shortUp, zeroUp := int64(1_065_600), int64(90), int64(0)
 	load, zeroLoad, busyLoad := 0.42, 0.0, 1.5
+	// Stations per radio under the stable key; radio1's band could not be
+	// established, so the count is carried without one.
 	h.fleet.setVitals(full.ID, DeviceVitals{At: at, UptimeSeconds: &up, Load1: &load,
-		MemPct: &mem, Clients: &clients})
+		MemPct: &mem, Clients: &clients, RadioClients: []collector.RadioClients{
+			{Key: "radio0", Band: "5g", Clients: 2}, {Key: "radio1", Clients: 1}}})
 	// The poll answered, but could not read memory or count stations. A load of
 	// exactly 0 is a measurement.
 	h.fleet.setVitals(partial.ID, DeviceVitals{At: at, UptimeSeconds: &shortUp, Load1: &zeroLoad})
+	// No BSS at all: a known empty split, not an unknown one.
 	h.fleet.setVitals(empty.ID, DeviceVitals{At: at, UptimeSeconds: &zeroUp, Load1: &busyLoad,
-		MemPct: &mem, Clients: &none})
+		MemPct: &mem, Clients: &none, RadioClients: []collector.RadioClients{}})
 	// system.info gave neither uptime nor load1: both unknown, not 0.
 	h.fleet.setVitals(silent.ID, DeviceVitals{At: at, MemPct: &mem})
+	// The radio mapping the split rests on expired since that poll: the next
+	// poll may find the interfaces moved, so the split is no longer an answer.
+	h.fleet.setVitals(expired.ID, DeviceVitals{At: at, Clients: &clients,
+		RadioClients:      []collector.RadioClients{{Key: "radio0", Band: "5g", Clients: 3}},
+		RadioClientsUntil: time.Now().Add(-time.Second)})
 
 	want := map[string]string{
-		"full-vitals":       `{"as_of":1800000000,"uptime_s":1065600,"load1":0.42,"mem_pct":41.5,"clients":3}`,
-		"partial":           `{"as_of":1800000000,"uptime_s":90,"load1":0,"mem_pct":null,"clients":null}`,
-		"zero-clients":      `{"as_of":1800000000,"uptime_s":0,"load1":1.5,"mem_pct":41.5,"clients":0}`,
-		"no-uptime-no-load": `{"as_of":1800000000,"uptime_s":null,"load1":null,"mem_pct":41.5,"clients":null}`,
+		"full-vitals": `{"as_of":1800000000,"uptime_s":1065600,"load1":0.42,"mem_pct":41.5,"clients":3,` +
+			`"radio_clients":[{"radio_key":"radio0","band":"5g","clients":2},{"radio_key":"radio1","clients":1}]}`,
+		"partial":           `{"as_of":1800000000,"uptime_s":90,"load1":0,"mem_pct":null,"clients":null,"radio_clients":null}`,
+		"zero-clients":      `{"as_of":1800000000,"uptime_s":0,"load1":1.5,"mem_pct":41.5,"clients":0,"radio_clients":[]}`,
+		"no-uptime-no-load": `{"as_of":1800000000,"uptime_s":null,"load1":null,"mem_pct":41.5,"clients":null,"radio_clients":null}`,
+		"expired-split":     `{"as_of":1800000000,"uptime_s":null,"load1":null,"mem_pct":null,"clients":3,"radio_clients":null}`,
 	}
 	for _, device := range listDevicesRaw(t, h, "") {
 		var name string
@@ -125,7 +139,7 @@ func TestDeviceVitalsStayWithTheirDeviceUnderStatusFilterAndInDetail(t *testing.
 		t.Fatalf("status=offline returned %d devices, want 1", len(filtered))
 	}
 	expectVitals(t, "offline", filtered[0],
-		`{"as_of":`+strconv.FormatInt(stale, 10)+`,"uptime_s":200,"load1":0.2,"mem_pct":50,"clients":null}`)
+		`{"as_of":`+strconv.FormatInt(stale, 10)+`,"uptime_s":200,"load1":0.2,"mem_pct":50,"clients":null,"radio_clients":null}`)
 
 	w := h.do(http.MethodGet, "/api/v1/devices/"+strconv.FormatInt(online.ID, 10), nil)
 	if w.Code != http.StatusOK {
@@ -136,5 +150,5 @@ func TestDeviceVitalsStayWithTheirDeviceUnderStatusFilterAndInDetail(t *testing.
 		t.Fatal(err)
 	}
 	expectVitals(t, "detail", detail,
-		`{"as_of":`+strconv.FormatInt(recent, 10)+`,"uptime_s":100,"load1":0.1,"mem_pct":50,"clients":7}`)
+		`{"as_of":`+strconv.FormatInt(recent, 10)+`,"uptime_s":100,"load1":0.1,"mem_pct":50,"clients":7,"radio_clients":null}`)
 }

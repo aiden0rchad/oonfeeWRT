@@ -69,6 +69,7 @@ type apMetricCase struct {
 	name    string
 	sinceTo time.Duration // clock offset past the end of the window
 	series  apSeries
+	bss     apSeries        // per-BSS ap_clients stored alongside, which must not be read
 	want    map[int]float64 // every other bucket must be null
 	latest  int             // bucket the value and as_of come from; -1 for none
 	status  string
@@ -125,12 +126,13 @@ func runAPMetricCases(t *testing.T, kind telemetry.Kind, cases []apMetricCase) {
 			h.srv.Now = func() time.Time { return now }
 			ap := seedAccessPoint(t, h, "Lounge access point", now, []string{"ap"})
 			writeAPSeries(t, h, ap, kind, tc.series)
+			writeAPSeries(t, h, ap, telemetry.KindAPClients, tc.bss)
 
 			aps := readDashboard(t, h).AccessPoints
 			if len(aps) != 1 || aps[0].DeviceID != ap.ID {
 				t.Fatalf("access points = %+v", aps)
 			}
-			if kind == telemetry.KindAPClients {
+			if kind == telemetry.KindDeviceClients {
 				tc.check(t, aps[0].Clients)
 			} else {
 				tc.check(t, aps[0].AirtimePct)
@@ -140,64 +142,45 @@ func runAPMetricCases(t *testing.T, kind telemetry.Kind, cases []apMetricCase) {
 }
 
 func TestDashboardAccessPointClients(t *testing.T) {
-	rising := func(from, to int, value float64) map[int]float64 {
-		out := map[int]float64{}
-		for i := from; i <= to; i++ {
-			out[i] = value
-		}
-		return out
-	}
-	runAPMetricCases(t, telemetry.KindAPClients, []apMetricCase{
+	runAPMetricCases(t, telemetry.KindDeviceClients, []apMetricCase{
 		{
-			name: "sums the interfaces of the access point",
-			series: apSeries{
-				"phy0-ap0": {70: 3, 71: 3},
-				"phy1-ap0": {70: 1, 71: 2},
-			},
-			want: map[int]float64{70: 4, 71: 5}, latest: 71, status: "fresh",
+			name:   "the complete total",
+			series: apSeries{"": {70: 4, 71: 5}},
+			want:   map[int]float64{70: 4, 71: 5}, latest: 71, status: "fresh",
 		},
 		{
-			name: "an interface missing between its own samples nulls the bucket",
-			series: apSeries{
-				"phy0-ap0": rising(66, 71, 2),
-				"phy1-ap0": {66: 1, 67: 1, 68: 1, 71: 1},
-			},
-			want:   map[int]float64{66: 3, 67: 3, 68: 3, 71: 3},
-			latest: 71, status: "fresh",
+			// In bucket 71 one BSS answered with zero and the other did not:
+			// no complete total, so the value is bucket 70's, never that zero.
+			name:   "a BSS that did not answer in the newest bucket leaves the last complete total",
+			series: apSeries{"": {69: 3, 70: 3}},
+			bss:    apSeries{"phy0-ap0": {69: 2, 70: 2, 71: 0}, "phy1-ap0": {69: 1, 70: 1}},
+			want:   map[int]float64{69: 3, 70: 3}, latest: 70, status: "fresh",
 		},
 		{
-			name: "an interface that starts late is not a gap",
-			series: apSeries{
-				"phy0-ap0": rising(66, 71, 2),
-				"phy1-ap0": rising(70, 71, 1),
-			},
-			want:   map[int]float64{66: 2, 67: 2, 68: 2, 69: 2, 70: 3, 71: 3},
-			latest: 71, status: "fresh",
-		},
-		{
-			name: "an interface that stops early is not a gap",
-			series: apSeries{
-				"phy0-ap0": rising(66, 71, 2),
-				"phy1-ap0": rising(66, 68, 1),
-			},
-			want:   map[int]float64{66: 3, 67: 3, 68: 3, 69: 2, 70: 2, 71: 2},
-			latest: 71, status: "fresh",
+			name:   "a missing total between samples stays null",
+			series: apSeries{"": {66: 3, 67: 3, 71: 3}},
+			want:   map[int]float64{66: 3, 67: 3, 71: 3}, latest: 71, status: "fresh",
 		},
 		{
 			name:   "an observed zero stays zero",
-			series: apSeries{"phy0-ap0": {71: 0}, "phy1-ap0": {71: 0}},
+			series: apSeries{"": {71: 0}},
 			want:   map[int]float64{71: 0}, latest: 71, status: "fresh",
 		},
 		{
 			name:   "newest value exactly at the freshness limit is fresh",
-			series: apSeries{"phy0-ap0": {69: 4}},
+			series: apSeries{"": {69: 4}},
 			want:   map[int]float64{69: 4}, latest: 69, status: "fresh",
 		},
 		{
 			name:    "newest value just past the freshness limit is last observed",
 			sinceTo: time.Second,
-			series:  apSeries{"phy0-ap0": {69: 4}},
+			series:  apSeries{"": {69: 4}},
 			want:    map[int]float64{69: 4}, latest: 69, status: "last_observed",
+		},
+		{
+			name: "per-BSS counts alone are unavailable, not their sum",
+			bss:  apSeries{"phy0-ap0": {71: 2}, "phy1-ap0": {71: 1}},
+			want: nil, latest: -1, status: "unavailable",
 		},
 		{
 			name:   "no samples is unavailable, not zero",
@@ -274,8 +257,8 @@ func TestDashboardAccessPointsAreScopedPerDeviceAndDescribeAirtime(t *testing.T)
 	h.srv.Now = func() time.Time { return now }
 	first := seedAccessPoint(t, h, "First", now, []string{"ap"})
 	second := seedAccessPoint(t, h, "Second", now, []string{"ap"})
-	writeAPSeries(t, h, first, telemetry.KindAPClients, apSeries{"phy0-ap0": {71: 7}})
-	writeAPSeries(t, h, second, telemetry.KindAPClients, apSeries{"phy0-ap0": {71: 1}})
+	writeAPSeries(t, h, first, telemetry.KindDeviceClients, apSeries{"": {71: 7}})
+	writeAPSeries(t, h, second, telemetry.KindDeviceClients, apSeries{"": {71: 1}})
 	writeAPSeries(t, h, second, telemetry.KindAPAirtime, apSeries{"phy0-ap0": {71: 23.5}})
 
 	aps := readDashboard(t, h).AccessPoints
@@ -298,7 +281,7 @@ func TestDashboardAccessPointsAreScopedPerDeviceAndDescribeAirtime(t *testing.T)
 		t.Errorf("airtime meaning does not say what it is: %q", aps[1].AirtimePct.Meaning)
 	}
 	if aps[1].AirtimePct.Kind != "ap_airtime_pct" || aps[1].AirtimePct.Unit != "%" ||
-		aps[1].Clients.Kind != "ap_clients" || aps[1].Clients.Unit != "stations" {
+		aps[1].Clients.Kind != "device_clients" || aps[1].Clients.Unit != "stations" {
 		t.Errorf("metric identity = %+v / %+v", aps[1].Clients, aps[1].AirtimePct)
 	}
 }
@@ -321,7 +304,7 @@ func TestDashboardAccessPointsListOnlyAdoptedAPsInNameOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Stored data never makes a device an access point.
-	writeAPSeries(t, h, pending, telemetry.KindAPClients, apSeries{"phy0-ap0": {71: 9}})
+	writeAPSeries(t, h, pending, telemetry.KindDeviceClients, apSeries{"": {71: 9}})
 
 	aps := readDashboard(t, h).AccessPoints
 	var got []int64
@@ -384,7 +367,7 @@ func TestDashboardAccessPointsSurviveStoreError(t *testing.T) {
 	now := apTo.Add(2 * time.Minute)
 	h.srv.Now = func() time.Time { return now }
 	ap := seedAccessPoint(t, h, "Lounge access point", now, []string{"ap"})
-	writeAPSeries(t, h, ap, telemetry.KindAPClients, apSeries{"phy0-ap0": {71: 3}})
+	writeAPSeries(t, h, ap, telemetry.KindDeviceClients, apSeries{"": {71: 3}})
 	devices, err := h.db.Devices(context.Background())
 	if err != nil {
 		t.Fatal(err)

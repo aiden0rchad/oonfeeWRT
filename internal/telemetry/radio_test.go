@@ -276,3 +276,71 @@ func TestPartialSameRadioAssoclistKeepsClientsButSuppressesAggregate(t *testing.
 		}
 	}
 }
+
+func TestRadioClientsAreStoredUnderTheStableRadioKey(t *testing.T) {
+	observe := func(s *Store, secondCounted bool) []Rollup {
+		for _, ts := range []int64{10, 20} {
+			snap := snapshot(1, ts, 100+ts)
+			snap.APsFresh, snap.RadiosKnown = true, true
+			snap.IfaceRadios = map[string]string{"phy0-ap0": "radio0", "phy0-ap1": "radio0", "phy1-ap0": "radio1"}
+			snap.Radios = []radio.LiveState{{InventoryRadio: radio.InventoryRadio{Key: "radio0"}},
+				{InventoryRadio: radio.InventoryRadio{Key: "radio1"}}}
+			two, three := 2, 3
+			snap.APs = []collector.AP{{Iface: "phy0-ap0", Clients: &two}, {Iface: "phy0-ap1", Clients: &three}, {Iface: "phy1-ap0"}}
+			if secondCounted {
+				snap.APs[2].Clients = &two
+			}
+			s.Observe(context.Background(), snap)
+		}
+		var out []Rollup
+		for _, row := range s.Flush(at(120)) {
+			if row.Kind == KindRadioClients {
+				out = append(out, row)
+			}
+		}
+		return out
+	}
+	got := map[string]float64{}
+	for _, row := range observe(testStore(), true) {
+		got[row.Key] = row.Avg
+	}
+	// Two SSIDs on radio0 add up under radio0; no runtime interface is a key.
+	if len(got) != 2 || got["radio0"] != 5 || got["radio1"] != 2 {
+		t.Fatalf("radio clients = %v, want radio0=5 radio1=2", got)
+	}
+	// One BSS without a count makes the device's split unknown: nothing, not a dip.
+	if rows := observe(testStore(), false); len(rows) != 0 {
+		t.Fatalf("incomplete counts recorded: %+v", rows)
+	}
+}
+
+// The device total is recorded only from a complete count: one BSS that did
+// not answer leaves no sample, never the sum of the ones that did.
+func TestDeviceClientsAreRecordedOnlyWhenEveryBSSWasCounted(t *testing.T) {
+	observe := func(thirdCounted bool) []Rollup {
+		s := testStore()
+		for _, ts := range []int64{10, 20} {
+			snap := snapshot(1, ts, 100+ts)
+			snap.APsFresh = true
+			two, three := 2, 3
+			snap.APs = []collector.AP{{Iface: "phy0-ap0", Clients: &two}, {Iface: "phy0-ap1", Clients: &three}, {Iface: "phy1-ap0"}}
+			if thirdCounted {
+				snap.APs[2].Clients = &two
+			}
+			s.Observe(context.Background(), snap)
+		}
+		var out []Rollup
+		for _, row := range s.Flush(at(120)) {
+			if row.Kind == KindDeviceClients {
+				out = append(out, row)
+			}
+		}
+		return out
+	}
+	if rows := observe(true); len(rows) != 1 || rows[0].Key != "" || rows[0].Avg != 7 {
+		t.Fatalf("complete count: device total rows = %+v, want one of 7 with an empty key", rows)
+	}
+	if rows := observe(false); len(rows) != 0 {
+		t.Fatalf("incomplete count recorded a device total: %+v", rows)
+	}
+}

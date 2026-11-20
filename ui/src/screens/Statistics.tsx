@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { TimeChart } from '../components/Chart'
-import type { TimeChartPoint } from '../components/Chart'
+import { TimeChart, alignChartPoints } from '../components/Chart'
 import { Button, DetailsPopover } from '../components/ui'
 import { Age, Quantity } from '../components/Quantity'
 import { RangeControl, useRangeParam } from '../components/RangeControl'
@@ -614,7 +613,7 @@ function MetricChart({
   level: 3 | 4
 }) {
   const points = usablePoints(loaded, query.bounds)
-  const chartPoints = alignChartPoints(loaded, points)
+  const chartPoints = loaded?.data && loaded.window ? alignChartPoints(points, loaded.window, loaded.data.resolution) : []
   const coverage = seriesCoverage(loaded, points.length)
   const invalid = Math.max(0, (loaded?.data?.points.length ?? 0) - points.length)
   const latest = points.at(-1)
@@ -752,20 +751,6 @@ function usablePoints(loaded: LoadedSeries | undefined, bounds?: readonly [numbe
     unique.set(point.ts, point)
   }
   return [...unique.values()].sort((a, b) => a.ts - b.ts)
-}
-
-export function alignChartPoints(loaded: LoadedSeries | undefined, observed: Point[]): TimeChartPoint[] {
-  if (!loaded?.data || !loaded.window) return []
-  const seconds = resolutionSeconds(loaded.data.resolution)
-  const [from, to] = loaded.window
-  const first = Math.ceil(from / seconds) * seconds
-  const end = Math.floor(to / seconds) * seconds
-  const byTimestamp = new Map(observed.map((point) => [point.ts, point]))
-  const aligned: TimeChartPoint[] = []
-  for (let ts = first; ts < end; ts += seconds) {
-    aligned.push(byTimestamp.get(ts) ?? { ts, avg: null, min: null, max: null, cnt: 0 })
-  }
-  return aligned
 }
 
 function seriesCoverage(loaded: LoadedSeries | undefined, observed: number) {

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/aiden0rchad/oonfeewrt/internal/radio"
 	"github.com/aiden0rchad/oonfeewrt/internal/ubus"
 )
 
@@ -252,8 +254,8 @@ func TestDegradationCauseKeepsFailureDomainsDistinct(t *testing.T) {
 // client identifiers. A join that does not normalize misses every row.
 func TestAPClientsKeepsMACsAndLowerCasesThem(t *testing.T) {
 	var s Snapshot
-	raw := []byte(`{"clients":{"02:00:00:AB:61:02":{"signal":-46},
-	                            "02:00:00:ab:61:03":{}}}`)
+	raw := []byte(`{"clients":{"02:00:00:AB:61:02":{"assoc":true,"signal":-46},
+	                            "02:00:00:ab:61:03":{"assoc":true}}}`)
 	if err := decodeAPClients("phy0-ap0")(raw, &s); err != nil {
 		t.Fatal(err)
 	}
@@ -281,6 +283,84 @@ func TestAPClientsKeepsMACsAndLowerCasesThem(t *testing.T) {
 	}
 }
 
+// A get_clients answer without a clients map did not count anybody; reading it
+// as an empty AP would record a confident zero on that radio.
+func TestAPClientsWithoutAMapIsNotAnEmptyAP(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"clients":null}`} {
+		var s Snapshot
+		if err := decodeAPClients("phy0-ap0")([]byte(raw), &s); err == nil {
+			t.Errorf("%s decoded as a population", raw)
+		}
+		if ap := s.ap("phy0-ap0"); ap.Clients != nil || ap.Stations != nil {
+			t.Errorf("%s left a count: %+v", raw, ap)
+		}
+	}
+	var s Snapshot
+	if err := decodeAPClients("phy0-ap0")([]byte(`{"clients":{}}`), &s); err != nil || *s.ap("phy0-ap0").Clients != 0 {
+		t.Errorf("an explicit empty map is a measured zero: err=%v", err)
+	}
+}
+
+// hostapd lists stations it holds any state for, flagged; one only
+// authenticated, or still held by the BSS it roamed away from, has
+// "assoc": false. It is not a client there: not counted, no sighting, so a
+// roamed client has one association, not two. hostapd flags every station,
+// so one without the flag is unverified: no sighting, and that BSS's count
+// is unknown rather than short.
+func TestAPClientsCountsOnlyAssociatedStations(t *testing.T) {
+	var s Snapshot
+	if err := decodeAPClients("phy0-ap0")([]byte(`{"freq":2437,"clients":{
+		"02:00:00:ab:61:01":{"auth":true,"assoc":true,"signal":-50},
+		"02:00:00:ab:61:02":{"auth":true,"assoc":false,"signal":-80}}}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	if err := decodeAPClients("phy1-ap0")([]byte(`{"freq":5180,"clients":{
+		"02:00:00:ab:61:02":{"auth":true,"assoc":true,"signal":-55}}}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	old := s.ap("phy0-ap0")
+	if old.Clients == nil || *old.Clients != 1 || old.ClientsFreq != 2437 {
+		t.Fatalf("stations = %v freq = %d, want 1 associated station at 2437", keysOf(old.Stations), old.ClientsFreq)
+	}
+	if _, ok := old.Stations["02:00:00:ab:61:02"]; ok {
+		t.Error("a station flagged assoc:false was kept as a client")
+	}
+	s.APsFresh = true
+	stations, complete := s.LiveStations()
+	if !complete {
+		t.Fatal("complete reads reported incomplete")
+	}
+	if got := stations["02:00:00:ab:61:02"]; len(got) != 1 || got[0].Iface != "phy1-ap0" {
+		t.Fatalf("roamed client = %+v, want one association, on phy1-ap0", got)
+	}
+	if total, ok := s.ClientCount(); !ok || total != 2 {
+		t.Fatalf("total = %d known=%v, want a known 2", total, ok)
+	}
+
+	// The same BSS listing a station without the flag.
+	if err := decodeAPClients("phy0-ap0")([]byte(`{"freq":2437,"clients":{
+		"02:00:00:ab:61:01":{"auth":true,"assoc":true,"signal":-50},
+		"02:00:00:ab:61:03":{"signal":-60}}}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	if old := s.ap("phy0-ap0"); old.Clients != nil {
+		t.Fatalf("count = %d with an unverified station, want unknown", *old.Clients)
+	}
+	stations, complete = s.LiveStations()
+	if complete {
+		t.Error("stations from a BSS with an unverified entry were marked complete")
+	}
+	if _, ok := stations["02:00:00:ab:61:03"]; ok {
+		t.Error("a station without an association flag became a sighting")
+	}
+	if got := stations["02:00:00:ab:61:01"]; len(got) != 1 {
+		t.Errorf("the flagged station = %+v, want it kept as a sighting", got)
+	}
+	if total, ok := s.ClientCount(); ok {
+		t.Errorf("total = %d known with an unverified station, want unknown", total)
+	}
+}
+
 func TestLiveStationsPreservesOneMACOnCompetingBSSes(t *testing.T) {
 	signalA, signalB := -46, -71
 	s := Snapshot{APsFresh: true, APs: []AP{
@@ -298,6 +378,220 @@ func TestLiveStationsPreservesOneMACOnCompetingBSSes(t *testing.T) {
 	got := stations["aa:bb:cc:dd:ee:ff"]
 	if len(got) != 2 || got[0].Iface != "phy0-ap0" || got[1].Iface != "phy1-ap0" {
 		t.Fatalf("competing BSS sightings were collapsed or unstable: %+v", got)
+	}
+}
+
+// triBand is a three-radio snapshot: radio0 configured 2g with no measured
+// frequency, radio1 measured on 5 GHz, radio2 measured on 6 GHz.
+func triBand() Snapshot {
+	mhz5, mhz6 := 5180, 5975
+	one, two, zero := 1, 2, 0
+	station := func(iface string) map[string]LiveStation {
+		return map[string]LiveStation{"02:00:00:00:00:" + iface[3:4] + "1": {Iface: iface}}
+	}
+	return Snapshot{
+		APsFresh: true, RadiosKnown: true,
+		IfaceRadios: map[string]string{"phy0-ap0": "radio0", "phy1-ap0": "radio1", "phy1-ap1": "radio1", "phy2-ap0": "radio2"},
+		Radios: []radio.LiveState{
+			{InventoryRadio: radio.InventoryRadio{Key: "radio0", Band: "2g"}, InventoryObservedAt: 1_000},
+			{InventoryRadio: radio.InventoryRadio{Key: "radio1", Band: "5g", CurrentMHz: &mhz5}, InventoryObservedAt: 1_000},
+			{InventoryRadio: radio.InventoryRadio{Key: "radio2", Band: "6g", CurrentMHz: &mhz6}, InventoryObservedAt: 1_000},
+		},
+		APs: []AP{
+			{Iface: "phy0-ap0", Freq: 2412, Clients: &one, Stations: station("phy0-ap0")},
+			{Iface: "phy1-ap0", Freq: 5180, Clients: &one, Stations: station("phy1-ap0")},
+			{Iface: "phy1-ap1", Freq: 5180, Clients: &zero, Stations: map[string]LiveStation{}},
+			{Iface: "phy2-ap0", Clients: &two, Stations: map[string]LiveStation{
+				"02:00:00:00:00:21": {Iface: "phy2-ap0"}, "02:00:00:00:00:22": {Iface: "phy2-ap0"},
+			}},
+		},
+	}
+}
+
+func TestLiveStationsJoinsEachBSSToItsRadioBand(t *testing.T) {
+	bandOf := func(s Snapshot, mac string) string {
+		t.Helper()
+		stations, known := s.LiveStations()
+		if !known || len(stations[mac]) != 1 {
+			t.Fatalf("stations = %+v known=%v", stations, known)
+		}
+		return stations[mac][0].Band
+	}
+	s := triBand()
+	for mac, want := range map[string]string{
+		"02:00:00:00:00:01": "2g", // configured band, no measurement
+		"02:00:00:00:00:11": "5g",
+		"02:00:00:00:00:21": "6g", // no hostapd frequency: the inventory decides
+	} {
+		if got := bandOf(s, mac); got != want {
+			t.Errorf("%s band = %q, want %q", mac, got, want)
+		}
+	}
+	// The band carries its own expiry: the inventory entry's, so a cached
+	// station set cannot serve it after the inventory itself went stale.
+	if stations, _ := s.LiveStations(); !stations["02:00:00:00:00:11"][0].BandUntil.Equal(time.UnixMilli(1_000).Add(rediscoverInterval)) {
+		t.Errorf("band expiry = %v", stations["02:00:00:00:00:11"][0].BandUntil)
+	}
+
+	// Each way the join can fail leaves the band empty rather than guessed.
+	for name, mutate := range map[string]func(*Snapshot){
+		"stale inventory":        func(s *Snapshot) { s.RadiosStale = true },
+		"inventory never read":   func(s *Snapshot) { s.RadiosKnown = false },
+		"interface maps to none": func(s *Snapshot) { delete(s.IfaceRadios, "phy1-ap0") },
+		"hostapd disagrees":      func(s *Snapshot) { s.APs[1].Freq = 2437 },
+		// A sibling BSS on the same radio contradicting it puts the whole
+		// radio's mapping in doubt, not only that BSS.
+		"sibling BSS disagrees": func(s *Snapshot) { s.APs[2].Freq = 2437 },
+		"measured contradicts configured": func(s *Snapshot) {
+			mhz := 2412
+			s.Radios[1].CurrentMHz = &mhz
+		},
+		"measured in no band": func(s *Snapshot) {
+			mhz := 900
+			s.Radios[1].CurrentMHz = &mhz
+		},
+		// Same band, another channel: two 5 GHz radios only differ in MHz,
+		// so a BSS off its radio's measured channel is on the other radio.
+		"hostapd on another channel of the band": func(s *Snapshot) { s.APs[1].Freq = 5200 },
+		"unmeasured radio, siblings on two channels": func(s *Snapshot) {
+			s.Radios[1].CurrentMHz = nil
+			s.APs[2].Freq = 5200
+		},
+		// The BSS's get_clients reply moved channel since its get_status.
+		"get_clients on another channel": func(s *Snapshot) { s.APs[1].ClientsFreq = 5200 },
+	} {
+		s := triBand()
+		mutate(&s)
+		if got := bandOf(s, "02:00:00:00:00:11"); got != "" {
+			t.Errorf("%s: band = %q, want none", name, got)
+		}
+	}
+}
+
+func TestRadioClientsCountsUnderTheRadioKeyAllOrNothing(t *testing.T) {
+	tri := triBand()
+	got, ok := tri.RadioClients()
+	want := []RadioClients{{"radio0", "2g", 1}, {"radio1", "5g", 1}, {"radio2", "6g", 2}}
+	if !ok || !slices.Equal(got, want) {
+		t.Fatalf("radio clients = %+v ok=%v, want %+v", got, ok, want)
+	}
+	// The split expires with the oldest inventory entry it rests on.
+	tri.Radios[2].InventoryObservedAt = 500
+	if until := tri.RadioClientsUntil(); !until.Equal(time.UnixMilli(500).Add(rediscoverInterval)) {
+		t.Errorf("split expiry = %v, want the oldest entry's", until)
+	}
+
+	for name, mutate := range map[string]func(*Snapshot){
+		"AP list incomplete":    func(s *Snapshot) { s.APsFresh = false },
+		"one BSS did not count": func(s *Snapshot) { s.APs[3].Clients = nil },
+		"one BSS maps to none":  func(s *Snapshot) { delete(s.IfaceRadios, "phy1-ap1") },
+		"stale inventory":       func(s *Snapshot) { s.RadiosStale = true },
+		// hostapd placing a BSS in another band than its radio means the
+		// interface map is wrong for that radio, so its count is too.
+		"hostapd contradicts radio": func(s *Snapshot) { s.APs[2].Freq = 2437 },
+		// The same poll's interface list names a BSS this poll never asked.
+		"BSS discovered but not asked": func(s *Snapshot) {
+			s.IfacesFresh = true
+			s.Ifaces = []string{"phy0-ap0", "phy1-ap0", "phy1-ap1", "phy1-ap2", "phy2-ap0"}
+		},
+		// iwinfo.devices failed, but the inventory read of the same poll names
+		// a new AP interface the batch did not ask.
+		"BSS in the inventory but not asked": func(s *Snapshot) {
+			s.radioInventoryOK = true
+			s.IfaceModes = map[string]string{"phy0-ap0": "ap", "phy1-ap0": "ap", "phy1-ap1": "ap", "phy1-ap2": "ap", "phy2-ap0": "ap"}
+			s.wirelessIfaces = []string{"phy0-ap0", "phy1-ap0", "phy1-ap1", "phy1-ap2", "phy2-ap0"}
+		},
+		// The same, for an interface the reply names without a mode.
+		"mode-less BSS in the inventory but not asked": func(s *Snapshot) {
+			s.radioInventoryOK = true
+			s.wirelessIfaces = []string{"phy0-ap0", "phy1-ap0", "phy1-ap1", "phy1-ap2", "phy2-ap0"}
+		},
+		// No band to compare against, and the evidence still contradicts itself.
+		"configured 5g, measured 2.4 GHz": func(s *Snapshot) {
+			mhz := 2412
+			s.Radios[1].CurrentMHz = &mhz
+		},
+		"unlabelled radio, BSSes in two bands": func(s *Snapshot) {
+			s.Radios[1].Band, s.Radios[1].CurrentMHz = "", nil
+			s.APs[2].Freq = 2412
+		},
+		"hostapd on another channel of the band": func(s *Snapshot) { s.APs[2].Freq = 5200 },
+		"unmeasured radio, siblings on two channels": func(s *Snapshot) {
+			s.Radios[1].CurrentMHz = nil
+			s.APs[1].Freq = 5200
+		},
+		"get_clients on another channel": func(s *Snapshot) { s.APs[2].ClientsFreq = 5200 },
+		// A discovery read was due and both failed: the cached list behind
+		// this batch was not re-checked.
+		"both discovery reads failed":       func(s *Snapshot) { s.ifacesAsked, s.radioInventoryAsked = true, true },
+		"the one discovery read due failed": func(s *Snapshot) { s.ifacesAsked = true },
+		// None was due on this batch, but the last attempt failed in full
+		// and none has answered since.
+		"discovery unconfirmed since the last attempt": func(s *Snapshot) { s.discoveryUnconfirmed = true },
+	} {
+		s := triBand()
+		mutate(&s)
+		if got, ok := s.RadioClients(); ok {
+			t.Errorf("%s: reported %+v as known", name, got)
+		}
+	}
+
+	none := Snapshot{APsFresh: true}
+	if got, ok := none.RadioClients(); !ok || got == nil || len(got) != 0 {
+		t.Errorf("no BSS: %+v ok=%v, want a known empty list", got, ok)
+	}
+
+	// A batch that missed a BSS cannot mark its sightings complete either.
+	short := triBand()
+	short.radioInventoryOK = true
+	short.wirelessIfaces = []string{"phy1-ap2"}
+	if _, complete := short.LiveStations(); complete {
+		t.Error("stations from a batch that missed a discovered BSS were marked complete")
+	}
+}
+
+// A client mid-roam that two BSSes of one device both list in the same batch
+// is one client. On one radio it is counted once there; across two radios the
+// total still counts it once, and the split is withheld because its band is in
+// doubt (summing either way puts a client on a band twice or on the wrong one).
+func TestRoamingStationIsCountedOnce(t *testing.T) {
+	one, two := 1, 2
+	sameRadio := triBand()
+	sameRadio.APs[2].Clients = &one
+	sameRadio.APs[2].Stations = map[string]LiveStation{"02:00:00:00:00:11": {Iface: "phy1-ap1"}}
+	if total, ok := sameRadio.ClientCount(); !ok || total != 4 {
+		t.Errorf("same radio: total = %d,%v, want 4", total, ok)
+	}
+	want := []RadioClients{{"radio0", "2g", 1}, {"radio1", "5g", 1}, {"radio2", "6g", 2}}
+	if got, ok := sameRadio.RadioClients(); !ok || !slices.Equal(got, want) {
+		t.Errorf("same radio: split = %+v,%v, want %+v", got, ok, want)
+	}
+
+	crossRadio := triBand()
+	crossRadio.APs[0].Clients = &two
+	crossRadio.APs[0].Stations = map[string]LiveStation{
+		"02:00:00:00:00:01": {Iface: "phy0-ap0"}, "02:00:00:00:00:11": {Iface: "phy0-ap0"},
+	}
+	if total, ok := crossRadio.ClientCount(); !ok || total != 4 {
+		t.Errorf("two radios: total = %d,%v, want 4", total, ok)
+	}
+	if got, ok := crossRadio.RadioClients(); ok {
+		t.Errorf("two radios: split %+v reported as known", got)
+	}
+}
+
+// iwinfo.devices answering without a devices array did not list anything, so
+// it cannot vouch that the batch asked every BSS.
+func TestDecodeIfacesRequiresADevicesList(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"devices":null}`} {
+		var s Snapshot
+		if err := decodeIfaces(json.RawMessage(raw), &s); err == nil || s.IfacesFresh {
+			t.Errorf("%s: err=%v fresh=%v, want an error and no fresh list", raw, err, s.IfacesFresh)
+		}
+	}
+	var s Snapshot
+	if err := decodeIfaces(json.RawMessage(`{"devices":[]}`), &s); err != nil || !s.IfacesFresh || len(s.Ifaces) != 0 {
+		t.Errorf("empty list: err=%v fresh=%v ifaces=%v, want a known empty list", err, s.IfacesFresh, s.Ifaces)
 	}
 }
 

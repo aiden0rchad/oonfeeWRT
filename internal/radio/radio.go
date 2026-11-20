@@ -367,6 +367,47 @@ func BandForMHz(mhz int) string {
 	}
 }
 
+// CurrentBand is the band the radio is on: from its measured current frequency
+// when the inventory has one, from the configured band otherwise. Empty when
+// neither is known or when the evidence conflicts (BandConflict). A band chosen
+// from conflicting evidence would be a guess, and a client row would carry it
+// as fact; falling back to the configuration past a measurement that
+// contradicts every band is the same guess.
+func (r InventoryRadio) CurrentBand() string {
+	if r.BandConflict() {
+		return ""
+	}
+	if r.CurrentMHz != nil {
+		return BandForMHz(*r.CurrentMHz)
+	}
+	return r.configuredBand()
+}
+
+// BandConflict reports whether the inventory's own evidence about this radio's
+// band contradicts itself: its interfaces report different frequencies, its
+// measured frequency lies in no supported band, or measurement and
+// configuration name different bands. Distinct from a band that is merely
+// unknown: a conflict says the radio's identity is in doubt, so nothing may be
+// counted under its key either.
+func (r InventoryRadio) BandConflict() bool {
+	if r.CurrentAmbiguous {
+		return true
+	}
+	if r.CurrentMHz == nil {
+		return false
+	}
+	measured, configured := BandForMHz(*r.CurrentMHz), r.configuredBand()
+	return measured == "" || (configured != "" && measured != configured)
+}
+
+func (r InventoryRadio) configuredBand() string {
+	switch r.Band {
+	case "2g", "5g", "6g":
+		return r.Band
+	}
+	return ""
+}
+
 func decodeObject(raw []byte, value any) error {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '{' {

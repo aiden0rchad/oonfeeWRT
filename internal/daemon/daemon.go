@@ -108,19 +108,15 @@ type Daemon struct {
 
 	mu        sync.Mutex
 	collector *collector.Collector
-	// lastClients is the newest associated-station count per device. A nil
-	// value means the device was asked and could not answer, which is not the
-	// same as having no entry.
-	lastClients map[int64]*int
 	// lastVitals is the uptime, load, memory and client count of each device's
-	// newest SUCCESSFUL poll, with that poll's time. A failed poll neither
-	// removes nor replaces the entry; no entry means no successful poll since
-	// this process started.
+	// newest SUCCESSFUL poll, with that poll's time. A failed poll does not
+	// replace the entry; it withdraws the client total and per-radio split
+	// (withdrawRadioEvidence), which are claims about now. No entry means no
+	// successful poll since this process started.
 	lastVitals map[int64]api.DeviceVitals
 	// lastStations is which clients the last poll saw associated, per device,
-	// keyed by lower-case MAC. A nil entry is "asked and could not find out",
-	// distinct from having no entry at all.
-	lastStations map[int64]collector.LiveStationSet
+	// keyed by lower-case MAC, and whether that poll's AP reads were complete.
+	lastStations map[int64]liveStationRecord
 	// lastPresence keeps authoritative client reachability timestamps. Host
 	// hints and DHCP leases are deliberately absent: they are inventory and can
 	// remain after a client leaves.

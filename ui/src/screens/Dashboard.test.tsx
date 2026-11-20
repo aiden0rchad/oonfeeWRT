@@ -484,7 +484,7 @@ describe('dashboard internet', () => {
 describe('dashboard access points', () => {
   const point = (id: number, over: Partial<DashboardAccessPoint> = {}): DashboardAccessPoint => ({
     device_id: id, name: `ap-${id}`, status: 'online',
-    clients: metric({ kind: 'ap_clients', unit: 'stations', value: 7, points: [{ ts: 1, value: 5 }, { ts: 2, value: 7 }] }),
+    clients: metric({ kind: 'device_clients', unit: 'stations', value: 7, points: [{ ts: 1, value: 5 }, { ts: 2, value: 7 }] }),
     airtime_pct: metric({ kind: 'ap_airtime_pct', unit: '%', value: 31 }),
     ...over,
   })
@@ -500,7 +500,7 @@ describe('dashboard access points', () => {
     show({ data: dashboard({ access_points: [
       point(2, { name: 'Hall AP' }),
       point(3, { name: 'Patio AP', status: 'offline',
-        clients: metric({ kind: 'ap_clients', value: null, status: 'unavailable', meaning: 'no station report' }),
+        clients: metric({ kind: 'device_clients', value: null, status: 'unavailable', meaning: 'no station report' }),
         airtime_pct: metric({ kind: 'ap_airtime_pct', value: null, status: 'unavailable', meaning: 'the driver does not report airtime' }) }),
     ] }) })
     const rows = within(section('Access points')).getAllByRole('row')
@@ -530,7 +530,7 @@ describe('dashboard access points', () => {
       const stamp = Date.now() - ageMs
       return dashboard({
         wan: withWAN({}, { freshness: 'fresh', as_of: stamp }).wan,
-        access_points: [point(2, { clients: metric({ kind: 'ap_clients', value: 7, as_of: stamp }), airtime_pct: metric({ kind: 'ap_airtime_pct', unit: '%', value: 31, as_of: stamp }) })],
+        access_points: [point(2, { clients: metric({ kind: 'device_clients', value: 7, as_of: stamp }), airtime_pct: metric({ kind: 'ap_airtime_pct', unit: '%', value: 31, as_of: stamp }) })],
       })
     }
     const age = (name: string) => section(name).querySelector('.dash-age')
@@ -552,14 +552,14 @@ describe('dashboard access points', () => {
   })
 
   it('shows nothing about the age of evidence that is current', () => {
-    show({ data: dashboard({ access_points: [point(2, { clients: metric({ kind: 'ap_clients', value: 7, as_of: Date.now() - 10_000 }) })] }) })
+    show({ data: dashboard({ access_points: [point(2, { clients: metric({ kind: 'device_clients', value: 7, as_of: Date.now() - 10_000 }) })] }) })
     expect(section('Access points').querySelector('.dash-age')).toBeNull()
   })
 
   it('gives an access point whose figure is only last observed its own age, in the row', () => {
     const observed = Date.now() - 12 * 60_000
     show({ data: dashboard({ access_points: [point(2, {
-      clients: metric({ kind: 'ap_clients', unit: 'stations', value: 3, status: 'last_observed', as_of: observed }),
+      clients: metric({ kind: 'device_clients', unit: 'stations', value: 3, status: 'last_observed', as_of: observed }),
     })] }) })
     const row = within(section('Access points')).getAllByRole('row')[1]
     expect(within(row).getAllByRole('cell')[0].textContent).toBe('3 last observed 12 min ago')
@@ -567,7 +567,7 @@ describe('dashboard access points', () => {
 
   it('prints a fractional client average with one decimal, never a positive value as zero, and an observed zero as zero', () => {
     const shown = (value: number) => {
-      const { unmount } = show({ data: dashboard({ access_points: [point(2, { clients: metric({ kind: 'ap_clients', unit: 'stations', value, points: [{ ts: 1, value }] }) })] }) })
+      const { unmount } = show({ data: dashboard({ access_points: [point(2, { clients: metric({ kind: 'device_clients', unit: 'stations', value, points: [{ ts: 1, value }] }) })] }) })
       const text = within(within(section('Access points')).getAllByRole('row')[1]).getAllByRole('cell')[0].textContent
       unmount()
       return text

@@ -39,21 +39,26 @@ function facets<T>(rows: T[], select: (row: T) => string) {
 
 function clientPage(query: Parameters<typeof ControllerAPI.clients>[0] = {}) {
   const q = query ?? {}
-  const options = { presence: ['all', 'online', 'offline'], connection: ['all', 'wireless', 'unknown'], scope: ['all', 'local', 'upstream', 'unknown'] }
-  for (const name of ['presence', 'connection', 'scope'] as const) {
+  // Band is the controller's closed set, with no "all": empty is unfiltered,
+  // and anything else is a 400 there as here.
+  const options = { presence: ['all', 'online', 'offline'], connection: ['all', 'wireless', 'unknown'], band: ['2g', '5g', '6g', 'unknown'], scope: ['all', 'local', 'upstream', 'unknown'] }
+  for (const name of ['presence', 'connection', 'band', 'scope'] as const) {
     if (q[name] && !options[name].includes(q[name]!)) throw new ApiError(400, 'Unknown demo client filter.')
   }
-  const value = (client: Client, name: keyof typeof options) => name === 'presence' ? client.online ? 'online' : 'offline' : client[name]
+  const value = (client: Client, name: keyof typeof options) => name === 'presence' ? client.online ? 'online' : 'offline' : name === 'band' ? client.band ?? 'unknown' : client[name]
   const matches = (client: Client, excluding?: keyof typeof options) => (Object.keys(options) as Array<keyof typeof options>)
     .every((name) => name === excluding || !q[name] || q[name] === 'all' || value(client, name) === q[name])
-  const matching = clients.filter((client) => matches(client))
+  // The controller's MAC scope applies to everything, facets and total included.
+  const scoped = q.mac ? clients.filter((client) => client.mac.toLowerCase() === q.mac!.toLowerCase()) : clients
+  const matching = scoped.filter((client) => matches(client))
   const limit = boundedInteger(q.limit, 500, 1, 5000)
   const offset = boundedInteger(q.offset, 0, 0, 100_000)
   return { clients: matching.slice(offset, offset + limit), total: matching.length, limit, offset,
     facets: {
-      presence: facets(clients.filter((client) => matches(client, 'presence')), (client) => value(client, 'presence')),
-      connection: facets(clients.filter((client) => matches(client, 'connection')), (client) => client.connection),
-      scope: facets(clients.filter((client) => matches(client, 'scope')), (client) => client.scope),
+      presence: facets(scoped.filter((client) => matches(client, 'presence')), (client) => value(client, 'presence')),
+      connection: facets(scoped.filter((client) => matches(client, 'connection')), (client) => client.connection),
+      band: facets(scoped.filter((client) => matches(client, 'band')), (client) => value(client, 'band')),
+      scope: facets(scoped.filter((client) => matches(client, 'scope')), (client) => client.scope),
     }, note: 'Synthetic demonstration clients; no devices were discovered or contacted.', scope_note: 'Documentation addresses and locally administered MAC addresses only.',
   }
 }

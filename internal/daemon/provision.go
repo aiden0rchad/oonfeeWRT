@@ -431,13 +431,6 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 			}
 			out.Devices = append(out.Devices, res)
 			wrote = wrote || res.Changes > 0
-			// An apply reconfigures the radios, which is the one thing the
-			// 15-minute interface cadence assumes does not happen between reads.
-			if res.Changes > 0 {
-				if c := d.collectorRef(); c != nil {
-					c.Rediscover(dev.ID)
-				}
-			}
 			if res.Outcome != string(applyengine.Applied) {
 				// First failure stops the queue. Continuing would apply a
 				// half-consistent site — some APs on the new SSID, some on the old.
@@ -670,6 +663,18 @@ func (d *Daemon) applyDeviceBoundOperation(ctx context.Context, site model.Site,
 		out.Outcome = string(res.Outcome)
 		out.RouterOutcome = string(res.Outcome)
 		out.Reason = res.Reason
+		// An apply reconfigures the radios (or rolls them back), which is the
+		// one thing the 15-minute interface cadence assumes does not happen
+		// between reads. Done here, while TrackApply still quiesces this
+		// device: once it returns a poll may start, and one built from the old
+		// interface list and inventory would republish the withdrawn bands and
+		// record a per-radio split from a half-read reconfiguration.
+		if out.Changes > 0 {
+			if col := d.collectorRef(); col != nil {
+				col.Rediscover(dev.ID)
+			}
+			d.withdrawRadioEvidence(dev.ID)
+		}
 		return err
 	})
 	if retErr != nil {

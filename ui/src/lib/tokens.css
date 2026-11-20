@@ -350,6 +350,38 @@ textarea::placeholder {
   content: '';
 }
 
+/* In a table the dash sits among values, so it is marked as something to open. */
+table .unknown-value-trigger {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+/* A finger needs the full 44 px; the 24 px target above is for a pointer.
+ * Grid cells clip to their one-line box, so a cell holding the trigger lets it
+ * overflow: the target may reach over the row's padding into its neighbours'
+ * margins, the dash itself still sits on the line. The same holds for a
+ * trigger inside a wrapper: a phone row's "— clients" fact, and the "Band
+ * unknown" label inside a device's per-band split (whose column is never
+ * narrower than the split, so nothing needs the ellipsis). */
+@media (pointer: coarse) {
+  .unknown-value-trigger::before {
+    width: 44px;
+    height: 44px;
+  }
+  td:has(> .dg-cell > .unknown-value),
+  .dg-cell:has(> .unknown-value),
+  td:has(> .dg-cell > .unknown-fact),
+  .dg-cell:has(.unknown-fact),
+  td:has(.band-counts .unknown-value),
+  .dg-cell:has(.band-counts .unknown-value) { overflow: visible; }
+  .unknown-value-trigger { z-index: 1; }
+}
+
+.unknown-inline {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
 .unknown-value-tooltip {
   position: fixed;
   z-index: 1001;

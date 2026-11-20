@@ -131,6 +131,7 @@ func TestDeviceConnectionKeyTracksOnlyConnectionIdentity(t *testing.T) {
 // The device list's vitals are the last SUCCESSFUL poll, held in memory. A
 // failed or auxiliary poll must neither erase them nor move their time, and an
 // unknown memory total or client count must stay unknown rather than become 0.
+// The client total is a claim about now, so a failed poll withdraws it.
 func TestLiveVitalsFollowOnlySuccessfulFullPolls(t *testing.T) {
 	ctx := context.Background()
 	d := openDaemon(t)
@@ -169,9 +170,11 @@ func TestLiveVitalsFollowOnlySuccessfulFullPolls(t *testing.T) {
 	})
 	after, ok := d.liveVitals(dev.ID)
 	if !ok || !after.At.Equal(first.At) || after.UptimeSeconds == nil || *after.UptimeSeconds != 3600 ||
-		after.Load1 == nil || *after.Load1 != 0.42 ||
-		after.Clients == nil || *after.Clients != 3 {
+		after.Load1 == nil || *after.Load1 != 0.42 {
 		t.Fatalf("a failed or auxiliary poll changed the vitals: %+v", after)
+	}
+	if after.Clients != nil {
+		t.Fatalf("a failed poll left the client total %d standing as current", *after.Clients)
 	}
 
 	// The next successful poll could not read memory or count clients.

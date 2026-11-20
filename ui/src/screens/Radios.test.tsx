@@ -70,7 +70,7 @@ describe('Radios', () => {
     expect((await screen.findAllByText(/Gateway AP/)).length).toBeGreaterThan(0)
     expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0) // the shell owns the page's h1
 
-    const strip = screen.getByRole('list', { name: '5 GHz channels' })
+    const strip = screen.getByRole('list', { name: /^5\sGHz channels$/ })
     const tick = (channel: string) => within(strip).getByText(channel)
     expect(tick('36').getAttribute('data-state')).toBe('in-use')
     expect(tick('36').getAttribute('aria-label')).toMatch(/^Channel 36 · 5,?180\sMHz, in use by Gateway AP radio0/)
@@ -138,7 +138,7 @@ describe('Radios', () => {
 
     expect(await screen.findByText(/inventory offline — no radio inventory has loaded/)).toBeTruthy()
     expect(screen.queryByRole('table', { name: 'Per-radio observability' })).toBeNull()
-    expect(screen.queryByRole('list', { name: '5 GHz channels' })).toBeNull()
+    expect(screen.queryByRole('list', { name: /^5\sGHz channels$/ })).toBeNull()
     expect(screen.queryByText('No radios match these filters.')).toBeNull()
     expect(screen.queryByText(/showing the last successful radio state/)).toBeNull()
     expect(api.stats).not.toHaveBeenCalled()
@@ -339,7 +339,7 @@ describe('Radios', () => {
     radio.channels = [{ band: '2g', channel: 6, mhz: 2437, state: 'in-use', availability: 'enabled', in_use: true, restricted: false, dfs: null, excluded: null, flags: [] }]
     api.radios.mockResolvedValue(two)
     render(<Radios />)
-    const tick = within(await screen.findByRole('list', { name: '2.4 GHz channels' })).getByText('6')
+    const tick = within(await screen.findByRole('list', { name: /^2\.4\sGHz channels$/ })).getByText('6')
     expect(tick.getAttribute('aria-label')).toMatch(/40\sMHz channel whose secondary side is not reported, so only the primary 20 MHz is drawn/)
     expect(tick.getAttribute('title')).toMatch(/40\sMHz channel whose secondary side is not reported/)
     expect(screen.getByText(/is on a 40\sMHz channel whose secondary side is not reported, so only the primary 20 MHz is drawn/)).toBeTruthy()
@@ -364,12 +364,12 @@ describe('Radios', () => {
     radio.channels = [{ band: '2g', channel: 6, mhz: 2437, state: 'in-use', availability: 'enabled', in_use: true, restricted: false, dfs: null, excluded: null, flags: [] }]
     api.radios.mockResolvedValue(two)
     const { unmount } = render(<Radios />)
-    const tick = within(await screen.findByRole('list', { name: '2.4 GHz channels' })).getByText('6')
+    const tick = within(await screen.findByRole('list', { name: /^2\.4\sGHz channels$/ })).getByText('6')
     expect(tick.getAttribute('aria-label')).not.toMatch(/DFS/)
     unmount()
     api.radios.mockResolvedValue(response)
     render(<Radios />)
-    expect(within(await screen.findByRole('list', { name: '5 GHz channels' })).getByText('36').getAttribute('aria-label')).toMatch(/DFS unknown/)
+    expect(within(await screen.findByRole('list', { name: /^5\sGHz channels$/ })).getByText('36').getAttribute('aria-label')).toMatch(/DFS unknown/)
   })
 
   it('closes a row popover with Escape and returns focus to its trigger', async () => {

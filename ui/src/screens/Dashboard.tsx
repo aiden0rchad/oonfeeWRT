@@ -836,6 +836,19 @@ function AccessPoints({ points, bucketMs, now, onNavigate, onOpenDevice }: {
               <ScreenLink to="devices" onNavigate={onNavigate}>All {decimal(points.length)} access points</ScreenLink>
             </p>
           )}
+          <div className="dash-internet-foot">
+            <DetailsPopover triggerLabel="How are these counted?" title="How the access point figures are counted"
+              panelClassName="dash-measure-panel">
+              <dl className="dash-measure">
+                <div><dt>{AP_COLUMNS.clients}</dt><dd>{points[0].clients?.meaning || 'Unavailable'}</dd></div>
+                <div><dt>{AP_COLUMNS.airtime}</dt><dd>{points[0].airtime_pct?.meaning || 'Unavailable'}</dd></div>
+              </dl>
+              <p>
+                Figures are five-minute averages. A period without a complete count is left empty in the trend; it is
+                never drawn as zero, and the figure shows the last complete one with its age.
+              </p>
+            </DetailsPopover>
+          </div>
         </>
       )}
     </Section>

@@ -65,14 +65,23 @@ type deviceView struct {
 // DeviceVitals is the daemon's record of one successful poll. At is that
 // poll's time. UptimeSeconds is nil when system.info gave no uptime, Load1 is
 // nil when it gave no 1-minute load, MemPct is nil when the device reported no
-// memory total, and Clients is nil when the poll could not count associated
-// stations: all mean "could not ask", never 0.
+// memory total, Clients is nil when the poll could not count associated
+// stations, and RadioClients is nil when it could not attribute every one of
+// them to a radio: all mean "could not ask", never 0. A later failed poll, an
+// apply that changed the radios and a pause withdraw Clients and RadioClients,
+// which describe now rather than that poll.
+//
+// RadioClientsUntil is when RadioClients stops being current: the earliest
+// expiry of the inventory entries it rests on (Snapshot.RadioClientsUntil),
+// the same deadline a client's band carries. Zero means it rests on none.
 type DeviceVitals struct {
-	At            time.Time
-	UptimeSeconds *int64
-	Load1         *float64
-	MemPct        *float64
-	Clients       *int
+	At                time.Time
+	UptimeSeconds     *int64
+	Load1             *float64
+	MemPct            *float64
+	Clients           *int
+	RadioClients      []collector.RadioClients
+	RadioClientsUntil time.Time
 }
 
 // deviceVitals is DeviceVitals on the wire.
@@ -82,6 +91,16 @@ type deviceVitals struct {
 	Load1   *float64 `json:"load1"`
 	MemPct  *float64 `json:"mem_pct"`
 	Clients *int     `json:"clients"`
+	// RadioClients is null when unknown and [] for a device with no BSS.
+	RadioClients []radioClientsView `json:"radio_clients"`
+}
+
+// radioClientsView is one radio's station count, under its stable UCI key.
+// Band is absent when it could not be established.
+type radioClientsView struct {
+	RadioKey string `json:"radio_key"`
+	Band     string `json:"band,omitempty"`
+	Clients  int    `json:"clients"`
 }
 
 const (
@@ -159,6 +178,15 @@ func (s *Server) viewDevice(d *store.Device, now time.Time) deviceView {
 		if vitals, ok := s.Fleet.Vitals(d.ID); ok {
 			v.Vitals = &deviceVitals{AsOf: vitals.At.Unix(), UptimeS: vitals.UptimeSeconds,
 				Load1: vitals.Load1, MemPct: vitals.MemPct, Clients: vitals.Clients}
+			// A split whose radio mapping expired between polls is no longer
+			// an answer: the next poll may find the interfaces moved.
+			current := vitals.RadioClientsUntil.IsZero() || now.Before(vitals.RadioClientsUntil)
+			if vitals.RadioClients != nil && current {
+				v.Vitals.RadioClients = make([]radioClientsView, len(vitals.RadioClients))
+				for i, r := range vitals.RadioClients {
+					v.Vitals.RadioClients[i] = radioClientsView{RadioKey: r.Key, Band: r.Band, Clients: r.Clients}
+				}
+			}
 		}
 	}
 	return v
@@ -493,14 +521,14 @@ func (s *Server) handleDeviceSeries(w http.ResponseWriter, r *http.Request) {
 	kinds := []telemetry.Kind{
 		telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct,
 		telemetry.KindIfaceRx, telemetry.KindIfaceTx,
-		telemetry.KindAPClients, telemetry.KindAPAirtime, telemetry.KindChanBusy,
+		telemetry.KindAPClients, telemetry.KindDeviceClients, telemetry.KindAPAirtime, telemetry.KindChanBusy,
 		telemetry.KindStaRSSI, telemetry.KindStaRx, telemetry.KindStaTx,
 		telemetry.KindStaRetryDelta, telemetry.KindStaTXFailDelta,
 		telemetry.KindStaExperienceWiFiV1,
 		telemetry.KindRadioUtilization, telemetry.KindRadioInterference,
 		telemetry.KindRadioRXAirtime, telemetry.KindRadioTXAirtime,
 		telemetry.KindRadioNoise, telemetry.KindRadioRetryDelta,
-		telemetry.KindRadioTXFailDelta, telemetry.KindRadioSignalAvg,
+		telemetry.KindRadioTXFailDelta, telemetry.KindRadioSignalAvg, telemetry.KindRadioClients,
 		telemetry.KindSiteWANLatency, telemetry.KindSiteWANLoss, telemetry.KindSiteWANUp,
 	}
 	out := map[string][]string{}
@@ -559,14 +587,14 @@ func knownKind(k string) bool {
 	switch telemetry.Kind(k) {
 	case telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct,
 		telemetry.KindIfaceRx, telemetry.KindIfaceTx,
-		telemetry.KindAPClients, telemetry.KindAPAirtime, telemetry.KindChanBusy,
+		telemetry.KindAPClients, telemetry.KindDeviceClients, telemetry.KindAPAirtime, telemetry.KindChanBusy,
 		telemetry.KindStaRSSI, telemetry.KindStaRx, telemetry.KindStaTx,
 		telemetry.KindStaRetry, telemetry.KindStaRetryDelta,
 		telemetry.KindStaTXFailDelta, telemetry.KindStaExperienceWiFiV1,
 		telemetry.KindRadioUtilization, telemetry.KindRadioInterference,
 		telemetry.KindRadioRXAirtime, telemetry.KindRadioTXAirtime,
 		telemetry.KindRadioNoise, telemetry.KindRadioRetryDelta,
-		telemetry.KindRadioTXFailDelta, telemetry.KindRadioSignalAvg,
+		telemetry.KindRadioTXFailDelta, telemetry.KindRadioSignalAvg, telemetry.KindRadioClients,
 		telemetry.KindSiteWANLatency, telemetry.KindSiteWANLoss,
 		telemetry.KindSiteWANUp:
 		return true
@@ -1228,7 +1256,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	// Wireless connection filter selected. In particular, a private MAC on a
 	// managed VLAN is local when its client row says local; a raw per-AP count
 	// has no address or scope and cannot answer that question.
-	_, liveMACs, unknownOn := s.liveWirelessEvidence(devices)
+	_, liveMACs, unknownOn, _ := s.liveWirelessEvidence(devices)
 	_, liveActive := s.liveClientPresence(devices, now)
 	infrastructure := s.infrastructureMACs(devices)
 	wireless, err := s.Store.ClientsPage(ctx, store.ClientFilter{
@@ -1476,7 +1504,7 @@ func newDashboardMetric(kind telemetry.Kind, unit, meaning string, from, to int6
 }
 
 const (
-	dashboardAPClientsMeaning = "Stations associated with the access point, summed over its wireless interfaces."
+	dashboardAPClientsMeaning = "Stations associated with the access point, counted only when every one of its wireless interfaces answered."
 	dashboardAPAirtimeMeaning = "Busiest radio's BSS load as hostapd advertises it to clients, as a percentage."
 )
 
@@ -1495,7 +1523,7 @@ func (s *Server) dashboardAccessPoints(ctx context.Context, devices []*store.Dev
 			continue
 		}
 		out = append(out, dashboardAccessPoint{DeviceID: v.ID, Name: v.Name, Status: v.Status,
-			Clients: newDashboardMetric(telemetry.KindAPClients, "stations",
+			Clients: newDashboardMetric(telemetry.KindDeviceClients, "stations",
 				dashboardAPClientsMeaning, from, to),
 			AirtimePct: newDashboardMetric(telemetry.KindAPAirtime, "%",
 				dashboardAPAirtimeMeaning, from, to)})
@@ -1514,7 +1542,7 @@ func (s *Server) dashboardAccessPoints(ctx context.Context, devices []*store.Dev
 
 	rows, _, _, err := s.Store.QueryObservabilityRollups(ctx, store.ObservabilityRollupQuery{
 		DeviceIDs: ids,
-		Kinds:     []string{string(telemetry.KindAPClients), string(telemetry.KindAPAirtime)},
+		Kinds:     []string{string(telemetry.KindDeviceClients), string(telemetry.KindAPAirtime)},
 		From:      from, To: to,
 	})
 	if err != nil {
@@ -1523,9 +1551,9 @@ func (s *Server) dashboardAccessPoints(ctx context.Context, devices []*store.Dev
 	}
 
 	buckets := len(out[0].Clients.Points)
-	// device -> source -> value per bucket. A client source is one BSS
-	// interface; an airtime source is one radio, because several BSS on a radio
-	// advertise the same quantity.
+	// device -> source -> value per bucket. The client total is one source
+	// per device (key empty); an airtime source is one radio, because several
+	// BSS on a radio advertise the same quantity.
 	clients := map[int64]map[string][]*float64{}
 	airtime := map[int64]map[string][]*float64{}
 	put := func(into map[int64]map[string][]*float64, device int64, source string, bucket int, value float64) {
@@ -1551,7 +1579,7 @@ func (s *Server) dashboardAccessPoints(ctx context.Context, devices []*store.Dev
 			continue
 		}
 		switch row.Kind {
-		case string(telemetry.KindAPClients):
+		case string(telemetry.KindDeviceClients):
 			put(clients, row.DeviceID, row.Key, bucket, row.Avg)
 		case string(telemetry.KindAPAirtime):
 			put(airtime, row.DeviceID, apRadioOf(row.Key), bucket, row.Avg)

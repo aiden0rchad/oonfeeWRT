@@ -2,14 +2,35 @@ import { useEffect, useRef } from 'react'
 import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
 import type { Point } from '../lib/api'
-import { axisTimes, dateTime, decimal } from '../lib/format'
+import { axisTimes, dateTime, decimal, thinAxisTimes } from '../lib/format'
 
 const axisFont = '12px ui-sans-serif, system-ui, sans-serif'
+/** The least space between two time-axis labels, in CSS pixels. */
+const LABEL_GAP = 8
 
 export type TimeChartPoint = Pick<Point, 'ts' | 'cnt'> & {
   avg: number | null
   min: number | null
   max: number | null
+}
+
+/**
+ * The stored points on the requested window's bucket grid, with a null bucket
+ * wherever nothing was stored. The rollup query returns only the buckets it
+ * holds, so without this a withheld or missed interval is drawn as a straight
+ * line across it (see "does NOT interpolate across gaps" below).
+ */
+export function alignChartPoints(observed: Point[], window: readonly [number, number], resolution?: string): TimeChartPoint[] {
+  const seconds = resolution === '1h' ? 60 * 60 : 5 * 60
+  const [from, to] = window
+  const first = Math.ceil(from / seconds) * seconds
+  const end = Math.floor(to / seconds) * seconds
+  const byTimestamp = new Map(observed.map((point) => [point.ts, point]))
+  const aligned: TimeChartPoint[] = []
+  for (let ts = first; ts < end; ts += seconds) {
+    aligned.push(byTimestamp.get(ts) ?? { ts, avg: null, min: null, max: null, cnt: 0 })
+  }
+  return aligned
 }
 
 /**
@@ -114,10 +135,26 @@ export function TimeChart({
       value != null && avg[index - 1] == null && avg[index + 1] == null ? [index] : [],
     )
 
+    // The rightmost tick label of the latest layout pass. uPlot computes the axis values before the padding on each
+    // pass, so the padding below sizes itself from the label actually drawn there.
+    let edgeLabel: string | null = null
     const opts: uPlot.Options = {
       width: el.clientWidth || 600,
       height,
-      padding: [8, 8, 0, 0],
+      // The right padding is half the widest line of the rightmost tick's label (its time and, when it starts a new
+      // day or falls in another year, its date), as if that tick sat on the edge: the label is then never cropped,
+      // wherever the tick falls. Before the first pass has labels, the edge's own label stands in. Measured in CSS
+      // pixels with the axis font, as the y axis does.
+      padding: [8, (u) => {
+        const fallback = window?.[1] ?? xs[xs.length - 1]
+        const label = edgeLabel ?? (fallback == null ? null : axisTimes([fallback])[0])
+        if (label == null) return 20
+        u.ctx.save()
+        u.ctx.font = axisFont
+        const widest = Math.max(0, ...label.split('\n').map((line) => u.ctx.measureText(line).width))
+        u.ctx.restore()
+        return Math.max(20, Math.ceil(widest / 2) + 2)
+      }, 0, 0],
       cursor: { y: false, points: { size: 5 } },
       legend: { show: false },
       // The x range is the window that was ASKED for, not the extent of the
@@ -137,7 +174,23 @@ export function TimeChart({
           grid: { show: false },
           ticks: { stroke: grid },
           font: axisFont,
-          values: (_u, ticks) => axisTimes(ticks),
+          // A label that would run into the one before it is left off (uPlot spaces the ticks by an estimate, and
+          // "28 Dec 2026" is wider than it allows on a narrow chart), measured with the axis font like the gutters.
+          values: (u, ticks) => {
+            u.ctx.save()
+            u.ctx.font = axisFont
+            let right = -Infinity
+            const labels = thinAxisTimes(ticks, (tick, label) => {
+              const half = Math.max(...label.split('\n').map((line) => u.ctx.measureText(line).width)) / 2
+              const x = u.valToPos(tick, 'x')
+              if (x - half < right + LABEL_GAP) return false
+              right = x + half
+              return true
+            })
+            u.ctx.restore()
+            edgeLabel = labels.filter((label) => label !== '').at(-1) ?? null
+            return labels
+          },
         },
         {
           stroke: ink,

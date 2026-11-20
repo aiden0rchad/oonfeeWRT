@@ -125,6 +125,12 @@ type Snapshot struct {
 	// selectively decoded; plaintext wireless credentials never enter this map.
 	IfaceRadios map[string]string
 
+	// wirelessIfaces is every interface getWirelessDevices named on this poll,
+	// with or without a mode. One without a mode, or whose mode two radios
+	// dispute, is not known not to serve clients (servesClients' rule), so each
+	// is a BSS the hostapd reads must cover. Set only when that reply decoded.
+	wirelessIfaces []string
+
 	// Radios is the cached per-radio inventory and channel list. Its identity is
 	// always the UCI wifi-device key; runtime interfaces and PHY names are only
 	// observations. RadiosKnown distinguishes a proved empty inventory from one
@@ -222,6 +228,21 @@ type Snapshot struct {
 	// apStatusOK counts the hostapd get_status calls that ANSWERED on this
 	// poll. APsFresh is computed from it rather than from intent — see poll().
 	apStatusOK int
+	// apsContradicted records that dropContradictedAPs removed the answer of
+	// an interface this poll's own inventory says is not an AP.
+	apsContradicted bool
+	// modeExcluded records that the batch left a candidate out of the hostapd
+	// reads because the cached modes call it a mesh point or a station. Only a
+	// mode read that answered vouches for that (apsMatchDiscovery).
+	modeExcluded bool
+	// ifacesAsked records that the batch carried iwinfo.devices; with
+	// radioInventoryAsked it says a discovery read was due on this poll
+	// (apsMatchDiscovery).
+	ifacesAsked bool
+	// discoveryUnconfirmed carries the poller's record that the last
+	// discovery attempt failed in full: the cached list this batch was built
+	// from was due a re-check that never answered (apsMatchDiscovery).
+	discoveryUnconfirmed bool
 
 	// Logs are a bounded non-streaming logd page. LogsFresh is true only when
 	// the rows, boot ID and running logd PID all answered on the same poll.
@@ -504,6 +525,10 @@ type AP struct {
 	BSSID   string
 	Channel int
 	Freq    int
+	// ClientsFreq is the frequency the same BSS's get_clients reply carried.
+	// Both replies read the interface's current channel; disagreement within
+	// one batch means the channel moved between them (radioEvidence).
+	ClientsFreq int
 
 	// Clients is nil when the call that would have counted them failed.
 	//
@@ -530,6 +555,10 @@ type AP struct {
 	//
 	// Nil when the call failed, for the same reason Clients is.
 	Stations map[string]LiveStation
+	// stationsUnverified records that get_clients listed a station without
+	// its association flag: Stations holds only the flagged ones, Clients is
+	// nil, and the listing is incomplete (LiveStations).
+	stationsUnverified bool
 }
 
 // LiveStation is one associated client as hostapd described it at the baseline
@@ -541,6 +570,24 @@ type LiveStation struct {
 	// zero are different: 0 dBm is a real, implausible reading and would draw
 	// as a perfect signal.
 	Signal *int
+	// Band is "2g", "5g" or "6g": the band of the radio this BSS belongs to,
+	// joined through IfaceRadios to the radio inventory of the same snapshot.
+	// Empty when that join cannot be made honestly: the inventory was never
+	// read or is stale, the interface maps to no radio, the radio's band is
+	// unknown or contradictory, or hostapd's frequency for the BSS disagrees.
+	Band string
+	// BandUntil is when Band stops being current: the expiry of the inventory
+	// entry it was read from. Band must not be served at or after it.
+	BandUntil time.Time
+}
+
+// RadioClients is how many stations one radio's BSSes carry, keyed by the
+// stable UCI wifi-device section. Band follows the same rules as
+// LiveStation.Band and is empty when it cannot be established.
+type RadioClients struct {
+	Key     string
+	Band    string
+	Clients int
 }
 
 // LiveStationSet preserves every BSS that reported a MAC. A client can appear

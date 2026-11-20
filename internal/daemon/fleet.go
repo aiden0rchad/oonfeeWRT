@@ -138,10 +138,12 @@ func (d *Daemon) Track(dev *store.Device) {
 			"device", dev.ID, "err", err)
 		if dev.Paused() {
 			c.Park(dev.ID)
+			d.forgetLiveStations(dev.ID)
 		}
 		return
 	case fresh.Paused():
 		c.Park(dev.ID)
+		d.forgetLiveStations(dev.ID)
 		return
 	}
 	c.Add(d.target(dev))
@@ -160,6 +162,7 @@ func (d *Daemon) Park(deviceID int64) {
 	d.trackMu.Lock()
 	defer d.trackMu.Unlock()
 	c.Park(deviceID)
+	d.forgetLiveStations(deviceID)
 }
 
 // registerDevice makes inventory identity creation and collector registration
@@ -214,7 +217,6 @@ func (d *Daemon) purgeDeviceStateLocked(deviceID int64) {
 	}
 
 	d.mu.Lock()
-	delete(d.lastClients, deviceID)
 	delete(d.lastVitals, deviceID)
 	delete(d.lastStations, deviceID)
 	delete(d.lastPresence, deviceID)
@@ -341,6 +343,12 @@ func (d *Daemon) sink() collector.Sink {
 				}
 				_ = d.Store.SetLastSeen(ctx, id, s.At.Unix(), "backoff")
 			}
+			// The station cache and the vitals are not replaced by a failed
+			// poll, so their radio claims would otherwise outlive the evidence.
+			// The live channel is told too: an open panel otherwise keeps its
+			// last frame's counts until that frame's window runs out.
+			d.withdrawRadioEvidence(id)
+			d.publishLive(s)
 			return
 		case !wasUp && seen:
 			d.Log.Info("device reachable again", "device", s.MAC)
@@ -375,7 +383,6 @@ func (d *Daemon) sink() collector.Sink {
 		// drained on the five-minute tick, in one transaction (decision D4).
 		d.Samples.Observe(ctx, s)
 		d.recordClients(ctx, s)
-		d.recordLiveClients(s)
 		d.recordLiveVitals(s)
 		// Publish timestamped presence before the untimestamped station map.
 		// An API read may otherwise observe a newly associated MAC without the
@@ -556,7 +563,9 @@ func classifyHostIPv4(snapshot collector.Snapshot, addresses []string) (string, 
 	return selected, scope
 }
 
-// liveClients reports the associated-station count from the most recent poll.
+// liveClients reports the associated-station count of the device's newest
+// successful poll, from the same vitals entry Devices shows, so a failed poll,
+// a pause or an apply that withdrew it there withdraws it here too.
 //
 // Kept in memory rather than read back from the rollups: this is a question
 // about right now, and the rollups only exist after the five-minute flush.
@@ -567,41 +576,104 @@ func classifyHostIPv4(snapshot collector.Snapshot, addresses []string) (string, 
 func (d *Daemon) liveClients(deviceID int64) (int, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	n, ok := d.lastClients[deviceID]
-	if !ok || n == nil {
+	v, ok := d.lastVitals[deviceID]
+	if !ok || v.Clients == nil {
 		return 0, false
 	}
-	return *n, true
+	return *v.Clients, true
 }
+
+// liveStationRecord is one device's last station set, whether the AP reads
+// behind it were complete, and when it was stored. An incomplete record keeps
+// the positive sightings the answering BSSes made: never an answer to "who is
+// associated", but proof that a MAC was seen there, which the API needs to
+// call a client ambiguous. The time is the controller's wall clock at receipt,
+// the clock liveStations ages it by, not the snapshot's own timestamp.
+type liveStationRecord struct {
+	set      collector.LiveStationSet
+	complete bool
+	at       time.Time
+}
+
+// liveStationMaxAge is how long a station set stays evidence once no poll has
+// replaced it: the API's online window (clientActiveWindow), so a sighting is
+// not used for attribution or ambiguity after the presence it rests on has
+// lapsed. A device that keeps failing stops vouching for, or competing with,
+// another device's fresh association.
+const liveStationMaxAge = 15 * time.Minute
 
 // recordLiveStations stores which clients the last poll saw associated, so the
 // clients grid can answer "which AP is this on" from the baseline rate rather
 // than waiting for a focused poll and a five-minute rollup flush.
 func (d *Daemon) recordLiveStations(s collector.Snapshot) {
-	m, ok := s.LiveStations()
+	m, complete := s.LiveStations()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.lastStations == nil {
-		d.lastStations = map[int64]collector.LiveStationSet{}
+		d.lastStations = map[int64]liveStationRecord{}
 	}
-	if !ok {
-		// Nil is "we could not find out", which the API must not read as
-		// "nobody is associated" — the same rule lastClients follows.
-		d.lastStations[s.DeviceID] = nil
-		return
-	}
-	d.lastStations[s.DeviceID] = m
+	d.lastStations[s.DeviceID] = liveStationRecord{set: m, complete: complete, at: time.Now()}
 }
 
-// liveStations reports the last poll's associated stations for one device.
+// withdrawRadioEvidence ends the client claims of a device's last poll: each
+// cached association's band, and the client total and per-radio split in its
+// vitals. Called when a poll fails (the cache is not replaced, so its claims
+// would outlive the evidence, and a device stays online for two intervals
+// after its last good poll, so the face would show them as current) and when
+// an apply reconfigures the radios (the next poll re-reads them). Associations
+// stay, and each band keeps its value with its expiry ended, so the API
+// reports it as expired rather than unjoined. The set is replaced, not edited:
+// readers hold the old map unlocked.
+func (d *Daemon) withdrawRadioEvidence(deviceID int64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if v, ok := d.lastVitals[deviceID]; ok {
+		v.Clients, v.RadioClients = nil, nil
+		d.lastVitals[deviceID] = v
+	}
+	rec, ok := d.lastStations[deviceID]
+	if !ok || rec.set == nil {
+		return
+	}
+	set := make(collector.LiveStationSet, len(rec.set))
+	for mac, sightings := range rec.set {
+		withdrawn := make([]collector.LiveStation, len(sightings))
+		for i, st := range sightings {
+			st.BandUntil = time.Time{}
+			withdrawn[i] = st
+		}
+		set[mac] = withdrawn
+	}
+	rec.set = set
+	d.lastStations[deviceID] = rec
+}
+
+// forgetLiveStations drops a device's station set, client total and per-radio
+// split: a paused device is not polled, so what it last saw is evidence of
+// nothing, neither of an association nor against another device's. Resuming
+// keeps last_seen, so counts left in the vitals would read as current on the
+// face until the first resumed poll.
+func (d *Daemon) forgetLiveStations(deviceID int64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.lastStations, deviceID)
+	if v, ok := d.lastVitals[deviceID]; ok {
+		v.Clients, v.RadioClients = nil, nil
+		d.lastVitals[deviceID] = v
+	}
+}
+
+// liveStations reports the last poll's associated stations for one device and
+// whether that poll's AP reads were complete. No poll yet, or none within
+// liveStationMaxAge, is (nil, false).
 func (d *Daemon) liveStations(deviceID int64) (collector.LiveStationSet, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	m, ok := d.lastStations[deviceID]
-	if !ok || m == nil {
+	rec, ok := d.lastStations[deviceID]
+	if !ok || time.Since(rec.at) >= liveStationMaxAge {
 		return nil, false
 	}
-	return m, true
+	return rec.set, rec.complete
 }
 
 // recordLivePresence retains the last proof per MAC, not the last time an
@@ -675,24 +747,6 @@ func (d *Daemon) livePresence(deviceID int64) (collector.ClientPresenceState, bo
 	return out, true
 }
 
-// recordLiveClients stores what a poll learned, including that it could not
-// find out — a nil entry is the "asked and was refused" state, distinct from
-// having no entry at all.
-func (d *Daemon) recordLiveClients(s collector.Snapshot) {
-	n, ok := s.ClientCount()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.lastClients == nil {
-		d.lastClients = map[int64]*int{}
-	}
-	if !ok {
-		d.lastClients[s.DeviceID] = nil
-		return
-	}
-	v := n
-	d.lastClients[s.DeviceID] = &v
-}
-
 // recordLiveVitals keeps what the newest successful poll measured. A failed
 // snapshot carries none of it and is ignored, so the entry always describes a
 // poll that happened, and its At says when.
@@ -712,6 +766,9 @@ func (d *Daemon) recordLiveVitals(s collector.Snapshot) {
 	}
 	if n, ok := s.ClientCount(); ok {
 		v.Clients = &n
+	}
+	if radios, ok := s.RadioClients(); ok {
+		v.RadioClients, v.RadioClientsUntil = radios, s.RadioClientsUntil()
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()

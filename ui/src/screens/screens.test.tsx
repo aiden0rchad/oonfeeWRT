@@ -4433,6 +4433,44 @@ describe('Devices — BSS provenance', () => {
     expect(await screen.findByRole('button', { name: 'Unknown: the device did not report its load average' })).toBeTruthy()
   })
 
+  it('drops the live client total and the listed band split as soon as a failed poll is reported', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const dev = {
+      id: 1, mac: 'aa:bb:cc:dd:ee:01', name: 'ap-1', host: '192.168.1.1', role: 'ap', functions: ['ap'], adopted: true,
+      online: true, status: 'online', class: 'A',
+      vitals: { as_of: now - 60, uptime_s: 3600, load1: 0.1, clients: 4, radio_clients: [{ radio_key: 'radio0', band: '2g', clients: 4 }] },
+    }
+    api.device.mockResolvedValue({
+      ...dev, capabilities: null, interfaces: [], radios: [], stations: [], broadcast_known: true, broadcasting: [],
+    })
+    api.deviceSeries.mockResolvedValue({ series: {} })
+    api.lldpCapability.mockResolvedValue({ device_id: 1, name: 'ap-1', state: 'not_installed', package_manager: 'apk' })
+    api.overhead.mockRejectedValue(new Error('none'))
+
+    const { Devices } = await import('./Devices')
+    render(<Devices devices={[{ ...dev, quiesced: false } as never]} onAdopt={() => {}} onChanged={() => {}} />)
+    fireEvent.click(screen.getByText('ap-1'))
+    await screen.findByRole('tab', { name: 'Overview' })
+    const vitals = () => document.querySelector('.panel-vitals') as HTMLElement
+    const bands = () => screen.getByRole('heading', { name: 'Clients by band' }).closest('section') as HTMLElement
+    await act(async () => {
+      pushLive({
+        type: 'stats', device_id: 1, ts: now, tier: 'focused',
+        uptime: 3600, load1: 0.1, poll_ms: 120, clients: 5, degraded: 0, aps: [], stations: [],
+      })
+    })
+    expect(within(vitals()).getByText('5')).toBeTruthy()
+    expect(within(bands()).getByText(/4 clients/)).toBeTruthy()
+
+    // Well inside the frame's 30 s window, and the list on screen still has the old poll's counts.
+    await act(async () => {
+      pushLive({ type: 'device.unreachable', device_id: 1, ts: now + 1, error: 'connection refused' })
+    })
+    expect(within(vitals()).queryByText('5')).toBeNull()
+    expect(within(vitals()).getByRole('button', { name: 'Unknown: the poll could not count associated stations' })).toBeTruthy()
+    expect(within(bands()).queryByText(/4 clients/)).toBeNull()
+  })
+
   it('labels the note that records why a foreign network stays unmanaged', async () => {
     const dev = {
       id: 1,

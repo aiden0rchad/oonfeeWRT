@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -49,6 +51,9 @@ type stubFleet struct {
 	// the read failed, which must not read as "nobody is connected".
 	stations map[int64]collector.LiveStationSet
 	presence map[int64]collector.ClientPresenceState
+	// partialStations is a device whose last AP reads were incomplete: its
+	// positive sightings, returned with ok=false.
+	partialStations map[int64]collector.LiveStationSet
 	// vitals is each device's last successful poll. Absent means no poll has
 	// succeeded since the controller started.
 	vitals map[int64]DeviceVitals
@@ -93,6 +98,9 @@ func (p *recordingProvisioner) ApplySite(ctx context.Context, req ApplyRequest) 
 func (f *stubFleet) LiveStations(id int64) (collector.LiveStationSet, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if partial, ok := f.partialStations[id]; ok {
+		return partial, false
+	}
 	m, ok := f.stations[id]
 	return m, ok
 }
@@ -3522,6 +3530,17 @@ func TestClientsNoteNamesTheActualReasonTheRadioColumnsAreEmpty(t *testing.T) {
 	if !strings.Contains(unknown, "could not determine") {
 		t.Errorf("with no poll data the note was %q", unknown)
 	}
+
+	// One access point reports zero and another cannot say: the fleet-wide
+	// "no client is associated" would be a guess about the second one.
+	partial := note(func(h *harness, id int64) {
+		other := h.seedDevice("ap-other", true, nil) // a different name length, so a different MAC
+		zero := 0
+		h.fleet.clients = map[int64]*int{id: &zero, other.ID: nil}
+	})
+	if !strings.Contains(partial, "could not determine") {
+		t.Errorf("with one access point unknown the note was %q", partial)
+	}
 }
 
 // A client associated RIGHT NOW must show as wireless, on the right AP, with
@@ -3641,8 +3660,8 @@ func TestClientsDoNotChooseAnAPFromCompetingFleetAssociations(t *testing.T) {
 	}
 	strong, weak := -41, -73
 	h.fleet.stations = map[int64]collector.LiveStationSet{
-		first.ID:  {mac: {{Iface: "phy0-ap0", Signal: &strong}}},
-		second.ID: {mac: {{Iface: "phy1-ap0", Signal: &weak}}},
+		first.ID:  {mac: {{Iface: "phy0-ap0", Signal: &strong, Band: "5g", BandUntil: now.Add(time.Hour)}}},
+		second.ID: {mac: {{Iface: "phy1-ap0", Signal: &weak, Band: "5g", BandUntil: now.Add(time.Hour)}}},
 	}
 
 	w := h.do(http.MethodGet, "/api/v1/clients", nil)
@@ -3664,6 +3683,202 @@ func TestClientsDoNotChooseAnAPFromCompetingFleetAssociations(t *testing.T) {
 	}
 	if client.DeviceID != nil || client.Signal != nil {
 		t.Fatalf("iteration selected an AP or RSSI: %+v", client)
+	}
+	// Both sightings say 5 GHz, and the band is still withheld: it belongs to
+	// an association, and there is no single association to give it from.
+	if client.Band != "" {
+		t.Fatalf("ambiguous association was given a band: %+v", client)
+	}
+}
+
+// A MAC sighted by an incomplete poll on another device is not proven to be on
+// one association only, so the complete device's band must not be given to it.
+func TestClientsWithholdBandWhenAnIncompletePollAlsoSightedTheClient(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	now := time.Now()
+	h.srv.Now = func() time.Time { return now }
+	complete := h.seedDevice("complete-ap", true, nil)
+	incomplete := h.seedDevice("incomplete-ap", true, nil)
+	const mac, alone = "02:00:00:ab:63:01", "02:00:00:ab:63:02"
+	if err := h.db.UpsertClients(context.Background(), []store.SeenClient{
+		{MAC: mac, Scope: store.ScopeLocal}, {MAC: alone, Scope: store.ScopeLocal},
+	}, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	until := now.Add(time.Minute)
+	h.fleet.mu.Lock()
+	h.fleet.stations = map[int64]collector.LiveStationSet{complete.ID: {
+		mac:   {{Iface: "phy1-ap0", Band: "5g", BandUntil: until}},
+		alone: {{Iface: "phy1-ap0", Band: "5g", BandUntil: until}},
+	}}
+	h.fleet.partialStations = map[int64]collector.LiveStationSet{incomplete.ID: {
+		mac: {{Iface: "phy0-ap0", Band: "2g", BandUntil: until}},
+	}}
+	h.fleet.presence[complete.ID] = activePresence(collector.ClientPresence{mac: now.Unix(), alone: now.Unix()})
+	h.fleet.mu.Unlock()
+
+	w := h.do(http.MethodGet, "/api/v1/clients?presence=&scope=", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("clients: %d %s", w.Code, w.Body.String())
+	}
+	var response struct {
+		Clients []clientView `json:"clients"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]clientView{}
+	for _, c := range response.Clients {
+		got[c.MAC] = c
+	}
+	if c := got[mac]; c.Band != "" || !c.AssociationAmbiguous || c.DeviceID != nil {
+		t.Errorf("client also sighted by an incomplete poll = %+v, want ambiguous with no band or AP", c)
+	}
+	if c := got[alone]; c.Band != "5g" || c.AssociationAmbiguous {
+		t.Errorf("client only the complete AP sighted = %+v, want 5g", c)
+	}
+}
+
+func TestClientsBandComesFromTheCurrentAssociationAndFiltersBeforePaging(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	now := time.Now()
+	h.srv.Now = func() time.Time { return now }
+	ap := h.seedDevice("tri-band-ap", true, nil)
+	other := h.seedDevice("other-ap", true, nil)
+	short := h.seedDevice("short-read-ap", true, nil)
+	const (
+		laptop  = "02:00:00:ab:62:01" // 5 GHz
+		glasses = "02:00:00:ab:62:02" // 6 GHz
+		roaming = "02:00:00:ab:62:03" // two BSSes on one device: ambiguous
+		unknown = "02:00:00:ab:62:04" // associated, radio band not established
+		wired   = "02:00:00:ab:62:05" // nothing reports it
+		lapsed  = "02:00:00:ab:62:06" // cached station, association proof outside the window
+		expired = "02:00:00:ab:62:07" // the inventory the band came from has expired
+		partial = "02:00:00:ab:62:08" // only a poll that missed a BSS reports it
+	)
+	var seen []store.SeenClient
+	for _, mac := range []string{laptop, glasses, roaming, unknown, wired, lapsed, expired, partial} {
+		seen = append(seen, store.SeenClient{MAC: mac, Scope: store.ScopeLocal})
+	}
+	if err := h.db.UpsertClients(context.Background(), seen, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	until := now.Add(time.Minute)
+	h.fleet.mu.Lock()
+	h.fleet.stations = map[int64]collector.LiveStationSet{
+		ap.ID: {
+			laptop:  {{Iface: "phy1-ap0", Band: "5g", BandUntil: until}},
+			glasses: {{Iface: "phy2-ap0", Band: "6g", BandUntil: until}},
+			roaming: {{Iface: "phy0-ap0", Band: "2g", BandUntil: until}, {Iface: "phy1-ap0", Band: "5g", BandUntil: until}},
+			lapsed:  {{Iface: "phy1-ap0", Band: "5g", BandUntil: until}},
+			expired: {{Iface: "phy1-ap0", Band: "5g", BandUntil: now}},
+		},
+		other.ID: {unknown: {{Iface: "phy0-ap0"}}},
+	}
+	h.fleet.partialStations = map[int64]collector.LiveStationSet{
+		short.ID: {partial: {{Iface: "phy0-ap0", Band: "2g", BandUntil: until}}},
+	}
+	// The stub's station cache has no age; presence is the timestamped proof.
+	fresh := now.Unix()
+	h.fleet.presence[ap.ID] = activePresence(collector.ClientPresence{
+		laptop: fresh, glasses: fresh, roaming: fresh, expired: fresh, wired: fresh, partial: fresh,
+		lapsed: now.Add(-clientActiveWindow - time.Minute).Unix(),
+	})
+	h.fleet.presence[other.ID] = activePresence(collector.ClientPresence{unknown: fresh})
+	h.fleet.mu.Unlock()
+
+	type page struct {
+		Clients []clientView `json:"clients"`
+		Total   int          `json:"total"`
+		Facets  struct {
+			Band []store.Facet `json:"band"`
+		} `json:"facets"`
+	}
+	get := func(query string) page {
+		t.Helper()
+		w := h.do(http.MethodGet, "/api/v1/clients?presence=&scope="+query, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("clients %s: %d %s", query, w.Code, w.Body.String())
+		}
+		var p page
+		if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	all := get("")
+	bands := map[string]string{}
+	for _, c := range all.Clients {
+		bands[c.MAC] = c.Band
+	}
+	want := map[string]string{laptop: "5g", glasses: "6g", roaming: "", unknown: "", wired: "", lapsed: "", expired: "", partial: ""}
+	if len(bands) != len(want) {
+		t.Fatalf("clients = %+v", all.Clients)
+	}
+	for mac, band := range want {
+		if bands[mac] != band {
+			t.Errorf("%s band = %q, want %q", mac, bands[mac], band)
+		}
+	}
+	// Each online client without a band says which evidence withheld it;
+	// the lapsed client is offline, where band does not apply.
+	reasons := map[string]string{}
+	for _, c := range all.Clients {
+		reasons[c.MAC] = c.BandUnknown
+	}
+	wantReasons := map[string]string{laptop: "", glasses: "", roaming: "ambiguous", unknown: "unjoined",
+		wired: "no_live_association", lapsed: "", expired: "expired", partial: "incomplete_read"}
+	for mac, reason := range wantReasons {
+		if reasons[mac] != reason {
+			t.Errorf("%s band_unknown = %q, want %q", mac, reasons[mac], reason)
+		}
+	}
+	facets := map[string]int{}
+	for _, f := range all.Facets.Band {
+		facets[f.Value] = f.Count
+	}
+	if facets["5g"] != 1 || facets["6g"] != 1 || facets["unknown"] != 6 || len(facets) != 3 {
+		t.Errorf("band facets = %v", facets)
+	}
+
+	notKnown := get("&band=unknown&connection=wireless")
+	got := []string{}
+	for _, c := range notKnown.Clients {
+		got = append(got, c.MAC)
+	}
+	sort.Strings(got)
+	if notKnown.Total != 4 || !slices.Equal(got, []string{roaming, unknown, lapsed, expired}) {
+		t.Fatalf("wireless clients without a band = %v (total %d)", got, notKnown.Total)
+	}
+
+	// The filter is applied in SQL with the same map the rows were given, and
+	// before paging: a one-row page still finds the one 6 GHz client, and the
+	// second page of a one-match filter is empty with the same total.
+	six := get("&band=6g&limit=1")
+	if six.Total != 1 || len(six.Clients) != 1 || six.Clients[0].MAC != glasses || six.Clients[0].Band != "6g" {
+		t.Fatalf("6 GHz filter = %+v", six)
+	}
+	if beyond := get("&band=5g&limit=1&offset=1"); beyond.Total != 1 || len(beyond.Clients) != 0 {
+		t.Fatalf("second page of the 5 GHz filter = %+v", beyond)
+	}
+	for _, bad := range []string{"all", "bogus", "5G"} {
+		if w := h.do(http.MethodGet, "/api/v1/clients?band="+bad, nil); w.Code != http.StatusBadRequest {
+			t.Errorf("band=%s: %d, want 400", bad, w.Code)
+		}
+	}
+
+	// One client's own record, by MAC in any case, with its band reason: what
+	// the panel reads for a client on no page of the current filters.
+	one := get("&mac=" + strings.ToUpper(expired))
+	if one.Total != 1 || len(one.Clients) != 1 || one.Clients[0].MAC != expired ||
+		one.Clients[0].BandUnknown != "expired" || len(one.Facets.Band) != 1 {
+		t.Fatalf("mac scope = %+v", one)
+	}
+	if w := h.do(http.MethodGet, "/api/v1/clients?mac=not-a-mac", nil); w.Code != http.StatusBadRequest {
+		t.Errorf("mac=not-a-mac: %d, want 400", w.Code)
 	}
 }
 

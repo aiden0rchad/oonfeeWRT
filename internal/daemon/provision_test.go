@@ -2,12 +2,14 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/aiden0rchad/oonfeewrt/internal/api"
 	"github.com/aiden0rchad/oonfeewrt/internal/applyengine"
 	"github.com/aiden0rchad/oonfeewrt/internal/capability"
+	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 	"github.com/aiden0rchad/oonfeewrt/internal/model"
 	"github.com/aiden0rchad/oonfeewrt/internal/reconcile"
 	"github.com/aiden0rchad/oonfeewrt/internal/render"
@@ -619,6 +622,175 @@ func TestConvergedApplyRepairsOwnedLedger(t *testing.T) {
 	}
 	if len(owned) == 0 {
 		t.Fatal("converged apply left the ownership ledger empty; un-adopt would not clean up the controller's section")
+	}
+}
+
+// A single-device apply that writes to the radios withdraws the device's radio
+// evidence before its quiesce ends: the next poll re-reads the radios, and
+// until it does neither the band nor the per-radio split may read as current.
+// The first cycle after the apply checks it, from inside its connect. The
+// apply is held inside its write step (the mock holds uci.apply), where it
+// certainly holds the device: no cycle may run there, and a pause and resume
+// happen there. After the hold is released, its first step past the quiesce
+// (the apply barrier's end) is held until the first cycle has checked, so a
+// withdrawal moved past the release cannot slip in before that check. Paused
+// and resumed, the replacement poller must also wait for the release (Park
+// itself drops the evidence, so there the check is that it polls only after).
+func TestApplyWithChangesWithdrawsRadioEvidence(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		name := "held poller"
+		if paused {
+			name = "paused and resumed during the apply"
+		}
+		t.Run(name, func(t *testing.T) { applyWithdrawsBeforeRelease(t, paused) })
+	}
+}
+
+func applyWithdrawsBeforeRelease(t *testing.T, pause bool) {
+	ctx := context.Background()
+	addr := startMock(t)
+	d := openDaemon(t)
+	d.Config.ApplyDrain = applyengine.MinApplyBudget() + 5*time.Second
+	dev := seedAP(t, d, "02:00:00:00:0c:02", "ap-two", addr, capability.Present)
+	caps := capability.NewRegistry()
+	caps.Class = capability.ClassA
+	caps.Radios = []capability.Radio{{Device: "wlan1", Phy: "phy1", Frequency: 2437, Hardware: "Generic MAC80211"}}
+	if err := d.Store.SetCapabilities(ctx, dev.ID, caps, string(capability.ClassA)); err != nil {
+		t.Fatal(err)
+	}
+	network := &model.Network{Name: "lan", VLAN: 1, CIDR: "192.168.1.1/24", Zone: "lan", Enabled: true}
+	if err := d.Store.SaveNetwork(ctx, network); err != nil {
+		t.Fatal(err)
+	}
+	group := &model.APGroup{Name: "all", DeviceIDs: []int64{dev.ID}}
+	if err := d.Store.SaveGroup(ctx, group); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Store.SaveWLAN(ctx, &model.WLAN{
+		SSID: "withdraw-test", NetworkID: network.ID, GroupID: group.ID,
+		Bands:    []model.Band{model.Band2G},
+		Security: model.Security{Mode: model.SecPSK2, Key: "test-passphrase"}, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	site, err := d.Store.Site(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := "02:00:00:ab:0c:01"
+	d.sink().Observe(ctx, radioEvidenceSnapshot(dev, mac, time.Now()))
+	requireRadioEvidence(t, d, dev, mac, true, "before the apply")
+
+	// The first cycle's connect records what it found and fails, so no poll
+	// of the mock replaces the evidence under test.
+	type firstCycle struct{ split, band, quiesced bool }
+	first := make(chan firstCycle, 1)
+	fleet := collector.New(d.sink(), collector.Options{Log: quietLogger()})
+	hooked := d.target(dev)
+	hooked.Connect = func(context.Context) (*ubus.Client, error) {
+		v, _ := d.liveVitals(dev.ID)
+		set, _ := d.liveStations(dev.ID)
+		band := false
+		for _, st := range set[mac] {
+			band = band || (st.Band != "" && time.Now().Before(st.BandUntil))
+		}
+		select {
+		case first <- firstCycle{split: v.RadioClients != nil, band: band, quiesced: fleet.Quiesced(dev.ID)}:
+		default:
+		}
+		return nil, errors.New("the check is all this cycle is for")
+	}
+	// Not started until the apply holds the device: nothing polls before it.
+	fleet.Add(hooked)
+	d.mu.Lock()
+	d.collector = fleet
+	d.mu.Unlock()
+	pollCtx, stopPolling := context.WithCancel(ctx)
+	defer func() { stopPolling(); fleet.Stop() }()
+
+	if dev, err = d.Store.DeviceByID(ctx, dev.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The apply is held inside its own write step (uci.apply), where it
+	// certainly holds the device: the pause and resume, and the start of
+	// polling, all happen there.
+	admin := ubus.New(ubus.Options{Host: addr})
+	defer admin.Close()
+	if err := admin.Login(ctx, "root", "good"); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Call(ctx, "__test", "hold", map[string]string{"object": "uci", "method": "apply"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	releaseApply := func() {
+		if !released {
+			released = true
+			if err := admin.Call(ctx, "__test", "release_hold", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	defer releaseApply()
+	applied := make(chan api.DeviceApply, 1)
+	go func() { applied <- d.applyDevice(ctx, site, dev, false) }()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var held struct {
+			Waiting []string `json:"waiting"`
+		}
+		if err := admin.Call(ctx, "__test", "held", nil, &held); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(held.Waiting, "uci.apply") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the apply never reached its write step")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !fleet.Quiesced(dev.ID) {
+		t.Fatal("the apply reached its write step without quiescing the device")
+	}
+	if pause {
+		d.Park(dev.ID)
+		fleet.Add(hooked)
+	}
+	fleet.Start(pollCtx)
+	select {
+	case <-first:
+		t.Fatal("a cycle ran while the apply was inside its write step")
+	case <-time.After(300 * time.Millisecond): // several focused intervals
+	}
+	// The apply's last step after its quiesce ends (the barrier's end) waits
+	// until the first cycle has checked, so nothing the apply does after the
+	// release can land before that check.
+	d.applies.mu.Lock()
+	barrierHeld := true
+	defer func() {
+		if barrierHeld {
+			d.applies.mu.Unlock()
+		}
+	}()
+	releaseApply()
+
+	select {
+	case got := <-first:
+		if got.quiesced {
+			t.Fatal("the first cycle ran while the apply still held the device")
+		}
+		if got.split || got.band {
+			t.Fatalf("the first cycle after the apply saw radio evidence still current: split=%v band=%v", got.split, got.band)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the device was never polled after the apply")
+	}
+	barrierHeld = false
+	d.applies.mu.Unlock()
+	got := <-applied
+	if got.Outcome != string(applyengine.Applied) || got.Changes == 0 {
+		t.Fatalf("fixture apply = %+v, want applied with device changes", got)
 	}
 }
 

@@ -14,11 +14,17 @@ const day = 86_400
 export const demoMAC = (id: number) => `02:00:5e:10:00:${id.toString(16).padStart(2, '0')}`
 
 const clientNames = ['Design laptop', 'Desk workstation', 'Prototype lab', 'Guest tablet', 'Meeting display', 'Studio printer', 'Media bridge', 'Archived test phone']
+/** Each associated client's band. Meeting display is heard on two BSSes of its access point at once, so, as the controller does,
+ *  it carries no band and no RF reading: the association is ambiguous. */
+const clientBands: Array<Client['band']> = ['5g', '5g', '2g', '2g']
 export const clients: Client[] = clientNames.map((name, index) => ({
   mac: demoMAC(index + 32), name, ipv4: `192.0.2.${index + 40}`, first_seen: demoSeconds - (index + 2) * day,
   last_seen: demoSeconds - (index === 7 ? 4 * 3600 : 0), blocked: false,
   connection: index < 5 || index === 7 ? 'wireless' : 'unknown', online: index !== 7,
-  ...(index < 5 ? { signal: -45 - index * 6, tx_retry_pct: 1.2 + index * .8, device_id: index < 3 ? 2 : 3 } : {}),
+  ...(index < 4 ? { signal: -45 - index * 6, tx_retry_pct: 1.2 + index * .8, device_id: index < 3 ? 2 : 3, band: clientBands[index] } : {}),
+  ...(index === 4 ? { device_id: 3, association_ambiguous: true, band_unknown: 'ambiguous' as const } : {}),
+  // Online and reported by no access point: the controller says so rather than leaving the screen to guess.
+  ...(index === 5 || index === 6 ? { band_unknown: 'no_live_association' as const } : {}),
   scope: 'local', group: index === 3 ? 'Guests' : 'Studio',
 }))
 
@@ -26,15 +32,17 @@ export const clients: Client[] = clientNames.map((name, index) => ({
 const offlineFor = 3 * 3600
 
 /** What each device's newest successful poll measured, relative to the demo clock. One device has no memory total, one access point
- *  could not count its stations, and the offline device's values are the older ones it last reported. */
+ *  could not count its stations (so it has no split by band either), and the offline device's values are the older ones it last reported.
+ *  Demo radio0 is 5 GHz and radio1 2.4 GHz. */
 function demoVitals(id: number): DeviceVitals {
-  const stations = clients.filter((client) => client.online && client.device_id === id).length
+  const online = clients.filter((client) => client.online && client.device_id === id)
+  const on = (band: string) => online.filter((client) => client.band === band).length
   switch (id) {
-    case 1: return { as_of: demoSeconds - 20, uptime_s: 41 * day + 5 * 3600, load1: 0.42, mem_pct: 38, clients: 0 }
+    case 1: return { as_of: demoSeconds - 20, uptime_s: 41 * day + 5 * 3600, load1: 0.42, mem_pct: 38, clients: 0, radio_clients: [] }
     case 2: return { as_of: demoSeconds - 35, uptime_s: 12 * day + 3600, load1: 0.18, mem_pct: null,
-      clients: stations }
-    case 3: return { as_of: demoSeconds - 50, uptime_s: 12 * day + 7200, load1: 0.09, mem_pct: 47, clients: null }
-    default: return { as_of: demoSeconds - offlineFor, uptime_s: 6 * day + 1800, load1: 0.03, mem_pct: 31, clients: 0 }
+      clients: online.length, radio_clients: [{ radio_key: 'radio0', band: '5g', clients: on('5g') }, { radio_key: 'radio1', band: '2g', clients: on('2g') }] }
+    case 3: return { as_of: demoSeconds - 50, uptime_s: 12 * day + 7200, load1: 0.09, mem_pct: 47, clients: null, radio_clients: null }
+    default: return { as_of: demoSeconds - offlineFor, uptime_s: 6 * day + 1800, load1: 0.03, mem_pct: 31, clients: 0, radio_clients: [] }
   }
 }
 
@@ -60,10 +68,10 @@ export function assertRange(from: number, to: number, unit = 1) {
 const metricKinds = new Set([
   'iface_rx_bps', 'iface_tx_bps', 'site_wan_latency_ms', 'site_wan_loss_pct', 'site_wan_up',
   'sys_load1', 'sys_mem_pct', 'radio_utilization_pct', 'radio_interference_pct',
-  'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm',
+  'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm', 'radio_clients',
 ])
 
-function metricValue(kind: string, ts: number, id: number) {
+function metricValue(kind: string, ts: number, id: number, key = '') {
   const wave = Math.sin(ts / 3600 + id) * .5 + Math.sin(ts / 713 + id * 2) * .25
   const rush = Math.pow(Math.max(0, Math.sin(ts / day * Math.PI * 2 - 1)), 2)
   switch (kind) {
@@ -81,6 +89,8 @@ function metricValue(kind: string, ts: number, id: number) {
     case 'radio_tx_airtime_pct': return 8 + rush * 6 + wave
     case 'radio_tx_fail_delta_pct': return .3 + rush * .2
     case 'radio_signal_avg_dbm': return -52 + wave * 6
+    // Stations per radio: the 5 GHz radio (radio0) carries most of them, and both empty out overnight.
+    case 'radio_clients': return Math.max(0, key === 'radio0' ? 1.2 + rush * 4 + wave : .6 + rush * 1.5 + wave * .5)
     default: throw new Error('This metric is not part of the isolated demo.')
   }
 }
@@ -96,7 +106,7 @@ export function series(kind: string, deviceID: number, key: string, from: number
   for (let ts = Math.ceil(from / step) * step; ts + step <= to; ts += step) {
     // A reproducible collection gap, never converted to zero or interpolated.
     if (Math.floor(ts / step) % 211 === 0) continue
-    const avg = metricValue(kind, ts, deviceID)
+    const avg = metricValue(kind, ts, deviceID, key)
     const spread = kind === 'site_wan_up' || kind === 'site_wan_loss_pct' ? 0 : Math.abs(avg) * .06
     points.push({ ts, avg, min: avg < 0 ? avg - spread : Math.max(0, avg - spread), max: avg + spread, cnt: hourly ? 360 : 30 })
   }
@@ -109,7 +119,7 @@ export function catalog(id: number): { series: Record<string, string[]> } {
     iface_rx_bps: id === 1 ? ['wan', 'br-lan'] : ['br-lan'], iface_tx_bps: id === 1 ? ['wan', 'br-lan'] : ['br-lan'],
     sys_load1: [''], sys_mem_pct: [''],
     ...(id === 1 ? { site_wan_latency_ms: [''], site_wan_loss_pct: [''], site_wan_up: [''] } : {}),
-    ...(radio ? Object.fromEntries(['radio_utilization_pct', 'radio_interference_pct', 'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm'].map((kind) => [kind, ['radio0', 'radio1']])) : {}),
+    ...(radio ? Object.fromEntries(['radio_utilization_pct', 'radio_interference_pct', 'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm', 'radio_clients'].map((kind) => [kind, ['radio0', 'radio1']])) : {}),
   } }
 }
 
@@ -160,7 +170,7 @@ const accessPoints: DashboardAccessPoint[] = devices.filter((device) => device.f
   const busiest = airtime[0].map((point, index) => ({ ts: point.ts * 1000, value: Math.max(point.avg, airtime[1][index].avg) }))
   return {
     device_id: device.id, name: device.name, status: device.status,
-    clients: { kind: 'ap_clients', unit: 'stations', meaning: syntheticMeaning, status: 'fresh',
+    clients: { kind: 'device_clients', unit: 'stations', meaning: syntheticMeaning, status: 'fresh',
       value: stations.at(-1)?.value ?? null, as_of: demoNow, points: stations },
     airtime_pct: { kind: 'ap_airtime_pct', unit: '%', meaning: syntheticMeaning, status: 'fresh',
       value: busiest.at(-1)?.value ?? null, as_of: demoNow, points: busiest },
@@ -259,7 +269,12 @@ export function deviceTrends(to = demoNow): DeviceTrends {
         value: point.ts > toS - 3600 ? connected : Math.max(0, connected + Math.round(Math.sin(point.ts / 5400 + device.id) * 1.4)),
       }))
       const placed = place(points)
-      return { device_id: device.id, kind: 'ap_clients', key: null, unit: 'stations', meaning: syntheticMeaning, values: placed.values, as_of: placed.asOf }
+      // Stations per radio under their UCI keys, on the same grid and gaps, as the controller keeps them apart from the total.
+      const radioTrends = ['radio0', 'radio1'].map((key) => {
+        const line = place(series('radio_clients', device.id, key, fromS, toS).points.map((point) => ({ ts: point.ts, value: point.avg })))
+        return { radio_key: key, values: line.values, as_of: line.asOf }
+      })
+      return { device_id: device.id, kind: 'device_clients', key: null, unit: 'stations', meaning: syntheticMeaning, values: placed.values, as_of: placed.asOf, radios: radioTrends }
     }
     return { device_id: device.id, kind: null, key: null, reason: 'no suitable series for this device type', values: [], as_of: null }
   })

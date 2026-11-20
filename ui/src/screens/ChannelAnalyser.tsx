@@ -4,7 +4,7 @@ import type { RadioChannelRollup, RadioScanBSS, RadioView } from '../lib/api'
 import { Button } from '../components/ui'
 import { DataGrid } from '../components/DataGrid'
 import type { Column } from '../components/DataGrid'
-import { age, dateTimeMs, dbm, decimal, mac, percent, withUnit } from '../lib/format'
+import { age, bandName as formatBand, dateTimeMs, dbm, decimal, mac, percent, withUnit } from '../lib/format'
 import { SLOT_MAX, axisAt, axisSegment, currentOf, occupiedSpan, overlapsChannels, slotMin, stripAxis } from '../lib/channelPlan'
 import type { StripAxis } from '../lib/channelPlan'
 
@@ -42,7 +42,7 @@ export function congestionLevel(value: number | null): CongestionLevel | null {
   return value === 0 ? 'none' : value < 25 ? 'low' : value < 50 ? 'moderate' : 'high'
 }
 
-const bandName = (band?: string) => band === '2g' ? '2.4 GHz' : band === '5g' ? '5 GHz' : band === '6g' ? '6 GHz' : 'Unknown band'
+const bandName = (band?: string) => formatBand(band) ?? 'Unknown band'
 const radioLabel = (item: AnalyserRadio) => `${item.deviceName} · ${item.radio.radio_key}`
 const unscoredRestricted = (row: AnalyserRow) => row.availability === 'restricted' && !row.notListed
 

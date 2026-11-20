@@ -127,6 +127,8 @@ export interface FilterField {
   /** The applied value; '' when the field is not filtered. */
   selected: string
   onChange: (value: string) => void
+  /** How a value reads, where the stored code is not a word ("2g" → "2.4 GHz"). Defaults to the value itself. */
+  optionLabel?: (value: string) => string
 }
 
 export interface GridFilters {
@@ -174,11 +176,11 @@ export function FilterChips({ filters, narrow }: { filters: GridFilters; narrow:
     <div className="dg-chips" role="group" aria-label="Filters">
       {!narrow && applied.map((field) => (
         <span key={field.key} className="dg-chip" data-applied>
-          <span>{field.label}: {field.selected}</span>
+          <span>{field.label}: {field.optionLabel?.(field.selected) ?? field.selected}</span>
           <button
             type="button"
             className="dg-chip-remove"
-            aria-label={`Remove filter ${field.label}: ${field.selected}`}
+            aria-label={`Remove filter ${field.label}: ${field.optionLabel?.(field.selected) ?? field.selected}`}
             onClick={() => { field.onChange(''); trigger.current?.focus() }}
           >
             <span aria-hidden="true">×</span>
@@ -213,7 +215,7 @@ export function FilterChips({ filters, narrow }: { filters: GridFilters; narrow:
               {withSelected(field.options, field.selected).map((option) => (
                 <FilterOption
                   key={option.value}
-                  label={option.value}
+                  label={field.optionLabel?.(option.value) ?? option.value}
                   count={option.count}
                   active={field.selected === option.value}
                   onClick={() => field.onChange(option.value)}

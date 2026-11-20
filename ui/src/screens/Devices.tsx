@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from '../lib/api'
 import type {
@@ -8,7 +8,6 @@ import type {
   Device,
   DeviceDetail,
   OverheadReport,
-  Point,
   ReprobeResult,
   Series,
   DeviceFunction,
@@ -16,15 +15,16 @@ import type {
   DeviceTrends,
   ManagementMode,
   LLDPCapabilityResult,
+  RadioClientCount,
 } from '../lib/api'
-import { Status, Unknown, Banner, Button, Notice } from '../components/ui'
+import { Status, Unknown, Banner, Button, Notice, DetailsPopover } from '../components/ui'
 import { PanelSection, PropertyPanel, PropList, PropRow, usePanelMode } from '../components/PropertyPanel'
 import { DataGrid } from '../components/DataGrid'
 import { useColumnPrefs, useUrlFilters } from '../components/gridHooks'
 import type { Column } from '../components/DataGrid'
 import { Trend } from '../components/Trend'
-import { TimeChart } from '../components/Chart'
-import { average, decimal, duration, loadAverage, percent, rate, rateFromBytes, axisPercent, volume, withUnit } from '../lib/format'
+import { TimeChart, alignChartPoints } from '../components/Chart'
+import { average, bandName, decimal, duration, loadAverage, percent, rate, rateFromBytes, axisPercent, volume, withUnit } from '../lib/format'
 import { Age, Quantity } from '../components/Quantity'
 import { REFRESH_MS } from '../lib/dashboardEvidence'
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
@@ -144,6 +144,45 @@ export function Devices({
     }
   }, [])
   const trendOf = useMemo(() => new Map((trends?.devices ?? []).map((trend) => [trend.device_id, trend])), [trends])
+  // What each kind of 24 h trend counts, once per kind, for the help under the grid.
+  const trendMeanings = useMemo(() => {
+    const byKind = new Map<string, string>()
+    for (const trend of trends?.devices ?? []) {
+      if (trend.kind && trend.meaning && !byKind.has(trend.kind)) byKind.set(trend.kind, trend.meaning)
+    }
+    return [...byKind].sort(([a], [b]) => a.localeCompare(b))
+  }, [trends])
+  // The opt-in columns' floors: the widest split and the widest row of sparklines as drawn, plus the cell's
+  // padding, so a saved narrower width is clamped up to what the data needs, whatever the counts or the radio keys
+  // (and the font) are. Before any is drawn (the column hidden, nothing loaded) the defaults below hold: three
+  // bands and "Band unknown" with two-digit counts, and three sparklines. A fleet over the grid's windowing limit
+  // draws rows as it scrolls, without re-rendering this screen, so the grid asks for a measurement too
+  // (onRowsDrawn); and the widest seen is kept for as long as the data is the same, so scrolling a wide row away
+  // does not narrow the column under the rows still on screen.
+  const [drawnFloor, setDrawnFloor] = useState({ bands: 0, radioTrends: 0 })
+  const measuredFor = useRef<{ devices: Device[]; trends: DeviceTrends | null } | null>(null)
+  const measureFloors = useCallback(() => {
+    const widest = (selector: string) => Math.max(0, ...Array.from(document.querySelectorAll<HTMLElement>(selector), (content) => {
+      const cell = content.closest('td')
+      const style = cell ? getComputedStyle(cell) : null
+      // Unset (no stylesheet) reads as NaN, which would never compare equal and re-measure forever.
+      const padding = style ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) : 0
+      // An inline split's box is its content; the sparklines' inline-flex box can be held to the cell and overflow it.
+      return Math.ceil(Math.max(content.getBoundingClientRect().width, content.scrollWidth) + padding + 2)
+    }))
+    const drawn = { bands: widest('.dg-table .band-counts'), radioTrends: widest('.dg-table .radio-trends') }
+    const same = measuredFor.current?.devices === devices && measuredFor.current?.trends === trends
+    measuredFor.current = { devices, trends }
+    setDrawnFloor((current) => {
+      const next = same
+        ? { bands: Math.max(current.bands, drawn.bands), radioTrends: Math.max(current.radioTrends, drawn.radioTrends) }
+        : drawn
+      return current.bands === next.bands && current.radioTrends === next.radioTrends ? current : next
+    })
+  }, [devices, trends])
+  useLayoutEffect(measureFloors)
+  const bandsWidth = Math.max(352, drawnFloor.bands)
+  const radioTrendsWidth = Math.max(448, drawnFloor.radioTrends)
 
   const term = search.trim().toLocaleLowerCase()
   const filtered = devices.filter((device) => (!status || device.status === status) && (!term || matchesSearch(device, term)))
@@ -193,6 +232,18 @@ export function Devices({
       sortBy: (d) => d.vitals?.clients ?? -1,
     },
     {
+      // Opt-in from Columns: in a dense row the split reads slower than the panel's aligned rows, and Clients already
+      // carries the total. As wide as the longest split drawn, on one line; an opt-in column is never hidden by
+      // width, and a saved narrower width is clamped up to this, so the grid scrolls to show the whole split
+      // instead of cutting it.
+      key: 'bands',
+      header: 'Clients by band',
+      width: bandsWidth,
+      minWidth: bandsWidth,
+      defaultHidden: true,
+      render: (d) => <BandCounts device={d} />,
+    },
+    {
       key: 'load',
       header: 'Load',
       kind: 'number',
@@ -237,6 +288,17 @@ export function Devices({
       width: 128,
       minWidth: 120,
       render: (d) => <DeviceTrendCell device={d} trend={trendOf.get(d.id)} loaded={trends !== null} error={trendsError} />,
+    },
+    {
+      // Opt-in beside the total's trend: one line per radio under its stable key, never relabelled by band.
+      // As wide as the device with the most radios draws them, and never narrower, saved widths included; the
+      // panel's Insights tab draws every radio at full size.
+      key: 'radioTrends',
+      header: 'Clients per radio, 24 h',
+      width: radioTrendsWidth,
+      minWidth: radioTrendsWidth,
+      defaultHidden: true,
+      render: (d) => <RadioTrendsCell device={d} trend={trendOf.get(d.id)} loaded={trends !== null} error={trendsError} />,
     },
     {
       key: 'fw',
@@ -284,6 +346,7 @@ export function Devices({
         }}
         prefs={colPrefs}
         onPrefsChange={setColPrefs}
+        onRowsDrawn={measureFloors}
         search={{ value: search, onChange: setSearch, label: 'Search devices' }}
         // Counts are over the whole inventory, narrowed by the search box only.
         filters={{
@@ -313,6 +376,18 @@ export function Devices({
           onOrder,
         }}
       />
+      {trendMeanings.length > 0 && (
+        <div className="inventory-foot">
+          <DetailsPopover triggerLabel="How are the trends counted?" title="How the 24 h trends are counted">
+            <dl className="inventory-foot-terms">
+              {trendMeanings.map(([kind, meaning]) => (
+                <div key={kind}><dt>{kind === 'device_clients' ? 'Access points' : 'Gateways'}</dt><dd>{meaning}</dd></div>
+              ))}
+            </dl>
+            <p>Each point is a five-minute average. A period without a complete count is left empty; it is never drawn as zero.</p>
+          </DetailsPopover>
+        </div>
+      )}
       {adoptOpen && <Adopt onAdopted={() => onChanged?.()} onClose={() => onAdoptClose?.()} />}
       {openID !== null && !adoptOpen && (
         <DeviceDetailPanel
@@ -413,8 +488,117 @@ function Stale({ device, children }: { device: Device; children: ReactNode }) {
 function phoneClients(device: Device) {
   if (device.status !== 'online') return device.vitals ? <Age seconds={device.vitals.as_of} prefix="polled " /> : vitalGap(device, '')
   const clients = device.vitals?.clients
-  if (typeof clients !== 'number') return <>{vitalGap(device, 'the poll could not count associated stations')} clients</>
+  if (typeof clients !== 'number') return <span className="unknown-fact">{vitalGap(device, 'the poll could not count associated stations')} clients</span>
   return `${decimal(clients)} ${clients === 1 ? 'client' : 'clients'}`
+}
+
+const BAND_ORDER = ['2g', '5g', '6g', '']
+
+/** Stations per band, summed over radios that share one, in frequency order; a radio whose band is not established counts under ''. */
+function bandTotals(radios: RadioClientCount[]) {
+  const totals = new Map<string, { clients: number; keys: string[] }>()
+  for (const radio of radios) {
+    const band = radio.band ?? ''
+    const total = totals.get(band) ?? { clients: 0, keys: [] }
+    total.clients += radio.clients
+    total.keys.push(radio.radio_key)
+    totals.set(band, total)
+  }
+  return BAND_ORDER.filter((band) => totals.has(band)).map((band) => ({ band, ...totals.get(band)! }))
+}
+
+const NO_SPLIT = "The last check couldn't count or assign clients to radios across all Wi‑Fi networks."
+const BAND_NOT_ESTABLISHED = "The radio's band couldn't be established from its settings or its reported frequency."
+
+/** The reason a device has no per-band split, or null when it has one. */
+function bandGap(device: Device | undefined, inline = false) {
+  if (!device) return <Unknown inline={inline} why="No poll of this device has been listed yet." />
+  const vitals = device.vitals
+  if (!vitals) return inline ? <Unknown inline why="No poll of this device has succeeded since the controller started." /> : vitalGap(device, '')
+  if (vitals.radio_clients === undefined) return <Unknown inline={inline} why="This controller version does not report clients per band." />
+  if (vitals.radio_clients === null) return inline ? <Unknown inline why={NO_SPLIT} /> : vitalGap(device, NO_SPLIT)
+  if (vitals.radio_clients.length === 0) return <Unknown inline={inline} why="No access point interface was broadcasting at the last poll." />
+  return null
+}
+
+/** The face's per-band counts: "2.4 GHz: 2 · 5 GHz: 3", from the last poll. Access points only. */
+function BandCounts({ device }: { device: Device }) {
+  if (!deviceFunctions(device).includes('ap')) return null
+  const gap = bandGap(device)
+  if (gap) return gap
+  const totals = bandTotals(device.vitals!.radio_clients!)
+  return (
+    <Stale device={device}>
+      <span className="band-counts">
+        {totals.map(({ band, clients }, index) => (
+          <span key={band} className="band-count">
+            {index > 0 && <span className="band-count-sep"> · </span>}
+            <span className="band-count-band">{bandName(band) ?? <Unknown label="Band unknown" why={BAND_NOT_ESTABLISHED} />}:</span>{' '}
+            <span className="band-count-n">{decimal(clients)}</span>
+          </span>
+        ))}
+      </span>
+    </Stale>
+  )
+}
+
+/**
+ * The panel's per-band counts, one row per band, naming the radios behind each. Headed by the time of the poll
+ * they come from: the panel's live client total can be newer, so the two must not read as one reading. Old counts
+ * keep full contrast; their age is printed, not implied by muting.
+ */
+function BandBreakdown({ listed }: { listed?: Device }) {
+  const gap = bandGap(listed, true)
+  if (gap) return <PropList><PropRow label="Bands">{gap}</PropRow></PropList>
+  return (
+    <>
+      <p className="band-breakdown-age"><Age seconds={listed!.vitals!.as_of} prefix="Last polled " /></p>
+      <PropList>
+        {bandTotals(listed!.vitals!.radio_clients!).map(({ band, clients, keys }) => (
+          <PropRow key={band} label={bandName(band) ?? 'Band unknown'}>
+            {decimal(clients)} {clients === 1 ? 'client' : 'clients'}
+            <span className="band-count-radios"> · {keys.join(', ')}</span>
+            {!band && <div><Unknown inline why={BAND_NOT_ESTABLISHED} /></div>}
+          </PropRow>
+        ))}
+      </PropList>
+    </>
+  )
+}
+
+/** The last band a radio reported, for a note beside its history; null when none was established. */
+function lastReportedBand(key: string, radios: RadioClientCount[] | null | undefined) {
+  return bandName(radios?.find((radio) => radio.radio_key === key)?.band) ?? null
+}
+
+/** Stations per radio over 24 h, one sparkline per stable radio key. Access points only. */
+function RadioTrendsCell({ device, trend, loaded, error }: { device: Device; trend: DeviceTrend | undefined; loaded: boolean; error: string }) {
+  if (!deviceFunctions(device).includes('ap')) return null
+  if (!trend) {
+    if (error) return <Unknown why={`the 24 h trends could not be loaded: ${error}`} />
+    if (!loaded) return null
+    return <Unknown why="the trends response has no entry for this device yet; it refreshes every five minutes" />
+  }
+  if (!trend.radios?.length) return <Unknown why="no per-radio client counts were stored in the last 24 hours" />
+  const name = device.name || device.mac
+  return (
+    <span className="radio-trends">
+      {trend.radios.map((radio) => {
+        const band = lastReportedBand(radio.radio_key, device.vitals?.radio_clients)
+        return (
+          <span key={radio.radio_key} className="radio-trend">
+            <span className="radio-trend-key" aria-hidden="true">{radio.radio_key}</span>
+            <Trend
+              className="radio-trend-line"
+              values={radio.values}
+              empty={<Unknown why={`no samples for ${radio.radio_key} in the last 24 hours`} />}
+              label={({ min, max, count }) => `Average clients on ${radio.radio_key} of ${name}${band ? ` (last reported band ${band})` : ''}, last 24 hours in five-minute averages: between ${average(min)} and ${average(max)} over ${decimal(count)} ${count === 1 ? 'sample' : 'samples'}`}
+            />
+          </span>
+        )
+      })}
+    </span>
+  )
 }
 
 function DeviceTrendCell({ device, trend, loaded, error }: { device: Device; trend: DeviceTrend | undefined; loaded: boolean; error: string }) {
@@ -434,7 +618,7 @@ function DeviceTrendCell({ device, trend, loaded, error }: { device: Device; tre
     <Trend
       values={trend.values}
       empty={<Unknown why="no samples in the last 24 hours" />}
-      label={({ min, max, count }) => `${gateway ? `Download rate on the WAN of ${name}` : `Average clients on ${name}`}, last 24 hours in five-minute averages: between ${figure(min)} and ${figure(max)} over ${decimal(count)} ${count === 1 ? 'sample' : 'samples'}`}
+      label={({ min, max, count }) => `${gateway ? `Download rate on the WAN of ${name}` : `Average clients on ${name}`}, last 24 hours in five-minute averages: between ${figure(min)} and ${figure(max)} over ${decimal(count)} ${count === 1 ? 'sample' : 'samples'}${trend.meaning ? `. ${trend.meaning}` : ''}`}
     />
   )
 }
@@ -506,6 +690,9 @@ export function DeviceDetailPanel({
   const [series, setSeries] = useState<Record<string, string[]>>({})
   const [overhead, setOverhead] = useState<OverheadReport | null>(null)
   const [stats, setStats] = useState<LiveStats | null>(null)
+  // Unix seconds of the newest failed poll the live channel reported, so the
+  // list's counts from before it are not shown as current (see `polled`).
+  const [unreachableAt, setUnreachableAt] = useState<number | null>(null)
   const [err, setErr] = useState('')
   const [seriesErr, setSeriesErr] = useState('')
   const loadGeneration = useRef(0)
@@ -591,6 +778,7 @@ export function DeviceDetailPanel({
     setSeries({})
     setOverhead(null)
     setStats(null)
+    setUnreachableAt(null)
     setErr('')
     setSeriesErr('')
     load()
@@ -604,6 +792,13 @@ export function DeviceDetailPanel({
       if (!alive) return
       if (msg.type === 'stats' && (msg as LiveStats).device_id === id) {
         setStats(msg as LiveStats)
+      }
+      // A failed poll ends the last frame's claims at once, rather than at
+      // the end of its 30 s window.
+      if (msg.type === 'device.unreachable' && msg.device_id === id && typeof msg.ts === 'number') {
+        const ts = msg.ts
+        setStats((current) => (current && current.ts > ts ? current : null))
+        setUnreachableAt((current) => Math.max(current ?? 0, ts))
       }
     })
     // The slower things — the series index and the overhead totals — still come
@@ -639,6 +834,12 @@ export function DeviceDetailPanel({
   // The row's name heads the panel while the detail loads, so the subject is
   // never "Device" when the list already knows what it is.
   const row = listed?.id === id ? listed : undefined
+  // The list's client total and band split, unless a failed poll reported
+  // since is newer than the poll they come from: the server has withdrawn
+  // them, and the list on screen may not have been refreshed yet.
+  const polled = row?.vitals && unreachableAt !== null && row.vitals.as_of <= unreachableAt
+    ? { ...row, vitals: { ...row.vitals, clients: null, radio_clients: null } }
+    : row
   const face = detail ?? row
   const name = face ? face.name || face.mac : 'Device'
   // A paused device has no poller, so a live frame that is still in its 30 s
@@ -734,7 +935,12 @@ export function DeviceDetailPanel({
     : undefined
 
   const overview = <>
-    <PanelSection><PanelVitals stats={detail.status === 'paused' ? null : stats} listed={row} /></PanelSection>
+    <PanelSection><PanelVitals stats={detail.status === 'paused' ? null : stats} listed={polled} /></PanelSection>
+    {deviceFunctions(detail).includes('ap') && (
+      <PanelSection title="Clients by band">
+        <BandBreakdown listed={polled} />
+      </PanelSection>
+    )}
     <PanelSection title="Properties">
       <PropList>
         <PropRow label="Address" copy={!!detail.host}>{detail.host}</PropRow>
@@ -1011,6 +1217,30 @@ export function DeviceDetailPanel({
         />
       </PanelSection>
     ))}
+    {/* Stations per radio, one chart each, under the stable radio key the
+        controller stores them by: a renamed interface does not split the line. */}
+    {(series['radio_clients'] ?? []).map((key) => {
+      const band = lastReportedBand(key, row?.vitals?.radio_clients)
+      return (
+        <PanelSection key={`clients-${key}`}>
+          {/* Titled by the radio, not its band: the line is stored by radio key, and a radio retuned to another band
+              keeps one line whose earlier samples were on the old band. */}
+          <ChartBlock
+            title={`Clients on ${key}`}
+            deviceID={id}
+            kind="radio_clients"
+            seriesKey={key}
+            format={average}
+            floor="zero"
+            colour="var(--accent)"
+            minSpan={1}
+            note={`${band ? `Last reported band · ${band}. ` : 'No band established at the last poll. '}The line is the mean number of associated stations in each interval`}
+            range={range}
+            emptyNote={pausedEmpty}
+          />
+        </PanelSection>
+      )
+    })}
     {oneKeyPerRadio(series['chan_busy_pct']).map((iface) => (
       <PanelSection key={`survey-${iface}`}>
         <ChartBlock
@@ -1535,7 +1765,8 @@ function ChartBlock({
     }
   }, [load])
 
-  const points: Point[] = loaded?.data.points ?? []
+  // On the bucket grid, so an interval with no stored sample (a withheld per-radio split, a missed poll) is a gap.
+  const points = loaded ? alignChartPoints(loaded.data.points, loaded.window, loaded.data.resolution) : []
   return (
     <div>
       <div style={{ marginBottom: 6, fontSize: 12, fontWeight: 600 }}>{title}</div>
@@ -1543,7 +1774,7 @@ function ChartBlock({
         <div
           role={loadErr ? 'alert' : 'status'}
           style={{
-            fontSize: 11,
+            fontSize: 'var(--text-xs)',
             color: loadErr ? 'var(--warning)' : 'var(--text-muted)',
             marginBottom: 5,
           }}

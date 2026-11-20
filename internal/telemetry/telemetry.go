@@ -38,6 +38,11 @@ const (
 	KindIfaceTx   Kind = "iface_tx_bps"   // bytes/sec, keyed by interface
 	KindAPClients Kind = "ap_clients"     // associated stations, keyed by interface
 	KindAPAirtime Kind = "ap_airtime_pct" // BSS load as a percentage, keyed by interface
+	// Associated stations on the whole device, key empty. Recorded only when
+	// every BSS was counted (collector.Snapshot.ClientCount), so a BSS that did
+	// not answer leaves a gap, never a smaller total. Totals are read from
+	// this, never summed from ap_clients, whose missing BSS just drops out.
+	KindDeviceClients Kind = "device_clients"
 
 	// Radio and per-station, focused tier only.
 	KindChanBusy Kind = "chan_busy_pct" // channel utilization, keyed by interface
@@ -64,6 +69,9 @@ const (
 	KindRadioRetryDelta   Kind = "radio_retry_delta_pct"
 	KindRadioTXFailDelta  Kind = "radio_tx_fail_delta_pct"
 	KindRadioSignalAvg    Kind = "radio_signal_avg_dbm"
+	// Associated stations per radio, from the baseline hostapd reads on every
+	// poll. All or nothing per device: see collector.Snapshot.RadioClients.
+	KindRadioClients Kind = "radio_clients"
 
 	// Site-wide WAN health. Key is empty; the selected gateway is provenance in
 	// the sample/query response rather than an interface-name identity.

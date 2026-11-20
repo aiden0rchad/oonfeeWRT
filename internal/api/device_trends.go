@@ -18,7 +18,7 @@ const (
 	trendReasonNoSeries = "no suitable series for this device type"
 
 	trendGatewayMeaning = "Bytes per second received by the gateway on its proven WAN interface from the upstream network."
-	trendAPMeaning      = "Stations associated with the access point, summed over its wireless interfaces."
+	trendAPMeaning      = "Stations associated with the access point, counted only when every one of its wireless interfaces answered."
 )
 
 // deviceTrend is one adopted device's 24 h series for the Devices table. A
@@ -28,7 +28,7 @@ const (
 type deviceTrend struct {
 	DeviceID int64 `json:"device_id"`
 	// Kind is the telemetry kind drawn; Key is the interface it is keyed by, or
-	// null when the series is summed over several interfaces.
+	// null for a device-wide series (the access point's station total).
 	Kind    *string `json:"kind"`
 	Key     *string `json:"key"`
 	Unit    string  `json:"unit,omitempty"`
@@ -39,6 +39,18 @@ type deviceTrend struct {
 	Values []*float64 `json:"values"`
 	// AsOf is the end of the newest bucket holding a value, null when none.
 	AsOf *int64 `json:"as_of"`
+	// Radios is an access point's stations per radio over the same buckets,
+	// one series per stable UCI radio key and never summed or relabelled by
+	// band: a radio retuned from 5 to 6 GHz keeps one line whose earlier
+	// samples were 5 GHz. Absent for devices without a radio series.
+	Radios []radioTrend `json:"radios,omitempty"`
+}
+
+// radioTrend is one radio's mean associated-station count per bucket.
+type radioTrend struct {
+	RadioKey string     `json:"radio_key"`
+	Values   []*float64 `json:"values"`
+	AsOf     *int64     `json:"as_of"`
 }
 
 type deviceTrends struct {
@@ -70,6 +82,10 @@ func (s *Server) handleDeviceTrends(w http.ResponseWriter, r *http.Request) {
 	// exactly the device detail's wan_interface: the default-route topology
 	// edge, never a guess from the series that happen to exist.
 	wanKey := map[int64]string{}
+	// radioIDs is every device with the AP function. Its per-radio history is
+	// attached whatever its primary trend is: a gateway that also serves Wi-Fi
+	// draws its WAN on the face and still has radios.
+	radioIDs := map[int64]bool{}
 	var queryIDs []int64
 	kinds := map[string]bool{}
 	for _, dev := range devices {
@@ -78,6 +94,7 @@ func (s *Server) handleDeviceTrends(w http.ResponseWriter, r *http.Request) {
 		}
 		functions := model.DeviceFunctionsOf(dev.Functions, dev.Role)
 		trend := deviceTrend{DeviceID: dev.ID, Values: []*float64{}}
+		queried := false
 		switch {
 		case functions.Routes():
 			if _, gateway := s.dashboardGatewayTopology(ctx, []*store.Device{dev}, now); gateway != nil {
@@ -85,19 +102,27 @@ func (s *Server) handleDeviceTrends(w http.ResponseWriter, r *http.Request) {
 				trend.Kind, trend.Key = &kind, &key
 				trend.Unit, trend.Meaning = "bytes/s", trendGatewayMeaning
 				wanKey[dev.ID] = key
-				queryIDs = append(queryIDs, dev.ID)
+				queried = true
 				kinds[kind] = true
 			} else {
 				trend.Reason = trendReasonNoWAN
 			}
 		case functions.Wireless():
-			kind := string(telemetry.KindAPClients)
+			kind := string(telemetry.KindDeviceClients)
 			trend.Kind = &kind
 			trend.Unit, trend.Meaning = "stations", trendAPMeaning
-			queryIDs = append(queryIDs, dev.ID)
+			queried = true
 			kinds[kind] = true
 		default:
 			trend.Reason = trendReasonNoSeries
+		}
+		if functions.Wireless() {
+			radioIDs[dev.ID] = true
+			queried = true
+			kinds[string(telemetry.KindRadioClients)] = true
+		}
+		if queried {
+			queryIDs = append(queryIDs, dev.ID)
 		}
 		out.Devices = append(out.Devices, trend)
 	}
@@ -120,8 +145,11 @@ func (s *Server) handleDeviceTrends(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// device -> source (interface) -> value per bucket.
+	// device -> source -> value per bucket: the WAN interface, or the device
+	// total (key empty), each one source.
 	sources := map[int64]map[string][]*float64{}
+	// device -> radio key -> value per bucket, kept apart from the total.
+	radioSources := map[int64]map[string][]*float64{}
 	for _, row := range rows {
 		bucket, ok := bucketIndex(row.TS, from, deviceTrendsBuckets)
 		if !ok {
@@ -132,17 +160,26 @@ func (s *Server) handleDeviceTrends(w http.ResponseWriter, r *http.Request) {
 			if key, ok := wanKey[row.DeviceID]; !ok || row.Key != key {
 				continue
 			}
-		case string(telemetry.KindAPClients):
+		case string(telemetry.KindDeviceClients):
+			// A gateway's face draws its WAN, not its station total.
 			if _, gateway := wanKey[row.DeviceID]; gateway {
+				continue
+			}
+		case string(telemetry.KindRadioClients):
+			if !radioIDs[row.DeviceID] {
 				continue
 			}
 		default:
 			continue
 		}
-		bySource := sources[row.DeviceID]
+		into := sources
+		if row.Kind == string(telemetry.KindRadioClients) {
+			into = radioSources
+		}
+		bySource := into[row.DeviceID]
 		if bySource == nil {
 			bySource = map[string][]*float64{}
-			sources[row.DeviceID] = bySource
+			into[row.DeviceID] = bySource
 		}
 		series := bySource[row.Key]
 		if series == nil {
@@ -152,18 +189,31 @@ func (s *Server) handleDeviceTrends(w http.ResponseWriter, r *http.Request) {
 		value := row.Avg
 		series[bucket] = &value
 	}
+	asOf := func(values []*float64) *int64 {
+		var out *int64
+		for bucket, v := range values {
+			if v != nil {
+				at := from + int64(bucket+1)*dashboardWANBucketMS
+				out = &at
+			}
+		}
+		return out
+	}
 	for i := range out.Devices {
 		trend := &out.Devices[i]
-		if trend.Kind == nil {
-			continue
+		if trend.Kind != nil {
+			trend.Values = combineSeries(sources[trend.DeviceID], deviceTrendsBuckets,
+				func(a, b float64) float64 { return a + b })
+			trend.AsOf = asOf(trend.Values)
 		}
-		trend.Values = combineSeries(sources[trend.DeviceID], deviceTrendsBuckets,
-			func(a, b float64) float64 { return a + b })
-		for bucket, v := range trend.Values {
-			if v != nil {
-				asOf := from + int64(bucket+1)*dashboardWANBucketMS
-				trend.AsOf = &asOf
-			}
+		keys := make([]string, 0, len(radioSources[trend.DeviceID]))
+		for key := range radioSources[trend.DeviceID] {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		for _, key := range keys {
+			values := radioSources[trend.DeviceID][key]
+			trend.Radios = append(trend.Radios, radioTrend{RadioKey: key, Values: values, AsOf: asOf(values)})
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

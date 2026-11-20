@@ -150,11 +150,19 @@ type Collector struct {
 
 	mu      sync.Mutex
 	pollers map[int64]*poller
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	started bool
-	after   func(time.Duration, func()) *time.Timer
+	// quiesced counts open Quiesce holds per device. Kept here, not only on
+	// the poller: a pause and resume during an apply replaces the poller, and
+	// the replacement must start quiesced too, or it polls a half-applied
+	// config and publishes after the apply withdrew its radio evidence.
+	quiesced map[int64]int
+	// draining holds the pollers Park has unregistered and is still waiting
+	// on: a cycle of theirs may be in flight, so Quiesce waits for it too.
+	draining map[int64]map[*poller]struct{}
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	started  bool
+	after    func(time.Duration, func()) *time.Timer
 }
 
 // New builds a Collector. Nothing polls until Start.
@@ -179,6 +187,7 @@ func New(sink Sink, opts Options) *Collector {
 	}
 	return &Collector{
 		opts: opts, sink: sink, log: opts.Log, pollers: map[int64]*poller{},
+		quiesced: map[int64]int{}, draining: map[int64]map[*poller]struct{}{},
 		after: time.AfterFunc,
 	}
 }
@@ -263,6 +272,7 @@ func (c *Collector) Add(t Target) {
 		return
 	}
 	p := newPoller(c, t)
+	p.quiesce = c.quiesced[t.DeviceID]
 	c.pollers[t.DeviceID] = p
 	if c.started {
 		c.launch(p)
@@ -338,6 +348,20 @@ func (c *Collector) Park(deviceID int64) {
 	c.mu.Lock()
 	p, ok := c.pollers[deviceID]
 	delete(c.pollers, deviceID)
+	if ok {
+		// Ineligible for any new cycle before it is visible as draining: a
+		// Quiesce that finds it idle there returns at once, and tick or the
+		// aux cycle starting after that must already see the hold. Never
+		// released; the poller is finished.
+		p.mu.Lock()
+		p.quiesce++
+		p.mu.Unlock()
+		// Visible to Quiesce until its cycle has unwound (see draining).
+		if c.draining[deviceID] == nil {
+			c.draining[deviceID] = map[*poller]struct{}{}
+		}
+		c.draining[deviceID][p] = struct{}{}
+	}
 	c.mu.Unlock()
 	if !ok {
 		return
@@ -352,6 +376,12 @@ func (c *Collector) Park(deviceID int64) {
 	p.cycleMu.Lock()
 	p.closeClient()
 	p.cycleMu.Unlock()
+	c.mu.Lock()
+	delete(c.draining[deviceID], p)
+	if len(c.draining[deviceID]) == 0 {
+		delete(c.draining, deviceID)
+	}
+	c.mu.Unlock()
 }
 
 func (c *Collector) launch(p *poller) {
@@ -386,14 +416,64 @@ func (c *Collector) Focus(deviceID int64) (release func()) {
 // is a sequence of session-scoped staged operations, and reads interleaved with
 // it see a config that is neither the old one nor the new one. The returned
 // function is idempotent, so it is safe to defer and also call early.
+//
+// The hold belongs to the device, not to the poller that exists now: a device
+// paused and resumed while it is held gets a new poller (Park, Add), which
+// starts quiesced and stays so until the last hold is released.
 func (c *Collector) Quiesce(deviceID int64) (release func()) {
 	c.mu.Lock()
+	c.quiesced[deviceID]++
 	p := c.pollers[deviceID]
-	c.mu.Unlock()
-	if p == nil {
-		return func() {}
+	if p != nil {
+		p.mu.Lock()
+		p.quiesce++
+		p.mu.Unlock()
 	}
-	return p.addQuiesce()
+	// A poller Park has unregistered but not yet drained may still have a
+	// cycle in flight; the barrier covers it too.
+	waits := make([]*poller, 0, 1+len(c.draining[deviceID]))
+	if p != nil {
+		waits = append(waits, p)
+	}
+	for d := range c.draining[deviceID] {
+		waits = append(waits, d)
+	}
+	c.mu.Unlock()
+	// A cycle that acquired cycleMu before the flag changed may finish,
+	// including its sink emission. Waiting here makes return from Quiesce the
+	// point after which no poll is in flight; cycles queued behind us see
+	// quiesce above, and a draining poller starts no new cycle.
+	for _, w := range waits {
+		w.cycleMu.Lock()
+		w.cycleMu.Unlock()
+	}
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			if c.quiesced[deviceID] > 1 {
+				c.quiesced[deviceID]--
+			} else {
+				delete(c.quiesced, deviceID)
+			}
+			// The poller registered now, which may not be the one held above.
+			p := c.pollers[deviceID]
+			resume := false
+			if p != nil {
+				p.mu.Lock()
+				if p.quiesce > 0 {
+					p.quiesce--
+				}
+				resume = p.quiesce == 0
+				p.mu.Unlock()
+			}
+			c.mu.Unlock()
+			if resume {
+				p.poke() // the apply is done; refresh rather than wait it out
+			}
+		})
+	}
 }
 
 // Rediscover forces the next poll of a device to re-read its interface list.
@@ -449,14 +529,8 @@ const ifaceSettleDelay = 10 * time.Second
 // operator's pause: a paused device has no poller at all (see Park).
 func (c *Collector) Quiesced(deviceID int64) bool {
 	c.mu.Lock()
-	p := c.pollers[deviceID]
-	c.mu.Unlock()
-	if p == nil {
-		return false
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.quiesce > 0
+	defer c.mu.Unlock()
+	return c.quiesced[deviceID] > 0
 }
 
 // Overhead is what the controller is costing one device.
@@ -737,6 +811,16 @@ func (p *poller) reconcileRadios(snap *Snapshot) {
 		if attemptAt.IsZero() {
 			attemptAt = p.c.now()
 		}
+		if p.radioAttemptOK && !snap.radioInventoryOK {
+			// The mode cache stops excluding interfaces until a read succeeds
+			// (pollModesLocked), so a mesh or STA interface is asked of hostapd
+			// and the count is unknown meanwhile. Retry getWirelessDevices on
+			// the next poll rather than after the whole cadence: its own
+			// deadline, consumed when attempted (takeInventoryRetry), so the
+			// retry re-reads only that, and only once per failure run: a
+			// standing denial does not re-read every poll.
+			p.inventoryRetryAt = attemptAt
+		}
 		p.radioAttemptAt, p.radioAttemptOK = attemptAt, snap.radioInventoryOK
 	}
 
@@ -1004,6 +1088,25 @@ type poller struct {
 	// an interface can take seconds to appear, and an immediate re-read alone
 	// caches the moment before it did.
 	ifaceRefetchAt time.Time
+	// inventoryRetryAt schedules one getWirelessDevices re-read after that read
+	// failed following a success (reconcileRadios); zero when none is pending.
+	inventoryRetryAt time.Time
+	// discoveryUnconfirmed records that the last batch carrying a discovery
+	// read (iwinfo.devices or getWirelessDevices) answered none of them,
+	// whether each failed or the batch failed whole. The cached interface
+	// list was due a re-check and has not had one, so no batch built from it
+	// covers every BSS until a discovery read answers, whatever made the
+	// failed read due (cadence, apply settle, retry). Set and cleared by
+	// recordDiscoveryLocked. It decides coverage on every poll; when to ask
+	// again is discoveryRetryAt's separate question.
+	discoveryUnconfirmed bool
+	// discoveryFailures counts consecutive discovery attempts that answered
+	// nothing, and discoveryRetryAt is when needIfaces next asks while the
+	// list is unconfirmed: the first retry on the next poll, then backing
+	// off (discoveryBackoff) so a standing failure does not add both reads
+	// to every focused poll.
+	discoveryFailures int
+	discoveryRetryAt  time.Time
 	// meshAt is the mesh peer read's own timer. Separate from ifaceAt because
 	// the two are consumer and producer: see needMeshPeers.
 	meshAt time.Time
@@ -1017,15 +1120,17 @@ type poller struct {
 	// "no poll has looked".
 	aps      []AP
 	apsKnown bool
-	// ifaceModes is each wireless interface's configured mode, cached beside
-	// the interface list and refreshed with it.
+	// ifaceModes is each wireless interface's configured mode, cached from
+	// the last decoded getWirelessDevices reply.
 	ifaceModes map[string]string
 	// ifaceSections is each wireless interface's UCI wifi-iface section, cached
 	// beside the modes and refreshed with them. It is what makes "did this
 	// controller write that BSS?" answerable at all: the poll sees interfaces
 	// and SSIDs, and only this says which section produced one.
-	ifaceSections    map[string]string
-	ifaceRadios      map[string]string
+	ifaceSections map[string]string
+	ifaceRadios   map[string]string
+	// wirelessIfaces is every interface that reply named; see hostapdIfaces.
+	wirelessIfaces   []string
 	radios           []radio.LiveState
 	radiosKnown      bool
 	radioAt          time.Time
@@ -1263,7 +1368,7 @@ func (p *poller) tick(ctx context.Context) {
 	tier := p.tierLocked()
 	target := p.target
 	ifaces := p.ifaces
-	modes := p.ifaceModes
+	modes := p.pollModesLocked()
 	ifaceRadios := cloneStringMap(p.ifaceRadios)
 	p.mu.Unlock()
 
@@ -1282,6 +1387,13 @@ func (p *poller) tick(ctx context.Context) {
 	}
 	snap := p.poll(pctx, client, target, tier, ifaces, modes)
 	if snap.Err != nil {
+		// The batch was built, so any discovery read and scheduled retry in
+		// it were attempted and consumed; a batch that failed as a whole
+		// answered none of them, which leaves the list as unconfirmed as a
+		// batch in which each one failed.
+		p.mu.Lock()
+		p.recordDiscoveryLocked(snap)
+		p.mu.Unlock()
 		p.fail(ctx, snap)
 		return
 	}
@@ -1294,36 +1406,31 @@ func (p *poller) tick(ctx context.Context) {
 	p.recordAPsLocked(snap)
 	p.mu.Unlock()
 
+	// The scheduled second look after an apply was in this batch (due when
+	// it was built), so it has been attempted; whether iwinfo.devices
+	// answered is no reason to repeat it, and with it the topology reads
+	// needTopology adds, on every poll. Coverage is a separate question: a
+	// due discovery that failed in full leaves the cached list unconfirmed
+	// until a discovery read answers (discoveryUnconfirmed).
+	p.mu.Lock()
+	if !p.ifaceRefetchAt.IsZero() && !snap.At.Before(p.ifaceRefetchAt) {
+		p.ifaceRefetchAt = time.Time{}
+	}
+	p.recordDiscoveryLocked(snap)
+	p.mu.Unlock()
 	if snap.IfacesFresh {
 		p.mu.Lock()
 		p.ifaces, p.ifaceAt = snap.Ifaces, p.c.now()
 		// A new interface list may contain a mesh nobody has asked about yet.
 		p.meshAt = time.Time{}
-		// The scheduled second look has happened; do not repeat it.
-		if !p.ifaceRefetchAt.IsZero() && !p.c.now().Before(p.ifaceRefetchAt) {
-			p.ifaceRefetchAt = time.Time{}
-		}
-		// Modes are cached only when they were actually read. A device whose
-		// ACL refuses getWirelessDevices keeps whatever it knew rather than
-		// forgetting, and a device that has never answered keeps an empty map —
-		// which servesClients reads as "assume AP", the prior behaviour.
-		if snap.IfaceModes != nil {
-			p.ifaceModes = snap.IfaceModes
-		}
-		// Same guard: a poll that did not read the interface list must not
-		// erase a determination an earlier one made.
+		// A poll that did not read getWirelessDevices must not erase a
+		// determination an earlier one made.
 		if snap.IfaceSections != nil {
 			p.ifaceSections = snap.IfaceSections
 		}
-		if snap.IfaceRadios != nil {
-			p.ifaceRadios = snap.IfaceRadios
-			ifaceRadios = cloneStringMap(snap.IfaceRadios)
-		}
 		p.mu.Unlock()
 	}
-	if snap.IfaceRadios == nil {
-		snap.IfaceRadios = ifaceRadios
-	}
+	p.adoptWirelessDevices(&snap, ifaceRadios)
 	p.reconcileRadios(&snap)
 	if snap.Topology.Cycle && topologySourceSuccessful(snap.Topology.Sources, TopologySourceNetworkDevices) {
 		bridges := topologyBridgeNames(snap.Topology.NetworkDevices)
@@ -1350,6 +1457,47 @@ func (p *poller) tick(ctx context.Context) {
 	p.mu.Unlock()
 	p.succeed(snap)
 	p.emit(ctx, snap)
+}
+
+// adoptWirelessDevices caches this poll's interface modes, interface-to-radio
+// map and named interfaces, or gives the snapshot the cached map when the
+// poll did not read them.
+//
+// All three come from the same getWirelessDevices reply as the radio
+// inventory reconcileRadios is about to adopt, so they are cached whenever
+// that reply decoded, whether or not iwinfo.devices also answered. Caching
+// them only with the interface list let a poll where the list failed pair a
+// new inventory with an old map, a reused interface name then counted its
+// stations under another radio's key, and a BSS only this reply named was
+// never asked about.
+func (p *poller) adoptWirelessDevices(snap *Snapshot, cached map[string]string) {
+	if snap.radioInventoryOK && snap.IfaceRadios != nil {
+		p.mu.Lock()
+		p.ifaceModes = snap.IfaceModes
+		p.ifaceRadios = snap.IfaceRadios
+		p.wirelessIfaces = snap.wirelessIfaces
+		p.mu.Unlock()
+		return
+	}
+	snap.IfaceRadios = cached
+}
+
+// pollModesLocked is the mode map the next batch is built from: the cache,
+// but only while the latest getWirelessDevices read succeeded. A mode excludes
+// an interface from the hostapd reads, and an exclusion needs current
+// evidence: after a failed read, iwinfo.devices can have refreshed a list
+// whose runtime name the old map still calls "sta" when it is now an AP, and a
+// later poll that runs neither discovery read would skip that BSS and report
+// the rest as the whole count. With no map every interface is asked, so a
+// mesh or STA interface fails its hostapd read and the count is unknown, not
+// short, until a read succeeds again (reconcileRadios schedules the retry).
+// The mesh peer read and focused assoclist, which need an explicit mode, wait
+// for it too.
+func (p *poller) pollModesLocked() map[string]string {
+	if !p.radioAttemptAt.IsZero() && !p.radioAttemptOK {
+		return nil
+	}
+	return p.ifaceModes
 }
 
 // tickAux runs only due router-log and gateway-probe work between full polls.
@@ -1633,33 +1781,6 @@ func (p *poller) addFocus() func() {
 				p.focus--
 			}
 			p.mu.Unlock()
-		})
-	}
-}
-
-func (p *poller) addQuiesce() func() {
-	p.mu.Lock()
-	p.quiesce++
-	p.mu.Unlock()
-
-	// A cycle that acquired cycleMu before the flag changed may finish, including
-	// its sink emission. Waiting here makes return from Quiesce the point after
-	// which no poll is in flight; cycles queued behind us see quiesce above.
-	p.cycleMu.Lock()
-	p.cycleMu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			p.mu.Lock()
-			if p.quiesce > 0 {
-				p.quiesce--
-			}
-			resume := p.quiesce == 0
-			p.mu.Unlock()
-			if resume {
-				p.poke() // the apply is done; refresh rather than wait it out
-			}
 		})
 	}
 }

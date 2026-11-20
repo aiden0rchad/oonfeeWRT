@@ -200,16 +200,19 @@ export function TextAreaField({
 /** Shown wherever a value is genuinely unknown, so an empty cell can never be
  *  mistaken for a zero. The reason is exposed to assistive technology and by a
  *  focus/click tooltip; `title` alone would be unreachable on touch and
- *  unreliable from the keyboard. */
-export function Unknown({ why }: { why: string }) {
+ *  unreliable from the keyboard. `inline` prints the reason as text instead,
+ *  for panels, where there is room and a dash would hide it. `label` replaces
+ *  the dash where the words themselves say what is unknown ("Band unknown"). */
+export function Unknown({ why, inline = false, label }: { why: string; inline?: boolean; label?: string }) {
   const [open, setOpen] = useState(false)
+  if (inline) return <span className="unknown-inline">{why}</span>
   return (
     <span className="unknown-value">
       <button
         type="button"
         className="unknown-value-trigger"
         title={why}
-        aria-label={`Unknown: ${why}`}
+        aria-label={label ? `${label}: ${why}` : `Unknown: ${why}`}
         aria-expanded={open}
         onClick={() => setOpen(true)}
         onFocus={() => setOpen(true)}
@@ -224,7 +227,7 @@ export function Unknown({ why }: { why: string }) {
           }
         }}
       >
-        —
+        {label ?? '—'}
       </button>
       {open && (
         <span className="unknown-value-tooltip" role="tooltip">

@@ -91,16 +91,16 @@ func wantValues(t *testing.T, got []*float64, want map[int]float64) {
 	}
 }
 
-func TestDeviceTrendsAccessPointSumsBSSAndKeepsGapsAsNull(t *testing.T) {
+// The face draws the total recorded when every BSS was counted. The per-BSS
+// series are never summed: in bucket 287 only phy0-ap0 answered (phy1-ap0 did
+// not), so there is no total there, and adding up what answered would draw
+// its zero as the access point's.
+func TestDeviceTrendsAccessPointDrawsTheCompleteTotalNotASumOfBSS(t *testing.T) {
 	h := trendHarness(t)
 	ap := seedAccessPoint(t, h, "Lounge access point", trendNow, []string{"ap"})
-	// Two BSS. phy0-ap0 stops reporting for bucket 2 while phy1-ap0 still
-	// does; phy1-ap0 skips bucket 1 while phy0-ap0 reports. Each is a
-	// mid-series gap of one source, so folding the other alone would drop it.
-	writeTrendRows(t, h, ap, telemetry.KindAPClients, "phy0-ap0",
-		map[int]float64{0: 2, 1: 3, 3: 4, 100: 5, 287: 6})
-	writeTrendRows(t, h, ap, telemetry.KindAPClients, "phy1-ap0",
-		map[int]float64{0: 1, 2: 1, 3: 2})
+	writeTrendRows(t, h, ap, telemetry.KindDeviceClients, "", map[int]float64{0: 3, 3: 6, 100: 5})
+	writeTrendRows(t, h, ap, telemetry.KindAPClients, "phy0-ap0", map[int]float64{0: 2, 3: 4, 100: 5, 287: 0})
+	writeTrendRows(t, h, ap, telemetry.KindAPClients, "phy1-ap0", map[int]float64{0: 1, 3: 2, 100: 0})
 	// A different kind on the same device must not leak into the series.
 	writeTrendRows(t, h, ap, telemetry.KindAPAirtime, "phy0-ap0", map[int]float64{150: 80})
 
@@ -110,18 +110,35 @@ func TestDeviceTrendsAccessPointSumsBSSAndKeepsGapsAsNull(t *testing.T) {
 		t.Fatalf("window = %+v", out)
 	}
 	trend := trendOf(t, out, ap.ID)
-	if trend.Kind == nil || *trend.Kind != "ap_clients" || trend.Key != nil ||
+	if trend.Kind == nil || *trend.Kind != "device_clients" || trend.Key != nil ||
 		trend.Unit != "stations" || trend.Reason != "" {
 		t.Fatalf("access point trend identity = %+v", trend)
 	}
-	wantValues(t, trend.Values, map[int]float64{
-		0:   3, // 2+1
-		3:   6, // 4+2
-		100: 5, // phy1-ap0 stopped reporting after bucket 3: not a gap
-		287: 6,
-	})
-	if trend.AsOf == nil || *trend.AsOf != trendAsOf(287) || *trend.AsOf != out.To {
-		t.Fatalf("as_of = %v, want end of the newest bucket %d", trend.AsOf, trendAsOf(287))
+	// Buckets without a complete count, 287 included, are gaps.
+	wantValues(t, trend.Values, map[int]float64{0: 3, 3: 6, 100: 5})
+	if trend.AsOf == nil || *trend.AsOf != trendAsOf(100) {
+		t.Fatalf("as_of = %v, want end of bucket %d, the newest complete total", trend.AsOf, trendAsOf(100))
+	}
+}
+
+// Each radio is its own line under its UCI key, never added to the AP total
+// and never merged with another radio that happens to share a band.
+func TestDeviceTrendsAccessPointCarriesOneSeriesPerRadioKey(t *testing.T) {
+	h := trendHarness(t)
+	ap := seedAccessPoint(t, h, "Tri-band access point", trendNow, []string{"ap"})
+	writeTrendRows(t, h, ap, telemetry.KindDeviceClients, "", map[int]float64{0: 3})
+	writeTrendRows(t, h, ap, telemetry.KindRadioClients, "radio1", map[int]float64{0: 2, 2: 4})
+	writeTrendRows(t, h, ap, telemetry.KindRadioClients, "radio0", map[int]float64{0: 1, 5: 1})
+
+	trend := trendOf(t, readTrends(t, h), ap.ID)
+	wantValues(t, trend.Values, map[int]float64{0: 3})
+	if len(trend.Radios) != 2 || trend.Radios[0].RadioKey != "radio0" || trend.Radios[1].RadioKey != "radio1" {
+		t.Fatalf("radios = %+v, want radio0 then radio1", trend.Radios)
+	}
+	wantValues(t, trend.Radios[0].Values, map[int]float64{0: 1, 5: 1})
+	wantValues(t, trend.Radios[1].Values, map[int]float64{0: 2, 2: 4})
+	if trend.Radios[1].AsOf == nil || *trend.Radios[1].AsOf != trendAsOf(2) {
+		t.Fatalf("radio1 as_of = %v, want %d", trend.Radios[1].AsOf, trendAsOf(2))
 	}
 }
 
@@ -129,12 +146,12 @@ func TestDeviceTrendsPlaceBucketsAcrossTheWindowAndIgnoreRowsOutsideIt(t *testin
 	h := trendHarness(t)
 	ap := seedAccessPoint(t, h, "Edge access point", trendNow, []string{"ap"})
 	rows := []store.RollupRow{
-		{DeviceID: ap.ID, Kind: "ap_clients", Key: "phy0-ap0",
+		{DeviceID: ap.ID, Kind: "device_clients",
 			TS: trendFrom.Add(-telemetry.DefaultWindow).Unix(), Avg: 99, Cnt: 5}, // before
-		{DeviceID: ap.ID, Kind: "ap_clients", Key: "phy0-ap0", TS: trendFrom.Unix(), Avg: 1, Cnt: 5},
-		{DeviceID: ap.ID, Kind: "ap_clients", Key: "phy0-ap0",
+		{DeviceID: ap.ID, Kind: "device_clients", TS: trendFrom.Unix(), Avg: 1, Cnt: 5},
+		{DeviceID: ap.ID, Kind: "device_clients",
 			TS: trendTo.Add(-telemetry.DefaultWindow).Unix(), Avg: 2, Cnt: 5},
-		{DeviceID: ap.ID, Kind: "ap_clients", Key: "phy0-ap0", TS: trendTo.Unix(), Avg: 99, Cnt: 5}, // after
+		{DeviceID: ap.ID, Kind: "device_clients", TS: trendTo.Unix(), Avg: 99, Cnt: 5}, // after
 	}
 	if err := h.db.WriteRollups(context.Background(), rows); err != nil {
 		t.Fatal(err)
@@ -168,7 +185,7 @@ func TestDeviceTrendsGatewayUsesOnlyTheProvenWANInterface(t *testing.T) {
 	// Real series that are not the proven WAN.
 	writeTrendRows(t, h, gateway, telemetry.KindIfaceRx, "br-lan", map[int]float64{11: 99999, 200: 99999})
 	writeTrendRows(t, h, gateway, telemetry.KindIfaceTx, "wan0", map[int]float64{11: 77777})
-	writeTrendRows(t, h, gateway, telemetry.KindAPClients, "phy0-ap0", map[int]float64{12: 9})
+	writeTrendRows(t, h, gateway, telemetry.KindDeviceClients, "", map[int]float64{12: 9})
 
 	trend := trendOf(t, readTrends(t, h), gateway.ID)
 	if trend.Kind == nil || *trend.Kind != "iface_rx_bps" || trend.Key == nil || *trend.Key != "wan0" ||
@@ -201,6 +218,42 @@ func TestDeviceTrendsGatewayWithoutProofIsListedWithAReasonNotAGuess(t *testing.
 	}
 }
 
+// A gateway that also serves Wi-Fi draws its WAN on the face, with or without
+// a proven WAN, and still carries its radios' history.
+func TestDeviceTrendsGatewayThatServesWiFiKeepsItsRadioSeries(t *testing.T) {
+	for _, provenWAN := range []bool{true, false} {
+		h := trendHarness(t)
+		var dev *store.Device
+		if provenWAN {
+			dev = seedDashboardGateway(t, h, "wifi-gateway", "wan0", trendNow, trendNow)
+		} else {
+			seen := trendNow.Add(-10 * time.Second).Unix()
+			dev = h.seedDevice("unproven-wifi-gateway", true, &seen)
+		}
+		dev.Role, dev.Functions = "gateway", []string{"gateway", "ap"}
+		if err := h.db.UpsertDevice(context.Background(), dev); err != nil {
+			t.Fatal(err)
+		}
+		writeTrendRows(t, h, dev, telemetry.KindDeviceClients, "", map[int]float64{4: 9})
+		writeTrendRows(t, h, dev, telemetry.KindRadioClients, "radio0", map[int]float64{4: 9})
+		writeTrendRows(t, h, dev, telemetry.KindIfaceRx, "wan0", map[int]float64{4: 1000})
+
+		trend := trendOf(t, readTrends(t, h), dev.ID)
+		if provenWAN {
+			if trend.Kind == nil || *trend.Kind != "iface_rx_bps" {
+				t.Fatalf("proven gateway trend = %+v", trend)
+			}
+			wantValues(t, trend.Values, map[int]float64{4: 1000})
+		} else if trend.Kind != nil || trend.Reason != "no proven WAN interface" {
+			t.Fatalf("unproven gateway trend = %+v", trend)
+		}
+		if len(trend.Radios) != 1 || trend.Radios[0].RadioKey != "radio0" {
+			t.Fatalf("proven WAN %v: radios = %+v, want radio0", provenWAN, trend.Radios)
+		}
+		wantValues(t, trend.Radios[0].Values, map[int]float64{4: 9})
+	}
+}
+
 func TestDeviceTrendsSwitchHasNoSeriesAndNonAdoptedDevicesAreExcluded(t *testing.T) {
 	h := trendHarness(t)
 	sw := seedAccessPoint(t, h, "Closet switch", trendNow, []string{"switch"})
@@ -209,7 +262,7 @@ func TestDeviceTrendsSwitchHasNoSeriesAndNonAdoptedDevicesAreExcluded(t *testing
 	if err := h.db.UpsertDevice(context.Background(), pending); err != nil {
 		t.Fatal(err)
 	}
-	writeTrendRows(t, h, pending, telemetry.KindAPClients, "phy0-ap0", map[int]float64{1: 4})
+	writeTrendRows(t, h, pending, telemetry.KindDeviceClients, "", map[int]float64{1: 4})
 
 	out := readTrends(t, h)
 	trend := trendOf(t, out, sw.ID)
@@ -228,7 +281,7 @@ func TestDeviceTrendsNullsAndEmptyValuesSerialiseAsJSONNotZero(t *testing.T) {
 	h := trendHarness(t)
 	ap := seedAccessPoint(t, h, "Json access point", trendNow, []string{"ap"})
 	sw := seedAccessPoint(t, h, "Json switch", trendNow, []string{"switch"})
-	writeTrendRows(t, h, ap, telemetry.KindAPClients, "phy0-ap0", map[int]float64{287: 3})
+	writeTrendRows(t, h, ap, telemetry.KindDeviceClients, "", map[int]float64{287: 3})
 
 	w := h.do(http.MethodGet, "/api/v1/devices/trends", nil)
 	var raw struct {

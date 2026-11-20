@@ -1009,6 +1009,31 @@ test.describe('touch targets on a coarse pointer', () => {
     await page.touchscreen.tap(box.x + 3, box.y + box.height - 3)
     await expect(panel).toHaveCount(0)
   })
+
+  test('an Unknown inside a phone row fact, or standing for a missing band split, is a whole 44 px target', async ({ page }) => {
+    // The trigger sits in a wrapper inside the clipped grid cell; the cell must let its target out. (The "Band
+    // unknown" label inside a populated split is checked on the controller fixtures in desktop.spec.ts.)
+    const reach = (trigger: import('@playwright/test').Locator) => trigger.evaluate((button) => {
+      const rect = button.getBoundingClientRect()
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+      const hit = (dx: number, dy: number) => document.elementFromPoint(x + dx, y + dy)?.closest('button') === button
+      return [hit(-20, -20), hit(20, -20), hit(-20, 20), hit(20, 20)]
+    })
+    await page.goto('/devices')
+    expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
+    const count = page.locator('tr[data-row]', { hasText: 'Lounge access point' })
+      .getByRole('button', { name: 'Unknown: the poll could not count associated stations' })
+    await expect(count).toBeVisible()
+    expect(await reach(count)).toEqual([true, true, true, true])
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.evaluate(() => localStorage.setItem('oonfee.columns.devices', JSON.stringify({ hidden: [], order: [], shown: ['bands'] })))
+    await page.reload()
+    const split = page.locator('tr[data-row]', { hasText: 'Lounge access point' }).locator('.band-counts, .dg-cell')
+      .getByRole('button', { name: /^Unknown: The last check couldn't count or assign clients to radios/ })
+    await expect(split).toBeVisible()
+    expect(await reach(split)).toEqual([true, true, true, true])
+  })
 })
 
 // F3. A modal device panel (720-1279 px, and the sheet below) starts below the top bar on purpose, so the

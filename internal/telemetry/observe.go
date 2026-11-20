@@ -107,6 +107,20 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 			gauge(KindAPAirtime, ap.Iface, ap.Airtime.UtilizationPercent())
 		}
 	}
+	// The device total, from the one place that knows it is complete. Summing
+	// the per-BSS series above later cannot tell a BSS that did not answer
+	// from one that never existed, and would draw the rest as the total.
+	if total, ok := snap.ClientCount(); ok {
+		gauge(KindDeviceClients, "", float64(total))
+	}
+	// Under the stable UCI radio key, never the runtime interface name, which
+	// a reconfiguration can move to another radio. Unknown is nothing
+	// recorded, never zero.
+	if radios, ok := snap.RadioClients(); ok {
+		for _, r := range radios {
+			gauge(KindRadioClients, r.Key, float64(r.Clients))
+		}
+	}
 
 	// Current frequency is measured by hostapd per BSS or the fresh sanitized
 	// iwinfo inventory. Survey may include off-channel rows; only a row matching

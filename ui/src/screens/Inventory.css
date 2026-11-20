@@ -21,6 +21,21 @@
 .device-stale { color: var(--text-muted); }
 .device-warn { color: var(--warning); }
 .device-trend-none { display: block; width: 100%; height: 100%; }
+/* Clients by band: the band name in secondary text, the count in the value colour, so the eye lands on the numbers.
+ * One line, like every grid cell (rows have one fixed height, virtualized or not); the column is sized for a
+ * tri-band split and the panel lists each band on its own row.
+ * Figures from an old poll are muted throughout, names included. */
+.band-counts { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.band-count { white-space: nowrap; }
+.band-count-band, .band-count-sep, .band-count-radios { color: var(--text-secondary); }
+.device-stale .band-count-band, .device-stale .band-count-sep { color: inherit; }
+/* The panel's split says which poll it is from, at full contrast. */
+.band-breakdown-age { margin: 0 0 6px; color: var(--text-secondary); font-size: var(--text-xs); }
+/* Clients per radio: the radio key beside each sparkline, which carries the full description for assistive technology. */
+.radio-trends { display: inline-flex; flex-wrap: nowrap; gap: 10px; align-items: center; }
+.radio-trend { display: inline-flex; align-items: center; gap: 4px; }
+.radio-trend-key { color: var(--text-secondary); font-size: var(--text-xs); }
+.radio-trend-line { width: 64px; }
 /* Signal: four neutral bars and the dBm figure. No colour judges the reading (design direction 4.2);
  * a client no managed access point reports has no bars at all, only the unknown mark. */
 .inventory-signal { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
@@ -28,6 +43,16 @@
 .inventory-signal-bars > i { width: 3px; border-radius: 1px; background: var(--text-muted); opacity: .3; }
 .inventory-signal-bars > i[data-active='true'] { background: currentColor; opacity: 1; }
 
-/* The client panel's Overview: the retention sentence under First seen. */
-.client-prop-note { display: block; margin-top: var(--space-1); color: var(--text-secondary); font-size: var(--text-xs); }
+/* The client panel's Overview: the retention sentence, in flow below First seen and Last seen. */
+.client-prop-note { margin: var(--space-2) 0 0; color: var(--text-secondary); font-size: var(--text-xs); }
 .client-saved { display: grid; gap: var(--space-3); justify-items: start; }
+
+/* Help under the Devices grid: what each 24 h trend counts. The trigger reads as a quiet link. */
+.inventory-foot { font-size: var(--text-sm); }
+.inventory-foot .details-popover-trigger { padding: 0; color: var(--accent-text); font-weight: var(--weight-medium); }
+.inventory-foot-terms { display: grid; gap: 6px; margin: 0 0 var(--space-3); }
+.inventory-foot-terms dt { color: var(--text-muted); }
+.inventory-foot-terms dd { margin: 0; }
+@media (pointer: coarse) {
+  .inventory-foot .details-popover-trigger { min-height: 44px; }
+}

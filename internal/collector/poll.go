@@ -118,17 +118,26 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 	}
 	// What this poll is about to ask about broadcasting interfaces. The flag
 	// itself is set at the END, from what came BACK — see below.
-	listed := len(ifaces) > 0 || p.everListedIfaces()
+	p.mu.Lock()
+	snap.discoveryUnconfirmed = p.discoveryUnconfirmed
+	p.mu.Unlock()
+	candidates := p.hostapdIfaces(ifaces)
+	listed := len(candidates) > 0 || p.everListedIfaces()
 	askedAPs := 0
-	for _, iface := range ifaces {
+	for _, iface := range candidates {
 		if servesClients(modes, iface) {
 			askedAPs++
+		} else {
+			snap.modeExcluded = true
 		}
 	}
 	calls := p.buildCalls(tier, ifaces, modes)
 	for _, spec := range calls {
 		if spec.radioInventory {
 			snap.radioInventoryAsked = true
+		}
+		if spec.inv.Object == "iwinfo" && spec.inv.Method == "devices" {
+			snap.ifacesAsked = true
 		}
 		if spec.radioKey == "" {
 			if spec.assocIface != "" {
@@ -256,6 +265,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 	// recordable. Every early return above leaves it false, which is correct —
 	// none of them reached the device in a useful sense.
 	snap.APsFresh = listed && snap.apStatusOK == askedAPs
+	snap.dropContradictedAPs()
 	snap.LogsFresh = snap.logReadOK && snap.logBootOK && snap.logPIDOK
 	if err := snap.finalizeNetworks(); err != nil {
 		if snap.Topology.Cycle {
@@ -341,6 +351,7 @@ func (p *poller) buildCalls(tier Tier, ifaces []string, modes map[string]string)
 	// runtime evidence that lets a wired-only device distinguish "no radios"
 	// from an unavailable getWirelessDevices method.
 	needIfaces := p.needIfaces() || needTopology
+	retryInventory := p.takeInventoryRetry()
 	clockMethod := p.clockSourceMethod()
 	calls := []call{
 		{inv: ubus.Invocation{Object: "system", Method: "info"}, decode: decodeInfo},
@@ -392,7 +403,7 @@ func (p *poller) buildCalls(tier Tier, ifaces []string, modes map[string]string)
 			optional: true,
 		})
 	}
-	if needIfaces || needTopology {
+	if needIfaces || needTopology || retryInventory {
 		// One selective decoder supplies configured modes plus stable radio and
 		// topology identities without retaining the plaintext key in this reply.
 		calls = append(calls, call{
@@ -554,7 +565,10 @@ func (p *poller) buildCalls(tier Tier, ifaces []string, modes map[string]string)
 	if p.takeLogs() {
 		calls = append(calls, logCalls()...)
 	}
-	for _, iface := range ifaces {
+	// Every BSS either discovery read last named, not only iwinfo's list: a new
+	// AP that iwinfo.devices omits would otherwise never be asked about, and
+	// the next polls' counts would be short of it with nothing saying so.
+	for _, iface := range p.hostapdIfaces(ifaces) {
 		// A mesh point's peers are other access points, not clients. Asking
 		// hostapd for its "clients" reports the backhaul as connected users.
 		if !servesClients(modes, iface) {
@@ -815,16 +829,32 @@ func decodeAPStatus(iface string) func(json.RawMessage, *Snapshot) error {
 func decodeAPClients(iface string) func(json.RawMessage, *Snapshot) error {
 	return func(raw json.RawMessage, s *Snapshot) error {
 		var v struct {
-			Clients map[string]struct {
-				Signal *int `json:"signal"`
+			Freq    int `json:"freq"`
+			Clients *map[string]struct {
+				Signal *int  `json:"signal"`
+				Assoc  *bool `json:"assoc"`
 			} `json:"clients"`
 		}
 		if err := json.Unmarshal(raw, &v); err != nil {
 			return err
 		}
-		n := len(v.Clients)
+		// An answer without a client map ({} or "clients": null) is not an
+		// empty AP: it counted nobody because it did not count. Only a present
+		// map, possibly empty, is a measured population.
+		if v.Clients == nil || *v.Clients == nil {
+			return errors.New("get_clients reply carries no clients map")
+		}
+		// hostapd lists every station it holds state for: one that has only
+		// authenticated, or is still held after leaving for another BSS,
+		// carries "assoc": false. Only an associated station is a client of
+		// this BSS; counting the rest would inflate the count and give a
+		// roamed client a second, stale association. hostapd emits every
+		// flag for every station, so an entry without one is unverified: it
+		// is no sighting, the BSS's count is unknown (Clients stays nil) and
+		// its listing incomplete (stationsUnverified, read by LiveStations),
+		// while the stations flagged associated remain sightings.
 		ap := s.ap(iface)
-		ap.Clients = &n
+		ap.ClientsFreq = v.Freq
 		// The MACs, not just how many there are. This call already carries
 		// them and their RSSI; keeping only len() threw away the answer to
 		// "which AP is this client on" that the grid then reported as unknown.
@@ -834,9 +864,24 @@ func decodeAPClients(iface string) func(json.RawMessage, *Snapshot) error {
 		// upper case for the same station in the same minute,
 		// and the clients table stores lower case. A join that did not
 		// normalise would miss every row and look like an empty result.
-		ap.Stations = make(map[string]LiveStation, len(v.Clients))
-		for mac, c := range v.Clients {
+		ap.Stations = make(map[string]LiveStation, len(*v.Clients))
+		ap.Clients, ap.stationsUnverified = nil, false
+		unverified := false
+		for mac, c := range *v.Clients {
+			if c.Assoc == nil {
+				unverified = true
+				continue
+			}
+			if !*c.Assoc {
+				continue
+			}
 			ap.Stations[strings.ToLower(mac)] = LiveStation{Iface: iface, Signal: c.Signal}
+		}
+		if unverified {
+			ap.stationsUnverified = true
+		} else {
+			n := len(ap.Stations)
+			ap.Clients = &n
 		}
 		return nil
 	}
@@ -1239,27 +1284,314 @@ func (s *Snapshot) ap(iface string) *AP {
 // LiveStations is every associated client the last poll saw, across all of a
 // device's APs, keyed by lower-case MAC.
 //
-// Gated on APsFresh for the same reason ClientCount is: a stale or refused read
-// must report "we do not know", not "nobody is connected". An AP whose station
-// map is nil failed its get_clients call, which is also not an empty AP.
+// The bool is completeness, gated on APsFresh for the same reason ClientCount
+// is: a stale or refused read must report "we do not know", not "nobody is
+// connected". An AP whose station map is nil failed its get_clients call,
+// which is also not an empty AP, and a batch short of a BSS the same poll
+// discovered, or asking one that poll says is not an AP (apsMatchDiscovery),
+// did not read every AP. When incomplete, the set
+// still holds what the BSSes that did answer reported: never a whole answer,
+// but each entry is a positive sighting, and dropping it would let the same
+// MAC on another device look like that client's only association.
 func (s *Snapshot) LiveStations() (LiveStationSet, bool) {
-	if !s.APsFresh {
-		return nil, false
-	}
+	complete := s.APsFresh && s.apsMatchDiscovery()
 	out := LiveStationSet{}
+	bands, _ := s.radioEvidence()
 	for _, ap := range s.APs {
+		// A failed get_clients (no map) or one listing a station without
+		// its association flag did not list every client of that BSS.
+		if ap.Stations == nil || ap.stationsUnverified {
+			complete = false
+		}
 		if ap.Stations == nil {
-			return nil, false
+			continue
+		}
+		key := s.IfaceRadios[ap.Iface]
+		band, until := bands[key], time.Time{}
+		if band != "" {
+			until = s.radioInventoryExpiry(key)
 		}
 		for mac, st := range ap.Stations {
 			mac = strings.ToLower(mac)
+			st.Band, st.BandUntil = band, until
 			out[mac] = append(out[mac], st)
 		}
 	}
 	for mac := range out {
 		sort.Slice(out[mac], func(i, j int) bool { return out[mac][i].Iface < out[mac][j].Iface })
 	}
+	return out, complete
+}
+
+// radioEvidence is each stable radio key's current band, from this snapshot's
+// inventory, and the radios whose evidence contradicts itself. Both nil when
+// the inventory has never been read or is stale: the same gate the per-radio
+// telemetry uses, because a runtime interface name can be reassigned to
+// another radio by a reconfiguration the stale copy predates.
+//
+// A radio is conflicted when the inventory's own evidence disagrees
+// (InventoryRadio.BandConflict), when a BSS mapped to it reports, on this
+// poll, a hostapd frequency outside the radio's band or other than the
+// radio's own measured channel, or when two of its BSSes report different
+// frequencies - with or without a band to compare against. A radio serves
+// every BSS on one channel, so any of those says the interface map or the
+// inventory is wrong for that radio (two 5 GHz radios share a band, and a
+// reused interface name moved between them only differs in MHz), so none of
+// its BSSes may carry a band and nothing may be counted under its key. A
+// radio whose band is merely unknown is not conflicted.
+func (s *Snapshot) radioEvidence() (bands map[string]string, conflicted map[string]bool) {
+	if !s.RadiosKnown || s.RadiosStale {
+		return nil, nil
+	}
+	bands = make(map[string]string, len(s.Radios))
+	conflicted = map[string]bool{}
+	measured := make(map[string]int, len(s.Radios))
+	for _, r := range s.Radios {
+		switch {
+		case r.Key == "":
+			continue
+		case r.BandConflict():
+			conflicted[r.Key] = true
+		case r.CurrentBand() != "":
+			bands[r.Key] = r.CurrentBand()
+		}
+		if !r.CurrentAmbiguous && r.CurrentMHz != nil && *r.CurrentMHz > 0 {
+			measured[r.Key] = *r.CurrentMHz
+		}
+	}
+	heard := map[string]int{}
+	for _, ap := range s.APs {
+		key := s.IfaceRadios[ap.Iface]
+		if key == "" {
+			continue
+		}
+		// Both of the BSS's own readings: get_status and get_clients.
+		for _, freq := range [2]int{ap.Freq, ap.ClientsFreq} {
+			if freq <= 0 {
+				continue
+			}
+			if known, ok := bands[key]; ok && radio.BandForMHz(freq) != known {
+				conflicted[key] = true
+			}
+			if mhz, ok := measured[key]; ok && mhz != freq {
+				conflicted[key] = true
+			}
+			if previous, ok := heard[key]; ok && previous != freq {
+				conflicted[key] = true
+			}
+			heard[key] = freq
+		}
+	}
+	for key := range conflicted {
+		delete(bands, key)
+	}
+	return bands, conflicted
+}
+
+// radioInventoryExpiry is when the inventory entry for one radio stops being
+// trusted: its observation time plus the slow refresh interval, the same
+// threshold RadiosStale applies at poll time. A band copied from it must not
+// be served after that, whether or not a later poll has replaced it.
+func (s *Snapshot) radioInventoryExpiry(key string) time.Time {
+	for _, r := range s.Radios {
+		if r.Key == key && r.InventoryObservedAt > 0 {
+			return time.UnixMilli(r.InventoryObservedAt).Add(rediscoverInterval)
+		}
+	}
+	return time.Time{}
+}
+
+// apsMatchDiscovery reports whether this poll's hostapd reads agree with what
+// the same poll's discovery reads say the BSSes are.
+//
+// Short: the batch asks the cached candidates (hostapdIfaces: both discovery
+// reads' last answers), and either discovery read in the same batch can name
+// a BSS added since: iwinfo.devices, and getWirelessDevices (every interface
+// it names, with or without a mode). Each is checked when it answered on this
+// poll, so a failure of one does not hide what the other found. Both failing
+// leaves the inventory refresh failed, which RadiosStale already reports.
+//
+// Contradicted: the batch was built from the previous modes, so it can ask an
+// interface this poll's getWirelessDevices reply says is a mesh point or a
+// station. Its answer was dropped (dropContradictedAPs), so the list is short
+// of nothing but is not every BSS's reading either.
+//
+// Unvouched: the batch left a candidate out because the cached modes call it
+// a mesh point or a station, and the same batch's getWirelessDevices read was
+// attempted and failed. Whatever made that read due (its cadence, a retry, an
+// apply) says the cache may no longer hold, and nothing on this poll confirms
+// the exclusion: a station turned AP under the same name would be missing
+// from the sum, which could read as zero. (pollModesLocked stops the next
+// batches from excluding anything until a read answers.)
+//
+// Undiscovered: a discovery read was due on this poll and every one asked
+// failed, or the last discovery attempt failed in full and none has answered
+// since (discoveryUnconfirmed). The batch was built from a list the cadence
+// says to re-check, and nothing re-checked it; a first BSS behind a cached
+// empty list would leave zero hostapd reads and a "known" zero.
+func (s *Snapshot) apsMatchDiscovery() bool {
+	if s.apsContradicted {
+		return false
+	}
+	if s.modeExcluded && s.radioInventoryAsked && !s.radioInventoryOK {
+		return false
+	}
+	if (s.ifacesAsked || s.radioInventoryAsked || s.discoveryUnconfirmed) && !s.IfacesFresh && !s.radioInventoryOK {
+		return false
+	}
+	asked := make(map[string]bool, len(s.APs))
+	for _, ap := range s.APs {
+		asked[ap.Iface] = true
+	}
+	missing := func(iface string) bool { return servesClients(s.IfaceModes, iface) && !asked[iface] }
+	if s.IfacesFresh {
+		for _, iface := range s.Ifaces {
+			if missing(iface) {
+				return false
+			}
+		}
+	}
+	if s.radioInventoryOK {
+		// Every named interface of the reply, mode-less and contested ones
+		// included: those map to no radio but are still BSSes this batch
+		// should have asked.
+		for _, iface := range s.wirelessIfaces {
+			if missing(iface) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// dropContradictedAPs removes what this poll read from interfaces its own
+// getWirelessDevices reply says do not serve clients. The batch was built
+// from the previous modes, so it can ask a BSS just reconfigured as a mesh
+// point or a station under the same runtime name; whatever its hostapd object
+// (or its focused assoclist) answered is not a client reading, so no count,
+// airtime, frequency, band or sighting may be taken from it by anything that
+// reads the snapshot. The poll's counts are then unknown (apsMatchDiscovery),
+// and the radio aggregates of that interface incomplete (AssocAnswered).
+// Only a fresh reply counts: IfaceModes is set by the decode, never carried
+// from the cache.
+func (s *Snapshot) dropContradictedAPs() {
+	if !s.radioInventoryOK {
+		return
+	}
+	contradicted := func(iface string) bool { return !servesClients(s.IfaceModes, iface) }
+	kept := s.APs[:0]
+	for _, ap := range s.APs {
+		if contradicted(ap.Iface) {
+			s.apsContradicted = true
+			continue
+		}
+		kept = append(kept, ap)
+	}
+	s.APs = kept
+	stations := s.Stations[:0]
+	for _, st := range s.Stations {
+		if !contradicted(st.Iface) {
+			stations = append(stations, st)
+		}
+	}
+	s.Stations = stations
+	for iface := range s.AssocAnswered {
+		if contradicted(iface) {
+			delete(s.AssocAnswered, iface)
+		}
+	}
+}
+
+// RadioClients counts the stations on each radio that has a BSS, keyed by the
+// stable UCI radio key rather than the runtime interface name.
+//
+// All or nothing, like ClientCount: unknown when the AP list is incomplete or
+// short of a BSS the same poll discovered, when any BSS could not count its
+// clients, when any BSS maps to no radio of the current inventory (its
+// stations could belong to any of them), when a BSS's radio has conflicting
+// frequency evidence (the mapping itself is in doubt), or when the inventory
+// cannot be trusted, or when one station is listed by BSSes of two different
+// radios (mid-roam: which band it is on is in doubt). Each radio counts its
+// distinct stations. Reporting the radios that did add up would show a dip on
+// one band that means "one interface did not answer". A device with no BSS at
+// all answers a known empty list.
+func (s *Snapshot) RadioClients() ([]RadioClients, bool) {
+	if !s.APsFresh || !s.apsMatchDiscovery() {
+		return nil, false
+	}
+	// Before the empty answer too: "no BSS" rests on the inventory read that
+	// classified the interfaces, and a stale one cannot vouch for it. A device
+	// whose inventory was never read (no radios to read) keeps the empty answer.
+	if s.RadiosStale {
+		return nil, false
+	}
+	if len(s.APs) == 0 {
+		return []RadioClients{}, true
+	}
+	if !s.RadiosKnown {
+		return nil, false
+	}
+	inventory := make(map[string]bool, len(s.Radios))
+	for _, r := range s.Radios {
+		if r.Key != "" {
+			inventory[r.Key] = true
+		}
+	}
+	bands, conflicted := s.radioEvidence()
+	byKey := map[string]*RadioClients{}
+	// Stations, not per-BSS counts: during a roam two BSSes of one device can
+	// both list a MAC in the same batch. Within one radio it is one client;
+	// across two radios its band is in doubt, and so is the split.
+	owner := map[string]string{}
+	for _, ap := range s.APs {
+		key := s.IfaceRadios[ap.Iface]
+		if !inventory[key] || ap.Clients == nil || conflicted[key] {
+			return nil, false
+		}
+		r := byKey[key]
+		if r == nil {
+			r = &RadioClients{Key: key, Band: bands[key]}
+			byKey[key] = r
+		}
+		if ap.Stations == nil {
+			r.Clients += *ap.Clients
+			continue
+		}
+		for mac := range ap.Stations {
+			if radio, ok := owner[mac]; ok {
+				if radio != key {
+					return nil, false
+				}
+				continue
+			}
+			owner[mac] = key
+			r.Clients++
+		}
+	}
+	out := make([]RadioClients, 0, len(byKey))
+	for _, r := range byKey {
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out, true
+}
+
+// RadioClientsUntil is when the RadioClients answer stops being current: the
+// earliest expiry of the inventory entries it rests on (radioInventoryExpiry).
+// All of them, not only the radios it counts: the conflict and discovery
+// checks behind it read the whole inventory. Zero when there is no inventory
+// entry, so the answer (a device with no radios, no BSS) rests on none.
+func (s *Snapshot) RadioClientsUntil() time.Time {
+	var until time.Time
+	for _, r := range s.Radios {
+		if r.Key == "" {
+			continue
+		}
+		if at := s.radioInventoryExpiry(r.Key); !at.IsZero() && (until.IsZero() || at.Before(until)) {
+			until = at
+		}
+	}
+	return until
 }
 
 // yes for a device with no AP interfaces at all: zero clients, known.
@@ -1283,18 +1615,31 @@ func (s *Snapshot) ClientCount() (int, bool) {
 	//
 	// APsFresh is true only when every AP interface we know about answered, and
 	// true with an empty list when there was nothing to ask. Both cases right,
-	// from the flag built for the question.
-	if !s.APsFresh {
+	// from the flag built for the question. A BSS that a discovery read in the
+	// same batch named, and the batch did not ask, makes the sum short.
+	if !s.APsFresh || !s.apsMatchDiscovery() {
 		return 0, false
 	}
+	// Distinct stations: a client mid-roam that two BSSes both list in the
+	// same batch is one client, not two.
 	total := 0
+	seen := map[string]bool{}
 	for _, ap := range s.APs {
 		// get_status answered and get_clients did not: the radio is there and
 		// its population is not known. Still unknown, and not zero.
 		if ap.Clients == nil {
 			return 0, false
 		}
-		total += *ap.Clients
+		if ap.Stations == nil {
+			total += *ap.Clients
+			continue
+		}
+		for mac := range ap.Stations {
+			if !seen[mac] {
+				seen[mac] = true
+				total++
+			}
+		}
 	}
 	return total, true
 }
@@ -1303,12 +1648,17 @@ func (s *Snapshot) ClientCount() (int, bool) {
 // next poll to use.
 func decodeIfaces(raw json.RawMessage, s *Snapshot) error {
 	var v struct {
-		Devices []string `json:"devices"`
+		Devices *[]string `json:"devices"`
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return err
 	}
-	s.Ifaces = v.Devices
+	// {} or "devices": null is not an empty radio: it listed nothing because
+	// it did not list. Only a present array, possibly empty, is an answer.
+	if v.Devices == nil {
+		return errors.New("iwinfo devices reply carries no devices list")
+	}
+	s.Ifaces = *v.Devices
 	s.IfacesFresh = true
 	return nil
 }
@@ -1342,6 +1692,23 @@ func decodeIfaceModes(raw json.RawMessage, s *Snapshot) error {
 	modes := map[string]string{}
 	sections := map[string]string{}
 	radios := map[string]string{}
+	contested := map[string]bool{}
+	// Two radios claiming one interface: neither claim can be trusted, so the
+	// interface maps to no radio rather than to whichever came last. Checked
+	// over every named interface, with or without a mode: the inventory
+	// decoder keeps mode-less entries, so one would otherwise contest nothing.
+	owners := map[string]string{}
+	for radioKey, radio := range v {
+		for _, i := range radio.Interfaces {
+			if i.IfName == "" {
+				continue
+			}
+			if owner, claimed := owners[i.IfName]; claimed && owner != radioKey {
+				contested[i.IfName] = true
+			}
+			owners[i.IfName] = radioKey
+		}
+	}
 	var configuredButAbsent []string
 	for radioKey, radio := range v {
 		for _, i := range radio.Interfaces {
@@ -1373,10 +1740,23 @@ func decodeIfaceModes(raw json.RawMessage, s *Snapshot) error {
 			}
 		}
 	}
+	// A disputed interface maps to no radio, and its mode is not known either:
+	// whichever claim came last would decide whether hostapd is asked about it.
+	// Unknown is asked (servesClients), so its stations cannot be skipped.
+	for iface := range contested {
+		delete(radios, iface)
+		delete(modes, iface)
+	}
+	named := make([]string, 0, len(owners))
+	for iface := range owners {
+		named = append(named, iface)
+	}
+	sort.Strings(named)
 	sort.Strings(configuredButAbsent)
 	s.IfaceModes = modes
 	s.IfaceSections = sections
 	s.IfaceRadios = radios
+	s.wirelessIfaces = named
 	s.radioInventory = inventory
 	s.radioInventoryOK = true
 	s.ConfiguredIfacesAbsent = configuredButAbsent
@@ -1403,6 +1783,25 @@ func decodeRadioFrequencies(key string) func(json.RawMessage, *Snapshot) error {
 		s.radioFrequencies[key] = frequencies
 		return nil
 	}
+}
+
+// hostapdIfaces is the interfaces whose hostapd objects a poll asks about: the
+// cached iwinfo.devices list, plus every interface the last decoded
+// getWirelessDevices reply named. The two disagree on real hardware (see the
+// mesh note in buildCalls), and a BSS missing from one is still a BSS. Sorted
+// and without duplicates.
+func (p *poller) hostapdIfaces(ifaces []string) []string {
+	p.mu.Lock()
+	named := p.wirelessIfaces
+	p.mu.Unlock()
+	if len(named) == 0 {
+		return ifaces
+	}
+	out := make([]string, 0, len(ifaces)+len(named))
+	out = append(out, ifaces...)
+	out = append(out, named...)
+	sort.Strings(out)
+	return slices.Compact(out)
 }
 
 // servesClients reports whether an interface is one whose associated stations
@@ -1467,13 +1866,68 @@ func IfaceModes(ctx context.Context, c *ubus.Client) (map[string]string, error) 
 func (p *poller) needIfaces() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.ifaceAt.IsZero() || p.c.now().Sub(p.ifaceAt) >= rediscoverInterval {
-		return true
-	}
 	// A scheduled second look after an apply. Without it, the re-read triggered
 	// by an apply lands in the seconds before a new interface exists and caches
 	// its absence for the whole cadence.
-	return !p.ifaceRefetchAt.IsZero() && !p.c.now().Before(p.ifaceRefetchAt)
+	if !p.ifaceRefetchAt.IsZero() && !p.c.now().Before(p.ifaceRefetchAt) {
+		return true
+	}
+	// The last discovery answered nothing: counts stay unknown until one
+	// answers (apsMatchDiscovery reads discoveryUnconfirmed on every poll),
+	// so ask again once the backoff allows. Ahead of the cadence check, which
+	// a failed read leaves due and would otherwise re-ask on every poll.
+	if p.discoveryUnconfirmed {
+		return !p.c.now().Before(p.discoveryRetryAt)
+	}
+	return p.ifaceAt.IsZero() || p.c.now().Sub(p.ifaceAt) >= rediscoverInterval
+}
+
+// recordDiscoveryLocked updates the discovery latch from a batch: any
+// discovery read that answered confirms the list; a batch that carried one
+// and had none answer (each failed, or the batch failed whole) leaves it
+// unconfirmed and schedules the next attempt. A batch with no discovery
+// read changes nothing. Caller holds p.mu.
+func (p *poller) recordDiscoveryLocked(snap Snapshot) {
+	switch {
+	case snap.Err == nil && (snap.IfacesFresh || snap.radioInventoryOK):
+		p.discoveryUnconfirmed, p.discoveryFailures, p.discoveryRetryAt = false, 0, time.Time{}
+	case snap.ifacesAsked || snap.radioInventoryAsked:
+		at := snap.At
+		if at.IsZero() {
+			at = p.c.now()
+		}
+		p.discoveryUnconfirmed = true
+		p.discoveryFailures++
+		p.discoveryRetryAt = at.Add(discoveryBackoff(p.discoveryFailures))
+	}
+}
+
+// discoveryBackoff is how long to wait after the nth consecutive discovery
+// attempt that answered nothing: none after the first, so a transient
+// failure is retried on the next poll, then a baseline interval doubling up
+// to the rediscovery cadence. Coverage stays unknown throughout.
+func discoveryBackoff(n int) time.Duration {
+	if n <= 1 {
+		return 0
+	}
+	wait := DefaultBaseline
+	for i := 2; i < n && wait < rediscoverInterval; i++ {
+		wait *= 2
+	}
+	return min(wait, rediscoverInterval)
+}
+
+// takeInventoryRetry reports whether a scheduled getWirelessDevices retry is
+// due, and consumes it: the batch being built attempts it, and whether that
+// attempt succeeds is reconcileRadios' business, not a reason to repeat it.
+func (p *poller) takeInventoryRetry() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.inventoryRetryAt.IsZero() || p.c.now().Before(p.inventoryRetryAt) {
+		return false
+	}
+	p.inventoryRetryAt = time.Time{}
+	return true
 }
 
 // needMeshPeers reports whether this poll should re-read mesh peer lists.

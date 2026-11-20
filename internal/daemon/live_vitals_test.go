@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -64,6 +65,36 @@ func TestLiveStatsKeepUnknownUptimeAndLoadNull(t *testing.T) {
 	}
 	if load, ok := unknown["load1"]; !ok || load != nil {
 		t.Errorf("unknown load1 = %v (present %v), want null", load, ok)
+	}
+}
+
+// A failed poll reaches a watching panel as device.unreachable with its time,
+// through the sink that also withdraws the counts from the vitals, so the
+// panel can drop its last frame's client total at once instead of keeping it
+// for the rest of that frame's window.
+func TestFailedPollIsPublishedToTheLiveChannel(t *testing.T) {
+	ctx := context.Background()
+	d := openDaemon(t)
+	adopted := int64(1)
+	device := &store.Device{MAC: "02:00:00:00:30:04", Host: "127.0.0.1", Port: 1,
+		Name: "live", Role: "ap", Scheme: "http", AdoptedAt: &adopted}
+	if err := d.Store.UpsertDevice(ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	client, base := serveAuthenticatedDaemon(t, d)
+	ws := dialDaemonLive(t, client, base)
+	writeLiveMessage(t, ws, map[string]any{
+		"type": "subscribe", "topic": "device.stats", "device_id": device.ID,
+	})
+	readLiveUntil(t, ws, func(message map[string]any) bool { return message["type"] == "subscribed" })
+
+	d.sink().Observe(ctx, collector.Snapshot{DeviceID: device.ID, MAC: device.MAC,
+		Tier: collector.Focused, At: time.Unix(300, 0), Err: errors.New("connection refused")})
+	got := readLiveUntil(t, ws, func(message map[string]any) bool {
+		return message["type"] == "device.unreachable"
+	})
+	if got["ts"] != float64(300) || got["device_id"] != float64(device.ID) {
+		t.Fatalf("unreachable frame = %v, want ts 300 for device %d", got, device.ID)
 	}
 }
 

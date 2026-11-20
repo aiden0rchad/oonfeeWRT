@@ -421,6 +421,187 @@ func TestQuiesceStopsPolling(t *testing.T) {
 	}
 }
 
+// The hold is the device's, not the poller's. A pause and resume while an
+// apply holds the device replaces the poller (Park, then Add), and the new one
+// must not poll a half-applied config, or publish after the apply withdrew its
+// radio evidence, until the apply releases.
+func TestQuiesceHoldsAcrossPauseAndResume(t *testing.T) {
+	rec := newRecorder()
+	c := startCollector(t, rec, fastOptions())
+	rec.next(t, 5*time.Second)
+
+	release := c.Quiesce(1)
+	c.Park(1)
+	if !c.Quiesced(1) {
+		t.Fatal("pausing the device dropped the apply's hold")
+	}
+	c.Add(Target{DeviceID: 1, MAC: "aa:bb:cc:dd:ee:ff", Name: "ap1", Connect: mockConnect(t)})
+	before := rec.count()
+	time.Sleep(400 * time.Millisecond) // several baseline intervals
+	if after := rec.count(); after != before {
+		t.Fatalf("the resumed poller polled %d times while the apply held the device", after-before)
+	}
+
+	release()
+	select {
+	case <-rec.ch:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the resumed poller did not poll after the hold was released")
+	}
+	if c.Quiesced(1) {
+		t.Fatal("the device is still quiesced after its only hold was released")
+	}
+}
+
+// Park unregisters the poller before it waits for the cycle in flight. A
+// Quiesce that starts in that window finds no registered poller, and must
+// still not return (letting the apply begin) until that cycle has unwound.
+func TestQuiesceWaitsForACycleParkIsDraining(t *testing.T) {
+	entered := make(chan struct{})
+	finish := make(chan struct{})
+	var finishOnce sync.Once
+	unblock := func() { finishOnce.Do(func() { close(finish) }) }
+	defer unblock()
+	var observed atomic.Int32
+	c := New(SinkFunc(func(context.Context, Snapshot) {
+		if observed.Add(1) == 1 {
+			close(entered)
+			<-finish // the sink ignores the abort, as an emission in progress does
+		}
+	}), fastOptions())
+	c.Add(Target{DeviceID: 1, MAC: "aa:bb:cc:dd:ee:ff", Name: "ap1", Connect: mockConnect(t)})
+	p := c.pollers[1]
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cycleDone := make(chan struct{})
+	go func() {
+		p.tick(ctx)
+		close(cycleDone)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("poll did not reach the sink")
+	}
+
+	parked := make(chan struct{})
+	go func() {
+		c.Park(1)
+		close(parked)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		c.mu.Lock()
+		_, registered := c.pollers[1]
+		c.mu.Unlock()
+		if !registered {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Park did not unregister the poller")
+		}
+	}
+
+	quiesced := make(chan func(), 1)
+	go func() { quiesced <- c.Quiesce(1) }()
+	select {
+	case <-quiesced:
+		t.Fatal("Quiesce returned while the parked poller's cycle was still in the sink")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unblock()
+	<-cycleDone
+	var release func()
+	select {
+	case release = <-quiesced:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Quiesce did not return after the parked cycle drained")
+	}
+	release()
+	<-parked
+}
+
+// Park shows the poller as draining before stop() closes done, and stop()
+// waits for an emission in progress. A Quiesce in that interval finds no
+// cycle holding cycleMu and returns; a cycle starting after it must already
+// see the hold rather than poll the device the apply now owns.
+func TestParkedPollerStartsNoCycleWhileStopWaits(t *testing.T) {
+	entered := make(chan struct{})
+	finish := make(chan struct{})
+	var finishOnce sync.Once
+	unblock := func() { finishOnce.Do(func() { close(finish) }) }
+	defer unblock()
+	var observed atomic.Int32
+	c := New(SinkFunc(func(context.Context, Snapshot) {
+		if observed.Add(1) == 1 {
+			close(entered)
+			<-finish
+		}
+	}), fastOptions())
+	var connects atomic.Int32
+	connect := mockConnect(t)
+	c.Add(Target{DeviceID: 1, MAC: "aa:bb:cc:dd:ee:ff", Name: "ap1", Connect: func(ctx context.Context) (*ubus.Client, error) {
+		connects.Add(1)
+		return connect(ctx)
+	}})
+	p := c.pollers[1]
+	// An emission holding emitMu with no cycle in flight: stop() waits on it.
+	emitted := make(chan struct{})
+	go func() {
+		p.emit(context.Background(), Snapshot{DeviceID: 1})
+		close(emitted)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the emission did not reach the sink")
+	}
+	parked := make(chan struct{})
+	go func() {
+		c.Park(1)
+		close(parked)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		c.mu.Lock()
+		_, draining := c.draining[1][p]
+		c.mu.Unlock()
+		if draining {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Park did not show the poller as draining")
+		}
+	}
+	release := c.Quiesce(1)
+	defer release()
+	// Both cycles with work due: a full poll (no interface list yet) and the
+	// router-log read. A cycle that ignored the hold would dial, and its
+	// emission would then wait on the one stop() is waiting on, so each must
+	// both finish while that emission is held and leave no connect behind.
+	p.mu.Lock()
+	p.ifaceAt, p.logAt = time.Time{}, time.Time{}
+	p.mu.Unlock()
+	for name, cycle := range map[string]func(context.Context){"full": p.tick, "aux": p.tickAux} {
+		ticked := make(chan struct{})
+		go func() {
+			cycle(context.Background())
+			close(ticked)
+		}()
+		select {
+		case <-ticked:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the %s cycle did not return while stop() waited: it started work for the device", name)
+		}
+		if n := connects.Load(); n != 0 {
+			t.Fatalf("the draining poller started a %s cycle (%d connects) after Quiesce returned", name, n)
+		}
+	}
+	unblock()
+	<-emitted
+	<-parked
+}
+
 func TestQuiesceWaitsForInFlightCycleAndBlocksLaterEmission(t *testing.T) {
 	enteredSink := make(chan struct{})
 	finishSink := make(chan struct{})
@@ -1995,6 +2176,27 @@ func TestIfaceModeDecodeDoesNotCarryThePassphrase(t *testing.T) {
 	if len(snap.IfaceModes) != 2 {
 		t.Errorf("the decode kept %d entries, want exactly the two interfaces",
 			len(snap.IfaceModes))
+	}
+}
+
+// One interface name claimed by two radios cannot be attributed to either: a
+// last-write-wins map would count its stations under an arbitrary radio key.
+// A claim without a mode still counts as a claim.
+func TestIfaceRadioMapDropsAnInterfaceTwoRadiosClaim(t *testing.T) {
+	for name, second := range map[string]string{
+		"both with a mode":    `{"ifname":"wlan0","config":{"mode":"ap"}}`,
+		"second without mode": `{"ifname":"wlan0"}`,
+	} {
+		raw := []byte(`{"radio0":{"interfaces":[{"ifname":"wlan0","config":{"mode":"ap"}},
+		    {"ifname":"phy0-ap1","config":{"mode":"ap"}}]},
+		  "radio1":{"interfaces":[` + second + `]}}`)
+		var snap Snapshot
+		if err := decodeIfaceModes(raw, &snap); err != nil {
+			t.Fatal(err)
+		}
+		if _, mapped := snap.IfaceRadios["wlan0"]; mapped || snap.IfaceRadios["phy0-ap1"] != "radio0" {
+			t.Errorf("%s: iface radios = %v, want wlan0 unmapped and phy0-ap1 on radio0", name, snap.IfaceRadios)
+		}
 	}
 }
 

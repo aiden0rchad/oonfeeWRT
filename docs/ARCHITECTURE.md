@@ -1226,8 +1226,8 @@ history, radios, scans and joined client timelines are REST; there is no
 `events` WebSocket topic.
 
 ```
-GET    /api/v1/devices                     ?status=&type=  ← each row carries `vitals` (last successful poll: as_of, uptime_s|null, load1|null, mem_pct|null, clients|null; null means the device did not report it, never 0) or null before the first poll since controller start
-GET    /api/v1/devices/trends              ← 24 h, 5 min buckets, one series per adopted device (WAN rx for a proven gateway, summed ap_clients for an AP, else kind:null + reason); null values are gaps
+GET    /api/v1/devices                     ?status=&type=  ← each row carries `vitals` (last successful poll: as_of, uptime_s|null, load1|null, mem_pct|null, clients|null, radio_clients|null; null means the device did not report it, never 0) or null before the first poll since controller start. `clients` and `radio_clients` are live evidence, not last-known values: a failed poll or a pause withdraws both to null until the next successful full poll, while uptime, load and memory stay as last reported. `clients` counts distinct stations hostapd flags as associated (a client mid-roam that two BSSes list is one); a station listed without the flag, or a discovery read that has not answered since it last failed, leaves the total null. `radio_clients` is `[{radio_key, band?, clients}]` under the stable UCI radio key, all or nothing (null when any BSS could not be counted or tied to a radio, or one station is listed on two radios; `[]` with no BSS); its history is the `radio_clients` telemetry kind
+GET    /api/v1/devices/trends              ← 24 h, 5 min buckets, one series per adopted device (WAN rx for a proven gateway, the `device_clients` total for an AP — recorded only from polls where every BSS was counted, so a BSS that did not answer is a gap, never a smaller total; per-BSS `ap_clients` are never summed — else kind:null + reason); an AP also carries `radios: [{radio_key, values, as_of}]`, one `radio_clients` line per stable UCI radio key on the same buckets (never merged or relabelled by band); null values are gaps. The dashboard's access point `clients` metric reads the same `device_clients` series
 GET    /api/v1/devices/:id
 POST   /api/v1/devices/inspect             ← authenticated ubus-only evidence; no writes
 POST   /api/v1/devices/adopt               ← explicit functions[]; legacy role accepted
@@ -1235,7 +1235,7 @@ POST   /api/v1/devices/:id/unadopt
 POST   /api/v1/devices/:id/refresh-acl      ← operator SSH credential is one-request-only
 GET    /api/v1/devices/:id/capabilities/lldp ← durable install/configuration state
 POST   /api/v1/devices/:id/capabilities/lldp ← plan, diagnose, install, configure or remove under action-specific acknowledgements
-GET    /api/v1/clients                     ?connection=&network=&ap=
+GET    /api/v1/clients                     ?presence=&connection=&band=2g|5g|6g|unknown&scope=&mac=  ← each wireless row may carry `band`: the one BSS reporting it in the current poll, joined interface → radio inventory; when an online client has none, `band_unknown` says why (`no_live_association`, `incomplete_read`, `ambiguous`, `unjoined`, `expired`); facets include `band`. `mac` scopes rows, facets and total to that one client (any other value than a 48-bit MAC is a 400)
 GET    /api/v1/clients/:mac/observability  ?from=<ms>&to=<ms>
 GET    /api/v1/site                        ← desired state + effective zones[]
 POST   /api/v1/site/networks[/{id}]        ← desired state only

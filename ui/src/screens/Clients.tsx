@@ -7,7 +7,7 @@ import { PanelSection, PropertyPanel, PropList, PropRow, useWidePanelMode } from
 import { DataGrid } from '../components/DataGrid'
 import { useColumnPrefs, useUrlFilters } from '../components/gridHooks'
 import type { Column } from '../components/DataGrid'
-import { dateTime, dbm, decimal, percent } from '../lib/format'
+import { bandName, dateTime, dbm, decimal, percent } from '../lib/format'
 import { Age, Quantity } from '../components/Quantity'
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { ClientObservability } from './ClientObservability'
@@ -19,9 +19,11 @@ import './Inventory.css'
  * The list's filters, the open client (by MAC) and its tab, with their value on
  * a bare URL (`/clients`). `wide=1` shows the Insights tab full width.
  */
-const CLIENT_QUERY = { presence: 'online', connection: '', scope: 'local', open: '', tab: '', wide: '' }
-type FilterKey = 'presence' | 'connection' | 'scope'
+const CLIENT_QUERY = { presence: 'online', connection: '', band: '', scope: 'local', open: '', tab: '', wide: '' }
+type FilterKey = 'presence' | 'connection' | 'band' | 'scope'
 const REFRESH_SECONDS = 30
+/** How current an open client's live fields are: read from a current page or lookup, being read, or the latest read failed. */
+type LiveState = 'current' | 'checking' | 'failed'
 
 export type ClientTab = 'overview' | 'insights' | 'manage'
 const CLIENT_TABS: { id: ClientTab; label: string }[] = [
@@ -69,10 +71,10 @@ export function Clients({
   // router itself. Those are not this network's clients by any definition a
   // user has. They stay reachable through the filter rather than being dropped,
   // because "where did my device go" needs an answer that is not silence.
-  const [{ presence, connection, scope, open, tab, wide }, setQuery] = useUrlFilters(CLIENT_QUERY)
+  const [{ presence, connection, band, scope, open, tab, wide }, setQuery] = useUrlFilters(CLIENT_QUERY)
   const [limit, setLimit] = useState(500)
   const [offset, setOffset] = useState(0)
-  const [loaded, setLoaded] = useState<{ query: string; page: ClientPage; at: number } | null>(null)
+  const [loaded, setLoaded] = useState<{ query: string; page: ClientPage; at: number; stamp: number } | null>(null)
   const [failure, setFailure] = useState<{ query: string; message: string } | null>(null)
   const requestGeneration = useRef(0)
   const inFlight = useRef<{ query: string; generation: number } | null>(null)
@@ -124,7 +126,13 @@ export function Clients({
     if (takenRequest.current === openClient) return
     takenRequest.current = openClient
     if (!pinned.current) {
-      setSubject(openClient)
+      // A search result, not a current record: who the client is, while its
+      // own record is read (as for a row kept after a failed refresh). The
+      // client already open keeps its record, which is at least as new.
+      if (!subjectRef.current || !sameMAC(subjectRef.current.mac, openClient.mac)) {
+        setSubject(openClient)
+        setChecking(openClient.mac)
+      }
       show(openClient.mac)
     }
     handled.current?.()
@@ -142,63 +150,131 @@ export function Clients({
 
   // Bind every response to the exact page and filters that started it. A slow
   // periodic refresh must not replace a newer filtered page when it completes.
-  const query = JSON.stringify([limit, offset, presence, connection, scope])
+  const query = JSON.stringify([limit, offset, presence, connection, band, scope])
   // The open client, for the refresh below; and whether it has already left the page.
   const subjectRef = useRef<Client | null>(null)
   subjectRef.current = openMAC && subject && sameMAC(subject.mac, openMAC) ? subject : null
-  // The MAC whose off-page lookup has run (or is running); '' when none.
-  const offPage = useRef('')
+  // The open client whose own record could not be read on the latest refresh;
+  // '' when it was read. Its panel then says so instead of a reason for no band.
+  const [bandRefreshFailed, setBandRefreshFailed] = useState('')
+  // One order for every response that can update the open panel: list pages
+  // and lookups by MAC take a stamp from one counter when they START, and the
+  // panel takes a response only if it started after the last one it took for
+  // the same client, kept per MAC across closing and reopening. A slow page
+  // can then never restore what a newer lookup replaced, nor an older lookup
+  // what a newer page or lookup said.
+  const requestStamp = useRef(0)
+  const answers = useRef(new Map<string, number>())
+  // The open client whose record on screen is identity only (a row kept after
+  // a failed refresh, an older row than its last answer, a client that left
+  // the page, a search result) while its own is read; null when none is.
+  // `after` is the last stamp issued when the check began: only a response
+  // started later can end it, so an earlier lookup still in flight cannot
+  // clear it. Each new check is a new object, and the effect below reads it
+  // by MAC again. A palette request at mount starts that way, so its first
+  // paint is not current. The ref is the same value, for responses that
+  // arrive before the next render.
+  const initialCheck = useRef(openClient ? { mac: openClient.mac.toLowerCase(), after: 0 } : null).current
+  const [checking, setCheckingState] = useState<{ mac: string; after: number } | null>(initialCheck)
+  const checkingRef = useRef(initialCheck)
+  const setChecking = useCallback((mac: string | null) => {
+    const next = mac ? { mac: mac.toLowerCase(), after: requestStamp.current } : null
+    checkingRef.current = next
+    setCheckingState(next)
+  }, [])
+  // Whether the open client was on the latest page that answered, so leaving
+  // it (offline under "online", roamed out of a band filter) is noticed.
+  const onPage = useRef('')
+  // A link to a client that is not on this page (offline, another network, a
+  // later page), or opened while the list itself cannot be read: looked up once
+  // over every client the controller still holds. Only an answer is
+  // remembered: a failure is tried again and never read as "no such client".
+  const [missing, setMissing] = useState('')
+  const [lookupFailed, setLookupFailed] = useState('')
+  const [lookupAttempt, setLookupAttempt] = useState(0)
+  const lookedUp = useRef('')
+  const openRef = useRef(openMAC)
+  openRef.current = openMAC
+  const takeAnswer = useCallback((mac: string, stamp: number) => {
+    if (!sameMAC(openRef.current, mac)) return false
+    const key = mac.toLowerCase()
+    const check = checkingRef.current
+    if (check && check.mac === key && stamp <= check.after) return false
+    if (stamp <= (answers.current.get(key) ?? 0)) return false
+    answers.current.set(key, stamp)
+    return true
+  }, [])
+  // The one lookup by MAC for the open client, whatever started it: a link to
+  // a client with no record ('open'), a record that is identity only
+  // ('recheck'), or the refresh of an open client the page does not carry
+  // ('refresh').
+  const lookUp = useCallback((mac: string, mode: 'open' | 'recheck' | 'refresh') => {
+    const stamp = ++requestStamp.current
+    // The row is still who the client is; only what it said live is gone.
+    const withdraw = () => setSubject((c) => (c && sameMAC(c.mac, mac) ? withoutLiveEvidence(c) : c))
+    api.clients({ all: true, mac })
+      .then((all) => {
+        if (!takeAnswer(mac, stamp)) return
+        const found = (all.clients ?? []).find((c) => sameMAC(c.mac, mac))
+        setChecking(null)
+        setBandRefreshFailed('')
+        setLookupFailed('')
+        if (found) { setSubject(found); return }
+        // The controller holds no such client any more (forgotten): say so, never a cleared row as current.
+        lookedUp.current = mac
+        setMissing(mac)
+        setSubject((c) => (c && sameMAC(c.mac, mac) ? null : c))
+      })
+      .catch(() => {
+        if (!takeAnswer(mac, stamp)) return
+        setChecking(null)
+        if (mode === 'open') { setLookupFailed(mac); return }
+        setBandRefreshFailed(mac)
+        withdraw()
+      })
+  }, [takeAnswer, setChecking])
   const load = useCallback(async () => {
     if (inFlight.current?.query === query) return
     const generation = ++requestGeneration.current
     inFlight.current = { query, generation }
+    const stamp = ++requestStamp.current
     try {
-      const next = await api.clients({ limit, offset, presence, connection, scope })
+      const next = await api.clients({ limit, offset, presence, connection, band, scope })
       if (generation !== requestGeneration.current) return
-      setLoaded({ query, page: next, at: Math.floor(Date.now() / 1000) })
-      // The open client left this page (it went offline under the default
-      // "online" filter, say): fetch its real record once, so the panel says
-      // what it is now instead of the last state the page showed.
-      const open = subjectRef.current
-      const onPage = open != null && (next.clients ?? []).some((candidate) => sameMAC(candidate.mac, open.mac))
-      if (open && !onPage && !sameMAC(offPage.current, open.mac)) {
-        offPage.current = open.mac
-        // Same rule as the list: a save (or newer request) since it started wins.
-        const started = requestGeneration.current
-        api.clients({ all: true, limit: 5000 })
-          .then((all) => {
-            if (started !== requestGeneration.current) { offPage.current = ''; return }
-            const found = (all.clients ?? []).find((c) => sameMAC(c.mac, open.mac))
-            if (found) setSubject((current) => (current && sameMAC(current.mac, open.mac) ? found : current))
-          })
-          // Tried again on the next refresh.
-          .catch(() => { offPage.current = '' })
-      }
-      if (onPage) offPage.current = ''
-      setSubject((current) => {
-        if (current == null) return null
-        const fresh = (next.clients ?? []).find((candidate) => sameMAC(candidate.mac, current.mac))
-        if (fresh) return fresh
-        // Off this page: what was measured live is no longer known.
-        return {
-          ...current,
-          connection: 'unknown',
-          device_id: undefined,
-          signal: undefined,
-          tx_retry_pct: undefined,
-          association_ambiguous: undefined,
+      setLoaded({ query, page: next, at: Math.floor(Date.now() / 1000), stamp })
+      const mac = openRef.current
+      const row = mac ? (next.clients ?? []).find((candidate) => sameMAC(candidate.mac, mac)) : undefined
+      const wasOnPage = mac !== '' && sameMAC(onPage.current, mac)
+      onPage.current = row ? mac : ''
+      if (row) {
+        if (takeAnswer(mac, stamp)) {
+          setSubject(row)
+          setChecking(null)
+          setBandRefreshFailed('')
         }
-      })
+      } else if (subjectRef.current) {
+        // The open client, when it is not on this page: its own record, so the
+        // panel's band and its reason move together with what the controller
+        // says now. A client that has just left the page (it went offline
+        // under the default "online" filter, or roamed out of a band filter)
+        // is identity only until then, since this page says its row no longer
+        // holds; one already off the page keeps its last answer meanwhile.
+        if (wasOnPage) setChecking(subjectRef.current.mac)
+        else lookUp(subjectRef.current.mac, 'refresh')
+      }
       setFailure(null)
     } catch (e) {
       if (generation !== requestGeneration.current) return
       // A same-query refresh keeps its last good page. A page fetched with
       // different filters is hidden below because it does not answer this query.
       setFailure({ query, message: e instanceof Error ? e.message : String(e) })
+      // The open client's record is no longer current: identity only while
+      // its own is read (the recheck below).
+      if (subjectRef.current) setChecking(subjectRef.current.mac)
     } finally {
       if (inFlight.current?.generation === generation) inFlight.current = null
     }
-  }, [limit, offset, presence, connection, scope, query])
+  }, [limit, offset, presence, connection, band, scope, query, lookUp, takeAnswer, setChecking])
 
   // Bumped after a save, so the list is fetched again for the filters in force then.
   const [reload, setReload] = useState(0)
@@ -236,35 +312,42 @@ export function Clients({
   const rows = page?.clients ?? []
   const withRF = rows.filter((c) => c.signal != null).length
 
-  // The open client's record: the row on this page, else the last one known.
-  const listed = openMAC ? rows.find((c) => sameMAC(c.mac, openMAC)) : undefined
-  const record = listed ?? (subject && openMAC && sameMAC(subject.mac, openMAC) ? subject : null)
+  // The open client's record: the newest answer the panel took (a page or a
+  // lookup by MAC, in the order they started), else what is still known.
+  // `listed` is only the grid's selected row.
+  const listed = openMAC && err === '' ? rows.find((c) => sameMAC(c.mac, openMAC)) : undefined
+  const record = subject && openMAC && sameMAC(subject.mac, openMAC) ? subject : null
+  const recheck = checking !== null && sameMAC(checking.mac, openMAC)
   useEffect(() => {
-    if (listed) setSubject(listed)
-  }, [listed])
-  // A link to a client that is not on this page (offline, another network, a
-  // later page): look it up once over every client the controller still holds.
-  // Only an answer is remembered: a lookup cut short (the filters changed) or
-  // one that failed is tried again, and a failure is never read as "no such client".
-  const [missing, setMissing] = useState('')
-  const [lookupFailed, setLookupFailed] = useState('')
-  const [lookupAttempt, setLookupAttempt] = useState(0)
-  const lookedUp = useRef('')
+    if (checking && sameMAC(checking.mac, openMAC)) lookUp(openMAC, 'recheck')
+  }, [checking, openMAC, lookUp])
   useEffect(() => {
-    if (!openMAC || record || !page || lookedUp.current === openMAC) return
-    let current = true
-    api.clients({ all: true, limit: 5000 })
-      .then((all) => {
-        if (!current) return
-        lookedUp.current = openMAC
-        setLookupFailed('')
-        const found = (all.clients ?? []).find((c) => sameMAC(c.mac, openMAC))
-        if (found) setSubject(found)
-        else setMissing(openMAC)
-      })
-      .catch(() => { if (current) setLookupFailed(openMAC) })
-    return () => { current = false }
-  }, [openMAC, record, page, lookupAttempt])
+    if (!openMAC || (!page && err === '') || record || lookedUp.current === openMAC) return
+    lookUp(openMAC, 'open')
+  }, [openMAC, record, page, err, lookupAttempt, lookUp])
+  // How current the open record's live fields are: from a current page or
+  // lookup, being read, or unread because the latest read failed.
+  const live: LiveState = recheck ? 'checking' : sameMAC(bandRefreshFailed, openMAC) ? 'failed' : 'current'
+
+  // Every way of opening a row (click, keyboard, stepping, following) comes
+  // through here. A row is as current as its page: after a failed refresh the
+  // page on screen is the last good one, and a page older than the last answer
+  // the panel took for this client (while it was open before) is older than
+  // what the panel said. Either way its row gives the client's identity and
+  // policy but not its live fields, and its own record is read by MAC. The
+  // record already open for the same client is kept.
+  const adopt = (c: Client | null) => {
+    if (c == null) { setSubject(null); return }
+    if (sameMAC(c.mac, openMAC) && subject && sameMAC(subject.mac, c.mac)) return
+    const mac = c.mac.toLowerCase()
+    const pageStamp = loaded?.stamp ?? 0
+    setSubject(c)
+    onPage.current = mac
+    if (err !== '' || (answers.current.get(mac) ?? 0) > pageStamp) { setChecking(mac); return }
+    answers.current.set(mac, pageStamp)
+    setChecking(null)
+    setBandRefreshFailed('')
+  }
 
   const [order, setOrder] = useState<string[]>([])
   const onOrder = useCallback((drawn: Client[]) => setOrder(drawn.map((c) => c.mac.toLowerCase())), [])
@@ -273,7 +356,7 @@ export function Clients({
     const target = order[at + delta]
     return at < 0 || target === undefined ? undefined : () => {
       if (pinned.current) return
-      setSubject(rows.find((c) => sameMAC(c.mac, target)) ?? null)
+      adopt(rows.find((c) => sameMAC(c.mac, target)) ?? null)
       show(target, panelTab, panelWide)
     }
   }
@@ -305,6 +388,7 @@ export function Clients({
       sortBy: (c) => c.connection,
     },
     { key: 'signal', header: 'Signal', kind: 'number', width: 116, render: (c) => <SignalValue client={c} />, sortBy: (c) => c.signal ?? -999 },
+    { key: 'band', header: 'Band', width: 92, render: (c) => <BandValue client={c} />, sortBy: (c) => c.band ?? '' },
     {
       key: 'ap',
       header: 'Access point',
@@ -363,7 +447,7 @@ export function Clients({
         rowKey={(c) => c.mac}
         onRowClick={(c) => {
           if (pinned.current && !sameMAC(c.mac, openMAC)) return
-          setSubject(c)
+          adopt(c)
           show(c.mac, sameMAC(c.mac, openMAC) ? panelTab : '', sameMAC(c.mac, openMAC) && panelWide)
           setFocusRequest((n) => n + 1)
         }}
@@ -375,6 +459,7 @@ export function Clients({
             { key: 'scope', label: 'Network', options: page?.facets.scope ?? [], selected: scope, onChange: setFilter('scope') },
             { key: 'presence', label: 'Presence', options: page?.facets.presence ?? [], selected: presence, onChange: setFilter('presence') },
             { key: 'connection', label: 'Connection', options: page?.facets.connection ?? [], selected: connection, onChange: setFilter('connection') },
+            { key: 'band', label: 'Band', options: page?.facets.band ?? [], selected: band, onChange: setFilter('band'), optionLabel: bandOption },
           ],
         }}
         status={{
@@ -399,7 +484,7 @@ export function Clients({
           docked: mode === 'docked',
           onFollow: (c) => {
             if (pinned.current) return
-            setSubject(c)
+            adopt(c)
             show(c.mac, panelTab, panelWide)
           },
           onClose: close,
@@ -418,6 +503,7 @@ export function Clients({
           client={record}
           missing={missing === openMAC}
           lookupFailed={lookupFailed === openMAC}
+          live={live}
           onRetryLookup={() => { setLookupFailed(''); setLookupAttempt((n) => n + 1) }}
           apName={apName}
           tab={panelTab}
@@ -450,6 +536,21 @@ export function Clients({
   )
 }
 
+/** A client record with every live measurement withdrawn, band reason included: what an off-page client's panel
+ *  shows when its current record could not be read, so an old band or an old reason for none is never left standing. */
+function withoutLiveEvidence(c: Client): Client {
+  return {
+    ...c,
+    connection: 'unknown',
+    device_id: undefined,
+    signal: undefined,
+    tx_retry_pct: undefined,
+    association_ambiguous: undefined,
+    band: undefined,
+    band_unknown: undefined,
+  }
+}
+
 /** Why a cell reads "—". Each says what is not known and why, never just that it is missing. */
 const WHY = {
   ip: 'no address seen for this client',
@@ -459,12 +560,52 @@ const WHY = {
   retry: "the retry rate is the one radio figure hostapd does not report, so it comes from the focused poll tier. Open this client's access point from the Devices screen to start one; the figure appears after the next five-minute flush.",
   scope: 'placement is unknown because no address was seen, the address matched none of the successfully read subnets, or a device\'s network-interface or installed-route evidence could not be read. Open Devices and check ‘What the controller cannot read here’; re-probe transient failures and re-adopt only for a permanent permission gap.',
   firstSeen: 'the controller has no first-seen time stored for this client',
+  // Band, by the controller's band_unknown reason. Short enough to print in the panel as well as the tooltip.
+  band: "No access point this controller manages reported this client at the latest check, so no band is known.",
+  bandHistory: "No access point reported this client at the latest check. Its Wi‑Fi readings come from earlier checks, which do not say which band it was on.",
+  bandAmbiguous: 'The latest check found this client on more than one Wi‑Fi connection.',
+  bandIncomplete: "The latest check of the access point reporting this client didn't reach all of its Wi‑Fi networks, so the band isn't certain.",
+  bandUnjoined: "The latest Wi‑Fi report couldn't be matched to a known band.",
+  bandExpired: "The access point's radio information is out of date. The band will appear once a later check confirms the connection.",
+  bandRefreshFailed: "Couldn't refresh this client's band. The controller will try again on the next refresh.",
+  liveFailed: "Couldn't read this client's current connection. Its connection, access point, signal and band are hidden until a later refresh reads them.",
 }
 
 function whyNoAP(c: Client) {
   return c.association_ambiguous
     ? 'multiple managed access points currently report this MAC; no single access point is selected'
     : 'no access point this controller manages is reporting this client. It reached this list through ARP or DHCP, which sees every host on the network — including ones served by equipment oonfeeWRT does not run.'
+}
+
+/** Band labels for the filter: the stored codes are not words. "unknown" also
+ *  counts offline clients, whose cells are blank, so it names what they share. */
+function bandOption(value: string) {
+  return bandName(value) ?? (value === 'unknown' ? 'No current band' : value)
+}
+
+function whyNoBand(c: Client) {
+  switch (c.band_unknown) {
+    case 'ambiguous': return WHY.bandAmbiguous
+    case 'incomplete_read': return WHY.bandIncomplete
+    case 'unjoined': return WHY.bandUnjoined
+    case 'expired': return WHY.bandExpired
+    case 'no_live_association': return c.connection === 'wireless' ? WHY.bandHistory : WHY.band
+  }
+  // A controller from before the reason existed: the closest the row itself can say.
+  return c.connection !== 'wireless' ? WHY.band : c.association_ambiguous ? WHY.bandAmbiguous : WHY.bandUnjoined
+}
+
+/**
+ * The band of the client's one current association. Offline: empty, it does
+ * not apply. Otherwise a band or "—" with the reason it is not known (printed
+ * in full where `inline`); never a band inferred from signal or from the
+ * access point's other radios.
+ */
+function BandValue({ client: c, inline = false }: { client: Client; inline?: boolean }) {
+  if (!c.online) return null
+  const name = bandName(c.band)
+  if (name) return <Quantity text={name} />
+  return <Unknown why={whyNoBand(c)} inline={inline} />
 }
 
 /** The subject cell: state dot, 16 px glyph, name; the state word while offline; Blocked when it is. */
@@ -518,7 +659,7 @@ function ScopeValue({ client: c }: { client: Client }) {
  * on request) and Manage (the client's desired policy).
  */
 function ClientPanel({
-  mac, client, missing, lookupFailed, onRetryLookup, apName, tab, onTab, wide, onWide, onPrevious, onNext, onPinned, focusRow, focusRequest,
+  mac, client, missing, lookupFailed, live = 'current', onRetryLookup, apName, tab, onTab, wide, onWide, onPrevious, onNext, onPinned, focusRow, focusRequest,
   onClose, onSaved, onReviewChanges,
 }: {
   mac: string
@@ -526,6 +667,8 @@ function ClientPanel({
   /** The controller holds no client with this MAC (forgotten, or never seen). */
   missing: boolean
   lookupFailed?: boolean
+  /** Whether the record's live fields (presence, connection, AP, signal, band, retries) are current. */
+  live?: LiveState
   onRetryLookup?: () => void
   apName: (client: Client) => string
   tab: ClientTab
@@ -568,10 +711,14 @@ function ClientPanel({
 
   const panelProps = {
     name,
-    glyph: <DeviceGlyph kind={client?.connection === 'wireless' ? 'wireless' : 'client'} size={20} />,
+    glyph: <DeviceGlyph kind={live === 'current' && client?.connection === 'wireless' ? 'wireless' : 'client'} size={20} />,
     meta: client && <>
-      <Status value={client.online ? 'online' : 'offline'} />
-      {client.online && <span>{client.connection === 'wireless' ? 'Wi-Fi' : 'Connection unknown'}</span>}
+      {live === 'current'
+        ? <>
+            <Status value={client.online ? 'online' : 'offline'} />
+            {client.online && <span>{client.connection === 'wireless' ? 'Wi-Fi' : 'Connection unknown'}</span>}
+          </>
+        : <span>{live === 'checking' ? 'Checking…' : 'Not current'}</span>}
       {client.blocked && <span className="device-face-flag">Blocked</span>}
     </>,
     stepper: { noun: 'client', onPrevious: saving ? undefined : onPrevious, onNext: saving ? undefined : onNext },
@@ -598,14 +745,30 @@ function ClientPanel({
   const overview = (
     <>
       <PanelSection title="Connection">
+        {live === 'checking' && <div role="status" className="panel-vitals-note">Checking this client’s current connection…</div>}
+        {live === 'failed' && <div role="alert" className="panel-vitals-note">{WHY.liveFailed}</div>}
         <PropList>
-          <PropRow label="State"><Status value={client.online ? 'online' : 'offline'} /></PropRow>
-          {client.online && <>
+          {live === 'current'
+            ? <PropRow label="State"><Status value={client.online ? 'online' : 'offline'} /></PropRow>
+            : <PropRow label="State">
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  Last observed {client.online ? 'online' : 'offline'}, <Age seconds={client.last_seen} />
+                </span>
+              </PropRow>}
+          {live === 'current' && client.online && <>
             <PropRow label="Connection">{client.connection === 'wireless' ? 'Wi-Fi' : <Unknown why={WHY.connection} />}</PropRow>
             <PropRow label="Access point">{client.device_id == null ? <Unknown why={whyNoAP(client)} /> : apName(client)}</PropRow>
             <PropRow label="Signal"><SignalValue client={client} /></PropRow>
+            <PropRow label="Band"><BandValue client={client} inline /></PropRow>
             <PropRow label="TX retries">{client.tx_retry_pct == null ? <Unknown why={WHY.retry} /> : percent(client.tx_retry_pct, 1)}</PropRow>
           </>}
+          {live !== 'current' && (
+            <PropRow label="Band">
+              {live === 'checking'
+                ? <span style={{ color: 'var(--text-muted)' }}>Checking…</span>
+                : <Unknown why={WHY.bandRefreshFailed} inline />}
+            </PropRow>
+          )}
           <PropRow label="Network"><ScopeValue client={client} /></PropRow>
         </PropList>
       </PanelSection>
@@ -627,10 +790,10 @@ function ClientPanel({
             {client.first_seen == null
               ? <Unknown why={WHY.firstSeen} />
               : <>{dateTime(client.first_seen)} (<Age seconds={client.first_seen} />)</>}
-            <span className="client-prop-note">{RETENTION_NOTE}</span>
           </PropRow>
           <PropRow label="Last seen"><Age seconds={client.last_seen} /></PropRow>
         </PropList>
+        <p className="client-prop-note">{RETENTION_NOTE}</p>
       </PanelSection>
     </>
   )

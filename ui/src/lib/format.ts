@@ -58,6 +58,16 @@ export function withUnit(value: Maybe, unit: string, decimals = 0): string {
   return `${decimal(value, decimals)}${NBSP}${unit}`
 }
 
+/** A radio band code as its frequency: "2g" → "2.4 GHz". Null for anything else, so each caller words its own unknown. */
+export function bandName(band: string | null | undefined): string | null {
+  switch (band) {
+    case '2g': return `2.4${NBSP}GHz`
+    case '5g': return `5${NBSP}GHz`
+    case '6g': return `6${NBSP}GHz`
+    default: return null
+  }
+}
+
 /** A grouped number with up to `maxDecimals` decimals and no trailing zeros: a configured value or a score, not a measurement. */
 export function plainNumber(value: Maybe, maxDecimals = 2): string {
   if (!isNumber(value)) return UNKNOWN
@@ -284,15 +294,29 @@ export function timeOfDay(ts: Maybe, now: number = Date.now()): string {
  * window that crosses midnight says which side is which.
  */
 export function axisTimes(ticks: number[], now: number = Date.now()): string[] {
+  return thinAxisTimes(ticks, () => true, now)
+}
+
+/**
+ * `axisTimes` with ticks left unlabelled (''): `fits` is asked of each tick in
+ * order with the label it would carry, and a tick it refuses gets none. The
+ * day line goes on the first labelled tick and on every labelled tick of a new
+ * day, so a skipped tick never takes the day (or the year) with it.
+ */
+export function thinAxisTimes(ticks: number[], fits: (tick: number, label: string) => boolean, now: number = Date.now()): string[] {
   const current = new Date(now).getFullYear()
   const dates = ticks.map((ts) => new Date(ts * 1000))
   const day = (date: Date) =>
     `${date.getDate()} ${months[date.getMonth()]}${date.getFullYear() === current ? '' : ` ${date.getFullYear()}`}`
-  if (dates.length > 1 && dates.every((date) => date.getHours() === 0 && date.getMinutes() === 0)) return dates.map(day)
+  const daysOnly = dates.length > 1 && dates.every((date) => date.getHours() === 0 && date.getMinutes() === 0)
+  let previous: Date | null = null
   return dates.map((date, index) => {
     const clock = `${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}`
-    const previous = dates[index - 1]
-    return !previous || previous.toDateString() !== date.toDateString() ? `${clock}\n${day(date)}` : clock
+    const label = daysOnly ? day(date)
+      : !previous || previous.toDateString() !== date.toDateString() ? `${clock}\n${day(date)}` : clock
+    if (!fits(ticks[index], label)) return ''
+    previous = date
+    return label
   })
 }
 

@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Dashboard, DashboardMetric, Device, Point, Series } from '../lib/api'
-import { ReachabilityStrip, Statistics, alignChartPoints } from './Statistics'
+import { ReachabilityStrip, Statistics } from './Statistics'
+import { alignChartPoints } from '../components/Chart'
 
 const apiMocks = vi.hoisted(() => ({
   dashboard: vi.fn(),
@@ -15,7 +16,9 @@ vi.mock('../lib/api', async (importOriginal) => {
   return { ...original, api: { ...original.api, ...apiMocks } }
 })
 
-vi.mock('../components/Chart', () => ({
+vi.mock('../components/Chart', async (importOriginal) => ({
+  // The real bucket aligner; only the uPlot canvas is replaced.
+  alignChartPoints: (await importOriginal<typeof import('../components/Chart')>()).alignChartPoints,
   TimeChart: ({ label, points }: { label: string; points: Array<{ avg: number | null }> }) => (
     <div
       data-testid={`chart-${label}`}
@@ -356,17 +359,7 @@ describe('alignChartPoints', () => {
       { ts: 0, avg: 12, min: 10, max: 14, cnt: 2 },
       { ts: 600, avg: 18, min: 17, max: 19, cnt: 2 },
     ]
-    const aligned = alignChartPoints({
-      data: {
-        device_id: 7,
-        kind: 'iface_rx_bps',
-        key: 'wan-proof-key',
-        resolution: '5m',
-        points: observed,
-      },
-      range: '24h',
-      window: [0, 1_200],
-    }, observed)
+    const aligned = alignChartPoints(observed, [0, 1_200], '5m')
 
     expect(aligned.map((point) => point.ts)).toEqual([0, 300, 600, 900])
     expect(aligned.map((point) => point.avg)).toEqual([12, null, 18, null])

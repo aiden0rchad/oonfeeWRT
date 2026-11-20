@@ -154,6 +154,10 @@ export interface DataGridProps<T> {
   panel?: GridPanel<T>
   /** A header row before each run of rows that share a group (Logs: the date). */
   group?: GridGroup<T>
+  /** Called after each commit that changes which rows are drawn: a new row set, or a windowed grid scrolled to
+   *  others. Scrolling mounts rows without re-rendering the caller, so a caller that sizes a column from its drawn
+   *  cells measures again here. */
+  onRowsDrawn?: () => void
 }
 
 /**
@@ -191,7 +195,7 @@ export interface GridPanel<T> {
  */
 export function DataGrid<T>({
   rows, columns, rowKey, noun, onRowClick, tableLabel, totalRows, rowOffset = 0, prefs, onPrefsChange,
-  count, note, filters, search, exportAction, action, empty = 'Nothing to show.', emptyAction, status, paging, list, listWhenCramped, panel, group,
+  count, note, filters, search, exportAction, action, empty = 'Nothing to show.', emptyAction, status, paging, list, listWhenCramped, panel, group, onRowsDrawn,
 }: DataGridProps<T>) {
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
@@ -421,6 +425,11 @@ export function DataGrid<T>({
     last = Math.min(view.length, rowAt(scrollTop + viewport) + 1 + OVERSCAN)
   }
   const slice = virtual ? view.slice(first, last) : view
+  const rowsDrawn = useRef(onRowsDrawn)
+  rowsDrawn.current = onRowsDrawn
+  useLayoutEffect(() => {
+    rowsDrawn.current?.()
+  }, [first, last, view])
   // The one row in the Tab order. A windowed grid may not draw the cursor's row
   // (a sort or refresh moved the open row away, or the list was scrolled):
   // then the first drawn row takes the stop, and focusing it moves the cursor.

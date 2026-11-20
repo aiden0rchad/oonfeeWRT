@@ -235,16 +235,27 @@ export interface DeviceVitals {
   /** `null` when the poll could not count associated stations: unknown, never
    *  0. A device with no wireless interfaces answers a known 0. */
   clients: number | null
+  /** Stations per radio under the stable UCI radio key, all or nothing: `null`
+   *  when the poll could not attribute every station to a radio, `[]` for a
+   *  device with no BSS. Absent from controllers older than Phase 27. */
+  radio_clients?: RadioClientCount[] | null
+}
+
+/** One radio's station count at the last poll. `band` is absent when it could not be established. */
+export interface RadioClientCount {
+  radio_key: string
+  band?: '2g' | '5g' | '6g'
+  clients: number
 }
 
 /** One device's 24 h series for the Devices table. A device with no suitable
  *  series has `kind: null`, no values and a `reason` to show instead. */
 export interface DeviceTrend {
   device_id: number
-  /** `iface_rx_bps` (gateway, on its proven WAN interface) or `ap_clients`
-   *  (access point, summed over its BSS interfaces). */
-  kind: 'iface_rx_bps' | 'ap_clients' | null
-  /** The interface a gateway trend is keyed by; `null` for a summed series. */
+  /** `iface_rx_bps` (gateway, on its proven WAN interface) or `device_clients`
+   *  (access point: its station total, recorded only when every BSS was counted). */
+  kind: 'iface_rx_bps' | 'device_clients' | null
+  /** The interface a gateway trend is keyed by; `null` for a device-wide series. */
   key: string | null
   unit?: string
   meaning?: string
@@ -255,6 +266,17 @@ export interface DeviceTrend {
    *  `kind` is null. */
   values: Array<number | null>
   /** Unix MILLISECONDS at the end of the newest bucket holding a value. */
+  as_of: number | null
+  /** An access point's stations per radio over the same buckets, one line per
+   *  stable UCI radio key. History is by radio, not band: a radio retuned to
+   *  another band keeps one line. Absent without a radio series. */
+  radios?: RadioTrend[]
+}
+
+/** One radio's mean associated-station count per 5-minute bucket. */
+export interface RadioTrend {
+  radio_key: string
+  values: Array<number | null>
   as_of: number | null
 }
 
@@ -379,6 +401,16 @@ export interface Client {
   /** Current evidence contains competing managed devices or BSSes, so AP/RF
    *  fields are withheld rather than selected by response order. */
   association_ambiguous?: boolean
+  /** The radio band of the client's one current association: the reporting
+   *  BSS's interface joined to its radio in the inventory. Absent when the
+   *  association is ambiguous, when only a rollup says the client is wireless,
+   *  or when the join could not establish a band. Never guessed. */
+  band?: '2g' | '5g' | '6g'
+  /** Why an online client has no band, from the controller's evidence: no
+   *  current association, more than one, one that could not be tied to a
+   *  radio band, or a band whose radio details have expired. Absent when
+   *  `band` is present or the client is offline. */
+  band_unknown?: 'no_live_association' | 'incomplete_read' | 'ambiguous' | 'unjoined' | 'expired'
   /** Which side of the router: a client of this network, a neighbour on its
    *  uplink, or not established. "unknown" is a real answer — a host with no
    *  observed address has not been shown to be either. */
@@ -830,7 +862,8 @@ export interface ClientPage {
   total: number
   limit: number
   offset: number
-  facets: { presence: Facet[]; connection: Facet[]; scope: Facet[] }
+  /** `band` is absent from controllers older than Phase 27. */
+  facets: { presence: Facet[]; connection: Facet[]; band?: Facet[]; scope: Facet[] }
   note: string
   scope_note: string
 }
@@ -898,7 +931,7 @@ export interface DashboardAccessPoint {
   name: string
   /** Device status as in the device list. */
   status: string
-  /** kind 'ap_clients', unit 'stations': the sum over the device's BSS. */
+  /** kind 'device_clients', unit 'stations': the total, recorded only when every BSS was counted. */
   clients: DashboardMetric
   /** kind 'ap_airtime_pct', unit '%': the busiest radio. */
   airtime_pct: DashboardMetric
@@ -2189,16 +2222,21 @@ export const api = {
     offset?: number
     presence?: string
     connection?: string
+    band?: string
     scope?: string
     all?: boolean
+    /** One client's own record, whatever page it would fall on. */
+    mac?: string
   } = {}) => {
     const p = new URLSearchParams()
     if (q.limit != null) p.set('limit', String(q.limit))
     if (q.offset) p.set('offset', String(q.offset))
     if (q.presence) p.set('presence', q.presence)
     if (q.connection) p.set('connection', q.connection)
+    if (q.band) p.set('band', q.band)
     if (q.scope) p.set('scope', q.scope)
     if (q.all) p.set('all', '1')
+    if (q.mac) p.set('mac', q.mac)
     const qs = p.toString()
     return get<ClientPage>(`/clients${qs ? `?${qs}` : ''}`)
   },

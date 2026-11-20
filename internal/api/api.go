@@ -94,7 +94,9 @@ type Fleet interface {
 	//
 	// From hostapd's get_clients, which runs at the BASELINE rate and already
 	// carries every MAC and its RSSI — the collector used to keep only the
-	// count. False means the read failed, never "nobody is associated".
+	// count. False means the read was incomplete, never "nobody is
+	// associated"; the set then holds only the sightings the answering BSSes
+	// made, which prove a MAC was there but not that it was nowhere else.
 	LiveStations(deviceID int64) (collector.LiveStationSet, bool)
 
 	// LivePresence is the latest authoritative reachability proof per client

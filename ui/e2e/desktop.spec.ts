@@ -48,7 +48,7 @@ const dashboard = {
   series_count: 24,
   access_points: [{
     device_id: 2, name: 'Access point', status: 'online',
-    clients: { kind: 'ap_clients', unit: 'stations', meaning: 'Stations on this access point.', status: 'fresh', value: 1,
+    clients: { kind: 'device_clients', unit: 'stations', meaning: 'Stations on this access point.', status: 'fresh', value: 1,
       as_of: dashboardObservedAt, points: dashboardTimes.slice(-12).map((ts, index) => ({ ts, value: index % 3 })) },
     airtime_pct: { kind: 'ap_airtime_pct', unit: '%', meaning: 'the radio driver does not report airtime', status: 'unavailable',
       value: null, as_of: null, points: [] },
@@ -3571,4 +3571,90 @@ test('while a new token shows, the docked Create button and the section list ask
   await expect(page.getByRole('navigation', { name: 'Main navigation' })).not.toHaveAttribute('inert', '')
   expect(await page.content()).not.toContain(secret)
   expect(unexpected).toEqual([])
+})
+
+// A split with a radio whose band is unknown, four-digit counts and a radio key of wide glyphs: the widest content
+// the opt-in columns are asked to hold. Their floor is measured from what is drawn, so a saved narrower width is
+// clamped up to it; and the "Band unknown" label inside the split is a whole 44 px target on a coarse pointer.
+test.describe('Clients by band and Clients per radio with wide content', () => {
+  const now = Math.floor(Date.now() / 1000)
+  const keys = ['radio0', 'radio1', 'radio2', 'WMWMWMWMWMWMWMWM']
+  const ap = {
+    id: 1, name: 'Hall access point', mac: '02:00:00:00:00:01', host: '192.0.2.1', role: 'ap', functions: ['ap'],
+    adopted: true, adopted_at: 1, class: null, firmware: 'OpenWrt 24.10.2', last_seen: now, poll_state: 'ready',
+    status: 'online', management_mode: 'managed',
+    vitals: { as_of: now, uptime_s: 3600, load1: 0.1, mem_pct: 40, clients: 4936, radio_clients: [
+      { radio_key: 'radio0', band: '5g', clients: 1234 }, { radio_key: 'radio1', band: '2g', clients: 1234 },
+      { radio_key: 'radio2', band: '6g', clients: 1234 }, { radio_key: 'WMWMWMWMWMWMWMWM', clients: 1234 },
+    ] },
+  }
+  async function install(page: Page, widths: Record<string, number> | null, fleet: Array<typeof ap> = [ap]) {
+    await installControllerFixture(page)
+    await page.route('**/api/v1/devices', (route) => route.fulfill({ json: { devices: fleet } }))
+    await page.route('**/api/v1/devices/trends', (route) => route.fulfill({ json: {
+      from: now * 1000 - 900_000, to: now * 1000, bucket_ms: 300_000, resolution: '5m',
+      devices: [{ device_id: 1, kind: 'device_clients', key: null, unit: 'stations', values: [1, 2, 3], as_of: now * 1000,
+        radios: keys.map((radio_key) => ({ radio_key, values: [1, 2, 3], as_of: now * 1000 })) }],
+    } }))
+    await page.addInitScript((saved) => localStorage.setItem('oonfee.columns.devices', JSON.stringify({
+      hidden: [], order: [], shown: ['bands', 'radioTrends'], ...(saved ? { widths: saved } : {}),
+    })), widths)
+    await page.goto('/devices')
+  }
+  const row = (page: Page) => page.locator('tr[data-row]', { hasText: 'Hall access point' })
+
+  test('a saved narrower width is clamped up to the widest split and sparkline row drawn', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await install(page, { bands: 140, radioTrends: 160 })
+    await expect(row(page).locator('.radio-trend')).toHaveCount(4)
+    const fits = () => row(page).evaluate((tr) => [...tr.querySelectorAll<HTMLElement>('.band-counts, .radio-trends')].map((content) => {
+      const cell = content.closest('td')!
+      const style = getComputedStyle(cell)
+      const inner = cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      return Math.max(content.getBoundingClientRect().width, content.scrollWidth) <= inner + 0.5
+    }))
+    await expect.poll(fits).toEqual([true, true])
+  })
+
+  // Over the windowing limit, the wide AP is not drawn until the grid scrolls to it, and scrolling mounts its row
+  // without re-rendering the screen: the floor must still grow to it, and stay while it is on screen.
+  test('a wide row first drawn by scrolling a windowed fleet is not clipped', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const plain = Array.from({ length: 199 }, (_, i) => ({
+      ...ap, id: 100 + i, name: `AP ${String(i).padStart(3, '0')}`, mac: `02:00:00:00:01:${(i % 256).toString(16).padStart(2, '0')}`,
+      vitals: { ...ap.vitals, clients: 3, radio_clients: [{ radio_key: 'radio0', band: '5g', clients: 3 }] },
+    }))
+    // Listed last, the wide AP is outside the first window of drawn rows.
+    await install(page, { bands: 140, radioTrends: 160 }, [...plain, { ...ap, name: 'Zeta access point' }])
+    await expect(page.locator('.dg[data-virtual]')).toHaveCount(1)
+    const wide = page.locator('tr[data-row]', { hasText: 'Zeta access point' })
+    await expect(wide).toHaveCount(0)
+    await page.locator('.dg-scroll').evaluate((el) => { el.scrollTop = el.scrollHeight })
+    await expect(wide.locator('.radio-trend')).toHaveCount(4)
+    const fits = () => wide.evaluate((tr) => [...tr.querySelectorAll<HTMLElement>('.band-counts, .radio-trends')].map((content) => {
+      const cell = content.closest('td')!
+      const style = getComputedStyle(cell)
+      const inner = cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      return Math.max(content.getBoundingClientRect().width, content.scrollWidth) <= inner + 0.5
+    }))
+    await expect.poll(fits).toEqual([true, true])
+  })
+
+  test.describe('on a coarse pointer', () => {
+    test.use({ viewport: { width: 1440, height: 900 }, hasTouch: true, isMobile: true })
+
+    test('the "Band unknown" label inside the split is a whole 44 px target', async ({ page }) => {
+      await install(page, null)
+      expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
+      const label = row(page).locator('.band-counts')
+        .getByRole('button', { name: /^Band unknown: The radio's band couldn't be established/ })
+      await expect(label).toBeVisible()
+      expect(await label.evaluate((button) => {
+        const rect = button.getBoundingClientRect()
+        const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+        const hit = (dx: number, dy: number) => document.elementFromPoint(x + dx, y + dy)?.closest('button') === button
+        return [hit(-20, -20), hit(20, -20), hit(-20, 20), hit(20, 20)]
+      })).toEqual([true, true, true, true])
+    })
+  })
 })

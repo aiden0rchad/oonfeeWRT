@@ -119,7 +119,7 @@ describe('isolated demo', () => {
     expect(trends.resolution).toBe('5m')
     expect(trends.devices.map((trend) => trend.device_id)).toEqual(list.map((device) => device.id))
     const drawn = trends.devices.filter((trend) => trend.kind !== null)
-    expect(drawn.map((trend) => trend.kind)).toEqual(['iface_rx_bps', 'ap_clients', 'ap_clients'])
+    expect(drawn.map((trend) => trend.kind)).toEqual(['iface_rx_bps', 'device_clients', 'device_clients'])
     for (const trend of drawn) {
       expect(trend.values).toHaveLength(288)
       expect(trend.values.some((value) => value === null)).toBe(true)

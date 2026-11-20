@@ -203,6 +203,16 @@ dirty_configs = set()  # configs with foreign (LuCI/SSH) uncommitted edits
 written_files = {}     # path -> bytes, so adoption's footprint is assertable
 reject_logins = set()  # test-only fault injection: usernames to refuse
 acl_gaps = set()       # (object, method) pairs rpcd refuses to proxy at all
+# Test-only: when set, hostapd get_clients gives each BSS its own stations
+# (the ASSOC rows under a MAC derived from the interface), as hardware does
+# outside a roam. Off by default: every BSS then lists the same stations,
+# which is what a client roaming between all of them in one batch looks like.
+distinct_bss = {"on": False, "ids": {}}
+# Test-only: (object, method) -> threading.Event. A call to a held pair waits
+# (outside the lock) until __test.release_hold, so a test can act while a
+# client is inside a known step; held_waiting counts the callers waiting.
+held_calls = {}
+held_waiting = {}
 rollback = {}        # {"snapshot", "staged_snapshot", "owner", "deadline"}
 survey_calls = 0     # drives the reproduced mwlwifi survey-noise instability
 info_calls = 0       # ditto for iwinfo.info, which is just as unstable
@@ -411,7 +421,9 @@ def _radio(band, channel, htmode, path, ifname, section, ssid):
                 "channel": int(channel),
                 "country": "US",
                 "encryption": {"enabled": True},
-                "frequency": 5180 if band == "5g" else 2412,
+                # The channel's centre, as hardware reports it: every BSS on
+                # the radio answers hostapd with this same frequency.
+                "frequency": (5000 if band == "5g" else 2407) + 5 * int(channel),
                 "frequency_offset": 0,
                 "hardware": {"name": "Marvell 88W8964"},
                 "htmodes": ["HT20", "HT40", "VHT20", "VHT40", "VHT80"],
@@ -509,6 +521,20 @@ def wireless_runtime_interface(ifname):
     return None
 
 
+def wireless_runtime_iwinfo(ifname):
+    """The iwinfo block for a BSS: its own, else its radio's first one. A radio
+    serves every BSS on one channel, so an interface a test added without an
+    iwinfo block answers on its radio's frequency, as it would on hardware."""
+    for radio in WIRELESS_DEVICES.values():
+        ifaces = radio.get("interfaces", [])
+        for iface in ifaces:
+            if iface.get("ifname") == ifname:
+                if "iwinfo" in iface:
+                    return iface["iwinfo"]
+                return next((i["iwinfo"] for i in ifaces if "iwinfo" in i), {})
+    return {}
+
+
 def reset_fixture(sid):
     """Restore mutable router state while keeping the caller authenticated."""
     global info_calls, survey_calls, nft_runtime_mode, nft_runtime_snapshot
@@ -522,6 +548,11 @@ def reset_fixture(sid):
         written_files.clear()
         reject_logins.clear()
         acl_gaps.clear()
+        distinct_bss["on"] = False
+        distinct_bss["ids"].clear()
+        for gate in held_calls.values():
+            gate.set()
+        held_calls.clear()
         rollback.clear()
         NR_LISTS.clear()
         IWINFO_PHY_OVERRIDES.clear()
@@ -1024,6 +1055,13 @@ def handle_one(req):
     # up" policy is never exercised.
     if (obj, meth) in acl_gaps or (obj, "*") in acl_gaps:
         return denied(rid)
+    gate = held_calls.get((obj, meth))
+    if gate is not None:
+        with lock:
+            held_waiting[(obj, meth)] = held_waiting.get((obj, meth), 0) + 1
+        gate.wait(60)
+        with lock:
+            held_waiting[(obj, meth)] -= 1
 
     if obj == "session" and meth == "destroy":
         # Really invalidate it. Returning OK while leaving the token usable
@@ -1108,11 +1146,28 @@ def handle_one(req):
     if obj == "__test" and meth == "reset":
         reset_fixture(sess)
         return ok(rid, {})
+    if obj == "__test" and meth == "distinct_bss_stations":
+        with lock:
+            distinct_bss["on"] = bool(args.get("on"))
+            distinct_bss["ids"].clear()
+        return ok(rid, {"on": distinct_bss["on"]})
     if obj == "__test" and meth == "set_acl_gap":
         acl_gaps.clear()
         for pair in args.get("pairs") or []:
             acl_gaps.add((pair.get("object"), pair.get("method", "*")))
         return ok(rid, {"gaps": sorted(f"{o}.{m}" for o, m in acl_gaps)})
+    if obj == "__test" and meth == "hold":
+        held_calls[(args.get("object"), args.get("method"))] = threading.Event()
+        return ok(rid, {})
+    if obj == "__test" and meth == "held":
+        with lock:
+            waiting = sorted(f"{o}.{m}" for (o, m), n in held_waiting.items() if n > 0)
+        return ok(rid, {"waiting": waiting})
+    if obj == "__test" and meth == "release_hold":
+        for gate in held_calls.values():
+            gate.set()
+        held_calls.clear()
+        return ok(rid, {})
     if obj == "__test" and meth == "set_board":
         values = args.get("board")
         network = args.get("network")
@@ -1170,6 +1225,18 @@ def handle_one(req):
             WIRELESS_DEVICES.setdefault(radio, {"interfaces": []})
             WIRELESS_DEVICES[radio]["interfaces"].append(entry)
         return ok(rid, {"interfaces": len(WIRELESS_DEVICES[radio]["interfaces"])})
+    if obj == "__test" and meth == "set_wifi_iface_mode":
+        # Reconfigure an existing interface in place, keeping its runtime
+        # name: a station turned into an AP (or back) under the same ifname,
+        # which is how a cached mode goes stale without the name changing.
+        found = False
+        with lock:
+            for radio in WIRELESS_DEVICES.values():
+                for iface in radio.get("interfaces", []):
+                    if iface.get("ifname") == args.get("ifname"):
+                        iface.setdefault("config", {})["mode"] = args.get("mode") or "ap"
+                        found = True
+        return ok(rid, {}) if found else err(rid, 4)
     if obj == "__test" and meth == "switch_off_radio":
         # A radio switched OFF, which is a different state from a radio with no
         # interfaces and was not expressible here before.
@@ -1338,7 +1405,7 @@ def handle_one(req):
         iface = wireless_runtime_interface(ifname)
         if iface is None:
             return err(rid, 4)
-        iw = iface.get("iwinfo", {})
+        iw = wireless_runtime_iwinfo(ifname)
         g5 = iw.get("frequency", 0) >= 5000
         if meth == "get_status":
             # `utilization` is the 802.11 BSS-Load 0-255 scale, NOT a percent —
@@ -1359,8 +1426,15 @@ def handle_one(req):
             # per-client `airtime` is zero on mwlwifi — both reproduced so a
             # consumer that mixes the two units, or plots airtime, fails in CI.
             clients = {}
+            with lock:
+                bss = 0
+                if distinct_bss["on"]:
+                    bss = distinct_bss["ids"].setdefault(ifname, len(distinct_bss["ids"]) + 1)
             for st in ASSOC:
-                clients[st["mac"].lower()] = {
+                mac = st["mac"].lower()
+                if bss:
+                    mac = f"{mac[:6]}{bss:02x}{mac[8:]}"
+                clients[mac] = {
                     "auth": True, "assoc": True, "authorized": True,
                     "preauth": False, "wds": False, "wmm": True,
                     "ht": st["rx"].get("ht", True), "vht": False, "he": False,
@@ -1375,7 +1449,8 @@ def handle_one(req):
                              "tx": st["tx"]["rate"] * 100},
                     "signal": st["signal"], "capabilities": {},
                 }
-            return ok(rid, {"freq": 5180 if g5 else 2437, "clients": clients})
+            return ok(rid, {"freq": iw.get("frequency", 5180 if g5 else 2437),
+                            "clients": clients})
         if meth == "list_bans":
             return ok(rid, {"bans": []})
         if meth == "get_features":

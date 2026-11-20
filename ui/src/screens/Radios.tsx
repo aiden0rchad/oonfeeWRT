@@ -7,7 +7,7 @@ import { Banner, Button, DetailsPopover, Unknown } from '../components/ui'
 import { DataGrid } from '../components/DataGrid'
 import type { Column, ListCell } from '../components/DataGrid'
 import { StateLine } from './InsightsState'
-import { age as ageText, dateTimeMs, dbm, decimal, percent, plainNumber, withUnit } from '../lib/format'
+import { age as ageText, bandName as formatBand, dateTimeMs, dbm, decimal, percent, plainNumber, withUnit } from '../lib/format'
 import { SLOT_MAX, bandStrip, htmodeWidth, slotMin } from '../lib/channelPlan'
 import type { BandStrip, StripTick } from '../lib/channelPlan'
 import { ChannelAnalyser } from './ChannelAnalyser'
@@ -712,7 +712,7 @@ function markMetricsRefreshFailed(metrics: Metrics): Metrics {
 }
 
 function bandName(band?: string) {
-  return band === '2g' ? '2.4 GHz' : band === '5g' ? '5 GHz' : band === '6g' ? '6 GHz' : 'Unknown'
+  return formatBand(band) ?? 'Unknown'
 }
 
 function when(ts?: number) {

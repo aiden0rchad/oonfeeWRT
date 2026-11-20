@@ -134,10 +134,31 @@ describe('Device inventory table', () => {
     // Never polled since the controller started, and an older server that sends no vitals at all.
     const never = within(row('Hall switch'))
     expect(never.getAllByRole('button', { name: 'Unknown: this device has not been polled successfully since the controller started' })).toHaveLength(4)
+    // Clients by band is opt-in from Columns, so the older server's row gives the reason once per default vital.
     const older = within(row('Old server device'))
     expect(older.getAllByRole('button', { name: 'Unknown: this controller version does not report device vitals' })).toHaveLength(4)
     expect(never.queryByText('0')).toBeNull()
     expect(older.queryByText('0')).toBeNull()
+  })
+
+  it('splits clients by band in frequency order from Columns, and gives a reason instead of a short split', async () => {
+    const split: Device = { ...gateway, id: 5, name: 'Split AP', functions: ['ap'], role: 'ap', vitals: { ...gateway.vitals!, clients: 4,
+      radio_clients: [{ radio_key: 'radio0', band: '5g', clients: 2 }, { radio_key: 'radio2', clients: 1 }, { radio_key: 'radio1', band: '2g', clients: 1 }] } }
+    const uncounted: Device = { ...split, id: 6, name: 'Uncounted AP', vitals: { ...split.vitals!, radio_clients: null } }
+    const wiredOnly: Device = { ...gateway, id: 9, name: 'Wired switch', functions: ['switch'], role: 'switch', vitals: { ...gateway.vitals!, radio_clients: [] } }
+    render(<Devices devices={[split, uncounted, wiredOnly]} />)
+    const headers = () => within(screen.getByRole('table', { name: 'Managed devices' })).getAllByRole('columnheader').map((th) => th.textContent)
+    // Opt-in: Clients carries the total by default.
+    expect(headers()).not.toContain('Clients by band')
+    fireEvent.click(screen.getByRole('button', { name: 'Columns' }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Clients by band' }))
+    const cell = (name: string) => row(name).querySelectorAll('td')[headers().indexOf('Clients by band')]
+    expect(cell('Split AP').textContent).toMatch(/^2\.4\sGHz: 1 · 5\sGHz: 2 · Band unknown: 1$/)
+    // The face says why the band is unknown, as the panel does.
+    expect(within(cell('Split AP')).getByRole('button', { name: /^Band unknown: The radio's band couldn't be established/ })).toBeTruthy()
+    expect(within(cell('Uncounted AP')).getByRole('button', { name: /^Unknown: The last check couldn't count or assign clients to radios/ })).toBeTruthy()
+    expect(cell('Uncounted AP').textContent).not.toMatch(/\d/)
+    expect(cell('Wired switch').textContent).toBe('')
   })
 
   it('shows an unreported load average or uptime as its reason, and a measured zero as zero', () => {
@@ -525,6 +546,394 @@ describe('Client table', () => {
     expect(within(table).queryByText('wired')).toBeNull()
     expect(header).toContain('First seen')
   })
+
+  it('asks for the selected band and shows only what the controller answered for it', async () => {
+    const base = { first_seen: 1, last_seen: 2, blocked: false, scope: 'local' as const, online: true }
+    const page: ClientPage = {
+      clients: [{ ...base, mac: '02:00:00:00:10:06', name: 'Kettle', connection: 'wireless', signal: -66, device_id: 2, band: '2g' }],
+      total: 1, limit: 500, offset: 0, note: '', scope_note: '',
+      facets: { presence: [], connection: [], band: [{ value: '2g', count: 1 }, { value: '5g', count: 1 }, { value: 'unknown', count: 4 }], scope: [] },
+    }
+    window.history.replaceState(null, '', '/clients?band=2g')
+    apiMocks.clients.mockResolvedValue(page)
+    render(<Clients />)
+    const table = await screen.findByRole('table', { name: 'Client devices' })
+    await waitFor(() => expect(within(table).getByText('Kettle')).toBeTruthy())
+    expect(apiMocks.clients).toHaveBeenCalledWith(expect.objectContaining({ band: '2g' }))
+    // The applied filter reads as a frequency, never as the stored code.
+    expect(screen.getByRole('button', { name: /^Remove filter Band: 2\.4\sGHz$/ })).toBeTruthy()
+    const band = within(table).getAllByRole('columnheader').map((th) => th.textContent).indexOf('Band')
+    expect(within(table).getByText('Kettle').closest('tr')!.querySelectorAll('td')[band].textContent).toMatch(/^2\.4\sGHz$/)
+  })
+
+  it('shows a band only for one established association, and says which evidence withheld it otherwise', async () => {
+    const base = { first_seen: 1, last_seen: 2, blocked: false, scope: 'local' as const, online: true }
+    const page: ClientPage = {
+      clients: [
+        { ...base, mac: '02:00:00:00:10:01', name: 'Laptop', connection: 'wireless', signal: -50, device_id: 2, band: '5g' },
+        { ...base, mac: '02:00:00:00:10:02', name: 'Roamer', connection: 'wireless', device_id: 2, association_ambiguous: true, band_unknown: 'ambiguous' },
+        { ...base, mac: '02:00:00:00:10:03', name: 'Stale radio', connection: 'wireless', signal: -60, device_id: 2, band_unknown: 'unjoined' },
+        { ...base, mac: '02:00:00:00:10:07', name: 'Expired radio', connection: 'wireless', signal: -60, device_id: 2, band_unknown: 'expired' },
+        { ...base, mac: '02:00:00:00:10:09', name: 'Short read', connection: 'unknown', band_unknown: 'incomplete_read' },
+        // Wireless only by its history: no current association to take a band from.
+        { ...base, mac: '02:00:00:00:10:08', name: 'Rollup only', connection: 'wireless', band_unknown: 'no_live_association' },
+        { ...base, mac: '02:00:00:00:10:04', name: 'Kitchen sensor', connection: 'unknown', band_unknown: 'no_live_association' },
+        { ...base, mac: '02:00:00:00:10:05', name: 'Old phone', connection: 'unknown', online: false },
+      ],
+      total: 8, limit: 500, offset: 0, note: '', scope_note: '',
+      facets: { presence: [], connection: [], band: [{ value: '5g', count: 1 }, { value: 'unknown', count: 7 }], scope: [] },
+    }
+    window.history.replaceState(null, '', '/clients')
+    apiMocks.clients.mockResolvedValue(page)
+    render(<Clients />)
+    const table = await screen.findByRole('table', { name: 'Client devices' })
+    await waitFor(() => expect(within(table).getByText('Laptop')).toBeTruthy())
+    const band = within(table).getAllByRole('columnheader').map((th) => th.textContent).indexOf('Band')
+    const cell = (name: string) => within(table).getByText(name).closest('tr')!.querySelectorAll('td')[band]
+    const why = (name: string) => within(cell(name)).getByRole('button').getAttribute('aria-label')
+    expect(cell('Laptop').textContent).toMatch(/^5\sGHz$/)
+    expect(why('Roamer')).toMatch(/^Unknown: The latest check found this client on more than one Wi‑Fi connection/)
+    expect(why('Stale radio')).toMatch(/^Unknown: The latest Wi‑Fi report couldn't be matched to a known band/)
+    expect(why('Expired radio')).toMatch(/^Unknown: The access point's radio information is out of date/)
+    expect(why('Short read')).toMatch(/^Unknown: The latest check of the access point reporting this client didn't reach all of its Wi‑Fi networks/)
+    expect(why('Rollup only')).toMatch(/^Unknown: No access point reported this client at the latest check\. Its Wi‑Fi readings come from earlier checks/)
+    expect(why('Kitchen sensor')).toMatch(/^Unknown: No access point this controller manages reported this client/)
+    expect(cell('Old phone').textContent).toBe('')
+  })
+
+  it('keeps the open panel current while its client is outside the filtered page: band and reason move together', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const base = { first_seen: 1, last_seen: 2, blocked: false, scope: 'local' as const, online: true, connection: 'wireless' as const, device_id: 2 }
+      const laptop: Client = { ...base, mac: '02:00:00:00:10:01', name: 'Laptop', band: '5g' }
+      const page = (clients: Client[]): ClientPage => ({
+        clients, total: clients.length, limit: 500, offset: 0, note: '', scope_note: '',
+        facets: { presence: [], connection: [], band: [{ value: '5g', count: clients.length }], scope: [] },
+      })
+      // The filtered page lists it once; then it roams off 5 GHz, and each lookup by MAC says what it is now.
+      const now: Client[] = [{ ...laptop, band: '2g' }, { ...laptop, band: undefined, association_ambiguous: true, band_unknown: 'ambiguous' }]
+      let pages = 0
+      let lookupFails = false
+      apiMocks.clients.mockImplementation(async (q: { all?: boolean; mac?: string }) => {
+        if (q.mac) {
+          if (lookupFails) throw new Error('controller unreachable')
+          return page(now.filter((c) => c.mac === q.mac).slice(0, 1))
+        }
+        return page(pages++ === 0 ? [laptop] : [])
+      })
+      apiMocks.clientObservability.mockReturnValue(new Promise(() => {}))
+      window.history.replaceState(null, '', '/clients?band=5g')
+      render(<Clients />)
+      const table = await screen.findByRole('table', { name: 'Client devices' })
+      fireEvent.click(await within(table).findByText('Laptop'))
+      const panel = await screen.findByRole('dialog', { name: 'Laptop' })
+      const bandRow = () => within(panel).getByText('Band').closest('.prop-row')!.textContent ?? ''
+      expect(bandRow()).toMatch(/5\sGHz/)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      await waitFor(() => expect(bandRow()).toMatch(/2\.4\sGHz/))
+
+      now.shift()
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      await waitFor(() => expect(bandRow()).toMatch(/more than one Wi‑Fi connection/))
+      expect(bandRow()).not.toMatch(/GHz/)
+
+      // The lookup fails: the panel says the refresh failed, not a reason for no band.
+      lookupFails = true
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      await waitFor(() => expect(bandRow()).toMatch(/Couldn't refresh this client's band/))
+      expect(bandRow()).not.toMatch(/GHz|more than one/)
+      // Nothing live is left standing as current: an alert, the last presence as observed, no AP or signal.
+      expect(within(panel).getByRole('alert').textContent).toMatch(/Couldn't read this client's current connection/)
+      expect(within(panel).getByText('State').closest('.prop-row')!.textContent).toMatch(/Last observed online/)
+      expect(within(panel).queryByText('Access point')).toBeNull()
+      expect(within(panel).queryByText('Signal')).toBeNull()
+      lookupFails = false
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      await waitFor(() => expect(bandRow()).toMatch(/more than one Wi‑Fi connection/))
+    } finally {
+      vi.useRealTimers()
+      window.history.replaceState(null, '', '/')
+    }
+  })
+
+  describe('when the page itself cannot be refreshed', () => {
+    const base = { first_seen: 1, last_seen: 2, blocked: false, scope: 'local' as const, online: true, connection: 'wireless' as const, device_id: 2 }
+    const laptop: Client = { ...base, mac: '02:00:00:00:10:01', name: 'Laptop', band: '5g' }
+    const page = (clients: Client[]): ClientPage => ({
+      clients, total: clients.length, limit: 500, offset: 0, note: '', scope_note: '',
+      facets: { presence: [], connection: [], band: [{ value: '5g', count: clients.length }], scope: [] },
+    })
+
+    it('lets the lookup by MAC, answer or failure, outrank the row the failed refresh left on screen', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        let pageFails = false
+        let lookupFails = false
+        apiMocks.clients.mockImplementation(async (q: { mac?: string }) => {
+          if (q.mac) {
+            if (lookupFails) throw new Error('controller unreachable')
+            return page([{ ...laptop, band: '2g' }])
+          }
+          if (pageFails) throw new Error('list unavailable')
+          return page([laptop])
+        })
+        apiMocks.clientObservability.mockReturnValue(new Promise(() => {}))
+        render(<Clients />)
+        const table = await screen.findByRole('table', { name: 'Client devices' })
+        fireEvent.click(await within(table).findByText('Laptop'))
+        const panel = await screen.findByRole('dialog', { name: 'Laptop' })
+        const bandRow = () => within(panel).getByText('Band').closest('.prop-row')!.textContent ?? ''
+        expect(bandRow()).toMatch(/5\sGHz/)
+
+        // The page fails and keeps its old row; the client's own record says 2.4 GHz now.
+        pageFails = true
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+        await waitFor(() => expect(bandRow()).toMatch(/2\.4\sGHz/))
+
+        lookupFails = true
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+        await waitFor(() => expect(bandRow()).toMatch(/Couldn't refresh this client's band/))
+        expect(bandRow()).not.toMatch(/GHz/)
+
+        // A good page is current again, and its row wins.
+        pageFails = false
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+        await waitFor(() => expect(bandRow()).toMatch(/5\sGHz/))
+        expect(bandRow()).not.toMatch(/Couldn't refresh/)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('fills a linked panel from the lookup by MAC when the first page request fails', async () => {
+      apiMocks.clients.mockImplementation(async (q: { mac?: string }) => {
+        if (q.mac) return page([laptop])
+        throw new Error('list unavailable')
+      })
+      apiMocks.clientObservability.mockReturnValue(new Promise(() => {}))
+      window.history.replaceState(null, '', `/clients?open=${encodeURIComponent(laptop.mac)}`)
+      try {
+        render(<Clients />)
+        const panel = await screen.findByRole('dialog', { name: 'Laptop' })
+        expect(within(panel).getByText('Band').closest('.prop-row')!.textContent).toMatch(/5\sGHz/)
+      } finally {
+        window.history.replaceState(null, '', '/')
+      }
+    })
+
+    it('reads the band of a client opened from the kept page by MAC, and keeps that answer on a second click', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const phone: Client = { ...base, mac: '02:00:00:00:10:02', name: 'Phone', band: '5g' }
+        let pageFails = false
+        const lookups: { mac: string; resolve: (p: ClientPage) => void; reject: (e: Error) => void }[] = []
+        apiMocks.clients.mockImplementation((q: { mac?: string }) => {
+          if (q.mac) return new Promise<ClientPage>((resolve, reject) => { lookups.push({ mac: q.mac!, resolve, reject }) })
+          if (pageFails) return Promise.reject(new Error('list unavailable'))
+          return Promise.resolve(page([laptop, phone]))
+        })
+        apiMocks.clientObservability.mockReturnValue(new Promise(() => {}))
+        render(<Clients />)
+        const table = await screen.findByRole('table', { name: 'Client devices' })
+        await within(table).findByText('Laptop')
+        // The refresh fails with no panel open: both rows stay on screen saying 5 GHz.
+        pageFails = true
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+        await screen.findByText(/list unavailable/)
+
+        fireEvent.click(within(table).getByText('Laptop'))
+        const panel = await screen.findByRole('dialog', { name: 'Laptop' })
+        const bandRow = () => within(panel).getByText('Band').closest('.prop-row')!.textContent ?? ''
+        expect(bandRow()).toMatch(/Checking…/)
+        expect(bandRow()).not.toMatch(/GHz/)
+        // While it is read, the kept row gives identity and policy only.
+        expect(within(panel).getByRole('status').textContent).toMatch(/Checking this client’s current connection/)
+        expect(within(panel).queryByText('Access point')).toBeNull()
+        expect(within(panel).queryByText('Wi-Fi')).toBeNull()
+        await waitFor(() => expect(lookups.map((l) => l.mac)).toEqual([laptop.mac]))
+        await act(async () => { lookups[0].resolve(page([{ ...laptop, band: '2g' }])) })
+        await waitFor(() => expect(bandRow()).toMatch(/2\.4\sGHz/))
+
+        // The kept row says 5 GHz; clicking it again does not put that back.
+        fireEvent.click(within(table).getByText('Laptop'))
+        await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+        expect(bandRow()).toMatch(/2\.4\sGHz/)
+        expect(lookups.filter((l) => l.mac === laptop.mac)).toHaveLength(1)
+
+        // Stepping to the next kept row reads that one by MAC too, and a failed
+        // read says so instead of the kept 5 GHz.
+        fireEvent.click(within(panel).getByRole('button', { name: /^Next client/ }))
+        const next = await screen.findByRole('dialog', { name: 'Phone' })
+        const nextBand = () => within(next).getByText('Band').closest('.prop-row')!.textContent ?? ''
+        expect(nextBand()).toMatch(/Checking…/)
+        await waitFor(() => expect(lookups.some((l) => l.mac === phone.mac)).toBe(true))
+        await act(async () => { lookups.find((l) => l.mac === phone.mac)!.reject(new Error('controller unreachable')) })
+        await waitFor(() => expect(nextBand()).toMatch(/Couldn't refresh this client's band/))
+        expect(nextBand()).not.toMatch(/GHz/)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('applies only the latest lookup by MAC: an older answer arriving last does not restore its band', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const phone: Client = { ...base, mac: '02:00:00:00:10:02', name: 'Phone', band: '5g' }
+        let pageFails = false
+        const lookups: { mac: string; resolve: (p: ClientPage) => void }[] = []
+        apiMocks.clients.mockImplementation((q: { mac?: string }) => {
+          if (q.mac) return new Promise<ClientPage>((resolve) => { lookups.push({ mac: q.mac!, resolve }) })
+          if (pageFails) return Promise.reject(new Error('list unavailable'))
+          return Promise.resolve(page([laptop, phone]))
+        })
+        apiMocks.clientObservability.mockReturnValue(new Promise(() => {}))
+        render(<Clients />)
+        const table = await screen.findByRole('table', { name: 'Client devices' })
+        await within(table).findByText('Laptop')
+        pageFails = true
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+        await screen.findByText(/list unavailable/)
+
+        // Laptop is read (first lookup, held), then Phone, then Laptop again (third lookup).
+        fireEvent.click(within(table).getByText('Laptop'))
+        const first = await screen.findByRole('dialog', { name: 'Laptop' })
+        await waitFor(() => expect(lookups).toHaveLength(1))
+        fireEvent.click(within(first).getByRole('button', { name: /^Next client/ }))
+        const second = await screen.findByRole('dialog', { name: 'Phone' })
+        await waitFor(() => expect(lookups).toHaveLength(2))
+        fireEvent.click(within(second).getByRole('button', { name: /^Previous client/ }))
+        const panel = await screen.findByRole('dialog', { name: 'Laptop' })
+        await waitFor(() => expect(lookups).toHaveLength(3))
+        expect(lookups.map((l) => l.mac)).toEqual([laptop.mac, phone.mac, laptop.mac])
+        const bandRow = () => within(panel).getByText('Band').closest('.prop-row')!.textContent ?? ''
+
+        await act(async () => { lookups[2].resolve(page([{ ...laptop, band: '2g' }])) })
+        await waitFor(() => expect(bandRow()).toMatch(/2\.4\sGHz/))
+        await act(async () => { lookups[0].resolve(page([{ ...laptop, band: '6g' }])) })
+        await act(async () => { lookups[1].resolve(page([{ ...phone, band: '6g' }])) })
+        expect(bandRow()).toMatch(/2\.4\sGHz/)
+        expect(bandRow()).not.toMatch(/6\sGHz/)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('orders pages and lookups by when they started: an older page arriving after a newer lookup does not restore its band', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const phone: Client = { ...base, mac: '02:00:00:00:10:02', name: 'Phone', band: '5g' }
+        const pages: ((p: ClientPage) => void)[] = []
+        let lookup!: (p: ClientPage) => void
+        apiMocks.clients.mockImplementation((q: { mac?: string }) => {
+          if (q.mac) return new Promise<ClientPage>((resolve) => { lookup = resolve })
+          if (pages.length === 0) { pages.push(() => {}); return Promise.resolve(page([laptop])) }
+          return new Promise<ClientPage>((resolve) => { pages.push(resolve) })
+        })
+        apiMocks.clientObservability.mockReturnValue(new Promise(() => {}))
+        const view = render(<Clients />)
+        await within(await screen.findByRole('table', { name: 'Client devices' })).findByText('Laptop')
+        // The next page request starts and is held.
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+        await waitFor(() => expect(pages).toHaveLength(2))
+        // Phone, not on the page, is opened and its own record read after that.
+        view.rerender(<Clients openClient={phone} />)
+        const panel = await screen.findByRole('dialog', { name: 'Phone' })
+        const bandRow = () => within(panel).getByText('Band').closest('.prop-row')!.textContent ?? ''
+        await waitFor(() => expect(apiMocks.clients).toHaveBeenCalledWith(expect.objectContaining({ mac: phone.mac })))
+        await act(async () => { lookup(page([{ ...phone, band: '2g' }])) })
+        await waitFor(() => expect(bandRow()).toMatch(/2\.4\sGHz/))
+        // The page that started first arrives last, carrying Phone on 5 GHz.
+        await act(async () => { pages[1](page([laptop, phone])) })
+        await within(screen.getByRole('table', { name: 'Client devices' })).findByText('Phone')
+        expect(bandRow()).toMatch(/2\.4\sGHz/)
+        expect(bandRow()).not.toMatch(/5\sGHz/)
+
+        // Closed and reopened from that older row: the row is older than the
+        // answer the panel last took, so it is identity only while Phone's
+        // own record is read again.
+        fireEvent.click(within(panel).getByRole('button', { name: 'Close' }))
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Phone' })).toBeNull())
+        fireEvent.click(within(screen.getByRole('table', { name: 'Client devices' })).getByText('Phone'))
+        const reopened = await screen.findByRole('dialog', { name: 'Phone' })
+        const reopenedBand = () => within(reopened).getByText('Band').closest('.prop-row')!.textContent ?? ''
+        expect(reopenedBand()).toMatch(/Checking…/)
+        expect(reopenedBand()).not.toMatch(/GHz/)
+        await act(async () => { lookup(page([{ ...phone, band: '2g' }])) })
+        await waitFor(() => expect(reopenedBand()).toMatch(/2\.4\sGHz/))
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('shows an open client as being checked as soon as the refresh fails, before its own record answers', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        let pageFails = false
+        apiMocks.clients.mockImplementation((q: { mac?: string }) => {
+          if (q.mac) return new Promise<ClientPage>(() => {})
+          return pageFails ? Promise.reject(new Error('list unavailable')) : Promise.resolve(page([laptop]))
+        })
+        apiMocks.clientObservability.mockReturnValue(new Promise(() => {}))
+        render(<Clients />)
+        const table = await screen.findByRole('table', { name: 'Client devices' })
+        fireEvent.click(await within(table).findByText('Laptop'))
+        const panel = await screen.findByRole('dialog', { name: 'Laptop' })
+        const bandRow = () => within(panel).getByText('Band').closest('.prop-row')!.textContent ?? ''
+        expect(bandRow()).toMatch(/5\sGHz/)
+        pageFails = true
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+        await screen.findByText(/list unavailable/)
+        await waitFor(() => expect(bandRow()).toMatch(/Checking…/))
+        expect(bandRow()).not.toMatch(/GHz/)
+        expect(within(panel).getByRole('status').textContent).toMatch(/Checking this client’s current connection/)
+        expect(within(panel).queryByText('Access point')).toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('shows a client that leaves the filtered page as being checked, and only a lookup started after that ends it', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        let pageCall = 0
+        const lookups: ((p: ClientPage) => void)[] = []
+        apiMocks.clients.mockImplementation((q: { mac?: string }) => {
+          if (q.mac) return new Promise<ClientPage>((resolve) => { lookups.push(resolve) })
+          pageCall++
+          if (pageCall === 1) return Promise.resolve(page([laptop]))
+          if (pageCall === 2) return Promise.resolve(page([]))
+          return Promise.reject(new Error('list unavailable'))
+        })
+        apiMocks.clientObservability.mockReturnValue(new Promise(() => {}))
+        window.history.replaceState(null, '', '/clients?band=5g')
+        render(<Clients />)
+        fireEvent.click(await within(await screen.findByRole('table', { name: 'Client devices' })).findByText('Laptop'))
+        const panel = await screen.findByRole('dialog', { name: 'Laptop' })
+        const bandRow = () => within(panel).getByText('Band').closest('.prop-row')!.textContent ?? ''
+        expect(bandRow()).toMatch(/5\sGHz/)
+
+        // The next page no longer carries it (it roamed off 5 GHz): its 5 GHz row no longer holds.
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+        await waitFor(() => expect(lookups).toHaveLength(1))
+        expect(bandRow()).toMatch(/Checking…/)
+        expect(bandRow()).not.toMatch(/GHz/)
+
+        // The page after that fails, which starts a new check and a new lookup.
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+        await waitFor(() => expect(lookups).toHaveLength(2))
+        // The first lookup, started before that, answers: it cannot end the newer check.
+        await act(async () => { lookups[0](page([{ ...laptop, band: '5g' }])) })
+        expect(bandRow()).toMatch(/Checking…/)
+        expect(bandRow()).not.toMatch(/GHz/)
+        await act(async () => { lookups[1](page([{ ...laptop, band: '2g' }])) })
+        await waitFor(() => expect(bandRow()).toMatch(/2\.4\sGHz/))
+      } finally {
+        vi.useRealTimers()
+        window.history.replaceState(null, '', '/')
+      }
+    })
+  })
 })
 
 // A request from outside (the command palette) to open one item. The real
@@ -574,7 +983,9 @@ describe('Opening an item on request', () => {
     apiMocks.deviceSeries.mockReturnValue(new Promise(() => {}))
     apiMocks.overhead.mockReturnValue(new Promise(() => {}))
     apiMocks.clientObservability.mockReturnValue(new Promise(() => {}))
-    apiMocks.clients.mockResolvedValue(clientPage([found]))
+    // A controller that still holds both: the page lists one, a lookup by MAC finds either.
+    apiMocks.clients.mockImplementation(async (q: { mac?: string }) =>
+      clientPage(q.mac ? [found, absent].filter((c) => c.mac.toLowerCase() === q.mac!.toLowerCase()) : [found]))
     vi.spyOn(live, 'watch').mockReturnValue(() => {})
     vi.spyOn(live, 'on').mockReturnValue(() => {})
   })
@@ -682,6 +1093,24 @@ describe('Opening an item on request', () => {
       expect(clientDialog('Left the page')).toBeNull()
       fireEvent.click(screen.getByRole('button', { name: 'Palette: Left the page' }))
       expect(clientDialog('Left the page')).toBeTruthy()
+    })
+
+    it('treats a palette result as identity until its own record is read', async () => {
+      let answer!: (p: ClientPage) => void
+      apiMocks.clients.mockImplementation((q: { mac?: string }) => q.mac
+        ? new Promise<ClientPage>((resolve) => { answer = resolve })
+        : Promise.resolve(clientPage([found])))
+      render(<ClientPaletteHost />)
+      await rowOf('Kitchen sensor')
+      fireEvent.click(screen.getByRole('button', { name: 'Palette: Left the page' }))
+      const panel = await screen.findByRole('dialog', { name: 'Left the page' })
+      const bandRow = () => within(panel).getByText('Band').closest('.prop-row')!.textContent ?? ''
+      expect(bandRow()).toMatch(/Checking…/)
+      expect(within(panel).queryByText('Signal')).toBeNull()
+      await waitFor(() => expect(apiMocks.clients).toHaveBeenCalledWith(expect.objectContaining({ mac: absent.mac })))
+      await act(async () => { answer(clientPage([{ ...absent, band: '6g' }])) })
+      await waitFor(() => expect(bandRow()).toMatch(/6\sGHz/))
+      expect(within(panel).getByText('Signal').closest('.prop-row')!.textContent).toMatch(/−61\sdBm/)
     })
 
     it('follows the loaded page when the requested client is on it, matching MAC case-insensitively', async () => {

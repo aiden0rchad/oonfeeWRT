@@ -245,9 +245,9 @@ func scanClients(rows *sql.Rows) ([]Client, error) {
 
 // ClientFilter narrows the client list to one page.
 //
-// The three filters are the grid's three rails. Two of them are answered by the
-// clients table; Connection is not, and that is the interesting one — see
-// ClientsPage.
+// The four filters are the grid's four rails. Two of them are answered by the
+// clients table; Connection and Band are not, and those are the interesting
+// ones - see ClientsPage.
 type ClientFilter struct {
 	// SeenSince bounds the list to clients seen since then; 0 is everything
 	// ever seen, which is the grid's "show offline clients" toggle.
@@ -269,12 +269,19 @@ type ClientFilter struct {
 	// overlaying them afterwards can paint a row wireless while the Wireless
 	// filter and its facet have already excluded that same row.
 	LiveWireless []string
+	// LiveBands maps a MAC to the band ("2g", "5g", "6g") its single current
+	// association is on. Like LiveWireless it must enter the SQL before paging.
+	LiveBands map[string]string
 	// ExcludeMACs are managed infrastructure identities. They stay in inventory
 	// history but cannot enter a client page, facet, or dashboard count.
 	ExcludeMACs []string
+	// MAC, when set, scopes the page, the facets and the total to that one
+	// client: the open client's own record, whatever page it would fall on.
+	MAC string
 
 	Presence   string // "", "online", "offline"
 	Connection string // "", "wireless", "unknown"
+	Band       string // "", "2g", "5g", "6g", "unknown"
 	Scope      string // "", "local", "upstream", "unknown"
 
 	Limit, Offset int
@@ -287,6 +294,7 @@ type ClientPage struct {
 	Total      int      `json:"total"`
 	Presence   []Facet  `json:"presence"`
 	Connection []Facet  `json:"connection"`
+	Band       []Facet  `json:"band"`
 	Scope      []Facet  `json:"scope"`
 }
 
@@ -306,12 +314,12 @@ func (d clientDim) pred() (string, []any) {
 	return d.expr + " = ?", append(append([]any{}, d.args...), d.sel)
 }
 
-// dims builds the three facetable dimensions as SQL expressions.
+// dims builds the four facetable dimensions as SQL expressions.
 //
-// Writing them as expressions rather than as three bespoke queries is what
-// makes the faceting rule enforceable in one place: every facet is "group by my
+// Writing them as expressions rather than as bespoke queries is what makes
+// the faceting rule enforceable in one place: every facet is "group by my
 // expression, filter by everybody else's".
-func (f ClientFilter) dims() (presence, connection, scope clientDim) {
+func (f ClientFilter) dims() (presence, connection, band, scope clientDim) {
 	presence = clientDim{
 		expr: `CASE WHEN ` + f.activeExists() + ` THEN 'online' ELSE 'offline' END`,
 		args: f.activeArgs(),
@@ -336,11 +344,26 @@ func (f ClientFilter) dims() (presence, connection, scope clientDim) {
 		sel:  f.Connection,
 	}
 
+	// Band comes only from the current poll's association evidence, mapped
+	// MAC to band by the caller. A client with no band in that map - not
+	// associated now, ambiguous, or on a radio whose band was not established
+	// - is "unknown", one value, because the store cannot tell those apart.
+	bands := make(map[string]string, len(f.LiveBands))
+	for mac, b := range f.LiveBands {
+		bands[strings.ToLower(mac)] = b
+	}
+	rawBands, _ := json.Marshal(bands) // map[string]string cannot fail to marshal
+	band = clientDim{
+		expr: `COALESCE((SELECT value FROM json_each(?) WHERE key = lower(clients.mac)), 'unknown')`,
+		args: []any{string(rawBands)},
+		sel:  f.Band,
+	}
+
 	scope = clientDim{
 		expr: `COALESCE(NULLIF(scope,''), '` + ScopeUnknown + `')`,
 		sel:  f.Scope,
 	}
-	return presence, connection, scope
+	return presence, connection, band, scope
 }
 
 func (f ClientFilter) activeExists() string {
@@ -409,10 +432,14 @@ func (f ClientFilter) basePredicate() (string, []any) {
 			(SELECT lower(value) FROM json_each(?))`
 		args = append(args, string(raw))
 	}
+	if f.MAC != "" {
+		base += ` AND lower(clients.mac) = lower(?)`
+		args = append(args, f.MAC)
+	}
 	return base, args
 }
 
-// ClientsPage returns one page of clients and the counts for all three rails.
+// ClientsPage returns one page of clients and the counts for all four rails.
 //
 // Filters go to the database, not to the page it returned. Filtering a fetched
 // page selects from the newest N clients overall rather than the newest N
@@ -427,7 +454,7 @@ func (db *DB) ClientsPage(ctx context.Context, f ClientFilter) (ClientPage, erro
 	if f.Limit <= 0 {
 		f.Limit = 500
 	}
-	presence, connection, scope := f.dims()
+	presence, connection, band, scope := f.dims()
 
 	// The base predicate applies to everything, facets included: it is the
 	// list's scope, not one of its rails.
@@ -449,7 +476,7 @@ func (db *DB) ClientsPage(ctx context.Context, f ClientFilter) (ClientPage, erro
 
 	var page ClientPage
 
-	sel, args := where(presence, connection, scope)
+	sel, args := where(presence, connection, band, scope)
 	rows, err := db.sql.QueryContext(ctx, `
 SELECT mac, COALESCE(name,''), COALESCE(note,''), COALESCE(fixed_ip,''),
        COALESCE(ip,''), blocked, COALESCE(grp,''), first_seen, last_seen,
@@ -476,9 +503,10 @@ SELECT mac, COALESCE(name,''), COALESCE(note,''), COALESCE(fixed_ip,''),
 		other []clientDim
 		out   *[]Facet
 	}{
-		{presence, []clientDim{connection, scope}, &page.Presence},
-		{connection, []clientDim{presence, scope}, &page.Connection},
-		{scope, []clientDim{presence, connection}, &page.Scope},
+		{presence, []clientDim{connection, band, scope}, &page.Presence},
+		{connection, []clientDim{presence, band, scope}, &page.Connection},
+		{band, []clientDim{presence, connection, scope}, &page.Band},
+		{scope, []clientDim{presence, connection, band}, &page.Scope},
 	} {
 		w, wargs := where(d.other...)
 		facets, err := db.clientFacet(ctx, d.dim, w, wargs)
