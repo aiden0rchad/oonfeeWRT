@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, isDemo } from '../lib/api'
 import type { Device, SessionInfo } from '../lib/api'
 import type { AdGuardConfig, AdGuardResult, WireGuardResult } from '../lib/integrations'
-import { Banner, Button, Field, PageHeader } from '../components/ui'
+import { Banner, Button, Field } from '../components/ui'
 import { Disclosure, Group, Row } from '../components/SettingsParts'
 import { dateTimeMs, decimal, latency, volume } from '../lib/format'
 import { Quantity } from '../components/Quantity'
@@ -11,7 +11,7 @@ import './Integrations.css'
 const bytes = (value: number | null) => (value == null || !Number.isFinite(value) || value < 0 ? 'Unavailable' : volume(value))
 const flag = (value: boolean | null) => value === true ? 'Enabled' : value === false ? 'Disabled' : 'Unavailable'
 
-export function Integrations({ devices, session, embedded = false }: { devices: Device[]; session: SessionInfo; embedded?: boolean }) {
+export function Integrations({ devices, session }: { devices: Device[]; session: SessionInfo }) {
   const owner = session.role === 'owner' && !isDemo
   const canCheck = !isDemo && (session.role === 'owner' || session.role === 'admin')
   const [config, setConfig] = useState<AdGuardConfig | null>(null)
@@ -94,7 +94,6 @@ export function Integrations({ devices, session, embedded = false }: { devices: 
     : result ? (result.state === 'observed' ? 'Last check: observed' : result.state === 'partial' ? 'Last check: partial' : 'Last check: service unavailable')
     : 'Configured endpoint, not checked'
   return <div className="integrations-page settings-sections">
-    {!embedded && <PageHeader purpose="A clear view of adjacent services, with explicit connections and read-only checks." />}
     <p className="settings-note">These checks do not create VPN tunnels, change DNS protection, install packages, or alter your network. Nothing is polled automatically.</p>
 
     <Group title="AdGuard Home" anchor="integrations-adguard"

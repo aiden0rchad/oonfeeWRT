@@ -336,6 +336,20 @@ describe('dashboard fleet summary', () => {
     expect(onNavigate.mock.calls).toEqual([['devices'], ['clients']])
   })
 
+  it('marks only offline devices critical; not adopted is a warning, never polled is neutral, all online prints no state', () => {
+    const tones = (devices: ReturnType<typeof device>[]) => {
+      const view = show({ data: dashboard(), devices })
+      const entry = within(section('Fleet summary')).getByRole('link', { name: /access point/ }).closest('li') as HTMLElement
+      const result = [...entry.querySelectorAll('.ui-status')].map((word) => `${word.textContent}:${word.getAttribute('data-tone')}`)
+      view.unmount()
+      return result
+    }
+    expect(tones([device(2, { role: 'ap' }), device(3, { role: 'ap' })])).toEqual([])
+    expect(tones([
+      device(2, { role: 'ap', status: 'offline' }), device(3, { role: 'ap', status: 'pending' }), device(4, { role: 'ap', status: 'unknown' }),
+    ])).toEqual(['1 offline:critical', '1 not adopted:warning', '1 never polled:unknown'])
+  })
+
   it('withholds a device total that the state counts contradict', () => {
     show({
       data: dashboard({ devices: { total: 4, online: 2, offline: 0, pending: 0, unknown: 0 } }),
@@ -353,10 +367,13 @@ describe('dashboard fleet summary', () => {
     expect(fleet.textContent).not.toMatch(/\d+(\.\d+)? clients?|NaN/)
   })
 
-  it('labels the client count as the LAN count and names what it leaves out', () => {
-    show({ data: dashboard({ active_devices: 9, upstream_devices: 3, unscoped_devices: 2 }) })
-    const clients = within(section('Fleet summary')).getByRole('link', { name: '9 clients' }).closest('li') as HTMLElement
-    expect(clients.textContent).toContain('3 upstream, 2 unplaced not counted')
+  it('labels the client count as the LAN count and names what it leaves out, saying nothing when it leaves nothing out', () => {
+    const entry = () => within(section('Fleet summary')).getByRole('link', { name: '9 clients' }).closest('li') as HTMLElement
+    const view = show({ data: dashboard({ active_devices: 9, upstream_devices: 3, unscoped_devices: 2 }) })
+    expect(entry().textContent).toContain('3 upstream, 2 unplaced not counted')
+    view.unmount()
+    show({ data: dashboard({ active_devices: 9, upstream_devices: 0, unscoped_devices: 0 }) })
+    expect(entry().textContent).toBe('9 clients')
   })
 })
 

@@ -1297,7 +1297,7 @@ export interface PolicyRow {
 }
 
 export interface PolicyCapability {
-  kind: 'firewall' | 'nat' | 'route' | 'fixed_ip' | 'policy_set' | 'qos' | 'rate_limit' | 'application' | 'priority'
+  kind: 'firewall' | 'nat' | 'route' | 'fixed_ip' | 'policy_set' | 'connection_state' | 'qos' | 'rate_limit' | 'application' | 'priority'
   available: boolean
   reason?: string
 }

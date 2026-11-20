@@ -1281,7 +1281,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
   }
 
   return (
-    <div ref={pageRef} className="topology-screen" data-view={view}>
+    <div ref={pageRef} className="topology-screen" data-layout={view}>
       <div className="topology-toolbar" role="group" aria-label="Topology controls">
         <div className="topology-segment" role="group" aria-label="Time">
           <button type="button" aria-pressed={mode === 'current'} disabled={held} title={held ? HELD : undefined} onClick={() => setMode('current')}>Current</button>

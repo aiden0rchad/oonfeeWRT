@@ -1,31 +1,9 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
-import { Banner, Button, Notice, PageHeader, SlideOver, Stat, Status, Unknown } from './ui'
+import { Banner, Button, Notice, Status, Unknown } from './ui'
 import { axisLabels, widenTo } from './Chart'
 import { axisPercent } from '../lib/format'
-
-describe('PageHeader', () => {
-  it('renders the purpose and a visible action in separate regions, and no heading', () => {
-    const onAction = vi.fn()
-    const { container } = render(
-      <PageHeader
-        purpose="Managed inventory and live details."
-        actions={<Button onClick={onAction}>Adopt a device</Button>}
-      />,
-    )
-
-    // The page title lives in the shell's top bar; the header owns no <h1>.
-    expect(screen.queryByRole('heading')).toBeNull()
-    const header = container.querySelector('.page-header') as HTMLElement
-    expect(within(header).getByText('Managed inventory and live details.').closest('.page-header-purpose')).toBeTruthy()
-    const action = within(header).getByRole('button', { name: 'Adopt a device' })
-    expect(action.closest('.page-header-actions')).toBeTruthy()
-    expect(header.querySelector('.page-header-purpose')?.contains(action)).toBe(false)
-    fireEvent.click(action)
-    expect(onAction).toHaveBeenCalledTimes(1)
-  })
-})
 
 describe('Status', () => {
   const tone = (value: string) => {
@@ -301,102 +279,6 @@ describe('Notice', () => {
   })
 })
 
-describe('SlideOver', () => {
-  it('keeps keyboard focus inside, preserves it across renders, and restores the opener', () => {
-    function Example() {
-      const [open, setOpen] = useState(false)
-      const [checked, setChecked] = useState(false)
-      return (
-        <>
-          <button onClick={() => setOpen(true)}>Open panel</button>
-          {open && (
-            <SlideOver title="Policy details" onClose={() => setOpen(false)}>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  onChange={(event) => setChecked(event.target.checked)}
-                />
-                Destination
-              </label>
-              <button>Last action</button>
-            </SlideOver>
-          )}
-        </>
-      )
-    }
-
-    render(<Example />)
-    const opener = screen.getByText('Open panel')
-    opener.focus()
-    fireEvent.click(opener)
-
-    const dialog = screen.getByRole('dialog', { name: 'Policy details' })
-    const close = within(dialog).getByRole('button', { name: 'Close' })
-    const checkbox = within(dialog).getByRole('checkbox')
-    const last = within(dialog).getByText('Last action')
-    expect(document.activeElement).toBe(close)
-
-    last.focus()
-    fireEvent.keyDown(window, { key: 'Tab' })
-    expect(document.activeElement).toBe(close)
-    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true })
-    expect(document.activeElement).toBe(last)
-
-    checkbox.focus()
-    fireEvent.click(checkbox)
-    expect(document.activeElement).toBe(checkbox)
-
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(document.activeElement).toBe(opener)
-  })
-
-  it('leaves Escape and Tab alone when something opened over it already handled the key', () => {
-    const onClose = vi.fn()
-    render(
-      <>
-        <button>Outside</button>
-        <SlideOver title="Details" onClose={onClose}><button>Inside</button></SlideOver>
-      </>,
-    )
-    const outside = screen.getByText('Outside')
-
-    // A disclosure opened over the panel takes the key first and marks it handled.
-    const takeKey = (event: KeyboardEvent) => event.preventDefault()
-    document.addEventListener('keydown', takeKey)
-    outside.focus()
-    fireEvent.keyDown(outside, { key: 'Tab' })
-    expect(document.activeElement).toBe(outside)
-    fireEvent.keyDown(outside, { key: 'Escape' })
-    expect(onClose).not.toHaveBeenCalled()
-    document.removeEventListener('keydown', takeKey)
-
-    // Unhandled, a Tab from outside is pulled into the panel and Escape closes it.
-    fireEvent.keyDown(outside, { key: 'Tab' })
-    expect(document.activeElement).not.toBe(outside)
-    fireEvent.keyDown(outside, { key: 'Escape' })
-    expect(onClose).toHaveBeenCalledTimes(1)
-  })
-
-  it('traps nothing and ignores Escape while its page is inert (the navigation drawer is open over it)', () => {
-    const onClose = vi.fn()
-    render(
-      <>
-        <button>Outside</button>
-        <div inert><SlideOver title="Details" onClose={onClose}><button>Inside</button></SlideOver></div>
-      </>,
-    )
-    const outside = screen.getByText('Outside')
-    outside.focus()
-    // Not prevented: the browser moves focus, the panel does not take it.
-    expect(fireEvent.keyDown(outside, { key: 'Tab' })).toBe(true)
-    expect(document.activeElement).toBe(outside)
-    fireEvent.keyDown(outside, { key: 'Escape' })
-    expect(onClose).not.toHaveBeenCalled()
-  })
-})
-
 describe('Unknown', () => {
   it('exposes the reason to assistive technology and on focus or click', () => {
     render(<Unknown why="the source did not answer" />)
@@ -416,22 +298,6 @@ describe('Unknown', () => {
     expect(screen.getByRole('tooltip').textContent).toBe('the source did not answer')
     fireEvent.blur(trigger)
     expect(screen.queryByRole('tooltip')).toBeNull()
-  })
-})
-
-describe('Stat', () => {
-  // A count that excludes something has to say so next to itself. The dashboard
-  // scopes "Devices on the LAN" to this network, and without the sub-line the
-  // number is simply smaller than the previous build's with nothing to
-  // distinguish a correct rescoping from lost devices.
-  it('renders the sub-line naming what a number leaves out', () => {
-    render(<Stat label="Devices on the LAN" value={3} sub="7 upstream not counted" />)
-    expect(screen.getByText('7 upstream not counted')).toBeTruthy()
-  })
-
-  it('omits the sub-line entirely when there is nothing to add', () => {
-    const { container } = render(<Stat label="Devices online" value="2/2" />)
-    expect(container.textContent).toBe('Devices online2/2')
   })
 })
 

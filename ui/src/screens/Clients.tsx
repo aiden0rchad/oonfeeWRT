@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from '../lib/api'
 import type { Client, ClientPage, Device, PolicyClient } from '../lib/api'
-import { Banner, Button, PageHeader, Status, Unknown } from '../components/ui'
+import { Banner, Button, Status, Unknown } from '../components/ui'
 import { PanelSection, PropertyPanel, PropList, PropRow, useWidePanelMode } from '../components/PropertyPanel'
 import { DataGrid } from '../components/DataGrid'
 import { useColumnPrefs, useUrlFilters } from '../components/gridHooks'
@@ -342,7 +342,6 @@ export function Clients({
 
   return (
     <div ref={pageRef} className="inventory-page">
-      <PageHeader purpose="Current wired and wireless clients with scoped network and access-point evidence." />
       {/* The server decides what this says: the remedy differs by cause, and
           "Open a device to populate them" used to be appended to all of them.
           On a fleet whose radios have no associated stations at all, opening a

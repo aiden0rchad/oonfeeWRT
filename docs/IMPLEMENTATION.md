@@ -1289,15 +1289,15 @@ conveniences:
 ## 9. UI implementation notes
 
 Structure mirrors UI-SPEC's navigation map; one route per screen, shared
-components: `DataGrid` (TanStack core + virtualizer, column persistence in
+components: `DataGrid` (one table with filter chips whose counts say whether
+they cover the table or only the loaded page, and column persistence in
 localStorage), `TimeChart` (uPlot wrapper: crosshair, min/max band rendering,
-rollup switching keyed to the range selector), `SlideOver`, `FilterRail`
-(options with live counts from aggregate endpoints — never counted client-side
-from the loaded page).
+rollup switching keyed to the range selector), `PropertyPanel` (docked, overlay
+or full-screen by width) and `Sheet` (tasks and editors).
 
-Design tokens: copy the CSS custom-property block from UI-SPEC §3 verbatim into
-`ui/src/lib/tokens.css`. The categorical palette there is validated — do not
-substitute hues without re-running the palette validator.
+Design tokens live in `ui/src/lib/tokens.css`; UI-SPEC §3 lists them. The
+categorical palette there is validated — do not substitute hues without
+re-running the palette validator.
 
 Dashboard chart: implement option **B** (stacked panels, shared crosshair) as
 default with the "Combined axes" toggle rendering option A, per UI-SPEC §4's

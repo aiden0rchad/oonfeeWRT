@@ -301,8 +301,8 @@ function SettingsView({
           onRefresh={onRefreshUpdates}
           session={session}
         />}
-        {tab === 'firmware' && session && <Firmware session={session} embedded />}
-        {tab === 'integrations' && session && <Integrations devices={devices} session={session} embedded />}
+        {tab === 'firmware' && session && <Firmware session={session} />}
+        {tab === 'integrations' && session && <Integrations devices={devices} session={session} />}
       </div>
     </div>
   </div>
@@ -2500,7 +2500,7 @@ function MeshHealth() {
  *  alongside the state, so a screen cannot disagree with another screen about
  *  how serious the same fact is. */
 const meshTone: Record<string, string> = {
-  ok: 'var(--ok, #3fb950)',
+  ok: 'var(--good)',
   normal: 'var(--text-secondary)',
   muted: 'var(--text-muted)',
   warning: 'var(--warning)',

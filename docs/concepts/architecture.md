@@ -76,26 +76,26 @@ The React/TypeScript interface is built into `ui/dist` and embedded in the Go
 binary. It talks to the controller over same-origin REST and WebSocket
 connections, so a normal deployment has no cross-origin configuration.
 
-The Precision sidebar introduced in v0.1.7 and retained in v0.1.8 groups Dashboard, Devices, Client Devices,
-Topology, Radios, Policy Engine, and Adopt a device under **Workspace**.
-Statistics, Reports, and Alerts form **Insights**. Firmware and Integrations
-are **Settings** tabs: canonical URLs use `/settings?section=firmware` and
-`/settings?section=integrations`, with legacy standalone aliases retained.
-Network is the default Settings tab; Diagnostics and Backup & Restore retain
-their role gates. Settings navigation never automatically runs an optional check.
-Settings, Accounts, and Logs form the Controller group, in that order, at the
-foot of the sidebar, followed by a compact profile shortcut to Accounts.
-Accounts opens My account for every signed-in role, with
-an additional Manage accounts tab for owners. These controls remain under
-Settings in v0.1.5; the move does not change their permissions. Statistics reads
+The redesigned interface (unreleased; the v0.1.7–v0.1.8 releases use the
+Precision sidebar) has an eight-destination rail: Dashboard, Devices, Clients,
+Topology, Radios, Policy, Insights (Statistics, Reports, Alerts and Logs as
+tabs) and Settings. Adoption is a sheet opened from Devices; `/adopt` still
+opens it. Settings sections have canonical URLs such as
+`/settings?section=firmware`, with the legacy `/firmware` and `/integrations`
+aliases retained. Site is the default section; Diagnostics, Backup and
+restore and Accounts (Manage accounts) keep their role gates. Settings
+navigation never automatically runs an optional check. My account opens from
+the avatar menu for every signed-in role; moving it does not change its
+permissions. Statistics reads
 retained WAN, system, exact-interface, and stable-radio rollups without raising a device's
 polling tier. What appears in each workspace depends on measured device
 capabilities; unavailable evidence is not silently replaced with zeroes.
-Principal routes share one PageHeader/action pattern and have responsive
-light/dark browser coverage.
+Every screen has one form: its title is the top bar's heading, and lists open
+a shared property panel. Principal routes have responsive light/dark browser
+coverage.
 
-Browser preferences are not controller desired state. Theme,
-navigation expansion, inventory view, and topology arrangement live locally
+Browser preferences are not controller desired state. Theme, density, table
+columns, navigation expansion, and topology arrangement live locally
 when storage is available. Navigation expansion and topology arrangement use
 an account-scoped key; Current and History maps have separate positions.
 These preferences do not synchronize to another browser or survive clearing

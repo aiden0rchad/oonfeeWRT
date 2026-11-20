@@ -19,7 +19,8 @@ import type {
   SiteZonePolicy,
   StaticRoute,
 } from '../lib/api'
-import { Banner, Button, Card, DetailsPopover, Field, SlideOver, Status } from '../components/ui'
+import { Banner, Button, Card, DetailsPopover, Field, Status } from '../components/ui'
+import { Sheet } from '../components/Sheet'
 import { DataGrid } from '../components/DataGrid'
 import type { Column } from '../components/DataGrid'
 import { PageTabs } from '../components/PageTabs'
@@ -273,40 +274,42 @@ export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void
       </section>
 
       {edited && (
-        <SlideOver title={`Traffic from ${edited.name}`} onClose={() => !busy && setEditing(null)}>
-          <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-            Choose every destination that devices in <strong>{edited.name}</strong> may initiate
-            traffic to. Replies to established traffic are allowed automatically.
-          </div>
-          {editError && <div role="alert"><Banner tone="critical">{editError}</Banner></div>}
-          <fieldset style={fieldsetStyle}>
-            <legend style={legendStyle}>Forward to</legend>
-            {zones.filter((zone) => zone.name !== edited.name).map((zone) => (
+        <Sheet title={`Traffic from ${edited.name}`} closable={!busy} onClose={() => setEditing(null)}>
+          <div style={{ display: 'grid', gap: 13 }}>
+            <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+              Choose every destination that devices in <strong>{edited.name}</strong> may initiate
+              traffic to. Replies to established traffic are allowed automatically.
+            </div>
+            {editError && <div role="alert"><Banner tone="critical">{editError}</Banner></div>}
+            <fieldset style={fieldsetStyle}>
+              <legend style={legendStyle}>Forward to</legend>
+              {zones.filter((zone) => zone.name !== edited.name).map((zone) => (
+                <DestinationToggle
+                  key={zone.name}
+                  name={zone.name}
+                  label={zone.name}
+                  checked={draft.includes(zone.name)}
+                  disabled={busy}
+                  onChange={(checked) => setDraft(toggleDestination(draft, zone.name, checked))}
+                />
+              ))}
               <DestinationToggle
-                key={zone.name}
-                name={zone.name}
-                label={zone.name}
-                checked={draft.includes(zone.name)}
+                name={WAN}
+                label={WAN_LABEL}
+                checked={draft.includes(WAN)}
                 disabled={busy}
-                onChange={(checked) => setDraft(toggleDestination(draft, zone.name, checked))}
+                onChange={(checked) => setDraft(toggleDestination(draft, WAN, checked))}
               />
-            ))}
-            <DestinationToggle
-              name={WAN}
-              label={WAN_LABEL}
-              checked={draft.includes(WAN)}
-              disabled={busy}
-              onChange={(checked) => setDraft(toggleDestination(draft, WAN, checked))}
-            />
-          </fieldset>
-          <Banner tone="accent">
-            Save records desired state only. Use Preview and Apply before any router changes.
-          </Banner>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <Button kind="primary" disabled={busy} onClick={saveZone}>
-              {busy ? 'Saving…' : 'Save source policy'}
-            </Button>
-            <Button disabled={busy} onClick={() => setEditing(null)}>Cancel</Button>
+            </fieldset>
+            <Banner tone="accent">
+              Save records desired state only. Use Preview and Apply before any router changes.
+            </Banner>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Button kind="primary" disabled={busy} onClick={saveZone}>
+                {busy ? 'Saving…' : 'Save source policy'}
+              </Button>
+              <Button disabled={busy} onClick={() => setEditing(null)}>Cancel</Button>
+            </div>
           </div>
           {edited.explicit ? (
             <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
@@ -333,7 +336,7 @@ export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void
               This source already uses the legacy default: forward to {WAN_LABEL}.
             </div>
           )}
-        </SlideOver>
+        </Sheet>
       )}
     </div>
   )
@@ -651,7 +654,7 @@ function PolicyEditor({
   }
 
   return (
-    <SlideOver title={creating ? 'Create policy rule' : `Edit ${draft.name}`} onClose={() => !busy && onClose()}>
+    <Sheet title={creating ? 'Create policy rule' : `Edit ${draft.name}`} closable={!busy} onClose={onClose}>
       <form onSubmit={save} style={{ display: 'grid', gap: 13 }}>
         {error && <div role="alert"><Banner tone="critical">{error}</Banner></div>}
         {creating && (
@@ -739,7 +742,7 @@ function PolicyEditor({
           )}
         </div>
       )}
-    </SlideOver>
+    </Sheet>
   )
 }
 
@@ -1596,7 +1599,7 @@ function PolicySetEditor({
   }
 
   return (
-    <SlideOver title={initial ? `Edit named set · ${initial.name}` : 'Create named client set'} onClose={() => !busy && onClose()}>
+    <Sheet title={initial ? `Edit named set · ${initial.name}` : 'Create named client set'} closable={!busy} onClose={onClose}>
       <form onSubmit={save} style={{ display: 'grid', gap: 13 }}>
         {error && <div role="alert"><Banner tone="critical">{error}</Banner></div>}
         <Field
@@ -1659,7 +1662,7 @@ function PolicySetEditor({
           <Button disabled={busy} onClick={onClose}>Cancel</Button>
         </div>
       </form>
-    </SlideOver>
+    </Sheet>
   )
 }
 
@@ -1670,9 +1673,9 @@ function ClientPolicyEditor({ client, onClose, onSaved }: {
 }) {
   const [busy, setBusy] = useState(false)
   return (
-    <SlideOver title={`Client policy · ${client.name || client.mac}`} onClose={() => !busy && onClose()}>
+    <Sheet title={`Client policy · ${client.name || client.mac}`} closable={!busy} onClose={onClose}>
       <ClientPolicyForm client={client} onSaved={onSaved} onCancel={onClose} onBusy={setBusy} />
-    </SlideOver>
+    </Sheet>
   )
 }
 

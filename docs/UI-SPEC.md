@@ -1,12 +1,15 @@
 # oonfeeWRT — UI Specification
 
-> **Devices table (unreleased, Phase 2a of the interface redesign):** The
-> Devices screen is one table with search, a Status filter chip, a **Columns**
-> menu and a two-line list below 720 px. It replaces the Cards/List switch, the
-> fleet summary tiles, the filter rail and **Customize Columns** that this
-> document describes for Devices below; those passages, and the v0.1.6–v0.1.8
-> notes after this one, are history and are not the current Devices behavior.
-> The device panel, adoption, management-mode fences and approvals are unchanged.
+> **Interface redesign (unreleased, Phases 1a–3g):** the app shell, tokens,
+> navigation map, search and tables in sections 1, 2, 3 and 5 below describe
+> the redesigned interface. Every screen has one form: there is no Clean/Full
+> view switch, no per-screen purpose line under the title, no filter rail and
+> no slide-over. Devices and Clients are one table each with filter chips, a
+> **Columns** menu and a two-line list below 720 px; a selected row opens the
+> property panel; adoption is a sheet opened from Devices. The release notes
+> that follow (v0.1.6–v0.1.8) and the screenshots they point to describe the
+> released Precision interface and are history. Device management-mode
+> fences, approvals and every confirmation are unchanged.
 
 > **v0.1.8 behavior corrections (2026-09-17):** The Devices screen accepts a
 > null or omitted LLDP package list and labels an empty controller-added list
@@ -191,10 +194,10 @@ proof. The UI must still let an operator clear existing block/fixed-address
 intent one client at a time. Partial client inventory, referenced-set deletion,
 changed compile inputs, and stale Preview state must remain visible blockers.
 
-Statistics, Devices, Topology, Radios, Policy Engine, Accounts, Settings,
-adoption, and Logs use the shared PageHeader/action hierarchy; the Dashboard
-has no PageHeader, its headline is the page heading. Desktop and
-mobile browser coverage now runs in light and dark themes; tokens, focus,
+Every screen's title is the top bar's `<h1>`; a screen renders no heading of
+its own and no purpose line under it. On the Dashboard the headline sentence
+is the page's `<h1>` instead, and the top bar only names the screen. Desktop
+and mobile browser coverage runs in light and dark themes; tokens, focus,
 status-without-color, and responsive no-overflow behavior remain release
 gates.
 
@@ -220,49 +223,58 @@ not health-warning colours, while retaining exact missing-interval counts.
 ## 1. Frame
 
 ```
-┌────────────────────────────────────────────────────────────────────────┐
-│ [Site ▾] [App tabs]            oonfeeWRT            [◐ theme] [avatar]  │  48px topbar
-├──┬──────────────────────┬──────────────────────────────────────────────┤
-│  │                      │                                              │
-│I │  Context rail        │   Content                                    │
-│c │  264px, collapsible  │   fills                                      │
-│o │  «                   │                                              │
-│n │  filters / cards     │   ┌────────────────────────────┐             │
-│  │                      │   │  Detail slide-over  370px  │  ← optional │
-│64│                      │   └────────────────────────────┘             │
-│px│                      │                                              │
-└──┴──────────────────────┴──────────────────────────────────────────────┘
+┌──┬─────────────────────────────────────────────────────────────────────┐
+│  │ Title / breadcrumb      [Search  ⌘K]                 [avatar]       │  48px top bar
+│R ├───────────────────────────────────────────────┬─────────────────────┤
+│a │ [Page tabs, where a destination has them]     │                     │
+│i │                                               │  Property panel     │
+│l │  Content                                      │  440px, docked      │
+│  │                                               │  at 1280px and up   │
+│56│                                               │                     │
+└──┴───────────────────────────────────────────────┴─────────────────────┘
 ```
 
-**Navigation rail (56px collapsed / 184px expanded).** Workspace contains
-Dashboard, Devices, Client Devices, Topology, Radios, Policy Engine, and Adopt
-a device. Insights contains Statistics, Reports, and Alerts. Settings,
-Accounts, and Logs remain at the foot, followed by the signed-in account's
-initial, username, and role. The profile opens Accounts; it is not a second
-account switcher. On short viewports the workspace list scrolls without
-pushing the controller tools away. Desktop navigation rows are 34px high with
-18px thin-stroke SVG icons; touch targets are at least 44px. Expanded section
-labels become separators in the icon rail, while accessible names, titles,
-active states, and keyboard focus remain available. Collapse preference is
-stored locally per controller origin and username. The mobile drawer keeps
-visible labels, traps focus, and returns focus when dismissed.
+**Breakpoints.** 720, 1024, 1280 and 1600 px and nothing else. A rule for
+phones is `max-width: 719.98px`; from 720 up it is `min-width: 720px`.
 
-**Context rail (264px).** Screen-specific. Two personalities:
-- *Filter rail* (Topology, Clients, Devices, Observability, Insights, Flows,
-  Logs) — stacked collapsible filter groups, each option with a live count,
-  sticky footer links (`Clear Filters`, `Customize Columns`, `Download`).
-- *Card rail* (Dashboard) — stacked summary cards.
+**Navigation rail (56px collapsed / 184px expanded).** Eight destinations:
+Dashboard, Devices, Clients, Topology, Radios, Policy, Insights and Settings.
+The rail holds nothing else; the account lives in the avatar menu in the top
+bar. Rows are 34px high with 18px thin-stroke SVG icons; touch targets are at
+least 44px. The collapse preference is stored locally per controller origin
+and username. Below 720 px the rail is a drawer opened from the menu button;
+it keeps visible labels, traps focus, and returns focus when dismissed. While
+an alert incident is open, Insights (and below 720 px the menu button) carries
+a dot with a text alternative.
 
-Collapse chevron `«` sits on the rail's outer edge, vertically near the top.
+**Top bar (48px).** The page title at 15px semibold, or a breadcrumb
+(`Settings / Networks`, `Devices / Studio gateway`) whose parent link returns
+focus to the parent's heading; the **Search** control; a `Demo data` label in
+the isolated demo; and the avatar menu (Account, Theme: System, Light or Dark,
+Density: Comfortable or Compact, Sign out). Navigation moves focus to the
+page's `<h1>`; moving between the tabs of one destination keeps it on the tab
+strip.
 
-**Detail slide-over (370px).** Enters from the right over the content area,
-never over the rail. Header = entity name + close. Sub-navigation as an icon
-segmented control (overview / stats / settings). Body = stacked property groups
-and mini-charts. Used for: device detail, client detail, log entry detail.
+**Page tabs.** Insights (Statistics, Reports, Alerts, Logs), Policy (Objects,
+Master table, Zone matrix) and the device and client panels use one tab strip.
+Settings uses a section list beside the content instead.
 
-**Content header.** Left: sub-tab segmented control (`Topology | Infrastructure`,
-`Main | IP Table`, `Flows | Activity`). Right: time range segmented control
-(`1h 1D 1W 1M` + calendar icon) and series toggles.
+**Property panel (440px).** One component for a device, a client, a topology
+link, an alert rule, an event or an account. Docked and non-modal at 1280 px
+and wider, with the list beside it still usable; a modal overlay from 720 px; a
+full-screen sheet below. Header: subject, state, previous and next, close;
+then page tabs; then a body that scrolls. It opens with focus on its heading
+and on closing returns focus to the subject's row. A device or client panel is
+named in the URL, so it is deep-linkable.
+
+**Sheet (560px).** Tasks that take a form (adoption, editors, the change
+review) open in a sheet from the right edge below the top bar, full width
+below 720 px. Tab is trapped, Escape closes unless a request is running, and
+focus returns to the control that opened it. While a sheet's request runs
+(adopting, saving a Policy editor) its result can only appear in that sheet,
+so nothing leaves the page: Back and Forward are undone, the top bar and the
+rail are inert, and the search shortcut does nothing until the controller
+answers.
 
 **Progressive disclosure.** Use one `Notice`/`Disclosure` primitive instead of
 ad hoc prose or character-count truncation. Its authored one- or two-line
@@ -289,48 +301,50 @@ their warnings or controls.
 
 ## 2. Navigation map
 
-The v0.1.8 interface exposes **Dashboard**, **Statistics**, **Reports**,
-**Alerts**, **Topology**,
-**Radios**, **Devices**, **Client Devices**, **Policy Engine**, **Adopt a
-device**, **Settings**, **Accounts**, and **Logs**. The stable v0.1.5 artifacts do
-not contain Statistics, the standalone Accounts route, or the bottom-anchored Controller
-group; account controls remain inside Settings in that release. In v0.1.8,
-`/accounts` opens **My account** for every signed-in role and adds
-the owner-only **Manage accounts** tab. `/settings` contains **Network**,
-**Firmware**, **Integrations**, **Diagnostics** for owner/admin, and **Backup &
-Restore** for owner. Settings deep links use `?section=firmware`,
-`?section=integrations`, `?section=diagnostics`, or `?section=backups`;
-the older `/firmware` and `/integrations` URLs still open the matching section.
-Moving sections does not change authorization or automatically run checks.
-Reload and browser Back/Forward preserve the chosen section. A forbidden
-maintenance section falls back to Network using history replacement, so Back
-does not return repeatedly to a denied tab. Keyboard tab selection retains
-focus rather than moving it to the page heading.
+The rail has eight destinations: **Dashboard**, **Devices**, **Clients**,
+**Topology**, **Radios**, **Policy**, **Insights** and **Settings**.
 
-Workspace groups Dashboard, Devices, Client Devices, Topology, Radios, Policy
-Engine, and Adopt a device. Insights groups Statistics, Reports, and Alerts.
-Settings, Accounts, and Logs stay at the bottom, followed by the compact
-signed-in profile shortcut to Accounts. The profile is not an account switcher.
+| Destination | Routes | Inside |
+|---|---|---|
+| Dashboard | `/` | headline, fleet summary, Needs attention, Internet, Access points, Speed test, Recent activity |
+| Devices | `/devices`; `?open=<id>&tab=<tab>` opens a device's panel; `/adopt` opens the adoption sheet over Devices | device table and property panel (Overview, Insights, Manage) |
+| Clients | `/clients`; `?open=<mac>&tab=<tab>` opens a client's panel | client table and property panel (Overview, Insights, Manage) |
+| Topology | `/topology` | map or table, Current or History, link panel |
+| Radios | `/radios` | channel plan and radio table |
+| Policy | `/policy` | tabs Objects, Master table, Zone matrix |
+| Insights | `/statistics`, `/reports`, `/alerts`, `/logs`; `/insights` lands on Statistics | tabs Statistics, Reports, Alerts, Logs |
+| Settings | `/settings`, `/settings?section=<id>` | sections below |
 
-There is no Clean/Full view switch: Devices, Clients and Alerts have one form
-each. The avatar menu holds Account, Theme and Sign out. A value stored by the
-retired switch (`oonfeewrt:view` in local storage) is removed on first load and
-changes nothing.
+Settings sections, in order: **Site** (the default, no `section` value),
+**Networks** (`networks`), **Wireless** (`wireless`), **Access point groups**
+(`groups`), **Integrations** (`integrations`), **Firmware** (`firmware`), then
+under Controller **Updates** (`updates`), **Diagnostics** (`diagnostics`,
+owner and admin), **Backup and restore** (`backups`, owner) and **Accounts**
+(`accounts`, owner: Manage accounts on the standard table). The older
+`/firmware` and `/integrations` URLs open the matching section. Moving
+sections does not change authorization or automatically run checks. Reload
+and browser Back/Forward preserve the chosen section. A section the role may
+not open falls back to Site using history replacement, so Back does not
+return repeatedly to a denied section.
+
+**My account** (`/accounts`: profile, password, own sessions; every
+signed-in role) opens from the avatar menu; it is not in the rail.
 
 **Search.** Cmd+K on Apple platforms, Ctrl+K elsewhere, or the **Search**
-button in the top bar (icon-only at 720px and below) opens one search over
+control in the top bar (a 44px icon button below 720 px) opens one search over
 every screen, the Settings sections the signed-in role may open, adopted
 devices, and clients seen in the last 24 hours. It behaves the same on every
-screen. Results are grouped Screens, Devices, Clients, eight per
+screen. Results are grouped Screens, Settings, Devices, Clients, eight per
 group; a match in the name outranks one in a MAC, address, or group, and online
-outranks offline at equal strength. Choosing a device opens its detail panel on
-Devices; choosing a client opens its observability panel on Client Devices.
-Clients are fetched when the search opens (one page, at most 5000, reused for
-30 seconds) and matched in the browser; a larger inventory is stated, never
-silently truncated. The search is a modal dialog: Escape, the backdrop, the
-close button and the shortcut again dismiss it and return focus, and no key
-typed in it reaches a panel behind it. The shortcut does nothing while another
-modal is open, so it cannot discard an editor in progress.
+outranks offline at equal strength. Choosing a device opens its property panel
+on Devices; choosing a client opens its panel on Clients; choosing a Settings
+entry opens that section. Clients are fetched when the search opens (one page,
+at most 5000, reused for 30 seconds) and matched in the browser; a larger
+inventory is stated, never silently truncated. The search is a modal dialog:
+Escape, the backdrop, the close button and the shortcut again dismiss it and
+return focus, and no key typed in it reaches a panel behind it. The shortcut
+does nothing while another modal is open, so it cannot discard an editor in
+progress.
 
 The larger map below is the long-term target; entries absent from v0.1.8
 remain specifications only.
@@ -378,40 +392,45 @@ maze. Build this page early — it doubles as your integration test surface.
 
 ## 3. Design tokens
 
-### Surfaces & ink (dark — the primary theme)
+The source of truth is `ui/src/lib/tokens.css`; the contrast ratio of every
+pair was computed for the redesign's design direction (section 3). Text is at
+least 4.5:1 on every surface it can sit on; control boundaries and graphics
+are at least 3:1.
 
-```css
---surface-0:      #0F1114;   /* app background */
---surface-1:      #16181C;   /* cards, rails, tables */
---surface-2:      #1E2126;   /* raised: hover rows, popovers */
---border:         #2A2E35;
---border-strong:  #3A3F48;
+### Surfaces & ink
 
---text-primary:   #F2F4F7;
---text-secondary: #A0A6B0;
---text-muted:     #6B7280;
+| Token | Dark (primary) | Light | Use |
+|---|---|---|---|
+| `--surface-0` | `#0f1114` | `#ffffff` | app background |
+| `--surface-1` | `#16181c` | `#ffffff` | cards, rail, tables |
+| `--surface-2` | `#1e2126` | `#f4f5f7` | raised: hover rows, popovers, code blocks |
+| `--border` | `#272b31` | `#e3e6ea` | hairlines |
+| `--border-strong` | `#666d78` | `#848b97` | control boundaries (≥3:1) |
+| `--text-primary` | `#f2f4f7` | `#14171c` | |
+| `--text-secondary` | `#a0a6b0` | `#545b66` | labels |
+| `--text-muted` | `#8a919d` | `#656c78` | small muted copy (≥4.5:1) |
+| `--accent` | `#3987e5` | `#2a78d6` | focus ring, selection, chart line |
+| `--accent-soft` | `#1d3b63` | `#d7e6fa` | selected row, chart area |
+| `--accent-text` | `#78b6ff` | `#1d5fae` | links and accent copy |
+| `--control-accent` | `#1f6fc8` | `#246bc0` | primary button fill (white label) |
+| `--control-critical` | `#b83c3c` | `#b93a3a` | destructive button fill (white label) |
 
---accent:         #3987e5;   /* links, selected chips, primary buttons */
---accent-soft:    #1D3B63;   /* selected row / chip background */
-```
-
-Light theme mirrors this from the same ramps; it is **selected, not an inverted
-flip** — re-validate every series color against the light surface before shipping
-it.
+Light is **selected, not an inverted flip**: every value, series colours
+included, is validated against the light surfaces separately.
 
 ### Status (reserved — never reused as a series color)
 
-```css
---good:     #199e70;   /* online, Excellent, allow */
---warning:  #c98500;   /* degraded, medium severity */
---serious:  #d95926;   /* poor experience, high interference */
---critical: #e66767;   /* offline, blocked, threat */
-```
+| Token | Dark | Light | Means |
+|---|---|---|---|
+| `--good` | `#199e70` | `#0f7a55` | used sparingly: recovered, a passed verification |
+| `--warning` | `#c98500` | `#8f5e00` | degraded, pending, stale beyond its limit |
+| `--critical` | `#e66767` | `#b93a3a` | offline, failed, blocked |
+| unknown | hollow dot, `--text-muted` ring | | not measured, not reported |
 
-Status always ships with an icon or text label. The dot alone is never the only
-signal — UniFi leans on color-only dots in several tables and it is a genuine
-accessibility flaw. Don't inherit it: pair every dot with a text status in the
-row or an accessible label.
+There are three severities and a neutral unknown; there is no fourth
+("serious") level. Status always ships with a word: the dot is hidden from
+assistive technology and the state is printed beside it. A dot alone is never
+the only signal.
 
 ### Categorical series palette (validated)
 
@@ -445,41 +464,39 @@ gray midpoint.
 
 ### Type & density
 
+One system font stack (do not ship Ubiquiti's typeface), five sizes and three
+weights: `--text-xs` 12px, `--text-sm` 13px (body), `--text-md` 15px,
+`--text-lg` 20px, `--text-xl` 24px; 400, 500, 600. Numbers use
+`font-variant-numeric: tabular-nums`; numeric columns are right-aligned.
+
 | Role | Size | Weight |
 |---|---|---|
-| Page title | 26px | 650 |
-| Page purpose | 12px | 400, `--text-muted` |
-| Table header | 11px | 600, `--text-secondary` |
-| Table cell | 13px | 400 |
-| Card title | 13px | 600 |
+| Page title (top bar) | 15px | 600 |
+| Dashboard headline | 24px (20px below 720 px) | 600 |
+| Table cell, body | 13px | 400 |
 | Property label | 12px | 400, `--text-secondary` |
-| Property value | 12–13px | 500, `--text-primary` |
-| Hero number | 28–34px | 600, tabular-nums |
+| Property value | 13px | 400, `--text-primary` |
 
-Row height 32–34px. Numeric columns right-aligned, `font-variant-numeric:
-tabular-nums`. System font stack — do not ship Ubiquiti's typeface.
+Density is a user setting in the avatar menu and changes four tokens only:
 
-### Shape
+| Token | Comfortable (default) | Compact |
+|---|---|---|
+| `--row-height` | 36px | 32px |
+| `--cell-pad-x` | 12px | 8px |
+| `--prop-row-min` | 28px | 24px |
+| `--section-gap` | 24px | 16px |
 
-Shared cards: 6px radius, 1px `--border`, no drop shadow. Headers use 11px ×
-14px padding and bodies use 14px, reduced to 12px on small screens. The main
-workspace uses 22px vertical / 26px horizontal padding on desktop and 14px on
-mobile. Fleet metrics share one quiet surface with a single outer border and
-inset vertical dividers, rather than five individually outlined cards. Muted
-14px icons align with the first line of semibold 15px labels; labels are white
-in dark mode and dark in light mode. Right-aligned 28px values provide the
-primary emphasis. A reserved helper-text row keeps labels aligned even when
-no explanation is needed; longer evidence explanations remain untruncated.
-Ordinary metric cells are approximately 80px high and expand for wrapped text.
-On narrower five-column desktop layouts, decorative icons are hidden and the
-LAN metric gets slightly more width to accommodate wider native system fonts
-without reducing label size or clipping text.
-At narrow widths, the strip becomes two columns with a full-width final metric,
-then a single column on phones, using horizontal row separators.
-Shared buttons use a 5px radius and 32px desktop minimum; touch controls retain
-a 44px minimum.
-Text inputs are 36px tall and native selects follow the active color scheme.
-Hover transitions are brief and respect reduced-motion preferences.
+A coarse pointer's 44px targets win over either value.
+
+### Space, shape, motion
+
+Spacing comes from `--space-1` … `--space-8`: 2, 4, 8, 12, 16, 24, 32, 48 px.
+The page gutter is 24px, 16px below 720 px. Radii: `--radius-1` 2px,
+`--radius-2` 4px (buttons), `--radius-card` 6px. Cards have a 1px `--border`
+and no shadow; popovers, panels as overlays, sheets and dialogs are raised
+with `--shadow-raised`. Buttons are 32px high on desktop; touch
+controls are at least 44px. Motion durations are 120, 160 and 180 ms on one
+easing curve, and all three are 0 ms under `prefers-reduced-motion`.
 
 ---
 
@@ -565,22 +582,23 @@ Requirements:
   and most of a screen out by the bottom. Windowing also breaks find-in-page,
   which the grid has to admit on screen rather than let a reader conclude a
   value is absent.
-- Server-side pagination with page size selector (default 100).
-- Column show/hide + reorder, persisted per user (`Customize Columns`).
-- Multi-select filter rail driving the query, with **live counts per filter
-  option** — this is a big part of why UniFi feels responsive, and it means your
-  filter counts must come from an aggregate query, not from counting the loaded page.
-  Two things this requirement does not say, both learned the hard way
-  (STATUS §5b): each facet must be counted with the *other* filters applied but
-  **not its own**, or selecting an option zeroes every alternative and the rail
-  becomes one-way; and the **selected** option must stay in the list even at a
-  count of zero, or choosing it makes it vanish and leaves an empty grid with
-  nothing to explain why.
+- Pagination with a page size selector (50, 100, 250, 500).
+- Column show/hide, order and width, persisted per browser and grid
+  (**Columns** menu; `oonfee.columns.<grid>` in local storage).
+- Filter chips (**Add filter**) driving the query, with **counts per filter
+  option**. The grid says whether a count covers the whole table or only the
+  loaded page; a count taken from the loaded page is never presented as a
+  count of the table. Each facet must be counted with the *other* filters
+  applied but **not its own**, or selecting an option zeroes every alternative;
+  and the **selected** option stays in the list even at a count of zero, or
+  choosing it makes it vanish and leaves an empty grid with nothing to explain
+  why (STATUS §5b).
 - Row leading indicator: status dot + label.
 - Semantic value coloring: link speeds, experience ratings, allow/block actions,
   channel-utilization percentages. Coloring is *additive* — the text still says
   the value. Do not colour-grade interference: it is capability-gated (§7).
-- Click a row → detail slide-over, URL updates, deep-linkable.
+- Click a row → property panel (§1); arrow keys move between rows; for devices
+  and clients the URL names the open row, so it is deep-linkable.
 - Sticky header, horizontal scroll with a persistent scrollbar. The grid must
   own its own scroll container to get this: `position: sticky` resolves against
   the nearest scrolling ancestor, and any wrapper with `overflow: hidden` — a
@@ -640,20 +658,20 @@ gateway-run test is a separately installed,
 default-off official-feed capability and never appears to be part of ordinary
 adoption or the controller Run button.
 
-**Topology.** Filter rail. Canvas: tidy tree, internet at top only when a
-gateway default-route observation supports it. Node = icon + label;
-expand/collapse badge on nodes with hidden children. Link thickness optionally
-encodes throughput. Zoom controls bottom-left; VLAN chip row bottom-center
-filters/colorizes paths. Click node → device slide-over. `Now` and history
+**Topology.** Top-down map, or the same data as a table. Internet is at the
+top only when a gateway default-route observation supports it. Node = icon +
+label; clients collapse into a count per device until **Show clients**. Click
+a device → its property panel; click a link → the link panel with its
+evidence. `Now` and history
 requests are generation-bound so a slow old response cannot replace the
 selected instant. Show `complete`, `truncated`, source-gap and edge-ambiguity
 copy beside the graph: current source state is stale after 31 minutes; history
 is limited/retained to 31 days and 10,000 intervals; historical source coverage
 is unavailable rather than inferred from today.
 
-**Client Devices.** Filter rail (status, connection, groups, APs, WLANs, VLANs,
-vendors). Grid with the column set in PARITY-MATRIX. Row → client slide-over
-with per-client history, actions (block, reconnect, rename, fix IP, rate limit).
+**Client Devices.** One table (§5) with filter chips for presence, connection
+and scope, and the column set in PARITY-MATRIX. Row → client property panel
+with per-client history and policy (block, fixed IPv4, client group).
 
 **Client Observability.** Four synchronized columns on desktop: faceted client
 filters, client list, narrow 24-hour event spine, and the analysis pane. The
@@ -744,7 +762,7 @@ Gateway, with a concurrent second request rejected before either bootstrap can
 escape the inventory check.
 
 An adopted device whose controller ACL predates a new read grant shows
-**Install optional oonfeeWRT capability**. The slide-over takes an administrator
+**Install optional oonfeeWRT capability**. The form takes an administrator
 username plus password and/or private key for this transaction only, clears
 them after success or cancellation, and requires a separate unchecked
 acknowledgment before submit. It must call this an optional oonfeeWRT controller
@@ -793,7 +811,7 @@ complete before un-adoption. Administrator credentials are never stored. They
 remain only in the open review for its plan/apply pair and clear when the review
 closes, after a router change completes, or after a failed or rejected request.
 
-**Settings → Networks.** The network slide-over edits name, VLAN, zone, enabled
+**Settings → Networks.** The network panel edits name, VLAN, zone, enabled
 state, IPv4 gateway/CIDR and DHCP `{enabled, start, limit, leasetime}`. Derived
 gateway, netmask, broadcast, usable-host count and pool range update live. Save
 is blocked for malformed or unusable gateway addresses, an invalid lease-time
@@ -1120,9 +1138,10 @@ button that cannot work.
 
 - Every status/severity encoded by color also carries text or an icon.
 - Charts have a table view toggle.
-- Filter rails are keyboard navigable; the grid supports arrow-key row movement.
+- Filter chips and the Columns menu are keyboard operable; the grid supports
+  arrow-key row movement.
 - Focus rings visible on the dark surface (`--accent` at 2px, 2px offset).
-- Respect `prefers-reduced-motion` — the topology graph's physics and the
-  slide-over transition both need a static path.
+- Respect `prefers-reduced-motion` — every transition (panel, sheet, popover)
+  has a static path; the three motion tokens are 0 ms under it.
 - Dark is the primary theme, but light must be a real, separately validated
   theme, not `filter: invert()`.

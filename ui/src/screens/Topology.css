@@ -4,7 +4,7 @@
 .app-main:has(> .topology-screen) { display: flex; flex-direction: column; padding-top: var(--space-5); }
 
 .topology-screen { display: flex; flex: 1 0 auto; flex-direction: column; gap: var(--space-3); min-width: 0; min-height: 0; }
-.topology-screen[data-view='map'] { flex-basis: 0; }
+.topology-screen[data-layout='map'] { flex-basis: 0; }
 
 /* ---- toolbar ---- */
 
@@ -222,7 +222,7 @@
 }
 
 /* In the table view the list is a section under the table, not a panel on a canvas. */
-.topology-screen[data-view='table'] .topology-unplaced,
-.topology-screen[data-view='table'] .topology-unplaced[data-open='true'] {
+.topology-screen[data-layout='table'] .topology-unplaced,
+.topology-screen[data-layout='table'] .topology-unplaced[data-open='true'] {
   position: static; width: auto; max-height: none; margin: var(--space-4) 0 0; align-self: stretch;
 }

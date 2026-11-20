@@ -10,12 +10,15 @@ import './PropertyPanel.css'
  * Where the shell lets a property panel live (design direction 4.11: the docked
  * panel is placed by the shell, not as a fixed child of the content). `slot` is
  * the element beside the content; `setModal` makes the content inert while an
- * overlay or a sheet is open. Without a host (a screen rendered on its own) the
+ * overlay or a sheet is open; `setHeld` keeps every route on the page while a
+ * sheet's request is in flight. Without a host (a screen rendered on its own) the
  * panel renders in place.
  */
 export interface PanelHost {
   slot: HTMLElement | null
   setModal: (modal: boolean) => void
+  /** A sheet that cannot close (its request is in flight) reports true, and false when it can again or unmounts. */
+  setHeld?: (held: boolean) => void
   /** True inside the shell: the panel waits for `slot` instead of rendering in place first. */
   hosted?: boolean
 }
@@ -67,7 +70,7 @@ const FOCUSABLE =
  * Docked, it is `complementary`, the list beside it stays usable, Escape inside
  * it returns focus to the subject's row, and a polite live region names a new
  * subject. As an overlay or a sheet it is a modal dialog: the content behind is
- * inert, Tab is trapped (the logic `SlideOver` uses), and Escape closes it.
+ * inert, Tab is trapped (the logic `Sheet` uses), and Escape closes it.
  * Either way it opens with focus on its heading, and on closing focus goes to
  * the subject's row, else back where it was.
  */

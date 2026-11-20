@@ -888,7 +888,7 @@ for (const [path, heading] of oldUrls) {
 test.describe('avatar menu', () => {
   test.use({ viewport: { width: 1280, height: 800 } })
 
-  test('opens Accounts, stores and applies System, Light and Dark, has no Clean control, and Escape returns focus to the avatar', async ({ page }) => {
+  test('opens Accounts, stores and applies System, Light and Dark, and Escape returns focus to the avatar', async ({ page }) => {
     await page.emulateMedia({ colorScheme: 'dark' })
     await page.goto('/')
     await expect(barTitle(page)).toHaveText('Dashboard')
@@ -911,8 +911,6 @@ test.describe('avatar menu', () => {
     await avatar.click()
     await menu.getByRole('radio', { name: 'System', exact: true }).check()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
-
-    await expect(menu.getByRole('button', { name: /clean|full view/i })).toHaveCount(0)
 
     await page.keyboard.press('Escape')
     await expect(menu).toHaveCount(0)

@@ -35,6 +35,11 @@ describe('isolated demo', () => {
     expect(results[5].devices).toHaveLength(2)
     expect(results[6].rules).toHaveLength(3)
     expect(results[7].installation.enabled).toBe(false)
+    // The one policy master feeds both endpoints, as on the controller, so Policy's tabs never disagree.
+    expect(results[12].rows.map((row) => row.kind)).toEqual(['firewall_rule', 'port_forward', 'static_route', 'zone_forward'])
+    expect(results[8].policies).toEqual(results[12].rows)
+    expect(results[8].policy_capabilities).toEqual(results[12].capabilities)
+    expect(results[10].sessions.filter((item) => item.current)).toHaveLength(1)
     expect(results.at(-2)).toMatchObject({ configured: false, has_password: false })
     expect(results.at(-1)).toMatchObject({ state: 'unknown', current_version: 'demo', update_available: false })
     results[1].devices[0].name = 'Changed only in caller memory'

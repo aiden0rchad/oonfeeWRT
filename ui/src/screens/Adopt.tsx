@@ -70,11 +70,9 @@ function discoveredFunctions(d: Discovered): DeviceFunction[] {
  * created before reporting success. A spinner with the actual steps beats a
  * progress bar that means nothing.
  */
-export function Adopt({ onAdopted, onClose, onBusyChange }: {
+export function Adopt({ onAdopted, onClose }: {
   onAdopted: () => void
   onClose?: () => void
-  /** Told when the adoption request starts and ends (and false on unmount), so the shell can hold the sheet open meanwhile. */
-  onBusyChange?: (busy: boolean) => void
 }) {
   const [host, setHost] = useState('')
   const [name, setName] = useState('')
@@ -130,14 +128,6 @@ export function Adopt({ onAdopted, onClose, onBusyChange }: {
   useEffect(() => () => {
     inspectGeneration.current++
   }, [])
-
-  // While the request runs its result has nowhere else to go, so the shell keeps every route on this sheet.
-  const busyChange = useRef(onBusyChange)
-  busyChange.current = onBusyChange
-  useEffect(() => {
-    busyChange.current?.(busy)
-  }, [busy])
-  useEffect(() => () => busyChange.current?.(false), [])
 
   const managedGatewayConflict = managementMode === 'managed' &&
     functions.includes('gateway') && hasManagedGateway === true

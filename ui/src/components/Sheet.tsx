@@ -17,7 +17,9 @@ const FOCUSABLE =
  * It lives in the shell's panel slot, like the property panel, so the page it covers can be made
  * inert without the sheet going inert with it. Without a shell (a screen rendered on its own) it
  * renders in place. Escape and a click on the scrim close it, unless `closable` is false (a
- * request is in flight and its result would have nowhere to go); the close button then says so.
+ * request is in flight and its result would have nowhere to go); the close button then says so,
+ * and the shell keeps every route on this page (Back, Forward, the rail, the top bar and the search
+ * shortcut) until it is closable again.
  * Opening focuses the title; so does a new `view` (one view replacing another, such as a form by its
  * result, takes the focused control with it). Closing gives focus back to what opened it, else to the page heading.
  */
@@ -32,7 +34,7 @@ export function Sheet({
   footer?: ReactNode
   children: ReactNode
 }) {
-  const { slot, setModal, hosted } = useContext(PanelHostContext)
+  const { slot, setModal, setHeld, hosted } = useContext(PanelHostContext)
   const ref = useRef<HTMLDivElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -96,6 +98,12 @@ export function Sheet({
       back(10)
     }
   }, [setModal, waiting])
+
+  useEffect(() => {
+    if (closable || !setHeld) return
+    setHeld(true)
+    return () => setHeld(false)
+  }, [closable, setHeld])
 
   // A new view starts at its top, with the focus on the title.
   const shownView = useRef(view)

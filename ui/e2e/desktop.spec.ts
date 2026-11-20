@@ -893,7 +893,8 @@ test.describe('coarse-pointer shell', () => {
 test('installed app shows a static offline page without caching controller data', async ({ page, context }) => {
   const unexpected = await installControllerFixture(page)
   await page.goto('/')
-  await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible()
+  // The h1 says "Dashboard" until the data loads, then the headline sentence.
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
   // Vite development intentionally does not register the production worker.
   // Register that same static worker explicitly on this isolated fixture origin.
   await page.evaluate(async () => {
@@ -2169,6 +2170,8 @@ test('390x844 responsive routes keep controls and state in view', async ({ page 
   const setDialog = page.getByRole('dialog', { name: 'Create named client set' })
   await expect(setDialog.getByRole('checkbox', { name: /Fixture phone.*online/i })).toBeVisible()
   await expect(setDialog.getByLabel('Set name')).toBeVisible()
+  // The sheet slides in from 24 px to the right; measure where it comes to rest.
+  await setDialog.evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)))
   const setDialogBox = await setDialog.boundingBox()
   expect(setDialogBox?.x ?? -1).toBeGreaterThanOrEqual(0)
   expect((setDialogBox?.x ?? 0) + (setDialogBox?.width ?? 391)).toBeLessThanOrEqual(390)
@@ -2404,6 +2407,87 @@ test('a running adoption holds the sheet: Back and the top bar cannot leave it, 
   await expect(page).toHaveURL(/\/devices$/)
   expect(unexpectedRequests).toEqual([])
 })
+
+// The four Policy editors are sheets that cannot close while they save. Their result (here a refusal) shows only in
+// the sheet, so Back, the top bar (breadcrumb, search, account menu), the rail and the search shortcut must not
+// take the page away until the controller answers.
+const policyEditors: Array<{ name: string, url: RegExp, request: string, open: (page: Page) => Promise<void>, fill: (sheet: Locator) => Promise<void>, save: string }> = [
+  {
+    name: 'Traffic from lan', url: /\/policy$/, request: '**/api/v1/site/zones/*', save: 'Save source policy',
+    open: async (page) => { await page.locator('button.policy-cell').first().click() },
+    fill: async () => {},
+  },
+  {
+    name: 'Create policy rule', url: /\/policy\?tab=master$/, request: '**/api/v1/site/policies', save: 'Save desired rule',
+    open: async (page) => {
+      await page.getByRole('tab', { name: 'Master table' }).click()
+      await page.getByRole('button', { name: 'Create rule' }).first().click()
+    },
+    fill: async (sheet) => { await sheet.getByLabel('Name', { exact: true }).fill('Held rule') },
+  },
+  {
+    name: 'Create named client set', url: /\/policy\?tab=objects$/, request: '**/api/v1/site/policy-sets', save: 'Save named set',
+    open: async (page) => {
+      await page.getByRole('tab', { name: 'Objects' }).click()
+      await page.getByRole('button', { name: 'Create named set' }).click()
+    },
+    fill: async (sheet) => {
+      await sheet.getByLabel('Set name').fill('Held set')
+      await sheet.getByRole('checkbox', { name: /Fixture phone/ }).check()
+    },
+  },
+  {
+    name: 'Client policy', url: /\/policy\?tab=objects$/, request: '**/api/v1/clients/*/policy', save: 'Save client policy',
+    open: async (page) => {
+      await page.getByRole('tab', { name: 'Objects' }).click()
+      await page.getByRole('combobox', { name: /^Client\b/ }).selectOption({ index: 0 })
+      await page.getByRole('button', { name: 'Edit selected client' }).click()
+    },
+    fill: async () => {},
+  },
+]
+
+for (const editor of policyEditors) {
+  test(`a saving Policy editor (${editor.name}) holds the page: Back and the top bar cannot leave it, and the answer lands in the sheet`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const unexpectedRequests = await installControllerFixture(page)
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => { answer = resolve })
+    let arrive!: () => void
+    const arrived = new Promise<void>((resolve) => { arrive = resolve })
+    await page.route(editor.request, async (route) => {
+      arrive()
+      await answered
+      await route.fulfill({ status: 422, json: { error: 'fixture refusal after the hold' } })
+    })
+    // Reach Policy from the Dashboard, so Back has somewhere to go.
+    await page.goto('/')
+    await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Policy' }).click()
+    await expect(page.getByRole('tablist', { name: 'Policy views' })).toBeVisible()
+    await editor.open(page)
+    const sheet = page.getByRole('dialog', { name: new RegExp(`^${editor.name}`) })
+    await expect(sheet).toBeVisible()
+    await editor.fill(sheet)
+    await sheet.getByRole('button', { name: editor.save }).click()
+    await arrived
+    await expect(sheet.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+
+    await page.goBack()
+    await expect(page).toHaveURL(editor.url)
+    await expect(sheet).toBeVisible()
+    await expect(page.locator('.app-topbar')).toHaveAttribute('inert', '')
+    await expect(page.locator('#app-navigation')).toHaveAttribute('inert', '')
+    await page.keyboard.press('ControlOrMeta+K')
+    await expect(page.locator('dialog.command-palette')).toBeHidden()
+    await expect(sheet).toBeVisible()
+
+    answer()
+    await expect(sheet.getByRole('alert')).toContainText('fixture refusal after the hold')
+    await expect(page.locator('.app-topbar')).not.toHaveAttribute('inert')
+    await expect(page.locator('#app-navigation')).not.toHaveAttribute('inert')
+    expect(unexpectedRequests).toEqual([])
+  })
+}
 
 async function routeClientObservability(page: Page) {
   await page.route('**/api/v1/clients/*/observability?*', async (route) => {

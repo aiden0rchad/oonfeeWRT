@@ -1301,47 +1301,8 @@ describe('Avatar menu', () => {
   })
 })
 
-describe('Retired Clean/Full view preference', () => {
-  const viewKey = 'oonfeewrt:view'
-
+describe('Preference storage', () => {
   beforeEach(resetApp)
-
-  it.each([
-    ['/devices', () => screen.findByRole('table', { name: 'Managed devices' })],
-    ['/clients', () => screen.findByRole('table', { name: 'Client devices' })],
-  ])('renders the full screen at %s whatever a stored "clean" says, and removes the stored value', async (path, shown) => {
-    window.localStorage.setItem(viewKey, 'clean')
-    window.history.replaceState(null, '', path)
-    signedIn()
-    const { container } = render(<App />)
-
-    expect(await shown()).toBeTruthy()
-    expect(container.querySelector('.clean-page')).toBeNull()
-    expect(window.localStorage.getItem(viewKey)).toBeNull()
-    expect(document.documentElement.hasAttribute('data-view')).toBe(false)
-  })
-
-  it('renders the full Alerts screen with a stored "clean" and removes the stored value', async () => {
-    window.localStorage.setItem(viewKey, 'clean')
-    window.history.replaceState(null, '', '/alerts')
-    signedIn()
-    const { container } = render(<App />)
-
-    expect(await screen.findByText('Alerts screen')).toBeTruthy()
-    expect(container.querySelector('.clean-page')).toBeNull()
-    expect(window.localStorage.getItem(viewKey)).toBeNull()
-  })
-
-  it('offers no Clean control in the avatar menu', async () => {
-    window.localStorage.setItem(viewKey, 'clean')
-    signedIn()
-    render(<App />)
-    await screen.findByText('dashboard data')
-
-    const menu = openAvatarMenu()
-    expect(within(menu).queryByRole('button', { name: /clean|full view/i })).toBeNull()
-    expect(within(menu).queryByRole('button', { pressed: true })).toBeNull()
-  })
 
   it('starts normally when preference storage is blocked', async () => {
     signedIn()
@@ -1351,7 +1312,6 @@ describe('Retired Clean/Full view preference', () => {
     try {
       render(<App />)
       expect(await screen.findByText('dashboard data')).toBeTruthy()
-      expect(remove).toHaveBeenCalledWith(viewKey)
     } finally {
       get.mockRestore()
       set.mockRestore()

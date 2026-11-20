@@ -106,6 +106,31 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
   })
 }
 
+// Between the phone list and a wide window the table is wider than its column. It scrolls inside itself; the page
+// never scrolls sideways, and its last column is still reachable inside the table.
+for (const width of [720, 900]) {
+  for (const rail of ['collapsed', 'expanded'] as const) {
+    test(`${width} px, rail ${rail}: a table wider than its column scrolls inside itself and never widens the page`, async ({ page }) => {
+      await openDevices(page, width, 800, 'dark')
+      if (rail === 'expanded') {
+        await page.getByRole('button', { name: 'Expand navigation' }).click()
+        await expect(page.getByRole('button', { name: 'Collapse navigation' })).toBeVisible()
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+      const reach = await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>('.dg-scroll')!
+        scroller.scrollLeft = scroller.scrollWidth
+        const headers = scroller.querySelectorAll('thead th')
+        const last = headers[headers.length - 1].getBoundingClientRect()
+        const box = scroller.getBoundingClientRect()
+        return { lastRight: Math.round(last.right), boxRight: Math.round(box.right), inside: last.right <= box.right + 1 && last.left >= box.left - 1 }
+      })
+      expect(reach.inside, JSON.stringify(reach)).toBe(true)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+    })
+  }
+}
+
 test('1440 px: a device that is not online says so in a word after its name, and the word is in its accessible name', async ({ page }) => {
   await openDevices(page, 1440, 900, 'dark')
   await expect(page.getByRole('columnheader', { name: 'Status' })).toHaveCount(0)

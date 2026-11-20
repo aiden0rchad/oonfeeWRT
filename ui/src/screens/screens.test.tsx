@@ -165,10 +165,9 @@ beforeEach(() => {
   live.watch.mockImplementation(() => () => {})
 })
 
-/** The shell owns the page's one h1; a screen renders none and keeps its purpose text in `.page-header`. */
-function expectNoScreenHeading(purpose: RegExp) {
+/** The shell owns the page's one h1; a screen renders none. */
+function expectNoScreenHeading() {
   expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0)
-  expect(screen.getByText(purpose).closest('.page-header')).toBeTruthy()
 }
 
 describe('Discover', () => {
@@ -1063,7 +1062,7 @@ describe('Clients', () => {
       }),
     )
     render(<Clients />)
-    expectNoScreenHeading(/Current wired and wireless clients/)
+    expectNoScreenHeading()
     await waitFor(() => expect(api.clients).toHaveBeenCalled())
 
     // Turn a page, then change a filter.
@@ -2185,7 +2184,7 @@ describe('Devices — re-probe panel', () => {
 
   it('shows assigned functions in both the fleet row and device detail', async () => {
     await openPanel('Manage')
-    expectNoScreenHeading(/Managed OpenWrt inventory/)
+    expectNoScreenHeading()
     expect(screen.getByRole('button', { name: 'Adopt a device' })).toBeTruthy()
     expect(screen.getAllByText('Access point · Switch').length).toBeGreaterThanOrEqual(2)
     const panel = screen.getByRole('dialog', { name: 'ap-1' })

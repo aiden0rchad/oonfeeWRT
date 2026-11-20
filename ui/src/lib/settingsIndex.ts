@@ -115,8 +115,3 @@ export function searchSettings(query: string, allowed: ReadonlySet<SettingsSecti
   scored.sort((a, b) => b.score - a.score || a.order - b.order)
   return scored.slice(0, limit).map((item) => item.entry)
 }
-
-/** The label of a section, for the breadcrumb and the document title. */
-export function settingsLabel(id: SettingsSectionID): string {
-  return SETTINGS_SECTIONS.find((item) => item.id === id)?.label ?? 'Settings'
-}

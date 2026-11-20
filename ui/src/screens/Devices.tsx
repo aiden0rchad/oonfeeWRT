@@ -17,7 +17,7 @@ import type {
   ManagementMode,
   LLDPCapabilityResult,
 } from '../lib/api'
-import { Status, Unknown, Banner, Button, Notice, PageHeader } from '../components/ui'
+import { Status, Unknown, Banner, Button, Notice } from '../components/ui'
 import { PanelSection, PropertyPanel, PropList, PropRow, usePanelMode } from '../components/PropertyPanel'
 import { DataGrid } from '../components/DataGrid'
 import { useColumnPrefs, useUrlFilters } from '../components/gridHooks'
@@ -43,7 +43,6 @@ export function Devices({
   onAdopt,
   adoptOpen = false,
   onAdoptClose,
-  onAdoptBusyChange,
   onChanged,
   openDeviceID = null,
   onOpenDeviceHandled,
@@ -58,8 +57,6 @@ export function Devices({
   /** The adoption sheet is open over the list (the path is /adopt). */
   adoptOpen?: boolean
   onAdoptClose?: () => void
-  /** The adoption request started (true) or ended (false). */
-  onAdoptBusyChange?: (busy: boolean) => void
   onChanged?: () => void
   /** A request from outside (the command palette) to open one device's panel. */
   openDeviceID?: number | null
@@ -272,7 +269,6 @@ export function Devices({
 
   return (
     <div ref={pageRef} className="inventory-page">
-      <PageHeader purpose="Managed OpenWrt inventory, adoption status, and live device details." />
       <DataGrid
         tableLabel="Managed devices"
         noun="devices"
@@ -317,7 +313,7 @@ export function Devices({
           onOrder,
         }}
       />
-      {adoptOpen && <Adopt onAdopted={() => onChanged?.()} onClose={() => onAdoptClose?.()} onBusyChange={onAdoptBusyChange} />}
+      {adoptOpen && <Adopt onAdopted={() => onChanged?.()} onClose={() => onAdoptClose?.()} />}
       {openID !== null && !adoptOpen && (
         <DeviceDetailPanel
           key="device-panel"
@@ -2404,7 +2400,7 @@ function TakeoverBriefBlock({ deviceID, b, onNoted }: { deviceID: number; b: Bro
                   margin: 0,
                   padding: 8,
                   overflowX: 'auto',
-                  background: 'var(--bg-inset, rgba(127,127,127,0.12))',
+                  background: 'var(--surface-2)',
                   color: 'var(--text-primary)',
                 }}
               >

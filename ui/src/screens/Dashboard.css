@@ -1409,7 +1409,7 @@
 
 /* ---- narrow (4.11) and coarse pointers (4.12) ---- */
 
-@media (max-width: 719px) {
+@media (max-width: 719.98px) {
   .dash-headline {
     font-size: var(--text-lg);
     line-height: calc(28 / 20);

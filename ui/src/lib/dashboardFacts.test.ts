@@ -3,15 +3,12 @@ import type { Dashboard, EventRow } from './api'
 import {
   alertRows,
   deviceStateMismatch,
-  deviceTone,
   eventText,
-  invalidGatewayReasons,
   invalidGateways,
   lanExclusions,
   missingWAN,
   monitorOnlyUplinks,
   reachability,
-  reachabilityDataState,
   validWANValue,
 } from './dashboardFacts'
 
@@ -38,7 +35,7 @@ describe('gateway rules', () => {
     expect(monitorOnlyUplinks(undefined)).toEqual([])
   })
 
-  it('collects invalid gateways and every reason, in row order, without blanks', () => {
+  it('collects invalid gateways in row order', () => {
     const rows = [
       uplink({ device_id: 1, name: 'a', management_mode_error: 'mode', function_error: 'fn' }),
       uplink({ device_id: 2, name: 'fine' }),
@@ -46,7 +43,6 @@ describe('gateway rules', () => {
     ]
     const invalid = invalidGateways(rows)
     expect(invalid.map((row) => row.name)).toEqual(['a', 'b'])
-    expect(invalidGatewayReasons(invalid)).toEqual(['mode', 'fn', 'only fn'])
   })
 
   it('lists monitor-only routers only when their configuration is valid', () => {
@@ -92,28 +88,11 @@ describe('reachability', () => {
     expect(reachability(metric(1))).toBe('reachable')
     expect(reachability(metric(1, 'last_observed'))).toBe('reachable')
   })
-
-  it('keeps the looser data-state rule: an unavailable metric with a value keeps the value state', () => {
-    expect(reachabilityDataState(metric(null))).toBe('unknown')
-    expect(reachabilityDataState(metric(1, 'unavailable'))).toBe('up')
-    expect(reachabilityDataState(metric(0, 'unavailable'))).toBe('missing')
-  })
 })
 
 describe('device facts', () => {
   const counts = (over: Partial<Dashboard['devices']>): Dashboard['devices'] =>
     ({ total: 4, online: 4, offline: 0, pending: 0, unknown: 0, ...over })
-
-  it('is good only when every device is online and there is at least one', () => {
-    expect(deviceTone(counts({}))).toBe('good')
-    expect(deviceTone(counts({ total: 0, online: 0 }))).toBeUndefined()
-  })
-
-  it('is critical with any offline device, neutral for pending/unknown only', () => {
-    expect(deviceTone(counts({ online: 3, offline: 1 }))).toBe('critical')
-    expect(deviceTone(counts({ online: 3, pending: 1 }))).toBeUndefined()
-    expect(deviceTone(counts({ online: 3, unknown: 1 }))).toBeUndefined()
-  })
 
   it('flags state counts that do not add up to the total', () => {
     expect(deviceStateMismatch(counts({}))).toBe(false)

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, isDemo } from '../lib/api'
 import type { SessionInfo } from '../lib/api'
 import type { FirmwareInventory, FirmwareResult } from '../lib/firmware'
-import { Banner, Button, PageHeader, Status } from '../components/ui'
+import { Banner, Button, Status } from '../components/ui'
 import { DataGrid } from '../components/DataGrid'
 import type { Column } from '../components/DataGrid'
 import { Group } from '../components/SettingsParts'
@@ -31,7 +31,7 @@ export function officialFirmwareURL(value: string) {
   } catch { return undefined }
 }
 
-export function Firmware({ session, embedded = false }: { session: SessionInfo; embedded?: boolean }) {
+export function Firmware({ session }: { session: SessionInfo }) {
   const [inventory, setInventory] = useState<FirmwareInventory | null>(null)
   const [error, setError] = useState('')
   const [results, setResults] = useState<Record<number, FirmwareResult>>({})
@@ -82,7 +82,6 @@ export function Firmware({ session, embedded = false }: { session: SessionInfo; 
   const columns = allColumns.filter((c) => wide || !['latest', 'board', 'target'].includes(c.key))
   const latestCell = { header: 'Latest available', render: (d: FirmwareDevice) => results[d.device_id]?.latest_version || NOT_CHECKED }
     return <div className="firmware-page settings-sections">
-    {!embedded && <PageHeader purpose="Know what your routers run and review official maintenance updates." />}
     {error && <div role="alert"><Banner tone="critical">Firmware inventory unavailable: {error}</Banner></div>}
     <Group
       title={inventory ? `Installed firmware · ${devices.length}` : 'Installed firmware'}

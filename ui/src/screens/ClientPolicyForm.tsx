@@ -25,15 +25,14 @@ export function ClientPolicyForm({ client, onSaved, onCancel, onBusy }: {
   const [error, setError] = useState('')
   const reportBusy = useRef(onBusy)
   reportBusy.current = onBusy
-  useEffect(() => {
-    reportBusy.current?.(busy)
-  }, [busy])
   // Unmounted mid-save (the page was left): nothing is held any more.
   useEffect(() => () => reportBusy.current?.(false), [])
 
   async function save(event: FormEvent) {
     event.preventDefault()
+    // Told in the same event as the click, so the caller holds its subject before anything else can happen.
     setBusy(true)
+    reportBusy.current?.(true)
     setError('')
     try {
       const response = await api.saveClientPolicy(client.mac, {
@@ -46,12 +45,13 @@ export function ClientPolicyForm({ client, onSaved, onCancel, onBusy }: {
       setError(requestError instanceof Error ? requestError.message : String(requestError))
     } finally {
       setBusy(false)
+      reportBusy.current?.(false)
     }
   }
 
   return (
     <form onSubmit={save} style={{ display: 'grid', gap: 13 }}>
-      <div style={hintStyle}><code>{client.mac}</code>{client.ipv4 ? ` · observed ${client.ipv4}` : ''}</div>
+      <div style={{ ...hintStyle, overflowWrap: 'anywhere' }}><code>{client.mac}</code>{client.ipv4 ? ` · observed ${client.ipv4}` : ''}</div>
       {error && <div role="alert"><Banner tone="critical">{error}</Banner></div>}
       <label style={checkStyle}>
         <input type="checkbox" checked={blocked} disabled={busy} onChange={(event) => setBlocked(event.target.checked)} />

@@ -308,8 +308,11 @@ button.dg-chip:hover { background: var(--surface-2); }
 /* ---- table ---- */
 
 /* Its own scroll container, so the sticky header has something to stick to and
- * a wide table scrolls inside itself, never the page. */
+ * a wide table scrolls inside itself, never the page. It is also the containing
+ * block of the visually hidden text in its cells: without one, those absolutely
+ * positioned spans escape the scroller and widen the whole document. */
 .dg-scroll {
+  position: relative;
   max-height: min(70vh, 760px);
   overflow: auto;
 }

@@ -59,7 +59,7 @@ button.policy-cell:focus-visible { outline: 2px solid var(--accent); outline-off
 
 .policy-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-@media (max-width: 719px) {
+@media (max-width: 719.98px) {
   /* "Explicit", "Read only" go under the zone's name so the row header takes less of a narrow screen. */
   .policy-matrix tbody th { padding-block: var(--space-1); line-height: var(--leading-xs); }
   .policy-matrix-origin { display: block; margin-left: 0; font-size: var(--text-xs); }

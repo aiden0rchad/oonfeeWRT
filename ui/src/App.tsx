@@ -63,9 +63,6 @@ function systemPrefersDark(): boolean {
   return typeof window.matchMedia === 'function' ? window.matchMedia(darkSchemeQuery).matches : true
 }
 
-/** The Clean/Full switch stored its choice under this key; the app now only removes it. */
-const retiredViewKey = 'oonfeewrt:view'
-
 const screenNames: Record<Screen, string> = {
   dashboard: 'Dashboard',
   devices: 'Devices',
@@ -408,7 +405,18 @@ export function App() {
   const [panelSlot, setPanelSlot] = useState<HTMLDivElement | null>(null)
   // The content is inert while any dialog (a modal property panel, the review sheet) is open.
   const [panelModal, countModal] = useModalCounter()
-  const panelHost = useMemo(() => ({ slot: panelSlot, setModal: countModal, hosted: true }), [panelSlot, countModal])
+  // True while a sheet's request is in flight (adoption, a Policy editor saving). Its result (success, failure,
+  // rollback) shows only in that sheet, so until the controller answers nothing leaves the page: Back and Forward
+  // are undone, navigate refuses, and the top bar, the rail and the search shortcut are out of reach.
+  const heldSheets = useRef(0)
+  const heldLocation = useRef('')
+  const [held, setHeldState] = useState(false)
+  const countHeld = useCallback((next: boolean) => {
+    if (next && heldSheets.current === 0) heldLocation.current = window.location.pathname + window.location.search
+    heldSheets.current = Math.max(0, heldSheets.current + (next ? 1 : -1))
+    setHeldState(heldSheets.current > 0)
+  }, [])
+  const panelHost = useMemo(() => ({ slot: panelSlot, setModal: countModal, setHeld: countHeld, hosted: true }), [panelSlot, countModal, countHeld])
   // A palette result that names one device or client: the destination screen
   // opens it and reports back, exactly as Settings does with `settingsIntent`.
   const [itemRequest, setItemRequest] = useState<Exclude<PaletteTarget, { type: 'screen' }> | null>(null)
@@ -449,17 +457,8 @@ export function App() {
   // The adoption sheet is opened from Devices by a history entry of its own (so Back closes it); /adopt
   // opened any other way has no such entry, and closing it replaces the path with /devices.
   const adoptFromApp = useRef(false)
-  // True while an adoption request runs. Its result (success, failure, rollback) shows only in the sheet, so until
-  // the controller answers nothing leaves /adopt: Back and Forward are undone, navigate refuses another screen,
-  // and the top bar, the rail and the search shortcut are out of reach.
-  const [adoptRunning, setAdoptRunning] = useState(false)
-  const adoptRunningNow = useRef(false)
-  const reportAdoptRunning = useCallback((running: boolean) => {
-    adoptRunningNow.current = running
-    setAdoptRunning(running)
-  }, [])
   const navigate = useCallback((next: Screen, intent: SettingsIntent = null, requestedTab: SettingsTab = 'network', replace = false) => {
-    if (adoptRunningNow.current && next !== 'adopt') return
+    if (heldSheets.current > 0) return
     setMobileNavigationOpen(false)
     setItemRequest(null)
     if (next !== 'adopt') adoptFromApp.current = false
@@ -499,7 +498,7 @@ export function App() {
     setPaletteOpen(true)
   }, [])
   const closePalette = useCallback(() => setPaletteOpen(false), [])
-  usePaletteShortcut(togglePalette, username !== null && !adoptRunning, paletteOpen)
+  usePaletteShortcut(togglePalette, username !== null && !held, paletteOpen)
 
   // Below 720 px the top bar grows when its title wraps. The device panel and
   // its backdrop start at the bar's real bottom edge, which the bar publishes
@@ -611,20 +610,16 @@ export function App() {
   }, [themePreference])
   useEffect(() => applyDensity(density), [density])
 
-  // The Clean/Full switch is gone; drop the choice it stored.
-  useEffect(() => {
-    try {
-      window.localStorage.removeItem(retiredViewKey)
-    } catch {
-      // Blocked storage holds nothing to remove.
-    }
-  }, [])
-
   useEffect(() => {
     canonicalizeInsightsPath()
-    const followHistory = () => {
-      if (adoptRunningNow.current) {
-        if (screenFromPath(window.location.pathname) !== 'adopt') window.history.pushState(null, '', screenPath('adopt'))
+    const followHistory = (event: PopStateEvent) => {
+      if (heldSheets.current > 0) {
+        // Put the held page back, and keep the screen's own listeners (a tab or filter read from the URL) from
+        // following an entry that is no longer current. Capture runs this before any of them.
+        event.stopImmediatePropagation()
+        if (window.location.pathname + window.location.search !== heldLocation.current) {
+          window.history.pushState(null, '', heldLocation.current)
+        }
         return
       }
       adoptFromApp.current = false
@@ -635,8 +630,8 @@ export function App() {
       setSettingsTab(settingsTabFromLocation())
       setScreen(screenFromPath(window.location.pathname))
     }
-    window.addEventListener('popstate', followHistory)
-    return () => window.removeEventListener('popstate', followHistory)
+    window.addEventListener('popstate', followHistory, { capture: true })
+    return () => window.removeEventListener('popstate', followHistory, { capture: true })
   }, [])
 
   // A 401 anywhere drops us back to the sign-in screen rather than leaving a
@@ -1021,7 +1016,7 @@ export function App() {
           data-mobile-open={mobileNavigationOpen}
           data-expanded={showNavigationLabels}
           aria-label="Main navigation"
-          inert={adoptRunning || undefined}
+          inert={held || undefined}
           onKeyDown={onRailKeyDown}
         >
           <button className="app-rail-close" type="button" aria-label="Close navigation" onClick={closeNavigation}>
@@ -1066,7 +1061,7 @@ export function App() {
         </nav>
 
         <div className="app-workspace">
-          <header className="app-topbar" ref={topbarRef} inert={mobileNavigationOpen || adoptRunning || undefined}>
+          <header className="app-topbar" ref={topbarRef} inert={mobileNavigationOpen || held || undefined}>
             {/* Below 720 px the rail is a closed drawer, so the open-incident dot shows on the button that opens it. */}
             <button ref={menuButtonRef} className="app-menu-button" type="button" aria-label="Open navigation"
               aria-describedby={incidentOpen ? 'insights-incident-status' : undefined}
@@ -1168,7 +1163,6 @@ export function App() {
                 onAdopt={() => { adoptFromApp.current = true; navigate('adopt') }}
                 adoptOpen={screen === 'adopt'}
                 onAdoptClose={closeAdopt}
-                onAdoptBusyChange={reportAdoptRunning}
                 onChanged={refresh}
                 openDeviceID={itemRequest?.type === 'device' ? itemRequest.id : null}
                 onOpenDeviceHandled={clearItemRequest}

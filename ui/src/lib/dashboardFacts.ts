@@ -3,9 +3,9 @@ import { eventLabel } from './eventCondition'
 import { decimal } from './format'
 
 /**
- * Rules the Full and Clean dashboards must agree on. Pure functions over the
- * Dashboard payload, so one screen cannot say "no WAN" while the other says
- * nothing is wrong.
+ * Rules the dashboard's headline, attention list and sections share. Pure
+ * functions over the Dashboard payload, so one part of the page cannot say
+ * "no WAN" while another says nothing is wrong.
  */
 
 export type GatewayUplink = Dashboard['gateway_uplinks'][number]
@@ -42,13 +42,6 @@ export function invalidGateways(uplinks: Uplinks): GatewayUplink[] {
   )
 }
 
-/** The reasons behind invalidGateways, in row order, empty strings dropped. */
-export function invalidGatewayReasons(gateways: GatewayUplink[]): string[] {
-  return gateways.flatMap((gateway) =>
-    [gateway.management_mode_error, gateway.function_error].filter((reason): reason is string => !!reason),
-  )
-}
-
 /** Valid monitor-only routers: they contribute route evidence only. */
 export function monitorOnlyUplinks(uplinks: Uplinks): GatewayUplink[] {
   return (uplinks ?? []).filter(
@@ -75,14 +68,6 @@ export function reachability(metric: Partial<Reading> | null | undefined): 'reac
   return value > 0 ? 'reachable' : 'no-reply'
 }
 
-/** The Full route-path node's data-state. Looser than reachability(): it keys
- *  on value alone, so an unavailable-status metric that still carries a value
- *  keeps its value's state. Kept separate to preserve that behaviour. */
-export function reachabilityDataState(metric: Partial<Reading> | null | undefined): 'unknown' | 'up' | 'missing' {
-  const value = metric?.value
-  return value == null ? 'unknown' : value > 0 ? 'up' : 'missing'
-}
-
 /** A reported count is usable only as a non-negative safe integer. */
 export function validCount(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0
@@ -95,13 +80,6 @@ export function deviceStateMismatch(devices: DeviceCounts): boolean {
   const complete = validCount(devices.total) && states.every((state) => validCount(devices[state])) &&
     states.reduce((total, state) => total + devices[state], 0) === devices.total
   return !complete
-}
-
-/** Tone of the devices-online figure: good only when every device is online. */
-export function deviceTone(devices: DeviceCounts): 'good' | 'critical' | undefined {
-  return devices.online === devices.total && devices.total > 0
-    ? 'good'
-    : devices.offline > 0 ? 'critical' : undefined
 }
 
 /** A WAN sample is usable only when finite and non-negative (loss ≤ 100). */

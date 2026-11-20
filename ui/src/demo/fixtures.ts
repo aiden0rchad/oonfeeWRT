@@ -1,6 +1,6 @@
 import type {
   Client, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow,
-  RadiosResponse, Series, Site, SpeedTestCollection, TopologyEdge, TopologySnapshot,
+  PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadiosResponse, Series, Site, SpeedTestCollection, TopologyEdge, TopologySnapshot,
 } from '../lib/api'
 import type { AlertResponse } from '../lib/alerts'
 
@@ -304,13 +304,51 @@ export const radios: RadiosResponse = {
   })),
 }
 
+const policySets: PolicySet[] = [{ id: 1, name: 'Studio media', members: [clients[4].mac, clients[6].mac] }]
+
+/** Rows as the controller's policy master builds them (internal/api/policy.go): sorted by order scope, so the stored
+ *  records (display_only) come before zone forwarding, each with its server-authored effective scope and saved rule. */
+const policyRows: PolicyRow[] = [
+  { id: 'policy:1', record_id: 1, origin: 'manual', kind: 'firewall_rule', name: 'Keep studio media off the Internet', enabled: true, order: 0,
+    order_scope: 'display_only', mutable: true, renderable: true,
+    effective_scope: { source_zone: 'lan', destination_zone: 'wan', source_macs: policySets[0].members, source_set: { id: 1, name: 'Studio media' },
+      address_families: ['ipv4'], connection_scope: 'new', existing_connections: 'may_persist_until_conntrack_expiry' },
+    rule: { action: 'reject', source_zone: 'lan', destination_zone: 'wan', protocols: ['all'], source_set_id: 1 } },
+  { id: 'policy:2', record_id: 2, origin: 'manual', kind: 'port_forward', name: 'Prototype lab console', enabled: true, order: 1,
+    order_scope: 'display_only', mutable: true, renderable: true,
+    effective_scope: { source_zone: 'wan', destination_zone: 'lan', destination_ip: clients[2].ipv4,
+      address_families: ['ipv4'], connection_scope: 'new', existing_connections: 'retain_their_original_conntrack_mapping_until_expiry' },
+    rule: { source_zone: 'wan', destination_zone: 'lan', protocols: ['tcp'], external_port: 8443, destination_ip: clients[2].ipv4, destination_port: 443,
+      source_cidr: '198.51.100.0/24' } },
+  { id: 'policy:3', record_id: 3, origin: 'manual', kind: 'static_route', name: 'Bench network', enabled: false, order: 2,
+    order_scope: 'display_only', mutable: true, renderable: true,
+    effective_scope: { target: '203.0.113.0/24', via: 'wan', gateway: '198.51.100.1', address_families: ['ipv4'] },
+    rule: { network_id: 0, target: '203.0.113.0/24', gateway: '198.51.100.1', metric: 10 } },
+  { id: 'zone:lan', origin: 'zone_matrix', kind: 'zone_forward', name: 'Forward from lan', enabled: true, order: 0,
+    order_scope: 'zone_forwarding', mutable: true, renderable: true,
+    effective_scope: { source_zone: 'lan', destination_zones: ['wan'], connection_scope: 'new', existing_connections: 'may_persist_until_conntrack_expiry' },
+    rule: { forward_to: ['wan'], explicit: true } },
+]
+
+const policyCapabilities: PolicyCapability[] = [
+  { kind: 'firewall', available: true }, { kind: 'nat', available: true }, { kind: 'route', available: true },
+  { kind: 'fixed_ip', available: true }, { kind: 'policy_set', available: true },
+  { kind: 'connection_state', available: true, reason: 'firewall, NAT and client-block changes govern new flows; existing conntrack entries are not flushed and can persist until expiry' },
+  { kind: 'priority', available: false, reason: 'unavailable: order is display-only; this release rejects overlapping managed rules instead of pretending UCI section names enforce evaluation priority' },
+  { kind: 'qos', available: false, reason: 'unavailable: this build does not observe or own an SQM/tc backend' },
+  { kind: 'rate_limit', available: false, reason: 'unavailable: per-client rate limiting is QoS-backend gated' },
+  { kind: 'application', available: false, reason: 'unavailable: application identity requires a separately observed DPI capability; none is built' },
+]
+
+export const policyMaster: PolicyMaster = { rows: policyRows, capabilities: policyCapabilities }
+
 export const site: Site = { name: 'Studio demonstration', uuid: '00000000-0000-4000-8000-000000000015',
   wlans: [{ id: 1, ssid: 'Studio demo', bands: ['2g', '5g'], security_mode: 'psk2', pmf: '1', network_id: 1, group_id: 1,
     has_key: true, roaming: { ft: true, ft_over_ds: false, kv: true, ft_with_psk2: true }, hidden: false, isolate: false, max_assoc: 64, allow_uplink: false, enabled: true }],
   meshes: [], uplinks: [], groups: [{ id: 1, name: 'Studio access points', device_ids: [2, 3] }],
   networks: [{ id: 1, name: 'studio', vlan: 1, cidr: '192.0.2.1/24', zone: 'lan', ipv6: { mode: 'preserve', assignment_length: 64 }, enabled: true,
     dhcp: { enabled: true, start: 40, limit: 100, leasetime: '12h' } }], zones: [{ name: 'lan', forward_to: ['wan'], explicit: true }],
-  policies: [], policy_sets: [], policy_capabilities: [], problems: [], overrides: [], overridable: [], override_note: 'Isolated demonstration: configuration writes are disabled.',
+  policies: policyRows, policy_sets: policySets, policy_capabilities: policyCapabilities, problems: [], overrides: [], overridable: [], override_note: 'Isolated demonstration: configuration writes are disabled.',
 }
 
 export const alerts: AlertResponse = {

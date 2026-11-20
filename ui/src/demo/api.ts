@@ -1,5 +1,5 @@
-import type { api as ControllerAPI, Client, ClientObservability, EventPage, SessionInfo } from '../lib/api'
-import { alerts, assertRange, catalog, clients, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, radios, series, site, speedTests, topology } from './fixtures'
+import type { api as ControllerAPI, AccountSession, Client, ClientObservability, EventPage, SessionInfo } from '../lib/api'
+import { alerts, assertRange, catalog, clients, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, policyMaster, radios, series, site, speedTests, topology } from './fixtures'
 
 export type * from '../lib/api'
 export const isDemo = true
@@ -13,7 +13,10 @@ export class ApiError extends Error {
 
 const session: SessionInfo = { admin_id: 1, username: 'demo-viewer', role: 'viewer', role_label: 'Read-only', csrf: '', reauthenticated_until: null }
 const account = { id: 1, username: session.username, role: session.role, role_label: session.role_label, enabled: true,
-  created_at: demoSeconds - 86_400, last_login_at: demoSeconds, active_session_count: 0 }
+  created_at: demoSeconds - 86_400, last_login_at: demoSeconds, active_session_count: 1 }
+/** The browser reading the demo, as the controller lists the session a request arrives on. */
+const currentSession: AccountSession = { id: 'demo-session', current: true, created_at: demoSeconds - 1800, last_seen_at: demoSeconds,
+  expires_at: demoSeconds + 12 * 3600, peer_address: '192.0.2.200' }
 
 function reply<T>(value: T, signal?: AbortSignal): Promise<T> {
   return Promise.resolve().then(() => {
@@ -100,7 +103,7 @@ function clientObservability(mac: string, from: number, to: number): ClientObser
 }
 
 const readers = {
-  setupState: () => reply({ needs_setup: false }), session: () => reply(session), account: () => reply({ account }), accountSessions: () => reply({ sessions: [] }),
+  setupState: () => reply({ needs_setup: false }), session: () => reply(session), account: () => reply({ account }), accountSessions: () => reply({ sessions: [currentSession] }),
   updates: (signal?: AbortSignal) => reply({
     state: 'unknown' as const,
     current_version: 'demo',
@@ -137,7 +140,7 @@ const readers = {
     installation: { enabled: false, required_checks: ['Real hardware verification is required outside the demo.'] },
   }),
   scanPlan: () => reply({ networks: [], hosts: 0, skipped: ['Discovery is disabled in the isolated demonstration.'] }),
-  policies: () => reply({ rows: [], capabilities: [] }), lastNeighbours: () => reply({ ran: false }), meshHealth: () => reply({ links: [] }),
+  policies: () => reply(policyMaster), lastNeighbours: () => reply({ ran: false }), meshHealth: () => reply({ links: [] }),
   restoreSuppression: () => reply({ suppression: { active: false as const } }),
   diagnostics: () => reply({ mode: 'stored' as const, router_management_calls: false as const, router_changes: false as const,
     sections: [{ id: 'demo', label: 'Synthetic example', description: 'No support bundle is generated in the isolated demo.' }], excluded_secret_classes: ['All real credentials and device identities'],

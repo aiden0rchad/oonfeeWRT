@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { Sheet } from './Sheet'
@@ -34,6 +35,48 @@ describe('Sheet', () => {
     expect(document.activeElement).toBe(close)
     fireEvent.keyDown(window, { key: 'Tab', shiftKey: true })
     expect(document.activeElement).toBe(last)
+  })
+
+  it('keeps the focused control focused when the content re-renders', () => {
+    function Example() {
+      const [checked, setChecked] = useState(false)
+      return (
+        <Sheet title="A task" onClose={vi.fn()}>
+          <label><input type="checkbox" checked={checked} onChange={(event) => setChecked(event.target.checked)} />Destination</label>
+        </Sheet>
+      )
+    }
+    render(<Example />)
+    const checkbox = screen.getByRole('checkbox', { name: 'Destination' })
+    checkbox.focus()
+    fireEvent.click(checkbox)
+    expect((checkbox as HTMLInputElement).checked).toBe(true)
+    expect(document.activeElement).toBe(checkbox)
+  })
+
+  it('pulls a Tab from outside back in, but leaves a key another layer already handled alone', () => {
+    const onClose = vi.fn()
+    render(<><button>Outside</button><Sheet title="A task" onClose={onClose}><button>Inside</button></Sheet></>)
+    const outside = screen.getByRole('button', { name: 'Outside' })
+    const takeKey = (event: KeyboardEvent) => event.preventDefault()
+    document.addEventListener('keydown', takeKey)
+    outside.focus()
+    fireEvent.keyDown(outside, { key: 'Tab' })
+    expect(document.activeElement).toBe(outside)
+    document.removeEventListener('keydown', takeKey)
+    fireEvent.keyDown(outside, { key: 'Tab' })
+    expect(screen.getByRole('dialog', { name: 'A task' }).contains(document.activeElement)).toBe(true)
+  })
+
+  it('traps nothing and ignores Escape while its page is inert (a drawer or menu is open over it)', () => {
+    const onClose = vi.fn()
+    render(<><button>Outside</button><div inert><Sheet title="A task" onClose={onClose}><button>Inside</button></Sheet></div></>)
+    const outside = screen.getByRole('button', { name: 'Outside' })
+    outside.focus()
+    expect(fireEvent.keyDown(outside, { key: 'Tab' })).toBe(true)
+    expect(document.activeElement).toBe(outside)
+    fireEvent.keyDown(outside, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   it('does not close while closable is false, and says so on its close button', () => {
