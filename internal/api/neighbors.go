@@ -70,6 +70,10 @@ func (s *Server) handleNeighbours(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	res, err := s.Neighbours(r.Context())
+	if IsRouterWriteRefusal(err) {
+		writeRouterWriteRefusal(w, err)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return

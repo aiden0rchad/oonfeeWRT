@@ -201,6 +201,18 @@ Deletion is soft: it disables the row, removes its password verifier, retains it
 
 The last enabled owner cannot be deleted.
 
+## API tokens
+
+Use an API token for a script or integration instead of sharing an account password.
+
+1. Open **Settings → API tokens** as an owner.
+2. Select **Create a token**, enter a name, and keep the role at **Read only** unless the script must change something.
+3. Choose how long it lasts (90 days by default, at most 365) and select **Create token**.
+4. Confirm your password if prompted.
+5. Copy the token. It is shown once; the controller keeps only a digest. Select **I have stored the token** when it is saved.
+
+Send it as `Authorization: Bearer <token>`, over HTTPS or from the controller host itself; the controller refuses tokens sent over plain HTTP from another machine, and refuses to create one over it. A live token that arrives over plain HTTP is recorded as an `auth.api_token_insecure_transport` audit event; revoke it, since its secret crossed the network in the clear. A token never acts above its owner's current role and cannot reach any route that asks for a password confirmation. To withdraw one, open it from the list and select **Revoke**; anything using it is refused from its next request, and an apply it started stops before its next router. Changing, disabling or deleting the owning account, or changing its password, revokes all of that account's tokens. See [Permissions](../concepts/permissions.md#api-tokens) for the full boundary.
+
 ## Authentication protections
 
 - Session cookie: `HttpOnly`, `SameSite=Strict`, and `Secure` when the request is HTTPS or the trusted proxy reports `X-Forwarded-Proto: https`.

@@ -134,6 +134,9 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"DELETE /api/v1/accounts/{id}",
 		"POST /api/v1/accounts/{id}/password",
 		"GET /api/v1/accounts/{id}/sessions",
+		"GET /api/v1/tokens",
+		"POST /api/v1/tokens",
+		"DELETE /api/v1/tokens/{id}",
 		"DELETE /api/v1/accounts/{id}/sessions/{session_id}",
 		"DELETE /api/v1/accounts/{id}/sessions",
 		"POST /api/v1/backups",
@@ -224,6 +227,8 @@ func TestEveryOwnerSensitiveMutationRequiresRecentReauthentication(t *testing.T)
 		"POST /api/v1/restores/previews/{id}/cancel":         true,
 		"POST /api/v1/restores/previews/{id}/confirm":        true,
 		"POST /api/v1/restores/suppression/resume":           true,
+		"POST /api/v1/tokens":                                true,
+		"DELETE /api/v1/tokens/{id}":                         true,
 	}
 	routes := (&Server{}).reauthenticatedRoutes()
 	if len(routes) != len(want) {

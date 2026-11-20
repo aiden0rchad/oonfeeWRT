@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -170,6 +171,10 @@ type Server struct {
 	ControllerLogTail      func(int) ([]byte, []string, error)
 	Hub                    *Hub
 	Log                    *slog.Logger
+	// TrustedProxies are the peers allowed to state the client's scheme in
+	// X-Forwarded-Proto. Only "https" from one of them counts as a secure
+	// transport for API tokens, backups and restores; see secureTransport.
+	TrustedProxies []netip.Prefix
 
 	// Retrack re-registers a device with the collector after its polling
 	// settings change, so an interval override takes effect without a restart.
@@ -190,6 +195,22 @@ type Server struct {
 
 	sessions *sessions
 	throttle *throttle
+	// tokenFailures throttles invalid API tokens per client address, and
+	// tokenRate bounds the request rate of each valid one. tokenKnown lets a
+	// live token skip the address throttle.
+	tokenFailures *throttle
+	tokenRate     *tokenRateLimiter
+	tokenKnown    *knownTokens
+	// tokenLookups bounds concurrent lookups of unrecognised API tokens.
+	tokenLookups chan struct{}
+	// tokenInsecure spaces the audit rows of live tokens sent over plain HTTP.
+	tokenInsecure *insecureTokenAudits
+	// tokenFence orders API-token admission against revocation. Admission and
+	// the router-write recheck hold the read side across their store read and
+	// what they register; every change that revokes tokens holds the write
+	// side from before its store write until it has cancelled the in-flight
+	// principals. See fenceTokenRevocation.
+	tokenFence sync.RWMutex
 
 	// hashing bounds concurrent argon2id derivations; see hashSlots.
 	hashing chan struct{}
@@ -241,12 +262,17 @@ func New(db *store.DB, fleet Fleet, enroll Enroller, log *slog.Logger) *Server {
 	srv := &Server{
 		Store: db, Fleet: fleet, Enroll: enroll, Log: log, Now: time.Now,
 		ControllerVersion: "dev", ControllerStartedAt: time.Now(),
-		sessions:   newSessions(),
-		throttle:   newThrottle(),
-		hashing:    make(chan struct{}, hashSlots),
-		requests:   newRequestGate(),
-		operations: &operationGate{},
-		instanceID: instanceID,
+		sessions:      newSessions(),
+		throttle:      newThrottle(),
+		tokenFailures: newThrottle(),
+		tokenRate:     newTokenRateLimiter(),
+		tokenKnown:    newKnownTokens(),
+		tokenLookups:  make(chan struct{}, apiTokenLookupSlots),
+		tokenInsecure: &insecureTokenAudits{last: map[int64]time.Time{}},
+		hashing:       make(chan struct{}, hashSlots),
+		requests:      newRequestGate(),
+		operations:    &operationGate{},
+		instanceID:    instanceID,
 	}
 	srv.Hub = NewHub(fleet, log)
 	srv.Alerts = alerts.New(db, srv.alertEvidence, func() alerts.Keeper {
@@ -298,6 +324,15 @@ func (s *Server) Sweep() {
 	now := s.now()
 	s.sessions.sweep(now)
 	s.throttle.sweep(now)
+	if s.tokenFailures != nil {
+		s.tokenFailures.sweep(now)
+	}
+	if s.tokenRate != nil {
+		s.tokenRate.sweep(now)
+	}
+	if s.tokenKnown != nil {
+		s.tokenKnown.sweep(now)
+	}
 	if s.diagnostics != nil {
 		s.diagnostics.sweep(now)
 	}
@@ -329,6 +364,7 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"DELETE /api/v1/account/sessions/{session_id}", store.RoleViewer, s.handleRevokeOwnSession},
 		{"GET /api/v1/accounts", store.RoleOwner, s.handleAccounts},
 		{"GET /api/v1/accounts/{id}/sessions", store.RoleOwner, s.handleAdminSessions},
+		{"GET /api/v1/tokens", store.RoleOwner, s.handleAPITokens},
 
 		{"GET /api/v1/devices", store.RoleViewer, s.handleDevices},
 		{"GET /api/v1/devices/trends", store.RoleViewer, s.handleDeviceTrends},
@@ -429,6 +465,19 @@ func (s *Server) protectedRoutes() []protectedRoute {
 	}
 }
 
+// sessionOnlyRoutes act on the browser session itself, so an API token is
+// refused on them whatever its role.
+var sessionOnlyRoutes = map[string]bool{
+	"POST /api/v1/logout":                          true,
+	"GET /api/v1/session":                          true,
+	"POST /api/v1/session/password":                true,
+	"POST /api/v1/session/reauth":                  true,
+	"GET /api/v1/account":                          true,
+	"GET /api/v1/account/sessions":                 true,
+	"DELETE /api/v1/account/sessions/{session_id}": true,
+	"GET /api/v1/live":                             true,
+}
+
 // reauthenticatedRoutes is the complete step-up policy. Keeping it separate
 // makes omission testable: every owner account mutation is registered here or
 // it is not registered at all.
@@ -451,6 +500,8 @@ func (s *Server) reauthenticatedRoutes() []protectedRoute {
 		{"POST /api/v1/restores/previews/{id}/cancel", store.RoleOwner, s.handleCancelRestorePreview},
 		{"POST /api/v1/restores/previews/{id}/confirm", store.RoleOwner, s.handleConfirmRestore},
 		{"POST /api/v1/restores/suppression/resume", store.RoleOwner, s.handleResumeRouterWrites},
+		{"POST /api/v1/tokens", store.RoleOwner, s.handleCreateAPIToken},
+		{"DELETE /api/v1/tokens/{id}", store.RoleOwner, s.handleRevokeAPIToken},
 	}
 }
 
@@ -475,7 +526,11 @@ func (s *Server) Routes() http.Handler {
 
 	private := http.NewServeMux()
 	for _, route := range s.protectedRoutes() {
-		private.Handle(route.pattern, s.requireRole(route.role, route.handler))
+		handler := s.auditTokenWrites(route.pattern, route.handler)
+		if sessionOnlyRoutes[route.pattern] {
+			handler = requireSession(handler)
+		}
+		private.Handle(route.pattern, s.requireRole(route.role, handler))
 	}
 	for _, route := range s.reauthenticatedRoutes() {
 		private.Handle(route.pattern, s.requireRole(route.role,

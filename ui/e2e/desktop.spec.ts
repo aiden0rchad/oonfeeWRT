@@ -263,6 +263,17 @@ const accounts = {
   ],
 }
 
+const fixtureNowSeconds = Math.floor(Date.now() / 1000)
+const apiTokens = {
+  tokens: [
+    { id: 2, name: 'Grafana dashboard', role: 'viewer', role_label: 'Read only', owner_admin_id: 1, owner_username: 'operator',
+      created_at: fixtureNowSeconds - 86_400 * 20, expires_at: fixtureNowSeconds + 86_400 * 70, last_used_at: fixtureNowSeconds - 120 },
+    { id: 1, name: 'Old backup script', role: 'admin', role_label: 'Administrator', owner_admin_id: 1, owner_username: 'operator',
+      created_at: fixtureNowSeconds - 86_400 * 40, expires_at: fixtureNowSeconds - 86_400 * 3, last_used_at: null },
+  ],
+  max_per_account: 25, default_days: 90, max_days: 365,
+}
+
 interface ControllerFixtureOptions {
   statistics?: boolean
   accountRole?: 'owner' | 'admin' | 'operator' | 'viewer'
@@ -1100,6 +1111,7 @@ async function installControllerFixture(
       '/api/v1/account': { account: { ...accounts.accounts[0], role: accountRole, role_label: accountRoleLabel } },
       '/api/v1/account/sessions': { sessions: [] },
       '/api/v1/accounts': accounts,
+      '/api/v1/tokens': apiTokens,
       '/api/v1/radios': radios,
       '/api/v1/discovery': { networks: [], skipped: [], hosts: 0 },
       '/api/v1/roaming/neighbours': { ran: false },
@@ -3274,5 +3286,79 @@ test('a paused device has its own mark, and pause and resume by keyboard keep fo
   release()
   await expect(resume).toBeFocused()
   expect(requests).toEqual([false, true])
+  expect(unexpected).toEqual([])
+})
+
+test('an API token is created by keyboard as read only and its secret is gone once the panel closes', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const unexpected = await installControllerFixture(page)
+  const secret = 'oft_' + 'Q'.repeat(43)
+  const bodies: unknown[] = []
+  await page.route('**/api/v1/tokens', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    bodies.push(route.request().postDataJSON())
+    await route.fulfill({ status: 201, json: { secret, token: {
+      id: 3, name: 'Home Assistant', role: 'viewer', role_label: 'Read only', owner_admin_id: 1, owner_username: 'operator',
+      created_at: fixtureNowSeconds, expires_at: fixtureNowSeconds + 86_400 * 90, last_used_at: null,
+    } } })
+  })
+  await page.goto('/settings?section=tokens')
+  await expect(page.getByRole('heading', { level: 1, name: 'API tokens' })).toBeVisible()
+  await expect(page.getByText('Expired', { exact: true }).first()).toBeVisible()
+
+  await page.getByRole('button', { name: 'Create a token' }).focus()
+  await page.keyboard.press('Enter')
+  const panel = page.getByRole('dialog', { name: 'Create a token' })
+  const name = panel.getByLabel('Name', { exact: true })
+  await name.focus()
+  await page.keyboard.type('Home Assistant')
+  await expect(panel.getByRole('combobox', { name: 'Role' })).toHaveValue('viewer')
+  await expectWithin(page, page.locator('.property-panel'), panel.getByRole('combobox', { name: 'Expires after' }))
+  await page.keyboard.press('Enter')
+
+  const shown = page.getByLabel('Token', { exact: true })
+  await expect(shown).toHaveValue(secret)
+  await expect(shown).toHaveAttribute('readonly', '')
+  await expectWithin(page, page.locator('.property-panel'), shown)
+  expect(bodies).toEqual([{ name: 'Home Assistant', role: 'viewer', expires_in_days: 90 }])
+
+  await page.getByRole('button', { name: 'I have stored the token' }).click()
+  await expect(page.locator('.property-panel')).toHaveCount(0)
+  expect(await page.content()).not.toContain(secret)
+  expect(unexpected).toEqual([])
+})
+
+test('while a new token shows, the docked Create button and the section list ask first and the shell holds the page', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const unexpected = await installControllerFixture(page)
+  const secret = 'oft_' + 'R'.repeat(43)
+  await page.route('**/api/v1/tokens', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    await route.fulfill({ status: 201, json: { secret, token: {
+      id: 3, name: 'Home Assistant', role: 'viewer', role_label: 'Read only', owner_admin_id: 1, owner_username: 'operator',
+      created_at: fixtureNowSeconds, expires_at: fixtureNowSeconds + 86_400 * 90, last_used_at: null,
+    } } })
+  })
+  await page.goto('/settings?section=tokens')
+  await page.getByRole('button', { name: 'Create a token' }).click()
+  await page.getByRole('complementary', { name: 'Details: Create a token' }).getByLabel('Name', { exact: true }).fill('Home Assistant')
+  await page.getByRole('button', { name: 'Create token' }).click()
+  const shown = page.getByLabel('Token', { exact: true })
+  await expect(shown).toHaveValue(secret)
+  await expect(page.getByRole('navigation', { name: 'Main navigation' })).toHaveAttribute('inert', '')
+
+  await page.getByRole('button', { name: 'Create a token' }).click()
+  await expect(page.getByRole('button', { name: 'Keep it open' })).toBeFocused()
+  await expect(shown).toHaveValue(secret)
+  await page.getByRole('button', { name: 'Keep it open' }).click()
+
+  await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Accounts' }).click()
+  await expect(page.getByRole('button', { name: 'Keep it open' })).toBeFocused()
+  await expect(page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'API tokens' })).toHaveAttribute('aria-current', 'page')
+  await page.getByRole('button', { name: 'Close and lose the token' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Accounts' })).toBeVisible()
+  await expect(page).toHaveURL(/section=accounts/)
+  await expect(page.getByRole('navigation', { name: 'Main navigation' })).not.toHaveAttribute('inert', '')
+  expect(await page.content()).not.toContain(secret)
   expect(unexpected).toEqual([])
 })

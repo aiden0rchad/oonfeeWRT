@@ -225,6 +225,7 @@ The following release boundaries remain:
 |---|---|---|
 | Owner, Administrator, Operator, Read-only roles | **Shipped** | Server-enforced; see [Permissions](../concepts/permissions.md) |
 | Session inventory/revocation and password step-up | **Shipped** | Sessions are in memory and end on restart |
+| API tokens for scripts and integrations | **Shipped** | Owner-created, secret shown once, never Owner role, refused on step-up routes; see [Permissions](../concepts/permissions.md#api-tokens) |
 | Redacted diagnostics ZIP | **Shipped** | Stored evidence only; no router calls; Administrator+ |
 | Encrypted `.oowrtbak` export | **Shipped** | Separate unrecoverable export passphrase; Owner + recent reauth |
 | Staged restore preview | **Shipped** | Disposable validation/migration before replacement |

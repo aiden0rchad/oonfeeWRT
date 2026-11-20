@@ -1,0 +1,103 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/aiden0rchad/oonfeewrt/internal/secrets"
+	"github.com/aiden0rchad/oonfeewrt/internal/store"
+)
+
+func copyControllerFiles(t *testing.T, from, to string) {
+	t.Helper()
+	for _, name := range []string{DBFileName + "-wal", DBFileName + "-shm"} {
+		if err := os.Remove(filepath.Join(to, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{DBFileName, secrets.FileName} {
+		blob, err := os.ReadFile(filepath.Join(from, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(to, name), blob, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A filesystem copy taken before a token was revoked brings the token back;
+// the offline command removes it, and refuses while the controller runs.
+func TestRevokeAllAPITokensClearsARestoredFilesystemCopy(t *testing.T) {
+	ctx := context.Background()
+	cfg := testConfig(t, "offline token recovery")
+	digest := bytes.Repeat([]byte{7}, 32)
+
+	d, err := Open(ctx, cfg, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := d.Store.CreateFirstAdmin(ctx, "owner", "owner-hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := store.AccountActor{AdminID: owner.ID, Username: owner.Username}
+	token, err := d.Store.CreateAPIToken(ctx, actor, "owner-hash", "script", store.RoleAdmin,
+		digest, time.Now().Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	backup := t.TempDir()
+	copyControllerFiles(t, cfg.DataDir, backup)
+
+	d, err = Open(ctx, cfg, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Store.RevokeAPIToken(ctx, token.ID, actor); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	copyControllerFiles(t, backup, cfg.DataDir)
+	d, err = Open(ctx, cfg, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Store.AuthenticateAPIToken(ctx, digest, time.Now()); err != nil {
+		t.Fatalf("the copy should carry the revoked token: %v", err)
+	}
+	if _, err := RevokeAllAPITokens(ctx, cfg); err == nil {
+		t.Fatal("purge ran while the controller held the data directory")
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if n, err := RevokeAllAPITokens(ctx, cfg); err != nil || n != 1 {
+		t.Fatalf("removed=%d err=%v", n, err)
+	}
+	d, err = Open(ctx, cfg, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.Store.AuthenticateAPIToken(ctx, digest, time.Now()); !errors.Is(err, store.ErrAPITokenInvalid) {
+		t.Fatalf("token survived the offline purge: %v", err)
+	}
+	var reason string
+	if err := d.Store.SQL().QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.reason') FROM events
+WHERE event='auth.api_token_revoked' ORDER BY id DESC LIMIT 1`).Scan(&reason); err != nil || reason != "offline_recovery" {
+		t.Fatalf("purge audit reason=%q err=%v", reason, err)
+	}
+}

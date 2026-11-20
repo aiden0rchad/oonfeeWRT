@@ -221,12 +221,28 @@ docker start oonfeewrt
 
 For a named Compose volume, use portable export or established volume-backup tooling after a clean stop. Do not assume the Compose working directory contains the database.
 
+### Putting a filesystem backup back
+
+A filesystem copy keeps every [API token](accounts.md#api-tokens) that existed when it was taken, including tokens revoked since. Portable restore removes them; a filesystem copy does not, so remove them yourself after putting the copy back and before the controller starts on it. The controller must be stopped; the command refuses while it runs or while a controller restore is pending, needs no passphrase, and records one `auth.api_token_revoked` audit event per removed token:
+
+```sh
+# standalone binary, with the same data directory the service uses
+oonfeewrtd -data-dir /path/to/data -revoke-all-api-tokens
+
+# Docker Compose (the image's entrypoint is the daemon)
+docker compose stop oonfeewrt
+docker compose run --rm --no-deps oonfeewrt -revoke-all-api-tokens
+```
+
+It prints `removed N API token(s); the table is empty`. Then start the controller and issue new tokens to the scripts that still need them. A copy taken before the controller had API tokens (database schema below 27) holds none; the command refuses it with a schema message, nothing needs removing, and the next start migrates it with an empty token table.
+
 ## Important recovery rules
 
 - Never copy only `oonfeewrt.db` while the controller is running in WAL mode.
 - Always pair the database with its exact `keyring.json`.
 - Preserve the runtime passphrase separately.
 - Do not mix files from two controllers even when their runtime passphrases match; each keyring contains a random data key.
+- Run `oonfeewrtd -revoke-all-api-tokens` on a filesystem copy before a controller serves from it; otherwise a token revoked after the copy was taken works again.
 - Do not delete old pre-schema-14 backups casually. They may contain plaintext WLAN/mesh keys and ownership verifiers that later migration cannot scrub outside the live store.
 - Do not point an older daemon at a newer unsupported schema.
 - Do not manually edit restore markers, suppression records, schema versions, or safety-artifact names.

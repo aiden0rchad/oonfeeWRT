@@ -227,7 +227,7 @@ func TestNonOwnersCannotManageAccounts(t *testing.T) {
 			if err := db.SetAdminPassword(ctx, actor.ID, "self-changed-hash"); err != nil {
 				t.Fatalf("self password change: %v", err)
 			}
-			if err := db.RehashAdminPassword(ctx, actor.ID, "self-rehashed-hash"); err != nil {
+			if err := db.RehashAdminPassword(ctx, actor.ID, "self-changed-hash", "self-rehashed-hash"); err != nil {
 				t.Fatalf("self password rehash: %v", err)
 			}
 			if got, err := db.AdminByID(ctx, actor.ID); err != nil || got.PassHash != "self-rehashed-hash" {
@@ -364,7 +364,7 @@ func TestAccountMutationRollsBackWhenAuditInsertFails(t *testing.T) {
 			return db.SetAdminPassword(ctx, target.ID, "changed-hash")
 		},
 		"rehash password": func(ctx context.Context, db *DB, _, target *Admin) error {
-			return db.RehashAdminPassword(ctx, target.ID, "changed-hash")
+			return db.RehashAdminPassword(ctx, target.ID, "hash-target", "changed-hash")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

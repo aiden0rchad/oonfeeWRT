@@ -1745,6 +1745,34 @@ export interface SessionMutationResponse {
   revoked_sessions?: number
 }
 
+/** A token's role is a ceiling: the token never acts above the owner's own role, and owner is never one. */
+export type APITokenRole = 'viewer' | 'operator' | 'admin'
+
+export interface APIToken {
+  id: number
+  name: string
+  role: APITokenRole
+  role_label: string
+  owner_admin_id: number
+  owner_username: string
+  created_at: number
+  expires_at: number
+  last_used_at: number | null
+}
+
+export interface APITokensResponse {
+  tokens: APIToken[]
+  max_per_account: number
+  default_days: number
+  max_days: number
+}
+
+/** The only response that ever carries the secret; the controller keeps a digest. */
+export interface APITokenCreated {
+  token: APIToken
+  secret: string
+}
+
 export type DiagnosticJobState =
   | 'queued'
   | 'collecting'
@@ -1988,6 +2016,10 @@ export const api = {
     del<SessionMutationResponse>(`/accounts/${id}/sessions/${encodeURIComponent(sessionID)}`),
   revokeManagedAccountSessions: (id: number) =>
     del<SessionMutationResponse>(`/accounts/${id}/sessions`),
+  apiTokens: () => get<APITokensResponse>('/tokens'),
+  createAPIToken: (name: string, role: APITokenRole, expires_in_days: number) =>
+    post<APITokenCreated>('/tokens', { name, role, expires_in_days }),
+  revokeAPIToken: (id: number) => del<{ token: APIToken }>(`/tokens/${id}`),
   diagnostics: () => get<DiagnosticDescriptor>('/diagnostics'),
   startDiagnostics: () => post<{ job: DiagnosticJob }>('/diagnostics'),
   diagnostic: (id: string) =>

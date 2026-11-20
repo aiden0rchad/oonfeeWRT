@@ -388,6 +388,8 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 	}
 
 	out := &api.ApplyResult{Devices: []api.DeviceApply{}}
+	// wrote is set once a device of this apply may have been written.
+	wrote := false
 	err = d.TrackApply(ctx, 0, func(runCtx context.Context) error {
 		for _, dev := range state.devices {
 			if skip(dev) {
@@ -416,7 +418,19 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 			if errors.Is(applyErr, api.ErrPreviewStale) && len(out.Devices) == 0 {
 				return applyErr
 			}
+			if api.IsRouterWriteRefusal(applyErr) {
+				if !wrote {
+					return applyErr
+				}
+				// The API token went after an earlier device took its change.
+				// That device keeps it, and the queue stops here as it does
+				// on a failure; nothing was written to this device.
+				out.Aborted, out.AbortedAfter = true, out.Devices[len(out.Devices)-1].Name
+				out.Devices = append(out.Devices, res)
+				break
+			}
 			out.Devices = append(out.Devices, res)
+			wrote = wrote || res.Changes > 0
 			// An apply reconfigures the radios, which is the one thing the
 			// 15-minute interface cadence assumes does not happen between reads.
 			if res.Changes > 0 {
@@ -636,6 +650,15 @@ func (d *Daemon) applyDeviceBoundOperation(ctx context.Context, site model.Site,
 			return fmt.Errorf("site policy is no longer safely renderable: %w", problems[0])
 		}
 		out.Changes = len(plan.Plan.Ops)
+		if out.Changes > 0 {
+			// An API token revoked or expired while this apply waited, or
+			// while an earlier device was written, stops it here. Past this
+			// point the device runs to its confirm or rollback.
+			if err := api.CheckRouterWrite(applyCtx); err != nil {
+				out.Changes = 0
+				return fmt.Errorf("%w; nothing was written to %s", err, dev.Name)
+			}
+		}
 		if operationID != "" && out.Changes > 0 {
 			if err := d.Store.MarkApplyOperationDeviceApplying(applyCtx,
 				operationID, operationOrdinal, time.Now().Unix()); err != nil {

@@ -96,7 +96,7 @@ describe('Settings sections', () => {
     expect(current()).toBe('Site')
     expect(sectionNames()).toEqual([
       'Site', 'Networks', 'Wireless', 'Access point groups', 'Integrations', 'Firmware',
-      'Updates', 'Diagnostics', 'Backup and restore', 'Accounts',
+      'Updates', 'Diagnostics', 'Backup and restore', 'Accounts', 'API tokens',
     ])
     expect(screen.getByText('Controller')).toBeTruthy()
 
@@ -126,6 +126,7 @@ describe('Settings sections', () => {
       Diagnostics: '/settings?section=diagnostics',
       'Backup and restore': '/settings?section=backups',
       Accounts: '/settings?section=accounts',
+      'API tokens': '/settings?section=tokens',
     })
   })
 

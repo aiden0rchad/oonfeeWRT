@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
+	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/api"
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
@@ -63,6 +64,17 @@ func (d *Daemon) routes() (http.Handler, error) {
 	if err := d.api.InitRestores(); err != nil {
 		d.api.CloseJobs(0)
 		return nil, err
+	}
+	d.api.TrustedProxies = d.Config.TrustedProxies
+	// Only classifies tokens for rate limiting; the store decides validity.
+	if d.Store != nil {
+		tokenCtx, cancelTokens := context.WithTimeout(context.Background(), 10*time.Second)
+		err := d.api.LoadAPITokens(tokenCtx)
+		cancelTokens()
+		if err != nil {
+			d.Log.Warn("could not load API tokens for rate limiting; each is learned on its first request",
+				"err", err)
+		}
 	}
 	// Lets a poll-interval change take effect immediately: the collector holds
 	// the interval in its target, so the row alone would not move until restart.

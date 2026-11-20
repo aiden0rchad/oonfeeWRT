@@ -28,7 +28,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the migration level this build expects.
-const schemaVersion = 26
+const schemaVersion = 27
 
 // secretSchemaVersion is the one-time plaintext-to-ciphertext migration. Keep
 // it explicit: a future schema bump must never re-run it against already
@@ -43,6 +43,8 @@ const secretSchemaVersion = 14
 var migrations = map[int][]string{
 	24: {alertSchemaSQL},
 	25: {integrationSchemaSQL},
+	// API tokens: digest, owner, role ceiling, expiry and last use only.
+	27: apiTokenMigration,
 	2: {
 		// The address a client was last seen at, as observed. Distinct from
 		// fixed_ip, which is a reservation an operator asked for — conflating

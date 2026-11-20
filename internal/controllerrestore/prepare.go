@@ -196,6 +196,14 @@ func prepare(ctx context.Context, artifactPath, dataDir string, live *secrets.Ke
 	if err := working.checkDatabaseIdentity(); err != nil {
 		return nil, err
 	}
+	// Before the writable open: migration and cleanup write to this database,
+	// and a trigger in the artifact would run with them.
+	if err := store.ProbeNoTriggers(ctx, "sqlite", working.databasePath()); err != nil {
+		if contextErr := canceledError(err); contextErr != nil {
+			return nil, contextErr
+		}
+		return nil, errors.New("restore preparation: the backup's database defines a trigger; it was not made by this controller")
+	}
 
 	db, err := store.Open(ctx, "sqlite", working.databasePath(), keeper)
 	if err != nil {
@@ -221,6 +229,12 @@ func prepare(ctx context.Context, artifactPath, dataDir string, live *secrets.Ke
 			return nil, contextErr
 		}
 		return nil, errors.New("restore preparation: external alert delivery could not be paused")
+	}
+	if _, err := db.RevokePortableRestoreAPITokens(ctx); err != nil {
+		if contextErr := canceledError(err); contextErr != nil {
+			return nil, contextErr
+		}
+		return nil, errors.New("restore preparation: restored API tokens could not be revoked")
 	}
 	counts, err := recovery.Validate(ctx, db, keeper)
 	if err != nil {
@@ -318,6 +332,14 @@ func prepare(ctx context.Context, artifactPath, dataDir string, live *secrets.Ke
 	}
 	if verifiedCounts != counts {
 		return nil, errors.New("restore preparation: destination database inventory changed during preparation")
+	}
+	// Promotion requires this exact file by hash, so proving it holds no API
+	// token here proves the promoted database holds none.
+	if tokens, err := verifiedDB.APITokenCount(ctx); err != nil || tokens != 0 {
+		if contextErr := canceledError(err); contextErr != nil {
+			return nil, contextErr
+		}
+		return nil, errors.New("restore preparation: destination database still holds API tokens")
 	}
 	if err := verifiedDB.Close(); err != nil {
 		return nil, errors.New("restore preparation: verified destination database close failed")

@@ -395,11 +395,17 @@ func (s *Server) admitRequests(next http.Handler) http.Handler {
 }
 
 func (s *Server) lockSiteMutation(w http.ResponseWriter, r *http.Request) bool {
-	if s.siteMu.LockContext(r.Context(), s.requests.stopping) {
-		return true
+	if !s.siteMu.LockContext(r.Context(), s.requests.stopping) {
+		writeErr(w, http.StatusServiceUnavailable, shutdownNoWrite)
+		return false
 	}
-	writeErr(w, http.StatusServiceUnavailable, shutdownNoWrite)
-	return false
+	// The wait may have outlasted the API token the request was admitted on.
+	if err := CheckRouterWrite(r.Context()); err != nil {
+		s.siteMu.Unlock()
+		writeRouterWriteRefusal(w, err)
+		return false
+	}
+	return true
 }
 
 func (s *Server) beginOperation(w http.ResponseWriter, kind operationKind) (func(), bool) {

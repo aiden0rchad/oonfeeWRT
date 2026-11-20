@@ -251,6 +251,9 @@ WHERE id=? AND deleted_at IS NULL AND role<>?
 		map[string]any{"role": role}); err != nil {
 		return nil, err
 	}
+	if err := revokeAccountAPITokensOn(ctx, tx, actor, admin, "account_role_changed"); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("store: commit account role change: %w", err)
 	}
@@ -309,6 +312,11 @@ WHERE id=? AND deleted_at IS NULL AND enabled<>?
 		map[string]any{"enabled": enabled}); err != nil {
 		return nil, err
 	}
+	if !enabled {
+		if err := revokeAccountAPITokensOn(ctx, tx, actor, admin, "account_disabled"); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("store: commit account state change: %w", err)
 	}
@@ -365,6 +373,9 @@ WHERE id=? AND deleted_at IS NULL
 		map[string]any{"deleted_at": now}); err != nil {
 		return err
 	}
+	if err := revokeAccountAPITokensOn(ctx, tx, actor, admin, "account_deleted"); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("store: commit account deletion: %w", err)
 	}
@@ -381,7 +392,8 @@ func (db *DB) ResetAdminPassword(ctx context.Context, id int64, passHash string,
 	if err := validateAccountActor(actor); err != nil {
 		return err
 	}
-	return db.setAdminPassword(ctx, id, passHash, actor, "auth.account_password_reset", false)
+	return db.setAdminPassword(ctx, id, passHash, actor, "auth.account_password_reset", false,
+		"account_password_reset", "")
 }
 
 // SetAdminPassword is the existing self-change path. Its audit actor is the
@@ -390,21 +402,28 @@ func (db *DB) SetAdminPassword(ctx context.Context, id int64, passHash string) e
 	if passHash == "" {
 		return errors.New("store: admin password hash is required")
 	}
-	return db.setAdminPassword(ctx, id, passHash, AccountActor{}, "auth.account_password_changed", true)
+	return db.setAdminPassword(ctx, id, passHash, AccountActor{}, "auth.account_password_changed", true,
+		"password_changed", "")
 }
 
 // RehashAdminPassword upgrades Argon2 parameters after a successful login.
 // Keeping it separate prevents maintenance from being reported as a password
-// change initiated by the account holder.
-func (db *DB) RehashAdminPassword(ctx context.Context, id int64, passHash string) error {
-	if passHash == "" {
+// change initiated by the account holder, and it leaves API tokens alone. It
+// replaces only the hash the login verified: a reset that committed in
+// between wins, and ErrNotFound reports that the rehash did nothing.
+func (db *DB) RehashAdminPassword(ctx context.Context, id int64, verifiedHash, passHash string) error {
+	if passHash == "" || verifiedHash == "" {
 		return errors.New("store: admin password hash is required")
 	}
-	return db.setAdminPassword(ctx, id, passHash, AccountActor{}, "auth.account_password_rehashed", true)
+	return db.setAdminPassword(ctx, id, passHash, AccountActor{}, "auth.account_password_rehashed", true, "",
+		verifiedHash)
 }
 
+// setAdminPassword replaces a password hash. A non-empty revokeTokens is the
+// audit reason for revoking the account's API tokens in the same transaction.
+// A non-empty expectedHash makes the update a compare-and-swap.
 func (db *DB) setAdminPassword(ctx context.Context, id int64, passHash string,
-	actor AccountActor, event string, requireEnabled bool) error {
+	actor AccountActor, event string, requireEnabled bool, revokeTokens, expectedHash string) error {
 	tx, err := db.beginAdminTx(ctx)
 	if err != nil {
 		return fmt.Errorf("store: begin admin password change: %w", err)
@@ -423,10 +442,15 @@ func (db *DB) setAdminPassword(ctx context.Context, id int64, passHash string,
 		return err
 	}
 	query := `UPDATE admins SET pass_hash=? WHERE id=? AND deleted_at IS NULL`
+	args := []any{passHash, id}
 	if requireEnabled {
 		query += ` AND enabled=1`
 	}
-	res, err := tx.ExecContext(ctx, query, passHash, id)
+	if expectedHash != "" {
+		query += ` AND pass_hash=?`
+		args = append(args, expectedHash)
+	}
+	res, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("store: set admin password: %w", err)
 	}
@@ -441,6 +465,11 @@ func (db *DB) setAdminPassword(ctx context.Context, id int64, passHash string,
 	}
 	if err := appendAccountAudit(ctx, tx, event, actor, admin, nil); err != nil {
 		return err
+	}
+	if revokeTokens != "" {
+		if err := revokeAccountAPITokensOn(ctx, tx, actor, admin, revokeTokens); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("store: commit admin password change: %w", err)

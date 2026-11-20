@@ -32,6 +32,8 @@ import { Diagnostics } from './Diagnostics'
 import { ControllerFacts } from './ControllerFacts'
 import { Backups } from './Backups'
 import { Accounts } from './Accounts'
+import { Tokens } from './Tokens'
+import type { LeaveGuard } from './Tokens'
 import { Firmware } from './Firmware'
 import { Integrations } from './Integrations'
 import { ControllerUpdates } from './ControllerUpdates'
@@ -122,7 +124,10 @@ function SettingsView({
     }
     if (diagnosticsTab) ids.add('diagnostics')
     if (backupsTab) ids.add('backups')
-    if (session?.role === 'owner') ids.add('accounts')
+    if (session?.role === 'owner') {
+      ids.add('accounts')
+      ids.add('tokens')
+    }
     return ids
   }, [session, diagnosticsTab, backupsTab])
   const sections = SETTINGS_SECTIONS.filter((item) => allowed.has(item.id))
@@ -139,11 +144,19 @@ function SettingsView({
     }
   }, [selectedTab, tab, onTabChange])
 
+  // Set while a section holds something it cannot show again (a new API token's secret): leaving asks it first.
+  const leaveGuard = useRef<LeaveGuard | null>(null)
+  const setLeaveGuard = useCallback((guard: LeaveGuard | null) => { leaveGuard.current = guard }, [])
+
   function selectTab(next: SettingsTab, nextAnchor: string | null = null) {
-    setTab(next)
     setNavOpen(false)
-    setAnchor(nextAnchor)
-    onTabChange?.(next)
+    const leave = () => {
+      setTab(next)
+      setAnchor(nextAnchor)
+      onTabChange?.(next)
+    }
+    if (leaveGuard.current && next !== tab) leaveGuard.current(leave)
+    else leave()
   }
 
   // Scroll to a found control and mark it for two seconds: a static backing
@@ -293,6 +306,7 @@ function SettingsView({
         {tab === 'accounts' && session?.role === 'owner' && (
           <Accounts session={session} onSessionChange={onSessionChange ?? (() => {})} onCurrentSessionRevoked={onCurrentSessionRevoked ?? (() => {})} />
         )}
+        {tab === 'tokens' && session?.role === 'owner' && <Tokens onLeaveGuard={setLeaveGuard} />}
         {tab === 'updates' && session && <ControllerUpdates
           status={updateStatus}
           error={updateError}

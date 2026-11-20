@@ -13,7 +13,9 @@
 .account-form { display: grid; gap: var(--space-4); max-width: 360px; min-width: 0; }
 .account-reauth { display: grid; gap: var(--space-3); min-width: 0; }
 .account-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
-.account-help { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.account-help { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: calc(16 / 12); }
+/* A header to type: its own line, wrapping anywhere at large text sizes. */
+.token-header { display: block; font-family: var(--font-mono); font-size: var(--text-xs); line-height: calc(16 / 12); overflow-wrap: anywhere; }
 .account-reason { margin: var(--space-3) 0 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); }
 .account-empty { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); line-height: calc(20 / 13); }
 .account-inline-error { color: var(--critical); font-size: var(--text-xs); line-height: var(--leading-xs); }

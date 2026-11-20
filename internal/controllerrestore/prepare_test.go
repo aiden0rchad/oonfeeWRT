@@ -295,6 +295,62 @@ func TestPrepareResetsPortableAlertContinuity(t *testing.T) {
 	fixture.assertNoResidue(t)
 }
 
+func insertFixtureTokens(t *testing.T, db *store.DB) {
+	t.Helper()
+	if _, err := db.SQL().Exec(`INSERT INTO api_tokens (admin_id,name,secret_hash,role,created_at,expires_at)
+SELECT id, 'standing', randomblob(32), 'admin', 1, 4102444800 FROM admins`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A portable restore never carries a standing API credential into the
+// controller, and an artifact built to keep one is refused.
+func TestPrepareRemovesRestoredAPITokens(t *testing.T) {
+	fixture := newPrepareFixture(t, store.CurrentSchemaVersion(), insertFixtureTokens)
+	prepared, err := Prepare(context.Background(), fixture.artifact, fixture.dataDir,
+		fixture.live, testExportPassphrase, testDestinationRuntimePassphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopTransfer := errors.New("inspection complete")
+	_, err = prepared.Transfer(context.Background(), func(pair PreparedPair) error {
+		keeper, err := secrets.Open(pair.KeyringPath, testDestinationRuntimePassphrase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer keeper.Close()
+		db, err := store.OpenReadOnly(context.Background(), "sqlite", pair.DatabasePath, keeper)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if n, err := db.APITokenCount(context.Background()); err != nil || n != 0 {
+			t.Fatalf("prepared pair holds %d API tokens (err=%v)", n, err)
+		}
+		return stopTransfer
+	})
+	if !errors.Is(err, stopTransfer) {
+		t.Fatal(err)
+	}
+	if err := prepared.Cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	fixture.assertNoResidue(t)
+
+	kept := newPrepareFixture(t, store.CurrentSchemaVersion(), func(t *testing.T, db *store.DB) {
+		insertFixtureTokens(t, db)
+		if _, err := db.SQL().Exec(`CREATE TRIGGER keep_tokens BEFORE DELETE ON api_tokens
+BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if prepared, err := Prepare(context.Background(), kept.artifact, kept.dataDir,
+		kept.live, testExportPassphrase, testDestinationRuntimePassphrase); prepared != nil || err == nil {
+		t.Fatalf("artifact with a trigger on api_tokens prepared: %v", err)
+	}
+	kept.assertNoResidue(t)
+}
+
 func TestPrepareRejectsWrongRuntimeAndExportPassphrasesBeforeRetention(t *testing.T) {
 	fixture := newPrepareFixture(t, store.CurrentSchemaVersion(), nil)
 	if prepared, err := Prepare(context.Background(), fixture.artifact, fixture.dataDir,

@@ -32,8 +32,10 @@ oonfeewrtd [flags]
 | `-data-dir <absolute-path>` | `/data`, or `OONFEE_DATA_DIR` | Directory containing `oonfeewrt.db`, `keyring.json`, logs, and private job/recovery directories |
 | `-listen <host:port>` | `:8080`, or `OONFEE_LISTEN` | HTTP bind address |
 | `-passphrase-file <path>` | unset, or `OONFEE_PASSPHRASE_FILE` | Read runtime passphrase from a protected regular file instead of prompting |
+| `-trusted-proxies <list>` | loopback only, or `OONFEE_TRUSTED_PROXIES` | Comma-separated reverse-proxy addresses or CIDR prefixes, none broader than `/16` (IPv4) or `/64` (IPv6), whose `X-Forwarded-Proto: https` counts as TLS for API tokens, backups and restores. Loopback is always trusted |
 | `-log-level <level>` | `info` | One of `debug`, `info`, `warn`, `error` |
 | `-healthcheck` | false | Probe the configured listener's `/healthz` and exit without opening controller data |
+| `-revoke-all-api-tokens` | false | Remove every API token from the stopped controller's database and exit; refuses while the controller runs or a restore is pending. Run it after putting a filesystem backup back |
 | `-version` | false | Print the embedded version and exit without opening controller data |
 | `-h`, `-help` | — | Print standard flag help; v0.1.8 then exits non-zero (a known CLI quirk) |
 
@@ -48,6 +50,7 @@ first; an invalid non-empty environment setting fails before flags are parsed.
 | `OONFEE_DATA_DIR` | Absolute directory path | Default `/data` |
 | `OONFEE_LISTEN` | Go-style `host:port` | Default `:8080` |
 | `OONFEE_PASSPHRASE_FILE` | Path to protected regular file | Used for unattended startup and recovery tooling |
+| `OONFEE_TRUSTED_PROXIES` | Comma-separated IP addresses or CIDR prefixes, none broader than `/16` (IPv4) or `/64` (IPv6) | Reverse proxies allowed to report `X-Forwarded-Proto: https`; loopback is always included |
 | `OONFEE_PASSPHRASE` | **Rejected** | A passphrase value must never be supplied through the environment |
 
 `OONFEE_PASSPHRASE` fails startup because environment values can be exposed

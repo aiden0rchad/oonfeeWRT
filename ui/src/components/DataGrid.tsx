@@ -47,6 +47,8 @@ export interface ListCell<T> {
   /** Names the cell for assistive technology; the list has no visible header. */
   header: string
   render: (row: T) => ReactNode
+  /** The sole fact of line two, given the whole line instead of one column of it. */
+  wide?: boolean
 }
 
 /**
@@ -144,6 +146,10 @@ export interface DataGridProps<T> {
    *  and up to two cells that are the facts of line two. Each is the key of a
    *  column, or a `ListCell` that exists only in list rows. */
   list?: { state?: string | ListCell<T>; facts?: Array<string | ListCell<T>> }
+  /** Also draw list rows while the table's container is narrower than its
+   *  columns need, whatever the viewport: a table in a narrow content column
+   *  (or at 200% zoom) stacks instead of scrolling its facts out of sight. */
+  listWhenCramped?: boolean
   /** The property panel this table opens (design direction 4.3). */
   panel?: GridPanel<T>
   /** A header row before each run of rows that share a group (Logs: the date). */
@@ -185,13 +191,18 @@ export interface GridPanel<T> {
  */
 export function DataGrid<T>({
   rows, columns, rowKey, noun, onRowClick, tableLabel, totalRows, rowOffset = 0, prefs, onPrefsChange,
-  count, note, filters, search, exportAction, action, empty = 'Nothing to show.', emptyAction, status, paging, list, panel, group,
+  count, note, filters, search, exportAction, action, empty = 'Nothing to show.', emptyAction, status, paging, list, listWhenCramped, panel, group,
 }: DataGridProps<T>) {
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [scrolledX, setScrolledX] = useState(false)
   const [viewport, setViewport] = useState(600)
   const [gridWidth, setGridWidth] = useState(0)
+  // The width of the grid's container. The grid's own width moves with its
+  // mode (the list gutter differs), so measuring it could flip the mode back
+  // and forth.
+  const [rootWidth, setRootWidth] = useState(0)
+  const root = useRef<HTMLDivElement>(null)
   const [rowH, setRowH] = useState(ROW_HEIGHT)
   const [cursor, setCursor] = useState(0)
   const [labelWidths, setLabelWidths] = useState<Record<string, number>>({})
@@ -206,7 +217,7 @@ export function DataGrid<T>({
   const pendingFocus = useRef<number | null>(null)
   const tipTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const searchID = useId()
-  const narrow = useMedia(NARROW_QUERY)
+  const narrowViewport = useMedia(NARROW_QUERY)
   // The row height is a density token: a change of density is a change of row height to measure.
   const density = useDensity()
 
@@ -217,15 +228,36 @@ export function DataGrid<T>({
   const ordered = subject ? [subject, ...orderColumns(columns.slice(1), effective.order)] : []
   const tight = gridWidth > 0 && gridWidth < 1024
   const visible = ordered.filter((c) => c === subject || columnVisible(c, effective))
+  const widths = customizable ? (effective.widths ?? {}) : localWidths
+  const kindOf = (c: Column<T>): ColumnKind => c.kind ?? 'text'
+  const minOf = (c: Column<T>) => {
+    const label = labelWidths[c.key] ?? c.header.length * 7
+    const floor = c.minWidth ?? (c === subject ? SUBJECT_MIN : KIND_MIN[kindOf(c)])
+    // The header text plus its padding, and room for the sort arrow, so a header never meets its neighbour.
+    return Math.max(floor, Math.ceil(label) + 24 + (c.sortBy ? 16 : 0))
+  }
+  const widthOf = (c: Column<T>) => {
+    const chosen = dragWidth?.key === c.key ? dragWidth.width : widths[c.key]
+    const start = c === subject ? (c.width ?? SUBJECT_MIN) : (c.width ?? KIND_WIDTH[kindOf(c)])
+    return Math.max(minOf(c), Math.round(chosen ?? start))
+  }
+  const tableColumns = (isTight: boolean) =>
+    visible.filter((c) => c === subject || !(isTight && c.priority === 3) && !(panel?.docked && panel.key !== null && c.priority === 2))
+  // Judged on the container, not the grid: the grid's own width moves with its mode.
+  const cramped = listWhenCramped === true && rootWidth > 0 &&
+    rootWidth < tableColumns(rootWidth < 1024).reduce((sum, c) => sum + widthOf(c), 0)
+  const narrow = narrowViewport || cramped
+  const factCells = (list?.facts ?? []).slice(0, 2)
+  const spanning = factCells.length === 1 && typeof factCells[0] !== 'string' && factCells[0].wide === true
   const listColumn = (cell: string | ListCell<T> | undefined, key: string): Column<T> | undefined =>
     typeof cell === 'string'
       ? columns.find((c) => c.key === cell && c !== subject)
       : cell && { key, header: cell.header, render: cell.render }
   const listState = listColumn(list?.state, 'list:state')
   const shown = narrow
-    ? [subject, listState, ...(list?.facts ?? []).slice(0, 2).map((cell, i) => listColumn(cell, `list:fact:${i}`))]
+    ? [subject, listState, ...factCells.map((cell, i) => listColumn(cell, `list:fact:${i}`))]
         .filter((c): c is Column<T> => c !== undefined)
-    : visible.filter((c) => c === subject || !(tight && c.priority === 3) && !(panel?.docked && panel.key !== null && c.priority === 2))
+    : tableColumns(tight)
   const slotOf = (c: Column<T>) => (c === subject ? 'face' : c === listState ? 'state' : 'fact')
 
   // Sorting one page of a larger set would order the page, not the set.
@@ -268,20 +300,7 @@ export function DataGrid<T>({
   const openKey = panel?.key ?? null
   const openIndex = openKey === null ? -1 : view.findIndex((row) => rowKey(row) === openKey)
 
-  const widths = customizable ? (effective.widths ?? {}) : localWidths
-  const kindOf = (c: Column<T>): ColumnKind => c.kind ?? 'text'
   const sortable = (c: Column<T>) => whole && c.sortBy !== undefined
-  const minOf = (c: Column<T>) => {
-    const label = labelWidths[c.key] ?? c.header.length * 7
-    const floor = c.minWidth ?? (c === subject ? SUBJECT_MIN : KIND_MIN[kindOf(c)])
-    // The header text plus its padding, and room for the sort arrow, so a header never meets its neighbour.
-    return Math.max(floor, Math.ceil(label) + 24 + (c.sortBy ? 16 : 0))
-  }
-  const widthOf = (c: Column<T>) => {
-    const chosen = dragWidth?.key === c.key ? dragWidth.width : widths[c.key]
-    const start = c === subject ? (c.width ?? SUBJECT_MIN) : (c.width ?? KIND_WIDTH[kindOf(c)])
-    return Math.max(minOf(c), Math.round(chosen ?? start))
-  }
   const tableMinWidth = shown.reduce((sum, c) => sum + widthOf(c), 0)
 
   const saveWidth = (key: string, width: number) => {
@@ -302,6 +321,15 @@ export function DataGrid<T>({
     measure()
     return () => ro.disconnect()
   }, [])
+
+  useEffect(() => {
+    const el = root.current?.parentElement
+    if (!el || !listWhenCramped) return
+    const ro = new ResizeObserver(() => setRootWidth(el.clientWidth))
+    ro.observe(el)
+    setRootWidth(el.clientWidth)
+    return () => ro.disconnect()
+  }, [listWhenCramped])
 
   // Measure a real row. One is enough: they are uniform by construction.
   useEffect(() => {
@@ -712,7 +740,8 @@ export function DataGrid<T>({
             }}
           >
             {shown.map((c) => (
-              <td key={c.key} role={narrow ? 'cell' : undefined} data-col={c.key} data-kind={kindOf(c)} data-slot={narrow ? slotOf(c) : undefined} data-pinned={c === subject || undefined}>
+              <td key={c.key} role={narrow ? 'cell' : undefined} data-col={c.key} data-kind={kindOf(c)} data-slot={narrow ? slotOf(c) : undefined}
+                data-span={narrow && spanning && slotOf(c) === 'fact' || undefined} data-pinned={c === subject || undefined}>
                 <span className="dg-cell">{c.render(row)}</span>
               </td>
             ))}
@@ -766,7 +795,7 @@ export function DataGrid<T>({
   const to = paging ? Math.min(paging.offset + rows.length, paging.total) : 0
 
   return (
-    <div className="dg" data-mode={narrow ? 'list' : 'table'} data-virtual={virtual || undefined}>
+    <div ref={root} className="dg" data-mode={narrow ? 'list' : 'table'} data-virtual={virtual || undefined}>
       {hasToolbar && (
         <div ref={toolbarEl} className="dg-toolbar">
           <div className="dg-toolbar-left">

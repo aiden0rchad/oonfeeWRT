@@ -100,6 +100,7 @@ func (m *Maintainer) tick(ctx context.Context, final bool) {
 	retention.MaxOpenWRTEvents = 0
 	retention.MaxOpenWRTEventsPerDevice = 0
 	retention.MaxEvents = 0
+	retention.MaxAPITokenRequestEvents = 0
 	res, err := m.Store.Prune(ctx, now, retention)
 	if err != nil {
 		m.Log.Error("could not prune telemetry", "err", err)

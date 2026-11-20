@@ -54,6 +54,9 @@ func runWithConfig(cfg daemon.Config, args []string) error {
 		showVersion = flags.Bool("version", false, "print the version and exit")
 		checkHealth = flags.Bool("healthcheck", false,
 			"check the configured controller health endpoint and exit")
+		revokeTokens = flags.Bool("revoke-all-api-tokens", false,
+			"remove every API token from the stopped controller's database and exit; "+
+				"run after putting a filesystem backup back")
 		logLevel = flags.String("log-level", "info", "debug|info|warn|error")
 	)
 	flags.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir,
@@ -63,6 +66,14 @@ func runWithConfig(cfg daemon.Config, args []string) error {
 	flags.StringVar(&cfg.PassphraseFile, "passphrase-file", cfg.PassphraseFile,
 		"read the operator passphrase from this file instead of prompting; env "+
 			daemon.EnvPassphraseFile)
+	flags.Func("trusted-proxies",
+		"comma-separated reverse-proxy addresses or CIDR prefixes whose X-Forwarded-Proto: https counts as TLS; env "+
+			daemon.EnvTrustedProxies,
+		func(v string) error {
+			proxies, err := daemon.ParseTrustedProxies(v)
+			cfg.TrustedProxies = proxies
+			return err
+		})
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -73,6 +84,14 @@ func runWithConfig(cfg daemon.Config, args []string) error {
 	}
 	if *checkHealth {
 		return healthcheck(cfg.Listen)
+	}
+	if *revokeTokens {
+		n, err := daemon.RevokeAllAPITokens(context.Background(), cfg)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("removed %d API token(s); the table is empty\n", n)
+		return nil
 	}
 	level, err := parseLevel(*logLevel)
 	if err != nil {

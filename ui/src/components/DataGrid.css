@@ -606,6 +606,7 @@ button.dg-th-target:hover { color: var(--text-primary); }
   line-height: var(--leading-xs);
 }
 .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { height: var(--leading-xs); }
+.dg[data-mode='list'] td[data-slot='fact'][data-span] { grid-column: 1 / -1; max-width: none; }
 .dg[data-mode='list'] td[data-slot='fact'] .quantity-value { color: inherit; }
 .dg[data-mode='list'] .dg-table tr[data-row]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-2); }
 .dg[data-mode='list'] .dg-table tr[data-row]:focus-visible > td { box-shadow: none; }

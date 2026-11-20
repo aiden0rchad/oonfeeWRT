@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -224,7 +223,7 @@ func ownedBackupFilename(name string) bool {
 }
 
 func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request) {
-	if !requireBackupTransport(w, r) || !s.backupsAvailable(w) {
+	if !s.requireBackupTransport(w, r) || !s.backupsAvailable(w) {
 		return
 	}
 	writeJSON(w, http.StatusOK, backupsResponse{
@@ -262,7 +261,7 @@ func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStartBackup(w http.ResponseWriter, r *http.Request) {
-	if !requireBackupTransport(w, r) || !s.backupsAvailable(w) {
+	if !s.requireBackupTransport(w, r) || !s.backupsAvailable(w) {
 		return
 	}
 	var req startBackupRequest
@@ -339,7 +338,7 @@ func (s *Server) beginBackupHashSlot() (func(), bool) {
 }
 
 func (s *Server) handleBackupJob(w http.ResponseWriter, r *http.Request) {
-	if !requireBackupTransport(w, r) || !s.backupsAvailable(w) {
+	if !s.requireBackupTransport(w, r) || !s.backupsAvailable(w) {
 		return
 	}
 	job, err := s.backups.job(strings.TrimSpace(r.PathValue("id")), s.now())
@@ -351,7 +350,7 @@ func (s *Server) handleBackupJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCancelBackup(w http.ResponseWriter, r *http.Request) {
-	if !requireBackupTransport(w, r) || !s.backupsAvailable(w) || !emptyRequestBody(w, r) {
+	if !s.requireBackupTransport(w, r) || !s.backupsAvailable(w) || !emptyRequestBody(w, r) {
 		return
 	}
 	sess, _ := sessionFrom(r.Context())
@@ -368,7 +367,7 @@ func (s *Server) handleCancelBackup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
-	if !requireBackupTransport(w, r) || !s.backupsAvailable(w) {
+	if !s.requireBackupTransport(w, r) || !s.backupsAvailable(w) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
@@ -438,16 +437,12 @@ func (s *Server) backupsAvailable(w http.ResponseWriter) bool {
 	return false
 }
 
-func requireBackupTransport(w http.ResponseWriter, r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	peer, err := netip.ParseAddr(clientAddr(r))
-	if err == nil && peer.IsLoopback() {
+func (s *Server) requireBackupTransport(w http.ResponseWriter, r *http.Request) bool {
+	if s.secureTransport(r) {
 		return true
 	}
 	writeCodedErr(w, http.StatusUpgradeRequired, "secure_transport_required",
-		"controller backup exports require TLS or a direct loopback connection")
+		"controller backup exports require TLS, a trusted HTTPS proxy, or a direct loopback connection")
 	return false
 }
 

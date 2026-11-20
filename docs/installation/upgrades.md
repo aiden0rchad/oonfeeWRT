@@ -438,6 +438,10 @@ Verify that the unchanged runtime passphrase file and the keyring from the same 
 
 It is probably using a new path or volume. Stop it before making changes. Reconnect the original data directory/volume and matching passphrase source, then restart.
 
+### Startup stops on a pending controller restore
+
+A confirmed restore finishes at the next start, and only a daemon of the same database schema can finish it. If the daemon was replaced while a restore was pending, startup fails with `failed validation: store: database is at schema vN; closed read-only tools require vM` and changes nothing: the current database and the pending restore stay as they were. Put back the daemon that prepared the restore, start it once so it completes the restore, check the result, stop it cleanly, and then upgrade. Do not remove the restore files under the data directory by hand.
+
 ### The UI loads old or missing assets
 
 Reload the page. Official binaries embed content-hashed assets and serve `index.html` without persistent caching. Confirm the proxy does not cache `index.html` or override API `no-store` headers.

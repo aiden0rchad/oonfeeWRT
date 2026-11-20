@@ -1267,6 +1267,9 @@ POST   /api/v1/accounts/:id/password        ← owner-only password reset
 GET    /api/v1/accounts/:id/sessions        ← owner-only target sessions
 DELETE /api/v1/accounts/:id/sessions/:session_id ← owner-only target-session revoke
 DELETE /api/v1/accounts/:id/sessions        ← owner-only revoke all target sessions
+GET    /api/v1/tokens                       ← owner-only token list; never returns a secret
+POST   /api/v1/tokens                       ← owner-only create; recent reauth; secret returned once
+DELETE /api/v1/tokens/:id                   ← owner-only revoke; recent reauth; cancels in-flight requests
 GET    /api/v1/diagnostics                  ← stored-only disclosure + bounded jobs
 POST   /api/v1/diagnostics                  ← start one stored-evidence ZIP job
 GET    /api/v1/diagnostics/:id              ← job status
@@ -1316,6 +1319,15 @@ trust boundaries are not optional:
   channel. Only health, setup/bootstrap and login are intentionally anonymous;
   `owner`, `admin`, `operator` and `viewer` are distinct, and the last enabled
   owner is not removable;
+- API tokens (schema 27) are a second way in. `Authorization: Bearer` skips
+  the cookie and CSRF path but still runs every route's role check, at the
+  lower of the token's ceiling (viewer, operator or admin, never owner) and the
+  owning account's current role. Step-up routes and the routes acting on the
+  browser session refuse tokens outright. Tokens are created and accepted only
+  over TLS or direct loopback. The controller stores only a SHA-256 digest and
+  looks it up on every request; revocation, expiry and account changes take
+  effect on the next request and cancel running ones, and a site write, fleet
+  apply or neighbour push rechecks its token before its first router write;
 - controller speed tests are explicitly started, bounded and cancellable and
   make no router management/API/SSH call or write/install. Their traffic follows
   the controller host's normal route and may saturate its gateway/

@@ -14,6 +14,7 @@ import (
 // Go allocation. Telemetry is checked by SQLite integrity, not materialized.
 const (
 	recoveryMaxAdmins        = 4096
+	recoveryMaxAPITokens     = MaxAPITokens
 	recoveryMaxDevices       = 4096
 	recoveryMaxNetworks      = 256
 	recoveryMaxZones         = 1024
@@ -63,6 +64,7 @@ var recoveryBounds = []recoveryBound{
 	{"controller alerts", "controller_alert_state", "", bytesOf("state_json"), 1, 2097152, 2097152},
 	{"AdGuard Home configuration", "controller_adguard_config", "", bytesOf("config_enc"), 1, 16384, 16384},
 	{"controller accounts", "admins", "", bytesOf("id", "username", "pass_hash", "created_at", "last_login", "role", "enabled", "deleted_at"), recoveryMaxAdmins, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
+	{"API tokens", "api_tokens", "", bytesOf("id", "admin_id", "name", "secret_hash", "role", "created_at", "expires_at", "last_used_at"), recoveryMaxAPITokens, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
 	{"device inventory", "devices", "", bytesOf("id", "mac", "host", "port", "scheme", "cert_fp", "host_key_fp", "name", "role", "functions_json", "management_mode", "adopted_at", "cred_enc", "class", "caps_json", "fw_release", "last_seen", "poll_state", "poll_interval_s", "paused_at"), recoveryMaxDevices, recoveryMaxStateBytes, recoveryMaxRowBytes},
 	{"site", "site", "", bytesOf("id", "uuid", "name"), 1, recoveryMaxRowBytes, recoveryMaxRowBytes},
 	{"networks", "networks", "", bytesOf("id", "name", "vlan", "cidr", "zone", "dhcp_json", "ipv6_json", "enabled"), recoveryMaxNetworks, recoveryMaxStateBytes, recoveryMaxRowBytes},
@@ -134,6 +136,9 @@ func (db *DB) InspectRecovery(ctx context.Context,
 	}
 	if err := verifyCurrentSchema(ctx, tx); err != nil {
 		return counts, recoveryQueryError(ctx, "recovery database schema attestation failed")
+	}
+	if err := RefuseTriggers(ctx, tx); err != nil {
+		return counts, recoveryQueryError(ctx, "recovery database defines a trigger")
 	}
 	if err := validateRecoveryBounds(ctx, tx); err != nil {
 		return counts, err

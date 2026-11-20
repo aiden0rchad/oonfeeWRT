@@ -535,7 +535,7 @@ export function App() {
     const tabs = new Set<SettingsTab>(['network', 'networks', 'wireless', 'groups'])
     if (role) { tabs.add('updates'); tabs.add('firmware'); tabs.add('integrations') }
     if (role === 'owner' || role === 'admin') tabs.add('diagnostics')
-    if (role === 'owner') { tabs.add('backups'); tabs.add('accounts') }
+    if (role === 'owner') { tabs.add('backups'); tabs.add('accounts'); tabs.add('tokens') }
     const entry = (id: Screen, label: string, detail: string, terms: string[], key: string = id): PaletteEntry => ({
       key: `screen:${key}`,
       group: 'screens',

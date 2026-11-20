@@ -300,11 +300,30 @@ func (d *Daemon) DistributeNeighbours(ctx context.Context) (*api.NeighbourResult
 			byDevice[row.DeviceID] = append(byDevice[row.DeviceID], tgt)
 		}
 	}
+	// Phase one may have outlasted the API token a manual run was made with,
+	// and a push may outlast it too, so each device's push is checked first.
+	// The first refusal stops the run: refused before any push, nothing was
+	// written; after one, the devices not yet pushed say so.
+	var refused error
+	pushed := false
 	for i := range res.Devices {
 		row := &res.Devices[i]
-		if targets := byDevice[row.DeviceID]; len(targets) > 0 {
-			d.pushNeighbours(ctx, devices, row, targets, desired, obs)
+		targets := byDevice[row.DeviceID]
+		if len(targets) == 0 {
+			continue
 		}
+		if refused == nil {
+			refused = api.CheckRouterWrite(ctx)
+		}
+		if refused != nil {
+			if !pushed {
+				return nil, refused
+			}
+			row.Error = fmt.Sprintf("neighbour lists were not pushed: %v", refused)
+			continue
+		}
+		d.pushNeighbours(ctx, devices, row, targets, desired, obs)
+		pushed = true
 	}
 
 	for _, row := range res.Devices {

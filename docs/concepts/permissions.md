@@ -38,6 +38,7 @@ general event stream is readable by lower roles.
 | Generate/download diagnostics | No | No | Yes | Yes |
 | Install or roll back optional LLDP capability | No | No | Yes | Yes |
 | List/manage controller accounts and their sessions | No | No | No | Yes |
+| List, create, or revoke API tokens | No | No | No | Yes, recent password confirmation to create or revoke |
 | Export or restore portable controller backup | No | No | No | Yes |
 | Resume router writes after restore | No | No | No | Yes |
 
@@ -116,6 +117,36 @@ The UI displays creation time, last use, expiry, peer address, and which session
 is current. Peer addresses come from the socket, not an untrusted
 `X-Forwarded-For` header.
 
+## API tokens
+
+An API token is a credential for scripts and integrations. The client sends it
+as `Authorization: Bearer <token>`; it is never a cookie. Owners create and
+revoke tokens in **Settings → API tokens**, and both actions need a recent
+password confirmation.
+
+| Control | Behavior |
+|---|---|
+| Secret | Shown once, in the response that creates it. The controller stores only a SHA-256 digest |
+| Role | Read-only unless the owner chooses Operator or Administrator. A token can never be Owner. Each request runs at the lower of the token's role and the account's current role |
+| Expiry | Required; 90 days by default, at most 365 |
+| Limit | 25 tokens per account and 4096 on the controller, expired ones included until revoked |
+| Transport | Created and accepted only over TLS (including a reverse proxy on the same host) or a direct loopback connection; plain HTTP from another address gets `426 secure_transport_required`. A live token sent over plain HTTP is still refused, and is recorded as `auth.api_token_insecure_transport` (at most once an hour per token): its secret crossed the network in the clear, so revoke it |
+| Checking | Looked up on every request, so a revoked or expired token fails on its next request. Revoking also cancels requests that are still running. A site change rechecks the token once it holds the site lock. An apply rechecks it before each router's write, and a manual neighbour push before each router's push. A refusal stops the run there: a router already being written finishes its own confirm or rollback, routers before it keep their change, and no later router is written. The apply is recorded as stopped after the last router it finished |
+| CSRF | Not required for a bearer request, since a browser never adds that header by itself. Cookie sessions keep the `X-Oonfee-CSRF` check |
+| Refused routes | Every route that needs a recent password confirmation, and the routes that act on the browser session itself: sign out, session and account details, password change, step-up, own sessions, and the live WebSocket |
+| Rate | 60 requests at once, then 2 per second per token. From one address, ten invalid tokens within five minutes lock that address out for five minutes, except for tokens that have already been used successfully, so integrations behind one proxy keep working. At most 8 unrecognised tokens are checked at once |
+| Audit | Creation, first use and revocation are recorded. Every change a token makes that its role allows also records the token, route and address first, and is refused if that record cannot be written. The address is the socket peer; behind a trusted proxy, the client address the proxy reports in `X-Forwarded-For` is recorded beside it as `forwarded_for` |
+
+Changing, disabling or deleting an account, or changing or resetting its
+password, revokes that account's tokens. A password rehash at sign-in does not.
+Restoring a portable backup revokes every token in the restored database. A
+filesystem copy keeps them; clear them before starting a controller on one
+([Backup and restore](../operations/backups.md#putting-a-filesystem-backup-back)).
+A reverse proxy in front of the controller should not log the `Authorization`
+header or the body of `POST /api/v1/tokens`, which carries the new secret.
+Because tokens never act as Owner, a token cannot list or manage accounts or
+tokens, nor export or restore backups.
+
 ## Recent-password confirmation
 
 Sensitive Owner actions require recent password authentication. Sign-in starts
@@ -129,8 +160,10 @@ Step-up is required for:
 - revoking another account's session(s);
 - starting, cancelling, or downloading a portable backup export;
 - uploading and previewing a restore;
-- confirming a restore; and
-- resuming router writes after restore.
+- confirming a restore;
+- resuming router writes after restore; and
+- creating or revoking an API token. A token itself never satisfies the
+  confirmation; these routes refuse every token.
 
 v0.1.8 also requires this confirmation when saving or removing
 AdGuard Home connection credentials. Alert rule/delivery editing is Owner-only

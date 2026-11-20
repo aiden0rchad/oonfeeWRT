@@ -1,5 +1,5 @@
 import { Children, isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react'
-import type { CSSProperties, MouseEventHandler, ReactNode, RefObject } from 'react'
+import type { CSSProperties, MouseEventHandler, ReactNode, Ref, RefObject } from 'react'
 
 /** Copies an element's text: the clipboard API, else the selection fallback. Returns what to tell the reader. */
 export async function copyText(block: HTMLElement): Promise<string> {
@@ -101,6 +101,7 @@ export function Button({
   'aria-pressed': ariaPressed,
   'aria-disabled': ariaDisabled,
   form,
+  ref,
 }: {
   children: ReactNode
   onClick?: MouseEventHandler<HTMLButtonElement>
@@ -115,9 +116,12 @@ export function Button({
   'aria-disabled'?: boolean
   /** The id of the form a submit button outside it belongs to (a panel or sheet footer). */
   form?: string
+  /** React 19 passes `ref` as an ordinary prop; the caller moves focus to the button with it. */
+  ref?: Ref<HTMLButtonElement>
 }) {
   return (
     <button
+      ref={ref}
       className="ui-button"
       data-kind={kind}
       type={type}
