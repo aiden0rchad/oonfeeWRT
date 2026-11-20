@@ -200,6 +200,14 @@ func (d Doc) blind(config string) bool {
 	return false
 }
 
+// Decided reports whether this render decided about a section: false for a
+// section in Retain or any section of a config in Blind. A section it did not
+// decide about is neither wanted nor stale. With an empty name it answers for
+// the config as a whole.
+func (d Doc) Decided(config, name string) bool {
+	return !d.blind(config) && (name == "" || !d.retained(config, name))
+}
+
 // Configs lists the distinct UCI configs the document touches.
 func (d Doc) Configs() []string {
 	seen := map[string]bool{}
@@ -1085,6 +1093,18 @@ func radiosByBand(caps *capability.Registry) map[model.Band]string {
 		if _, taken := out[band]; !taken {
 			out[band] = radioSection(r)
 		}
+	}
+	return out
+}
+
+// RadioBands is radiosByBand inverted: the band each radio section serves
+// WLANs on, decided by the same rule the render uses, so a screen naming the
+// band of a rendered wifi-iface cannot disagree with where it was written.
+func RadioBands(caps *capability.Registry) map[string]model.Band {
+	byBand := radiosByBand(caps)
+	out := make(map[string]model.Band, len(byBand))
+	for band, section := range byBand {
+		out[section] = band
 	}
 	return out
 }

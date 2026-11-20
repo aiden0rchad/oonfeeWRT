@@ -7,7 +7,7 @@ import { Settings } from './Settings'
 const mocks = vi.hoisted(() => ({
   flags: { demo: false },
   site: vi.fn(), saveWLAN: vi.fn(), saveNetwork: vi.fn(), saveGroup: vi.fn(), distributeNeighbours: vi.fn(),
-  lastNeighbours: vi.fn(), meshHealth: vi.fn(), preview: vi.fn(),
+  lastNeighbours: vi.fn(), meshHealth: vi.fn(), roamingStatus: vi.fn(), preview: vi.fn(),
 }))
 
 vi.mock('../lib/api', async (importOriginal) => {
@@ -44,6 +44,7 @@ beforeEach(() => {
   mocks.site.mockResolvedValue(site)
   mocks.lastNeighbours.mockResolvedValue({ ran: false })
   mocks.meshHealth.mockResolvedValue({ links: [], note: '' })
+  mocks.roamingStatus.mockResolvedValue({ ssids: [], skipped: [], note: '' })
 })
 
 const disabled = (name: string | RegExp) => (screen.getByRole('button', { name }) as HTMLButtonElement).disabled

@@ -49,6 +49,7 @@ const api = {
   changeLLDPCapability: vi.fn(),
   distributeNeighbours: vi.fn(),
   meshHealth: vi.fn(),
+  roamingStatus: vi.fn(),
   saveUplink: vi.fn(),
   deleteUplink: vi.fn(),
   unadopt: vi.fn(),

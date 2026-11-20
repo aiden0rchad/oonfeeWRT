@@ -7,6 +7,11 @@ import type {
   Device,
   Mesh,
   MeshHealthResult,
+  RoamingFlag,
+  RoamingFlags,
+  RoamingSSID,
+  RoamingStatusResult,
+  RoamingTally,
   Uplink,
   MeshLink,
   NeighbourDevice,
@@ -17,13 +22,15 @@ import type {
   WLAN,
 } from '../lib/api'
 import {
-  Banner, Button, Field, Notice, Toggle, Unknown,
+  Banner, Button, Field, Notice, Status, Toggle, Unknown,
 } from '../components/ui'
 import { DataGrid } from '../components/DataGrid'
 import { Group, Row, Why } from '../components/SettingsParts'
-import type { Column } from '../components/DataGrid'
-import { PanelSection, PropertyPanel, usePanelMode } from '../components/PropertyPanel'
+import type { Column, ListCell } from '../components/DataGrid'
+import { PanelSection, PropList, PropRow, PropertyPanel, usePanelMode } from '../components/PropertyPanel'
+import { useUrlFilters } from '../components/gridHooks'
 import { Age } from '../components/Quantity'
+import { timeOfDay } from '../lib/format'
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { SETTINGS_SECTIONS, searchSettings } from '../lib/settingsIndex'
 import { settingsWriteAccess } from '../lib/writeAccess'
@@ -584,6 +591,11 @@ function WirelessSection({
   const mode = usePanelMode()
   const [editing, setEditing] = useState<Partial<WLAN> | null>(null)
   const [editingMesh, setEditingMesh] = useState<Partial<Mesh> | null>(null)
+  // The open roaming SSID lives in the URL (`?section=wireless&roam=1`), so its panel can be linked and reloaded;
+  // like the other screens' open panels, a change replaces the history entry.
+  const [{ roam }, setRoamQuery] = useUrlFilters({ roam: '' })
+  const roamingOpen = /^\d+$/.test(roam) ? Number(roam) : null
+  const setRoamingOpen = useCallback((id: number | null) => setRoamQuery({ roam: id == null ? '' : String(id) }), [setRoamQuery])
   const needsBoth = site.networks.length === 0 || site.groups.length === 0
   const netName = (id: number) => site.networks.find((n) => n.id === id)?.name ?? `network ${id}`
   const groupName = (id: number) => site.groups.find((g) => g.id === id)?.name ?? `group ${id}`
@@ -638,6 +650,7 @@ function WirelessSection({
             disabled={needsBoth || !!readOnly}
             onClick={() => {
               setEditingMesh(null)
+              setRoamingOpen(null)
               setEditing({
                 ssid: '',
                 bands: ['2g', '5g'],
@@ -671,7 +684,7 @@ function WirelessSection({
             columns={wlanColumns}
             list={{ state: 'security', facts: ['bands', 'group'] }}
             empty="No wireless networks yet."
-            onRowClick={(w) => { setEditingMesh(null); setEditing(w) }}
+            onRowClick={(w) => { setEditingMesh(null); setRoamingOpen(null); setEditing(w) }}
             panel={{
               key: editing?.id ? String(editing.id) : null,
               docked: mode === 'docked',
@@ -683,6 +696,12 @@ function WirelessSection({
         )}
       </Group>
 
+      <RoamingStatus
+        site={site}
+        open={roamingOpen}
+        onOpen={(id) => { setEditing(null); setEditingMesh(null); setRoamingOpen(id) }}
+      />
+
       <Group
         title={`Mesh backhauls · ${site.meshes.length}`}
         anchor="mesh-list"
@@ -692,6 +711,7 @@ function WirelessSection({
             disabled={needsBoth || !!readOnly}
             onClick={() => {
               setEditing(null)
+              setRoamingOpen(null)
               setEditingMesh({
                 mesh_id: '',
                 band: '5g',
@@ -719,7 +739,7 @@ function WirelessSection({
             columns={meshColumns}
             list={{ state: 'encryption', facts: ['band', 'group'] }}
             empty="No mesh backhauls. A mesh links APs over the air where you cannot run a cable — the devices still serve clients and their wired ports at the same time."
-            onRowClick={(m) => { setEditing(null); setEditingMesh(m) }}
+            onRowClick={(m) => { setEditing(null); setRoamingOpen(null); setEditingMesh(m) }}
             panel={{
               key: editingMesh?.id ? String(editingMesh.id) : null,
               docked: mode === 'docked',
@@ -2447,6 +2467,254 @@ function NeighbourDeviceRow({ d }: { d: NeighbourDevice }) {
       ))}
     </div>
   )
+}
+
+const roamingLetters = [
+  { key: 'r', name: '802.11r' },
+  { key: 'k', name: '802.11k' },
+  { key: 'v', name: '802.11v' },
+] as const
+
+/** One letter's word. An "on" or "off" that not every radio showed carries its count, the rest being unknown:
+ *  "on 1/4" in a table cell, "on at 1 of 4 radios" where there is room and in what a screen reader hears. */
+function roamingWord(f: RoamingFlag, n?: number, of?: number, compact = false) {
+  if (n == null || of == null || of <= 1 || n >= of || (f !== 'on' && f !== 'off')) return f
+  return compact ? `${f} ${n}/${of}` : `${f} at ${n} of ${of} radios`
+}
+
+/** r, k and v in one cell. "unknown" is muted and "mixed" carries the warning
+ *  colour; the words always print, so colour is never the only cue. A screen
+ *  reader hears the full names from hidden text, since a label on a plain span
+ *  is not announced; the grid's clipping check and tooltip skip that text. */
+function RoamingFlagsCell({ flags, tally, compact }: { flags: RoamingFlags; tally?: RoamingTally; compact?: boolean }) {
+  return (
+    <span className="roam-flags">
+      <span className="roam-sr dg-sr-only">
+        {roamingLetters.map((l) => `${l.name} ${roamingWord(flags[l.key], tally?.[l.key], tally?.of)}`).join(', ')}
+      </span>
+      {roamingLetters.map((l) => (
+        <span key={l.key} className="roam-flag" data-flag={flags[l.key]} aria-hidden>
+          <span className="roam-flag-letter">{l.key}</span> {roamingWord(flags[l.key], tally?.[l.key], tally?.of, compact)}
+        </span>
+      ))}
+    </span>
+  )
+}
+
+/** A list row (below 720 px, or a Settings column too narrow for the table) has no headers, so the three evidence
+ *  groups are one labelled block, labels aligned, each group wrapping only between whole r/k/v pairs. */
+const roamingListFact: ListCell<RoamingSSID> = {
+  header: 'Desired, read back and runtime',
+  wide: true,
+  render: (s) => (
+    <span className="roam-list">
+      <span className="roam-list-label">Desired</span><RoamingFlagsCell flags={s.desired} tally={s.desired_tally} />
+      <span className="roam-list-label">Read back</span><RoamingFlagsCell flags={s.read_back} tally={s.read_back_tally} />
+      <span className="roam-list-label">Runtime</span><RoamingFlagsCell flags={s.runtime} tally={s.runtime_tally} />
+    </span>
+  ),
+}
+
+function RoamingDriftCell({ s, compact }: { s: RoamingSSID; compact?: boolean }) {
+  const of = s.aps.length
+  const unverified = s.aps.filter((a) => a.drift === 'unknown').length
+  const skipped = s.not_compared?.length ?? 0
+  if (s.drift === 'yes') {
+    const base = of <= 1 ? 'Drift' : compact ? `Drift ${s.drift_count} of ${of}` : `Drift on ${s.drift_count} of ${of} radios`
+    // Known drift must not hide radios or access points that could not be compared.
+    const gaps = [
+      unverified > 0 ? `${unverified} not compared` : '',
+      skipped > 0 ? `${skipped} access point${skipped === 1 ? '' : 's'} left out` : '',
+    ].filter(Boolean)
+    const word = !compact && gaps.length > 0 ? `${base} · ${gaps.join(' · ')}` : base
+    return <Status value="drift" tone="warning" word={word} />
+  }
+  if (s.drift === 'no') return <Status value="match" tone="neutral" word="Matches" />
+  // Some radios compared and matched, others could not be: say so rather than "not compared" for the whole SSID.
+  const partly = s.aps.some((a) => a.drift === 'no')
+  return <Status value="unknown" word={partly ? (compact ? 'Incomplete' : 'Comparison incomplete') : 'Not compared'} />
+}
+
+/**
+ * 802.11r/k/v per SSID: what the site settings ask for, what each access
+ * point's configuration holds, and what the running access point showed.
+ *
+ * Three columns and never one, for the same reason the backhaul card is apart
+ * from the mesh editor: a read-back is configuration, not what a radio is
+ * advertising, and a runtime "unknown" is not "off". Drift compares the first
+ * two only. The screen switches on the controller's words and never decides
+ * for itself what a counter means.
+ */
+function RoamingStatus({ site, open, onOpen }: { site: Site; open: number | null; onOpen: (id: number | null) => void }) {
+  const mode = usePanelMode()
+  const [res, setRes] = useState<RoamingStatusResult | null>(null)
+  const [loadedAt, setLoadedAt] = useState<number>()
+  const [err, setErr] = useState('')
+  const live = useRef(true)
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api.roamingStatus()
+      if (!live.current) return
+      setRes(r)
+      setLoadedAt(Math.floor(Date.now() / 1000))
+      setErr('')
+    } catch (e) {
+      // The last good result stays on screen, with its time, beside the failure.
+      if (live.current) setErr(e instanceof Error ? e.message : String(e))
+    }
+  }, [])
+
+  useEffect(() => {
+    live.current = true
+    void load()
+    // Reads no device, so refreshing costs nobody's request budget.
+    const t = setInterval(() => void load(), 30_000)
+    return () => {
+      live.current = false
+      clearInterval(t)
+    }
+  }, [site, load])
+
+  const columns: Column<RoamingSSID>[] = [
+    {
+      key: 'ssid', header: 'SSID', width: 100, minWidth: 100, required: true,
+      render: (s) => <span data-roam-ssid={s.wlan_id}><strong>{s.ssid}</strong></span>,
+      sortBy: (s) => s.ssid,
+    },
+    { key: 'desired', header: 'Desired', width: 124, render: (s) => <RoamingFlagsCell flags={s.desired} tally={s.desired_tally} compact /> },
+    { key: 'read_back', header: 'Read back', width: 160, render: (s) => <RoamingFlagsCell flags={s.read_back} tally={s.read_back_tally} compact /> },
+    {
+      // Wide enough for "r unknown k on 1/4 v unknown" on one line. The five columns total 716 px, inside the 719 px
+      // Settings group body (the subject column takes any spare width); narrower, including beside a docked panel,
+      // the grid draws list rows, which keep all three evidence groups.
+      key: 'runtime', header: 'Runtime', width: 220,
+      render: (s) => <RoamingFlagsCell flags={s.runtime} tally={s.runtime_tally} compact />,
+    },
+    {
+      key: 'drift', header: 'Drift', width: 112, render: (s) => <RoamingDriftCell s={s} compact />,
+      sortBy: (s) => (s.drift === 'yes' ? 0 : s.drift === 'unknown' ? 1 : 2),
+    },
+  ]
+
+  const selected = res?.ssids.find((s) => s.wlan_id === open) ?? null
+  // A link to an SSID the report no longer lists (deleted, or no access point carries it) opens nothing: drop it.
+  useEffect(() => {
+    if (res && open != null && !res.ssids.some((s) => s.wlan_id === open)) onOpen(null)
+  }, [res, open, onOpen])
+
+  return (
+    <Group
+      title="Roaming status"
+      anchor="roaming-status"
+      description="Desired is what the site settings ask for. Read back is the last configuration read from the access point. Runtime is what the running access point was observed doing; unknown means there was not enough evidence, not that it is off. Drift compares desired with read back."
+    >
+      {res && res.ssids.length === 0 && !err ? (
+        <p className="settings-note">{res.note}</p>
+      ) : (
+        <DataGrid
+          tableLabel="Roaming status"
+          noun="SSIDs"
+          rows={res?.ssids ?? []}
+          rowKey={(s) => String(s.wlan_id)}
+          columns={columns}
+          note="Counts are of the radios listed for each SSID: one SSID on both bands of two access points is four. An access point that could not be compared is named in the SSID's panel and not counted."
+          list={{ state: 'drift', facts: [roamingListFact] }}
+          listWhenCramped
+          status={{ loading: !res && !err, error: err || undefined, onRetry: () => void load(), loadedAt, staleAfter: 60 }}
+          empty={res?.note}
+          onRowClick={(s) => onOpen(s.wlan_id)}
+          panel={{
+            key: open != null ? String(open) : null,
+            docked: mode === 'docked',
+            onFollow: (s) => onOpen(s.wlan_id),
+            onClose: () => onOpen(null),
+            onOrder: () => {},
+          }}
+        />
+      )}
+      {res && res.skipped.length > 0 && (
+        <ul className="settings-note roam-skipped">
+          {res.skipped.map((s) => <li key={s.device_id}>{s.device_name} is not included: {s.reason}</li>)}
+        </ul>
+      )}
+      {selected && <RoamingPanel s={selected} onClose={() => onOpen(null)} />}
+    </Group>
+  )
+}
+
+function RoamingPanel({ s, onClose }: { s: RoamingSSID; onClose: () => void }) {
+  return (
+    <EditorPanel
+      name={s.ssid}
+      meta={<RoamingDriftCell s={s} />}
+      rowAttr="roam-ssid"
+      rowID={s.wlan_id}
+      onClose={onClose}
+    >
+      {(s.desired_note || (s.not_compared?.length ?? 0) > 0) && (
+        <PanelSection>
+          {s.desired_note && <p className="settings-note">{s.desired_note}</p>}
+          {s.not_compared && s.not_compared.length > 0 && (
+            <ul className="settings-note roam-skipped">
+              {s.not_compared.map((n) => <li key={n.device_id}>Not compared on {n.device_name}: {n.reason}.</li>)}
+            </ul>
+          )}
+        </PanelSection>
+      )}
+      {s.aps.map((a) => (
+        <PanelSection
+          key={`${a.device_id}:${a.section}`}
+          className="roam-panel-section"
+          title={`${a.device_name} · ${a.band ? bandLabel(a.band) : a.radio}${a.pending_removal ? ' · pending removal' : ''}`}
+        >
+          <PropList>
+            <PropRow label="Desired">
+              {a.pending_removal ? 'Not wanted on this radio' : <RoamingFlagsCell flags={a.desired} />}
+            </PropRow>
+            <PropRow label="Read back">
+              <RoamingFlagsCell flags={a.read_back} />
+              {a.read_back_at != null && <div className="settings-muted"><Age seconds={a.read_back_at} prefix="Read " /></div>}
+              {a.read_back_note && <div className="settings-muted">{a.read_back_note}</div>}
+            </PropRow>
+            <PropRow label="Drift">
+              {a.drift === 'yes' ? <Status value="drift" tone="warning" word="Drift" />
+                : a.drift === 'no' ? <Status value="match" tone="neutral" word="Matches" />
+                  : <Status value="unknown" word="Not compared" />}
+              {a.drift_reason && <div className="settings-muted">{a.drift_reason}</div>}
+            </PropRow>
+            <PropRow label="Runtime">
+              <RoamingFlagsCell flags={a.runtime} />
+              <div className="settings-muted">{a.runtime_note}</div>
+            </PropRow>
+            {a.neighbour_reports_counted != null && (
+              <PropRow label="Neighbour reports">
+                <div>{a.neighbour_reports_counted.toLocaleString()} counted since the counter started</div>
+                <div className="settings-muted">
+                  {a.neighbour_report_rose_from != null && a.neighbour_report_rose_at != null
+                    ? `Last rise seen between ${timeOfDay(a.neighbour_report_rose_from)} and ${timeOfDay(a.neighbour_report_rose_at)}.`
+                    : 'No rise seen between two polls.'}
+                </div>
+              </PropRow>
+            )}
+            {a.transition && (
+              <PropRow label="Transition frames">
+                {a.transition.requests_sent.toLocaleString()} requests sent, {a.transition.responses_received.toLocaleString()} responses
+                and {a.transition.queries_received.toLocaleString()} queries received
+                <div className="settings-muted">Counted whether or not v is on, so they are not a reading of v.</div>
+              </PropRow>
+            )}
+            <PropRow label="Section">{a.section}</PropRow>
+            {a.iface && <PropRow label="Interface">{a.iface}</PropRow>}
+          </PropList>
+        </PanelSection>
+      ))}
+    </EditorPanel>
+  )
+}
+
+function bandLabel(band: string) {
+  return band === '2g' ? '2.4 GHz' : band === '5g' ? '5 GHz' : band === '6g' ? '6 GHz' : band
 }
 
 /**

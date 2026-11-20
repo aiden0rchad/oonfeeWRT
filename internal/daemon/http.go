@@ -42,6 +42,7 @@ func (d *Daemon) routes() (http.Handler, error) {
 	}
 	d.api.LastNeighbours = d.LastNeighbourRun
 	d.api.MeshHealth = d.MeshHealthReport
+	d.api.RoamingStatus = d.RoamingStatusReport
 	d.api.OnAir = d.OnAirReport
 	d.api.RadioScan = d
 	d.api.DiagnosticsDir = filepath.Join(d.Config.DataDir, "diagnostics")

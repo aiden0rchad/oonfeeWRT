@@ -270,7 +270,16 @@ func (d *Daemon) appliedMeshSections(ctx context.Context, deviceID int64) (map[i
 // section name, which means asking the renderer what it would do — and the
 // question here is what it already did.
 func meshIDFromSection(section string) (int, bool) {
-	const prefix = render.NamePrefix + "_mesh"
+	return sectionID(render.NamePrefix+"_mesh", section)
+}
+
+// wlanIDFromSection is the inverse of render.ifaceName, which builds
+// `oowrt_wlan<id>_<radio>`.
+func wlanIDFromSection(section string) (int, bool) {
+	return sectionID(render.NamePrefix+"_wlan", section)
+}
+
+func sectionID(prefix, section string) (int, bool) {
 	if !strings.HasPrefix(section, prefix) {
 		return 0, false
 	}

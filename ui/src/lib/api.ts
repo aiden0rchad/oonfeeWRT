@@ -1587,6 +1587,97 @@ export interface MeshHealthResult {
   note?: string
 }
 
+/** "on", "off" or "unknown"; an SSID's aggregate adds "mixed" where some radios
+ *  are on and others off. */
+export type RoamingFlag = 'on' | 'off' | 'unknown' | 'mixed'
+
+/** 802.11r, k and v. */
+export interface RoamingFlags {
+  r: RoamingFlag
+  k: RoamingFlag
+  v: RoamingFlag
+}
+
+/** Per letter, the radios showing the value the SSID row shows, out of `of`. An "on" short of `of` leaves the rest
+ *  unknown, not off. Zero for "mixed". */
+export interface RoamingTally {
+  r: number
+  k: number
+  v: number
+  of: number
+}
+
+/** Desired against read back only; runtime never takes part. */
+export type RoamingDrift = 'yes' | 'no' | 'unknown'
+
+/** One SSID on one radio of one access point. */
+export interface RoamingAP {
+  device_id: number
+  device_name: string
+  section: string
+  radio: string
+  band?: string
+  iface?: string
+  /** A section the controller recorded writing, still on the device, that the site settings no longer want on this
+   *  radio. Desired is all unknown. Drift is yes when the read back shows the ownership marker (an apply removes it)
+   *  and unknown when it does not. */
+  pending_removal?: boolean
+  /** What the site settings ask for. Whether an apply would write it is not checked here. */
+  desired: RoamingFlags
+  /** What the device's configuration holds: configuration evidence, not what
+   *  a running access point advertises. */
+  read_back: RoamingFlags
+  read_back_at: number | null
+  read_back_note?: string
+  /** What the running hostapd showed. Never "off": no runtime field proves it. */
+  runtime: RoamingFlags
+  /** Always present: what the runtime column rests on. */
+  runtime_note: string
+  runtime_at: number | null
+  /** hostapd's rrm.neighbor_report_tx, counted before the driver sends; null when the device does not report it. */
+  neighbour_reports_counted: number | null
+  /** The last observed rise of that counter: the poll before it and the poll that saw it; null when none was seen. */
+  neighbour_report_rose_from: number | null
+  neighbour_report_rose_at: number | null
+  /** Activity only: hostapd counts these whether or not v is on. */
+  transition: { queries_received: number; requests_sent: number; responses_received: number } | null
+  drift: RoamingDrift
+  drift_reason?: string
+}
+
+export interface RoamingSSID {
+  wlan_id: number
+  ssid: string
+  /** Folds the radios the settings want the SSID on; a radio pending removal takes no part. */
+  desired: RoamingFlags
+  desired_tally: RoamingTally
+  read_back: RoamingFlags
+  read_back_tally: RoamingTally
+  /** Never "off"; an "on" short of the tally's `of` leaves the rest unknown. */
+  runtime: RoamingFlags
+  runtime_tally: RoamingTally
+  desired_note?: string
+  /** Access points meant to carry, or still carrying, the SSID that took no part in the comparison, with why. */
+  not_compared?: RoamingSkip[]
+  drift: RoamingDrift
+  /** Radios that drift. */
+  drift_count: number
+  aps: RoamingAP[]
+}
+
+/** An access point the report could not cover, and why. */
+export interface RoamingSkip {
+  device_id: number
+  device_name: string
+  reason: string
+}
+
+export interface RoamingStatusResult {
+  ssids: RoamingSSID[]
+  skipped: RoamingSkip[]
+  note?: string
+}
+
 export interface Mesh {
   id: number
   mesh_id: string
@@ -2267,6 +2358,8 @@ export const api = {
       devices_failed?: number
     }>('/roaming/neighbours'),
   meshHealth: () => get<MeshHealthResult>('/site/mesh-health'),
+  /** Reads no device: the site model, stored records and the last poll. */
+  roamingStatus: () => get<RoamingStatusResult>('/site/roaming-status'),
   saveUplink: (u: Partial<Uplink> & { id?: number }) =>
     post<{ uplink: Uplink; note: string }>(
       u.id ? `/site/uplinks/${u.id}` : '/site/uplinks', u),

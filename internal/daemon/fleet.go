@@ -224,6 +224,7 @@ func (d *Daemon) purgeDeviceStateLocked(deviceID int64) {
 	d.mu.Unlock()
 
 	d.meshes.forget(deviceID)
+	d.roaming.forget(deviceID)
 	d.reprobes.forget(deviceID)
 
 	d.sinkMu.Lock()
@@ -322,6 +323,7 @@ func (d *Daemon) sink() collector.Sink {
 		d.sinkMu.Unlock()
 
 		d.meshes.put(s)
+		d.roaming.put(s)
 
 		id := s.DeviceID
 		switch {

@@ -137,6 +137,9 @@ type Daemon struct {
 	// because it describes right now: a stale interface list read back from
 	// disk would answer "is this up" with something that was once true.
 	meshes meshStore
+	// roaming retains the read-back and hostapd counters behind the 802.11r/k/v
+	// status, in RAM for the same reason.
+	roaming roamingStore
 
 	maint         *telemetry.Maintainer
 	maintDone     chan struct{}

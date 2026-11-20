@@ -490,9 +490,17 @@ export function DataGrid<T>({
       .some((el) => !el.classList.contains('dg-sr-only') && el.scrollWidth > el.clientWidth + 1)
   }
   const headerOf = (key: string | undefined) => columns.find((c) => c.key === key)?.header ?? ''
+  // What the tooltip prints for a cell: the text a screen reader hears, which drops decoration hidden from it and so
+  // never runs a hidden full form into the visible short one.
+  const cellText = (td: HTMLElement) => {
+    const copy = td.cloneNode(true) as HTMLElement
+    copy.querySelectorAll('[aria-hidden="true"]').forEach((el) => el.remove())
+    const text = copy.textContent?.trim() ?? ''
+    return text !== '' ? text : (td.textContent ?? '')
+  }
   const showRowTip = (row: HTMLElement) => {
     const lines = Array.from(row.querySelectorAll<HTMLElement>('td')).filter(clipped)
-      .map((td) => `${headerOf(td.dataset.col)}: ${td.textContent ?? ''}`)
+      .map((td) => `${headerOf(td.dataset.col)}: ${cellText(td)}`)
     if (lines.length === 0) return
     const rect = row.getBoundingClientRect()
     setTip({ x: Math.max(8, rect.left + 12), y: rect.bottom + 4, lines })
@@ -715,7 +723,7 @@ export function DataGrid<T>({
         if (!td || !clipped(td)) { setTip(null); return }
         tipTimer.current = setTimeout(() => {
           const rect = td.getBoundingClientRect()
-          setTip({ x: Math.max(8, rect.left + 12), y: rect.bottom + 4, lines: [td.textContent ?? ''] })
+          setTip({ x: Math.max(8, rect.left + 12), y: rect.bottom + 4, lines: [cellText(td)] })
         }, 400)
       }}
       onMouseLeave={hideTip}

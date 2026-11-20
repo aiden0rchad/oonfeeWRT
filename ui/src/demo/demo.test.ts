@@ -25,7 +25,7 @@ describe('isolated demo', () => {
     expect(await api.checkUpdates()).toEqual(await api.updates())
     const results = await Promise.all([
       api.dashboard(), api.devices(), api.device(1), api.deviceSeries(1), api.clients(), api.radios(), api.alerts(), api.firmware(),
-      api.site(), api.account(), api.accountSessions(), api.events(), api.policies(), api.lastNeighbours(), api.meshHealth(),
+      api.site(), api.account(), api.accountSessions(), api.events(), api.policies(), api.lastNeighbours(), api.meshHealth(), api.roamingStatus(),
       api.restoreSuppression(), api.diagnostics(), api.backups(), api.restores(), api.scanPlan(), api.speedTests(),
       api.adguard(), api.updates(),
     ])

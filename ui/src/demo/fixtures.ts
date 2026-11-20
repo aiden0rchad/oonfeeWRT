@@ -1,7 +1,7 @@
 import type {
   Client, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow,
   PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadiosResponse, RadioScanBSS, Series, Site, SpeedTestCollection,
-  TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
+  RoamingAP, RoamingStatusResult, TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
 } from '../lib/api'
 import demoScans from './radioScans.json'
 import type { AlertResponse } from '../lib/alerts'
@@ -458,6 +458,43 @@ export const site: Site = { name: 'Studio demonstration', uuid: '00000000-0000-4
   networks: [{ id: 1, name: 'studio', vlan: 1, cidr: '192.0.2.1/24', zone: 'lan', ipv6: { mode: 'preserve', assignment_length: 64 }, enabled: true,
     dhcp: { enabled: true, start: 40, limit: 100, leasetime: '12h' } }], zones: [{ name: 'lan', forward_to: ['wan'], explicit: true }],
   policies: policyRows, policy_sets: policySets, policy_capabilities: policyCapabilities, problems: [], overrides: [], overridable: [], override_note: 'Isolated demonstration: configuration writes are disabled.',
+}
+
+/** 802.11r/k/v for the one demo WLAN on both access points and both radios. The Lounge's 2.4 GHz configuration has k and v off
+ *  where the site settings want them on, so it drifts; the Workspace's 5 GHz BSS showed its neighbour report counter rise, so
+ *  its runtime k is on. Everything else at runtime is unknown, as it is on stock OpenWrt. The wording is the controller's. */
+const roamingRuntimeRV = 'hostapd reports no field that says whether 802.11r or 802.11v is on.'
+const roamingAP = (device: number, radio: 'radio0' | 'radio1', iface: string, over: Partial<RoamingAP>): RoamingAP => ({
+  device_id: device, device_name: devices[device - 1].name, section: `oowrt_wlan1_${radio}`, radio, band: radio === 'radio0' ? '5g' : '2g', iface,
+  desired: { r: 'on', k: 'on', v: 'on' }, read_back: { r: 'on', k: 'on', v: 'on' }, read_back_at: demoSeconds - 9 * 60,
+  runtime: { r: 'unknown', k: 'unknown', v: 'unknown' }, runtime_at: demoSeconds - 40,
+  runtime_note: 'k is unknown: the neighbour report counter has not risen between two polls. It stays still when k is off and also when no client asks. ' + roamingRuntimeRV,
+  neighbour_reports_counted: 0, neighbour_report_rose_from: null, neighbour_report_rose_at: null,
+  transition: { queries_received: 0, requests_sent: 0, responses_received: 0 }, drift: 'no', ...over,
+})
+export const roamingStatus: RoamingStatusResult = {
+  ssids: [{
+    wlan_id: 1, ssid: site.wlans[0].ssid,
+    desired: { r: 'on', k: 'on', v: 'on' }, desired_tally: { r: 4, k: 4, v: 4, of: 4 },
+    read_back: { r: 'on', k: 'mixed', v: 'mixed' }, read_back_tally: { r: 4, k: 0, v: 0, of: 4 },
+    runtime: { r: 'unknown', k: 'on', v: 'unknown' }, runtime_tally: { r: 4, k: 1, v: 4, of: 4 },
+    drift: 'yes', drift_count: 1,
+    aps: [
+      roamingAP(3, 'radio0', 'phy0-ap0', {}),
+      roamingAP(3, 'radio1', 'phy1-ap0', {
+        read_back: { r: 'on', k: 'off', v: 'off' }, drift: 'yes',
+        drift_reason: 'Read back has k off and v off; desired has k on and v on.',
+      }),
+      roamingAP(2, 'radio0', 'phy0-ap0', {
+        runtime: { r: 'unknown', k: 'on', v: 'unknown' }, neighbour_reports_counted: 37,
+        neighbour_report_rose_from: demoSeconds - 7 * 60, neighbour_report_rose_at: demoSeconds - 6 * 60,
+        runtime_note: 'k was observed on: hostapd\'s neighbour report counter rose between two polls, and hostapd counts a report only while rrm_neighbor_report is on. ' + roamingRuntimeRV,
+        transition: { queries_received: 4, requests_sent: 2, responses_received: 2 },
+      }),
+      roamingAP(2, 'radio1', 'phy1-ap0', {}),
+    ],
+  }],
+  skipped: [],
 }
 
 export const alerts: AlertResponse = {

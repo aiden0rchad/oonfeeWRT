@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   saveAdguard: vi.fn(),
   lastNeighbours: vi.fn(),
   meshHealth: vi.fn(),
+  roamingStatus: vi.fn(),
   accounts: vi.fn(),
 }))
 
@@ -41,6 +42,7 @@ describe('Settings sections', () => {
     })
     mocks.lastNeighbours.mockResolvedValue({ ran: false })
     mocks.meshHealth.mockResolvedValue({ links: [], note: 'No configured mesh links.' })
+    mocks.roamingStatus.mockResolvedValue({ ssids: [], skipped: [], note: '' })
     mocks.firmware.mockResolvedValue({
       devices: [{
         device_id: 7, name: 'Gateway', status: 'online', management_mode: 'managed',

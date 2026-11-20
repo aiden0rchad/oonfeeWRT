@@ -125,6 +125,19 @@ type Snapshot struct {
 	// selectively decoded; plaintext wireless credentials never enter this map.
 	IfaceRadios map[string]string
 
+	// WirelessRoaming is each wifi-iface's 802.11r/k/v options as the device's
+	// configuration holds them, keyed by UCI section, from the same
+	// getWirelessDevices reply as the modes. Nil when that reply did not decode
+	// on this poll; an empty map is a reply that named no section.
+	//
+	// Configuration evidence only. It says what the device is configured to
+	// do, not what a running access point advertises: hostapd's ubus
+	// bss_mgmt_enable can switch 802.11k and v on at runtime without touching
+	// UCI, and a reload that failed leaves UCI and hostapd disagreeing. Nor is
+	// a section missing from it missing from UCI: the reply is netifd's
+	// wireless status, which leaves out a disabled section.
+	WirelessRoaming map[string]RoamingConfig
+
 	// wirelessIfaces is every interface getWirelessDevices named on this poll,
 	// with or without a mode. One without a mode, or whose mode two radios
 	// dispute, is not known not to serve clients (servesClients' rule), so each
@@ -541,6 +554,14 @@ type AP struct {
 	// is wrong.
 	Airtime *Airtime
 
+	// RRM and WNM are the OpenWrt hostapd counters get_status carries in its
+	// "rrm" and "wnm" tables (OpenWrt patch 590-rrm-wnm-statistics). Nil when
+	// the table or any of its fields is absent: a hostapd built without that
+	// patch, or a version that renamed them, reads as "not reported", never as
+	// zero.
+	RRM *RRMCounters
+	WNM *WNMCounters
+
 	// Stations is every client hostapd reported on this BSS, keyed by MAC.
 	//
 	// From the same get_clients call that produces Clients, at the BASELINE
@@ -601,6 +622,68 @@ type Airtime struct {
 	Time        int64 `json:"time"`
 	TimeBusy    int64 `json:"time_busy"`
 	Utilization int   `json:"utilization"` // 0–255, not a percentage
+}
+
+// RRMCounters is hostapd's 802.11k activity count for one BSS since its
+// counters started.
+//
+// NeighborReportTx is incremented only after hostapd's own gate on
+// rrm_neighbor_report (hostapd_handle_nei_report_req returns early without
+// it), so a count that GROWS proves the BSS answered neighbour report requests
+// while that option was on. A count that stays put proves nothing either way:
+// no client may have asked.
+type RRMCounters struct {
+	NeighborReportTx uint64
+}
+
+// WNMCounters is hostapd's BSS transition management frame count for one BSS.
+//
+// None of these proves 802.11v is on. Queries and responses are counted
+// before hostapd checks bss_transition, and requests can be sent through ubus
+// whatever the setting. They are activity, not configuration.
+type WNMCounters struct {
+	BSSTransitionQueryRx    uint64
+	BSSTransitionRequestTx  uint64
+	BSSTransitionResponseRx uint64
+}
+
+// ConfigFlag is one boolean UCI option as a configuration read-back gives it.
+type ConfigFlag uint8
+
+const (
+	// FlagNotSet: the option is not in the section. UCI then falls back to the
+	// wifi-scripts default, which this controller does not assume.
+	FlagNotSet ConfigFlag = iota
+	FlagOn
+	FlagOff
+	// FlagUnrecognised: present with a value that is not a UCI boolean.
+	FlagUnrecognised
+)
+
+// RoamingConfig is one wifi-iface's roaming options as configured on the
+// device: ieee80211r (r), ieee80211k (k) and bss_transition (v), with the
+// identity the same entry reported, so the options are compared only against
+// the network they belong to.
+type RoamingConfig struct {
+	FT  ConfigFlag
+	RRM ConfigFlag
+	BTM ConfigFlag
+	// NeighborReport is the explicit rrm_neighbor_report. Not set means the
+	// wifi scripts default it to ieee80211k.
+	NeighborReport ConfigFlag
+	// SSID is the configured SSID; empty when the reply carried none or not
+	// as a string. It is configuration, not what is on the air.
+	SSID string
+	// Radio is the wifi-device the reply listed the section under.
+	Radio string
+	// Mode is the configured mode ("ap", "mesh", "sta"...); empty when absent.
+	Mode string
+	// Owned is the controller's ownership marker option when the reply
+	// carries it. FlagNotSet also covers a reply that leaves it out.
+	Owned ConfigFlag
+	// Ambiguous marks a section the reply listed under more than one radio:
+	// which entry is the section is unknown, so none of it is used.
+	Ambiguous bool
 }
 
 // UtilizationPercent converts the BSS-Load scale to a percentage, which is the

@@ -812,6 +812,10 @@ func decodeAPStatus(iface string) func(json.RawMessage, *Snapshot) error {
 			Channel int      `json:"channel"`
 			Freq    int      `json:"freq"`
 			Airtime *Airtime `json:"airtime"`
+			// Raw, and decoded apart below: a counter of an unexpected type
+			// must cost only its own table, not the SSID, BSSID and airtime.
+			RRM json.RawMessage `json:"rrm"`
+			WNM json.RawMessage `json:"wnm"`
 		}
 		if err := json.Unmarshal(raw, &v); err != nil {
 			return err
@@ -819,6 +823,28 @@ func decodeAPStatus(iface string) func(json.RawMessage, *Snapshot) error {
 		ap := s.ap(iface)
 		ap.SSID, ap.BSSID, ap.Channel, ap.Freq = v.SSID, v.BSSID, v.Channel, v.Freq
 		ap.Airtime = v.Airtime
+		// Both tables come from an OpenWrt hostapd patch, not upstream, so
+		// either may be missing on another build. A table with a field
+		// missing or mistyped is treated as missing whole: a partial table is
+		// a shape nobody has seen, and its other numbers would mean something
+		// else.
+		ap.RRM, ap.WNM = nil, nil
+		var rrm struct {
+			NeighborReportTx *uint64 `json:"neighbor_report_tx"`
+		}
+		if len(v.RRM) > 0 && json.Unmarshal(v.RRM, &rrm) == nil && rrm.NeighborReportTx != nil {
+			ap.RRM = &RRMCounters{NeighborReportTx: *rrm.NeighborReportTx}
+		}
+		var wnm struct {
+			QueryRx    *uint64 `json:"bss_transition_query_rx"`
+			RequestTx  *uint64 `json:"bss_transition_request_tx"`
+			ResponseRx *uint64 `json:"bss_transition_response_rx"`
+		}
+		if len(v.WNM) > 0 && json.Unmarshal(v.WNM, &wnm) == nil &&
+			wnm.QueryRx != nil && wnm.RequestTx != nil && wnm.ResponseRx != nil {
+			ap.WNM = &WNMCounters{BSSTransitionQueryRx: *wnm.QueryRx,
+				BSSTransitionRequestTx: *wnm.RequestTx, BSSTransitionResponseRx: *wnm.ResponseRx}
+		}
 		// Counted here, where an answer actually arrived. APsFresh is decided
 		// from these rather than from having intended to ask.
 		s.apStatusOK++
@@ -1679,6 +1705,19 @@ func decodeIfaceModes(raw json.RawMessage, s *Snapshot) error {
 			Section string `json:"section"`
 			Config  struct {
 				Mode string `json:"mode"`
+				// Raw, so an SSID the device types oddly costs only the
+				// roaming read-back's identity check, not the whole reply.
+				SSID json.RawMessage `json:"ssid"`
+				// The controller's ownership marker (render.OwnershipTag),
+				// read when the reply carries it; the collector does not
+				// import the renderer.
+				Owned json.RawMessage `json:"oonfeewrt"`
+				NR    json.RawMessage `json:"rrm_neighbor_report"`
+				// Raw, because the device types them (JSON booleans in the
+				// capture) where `uci get` would give strings.
+				FT  json.RawMessage `json:"ieee80211r"`
+				RRM json.RawMessage `json:"ieee80211k"`
+				BTM json.RawMessage `json:"bss_transition"`
 			} `json:"config"`
 		} `json:"interfaces"`
 	}
@@ -1707,6 +1746,34 @@ func decodeIfaceModes(raw json.RawMessage, s *Snapshot) error {
 				contested[i.IfName] = true
 			}
 			owners[i.IfName] = radioKey
+		}
+	}
+	roaming := map[string]RoamingConfig{}
+	for radioKey, radio := range v {
+		for _, i := range radio.Interfaces {
+			// Read with or without an ifname: a configured section whose
+			// interface never came up is still configured.
+			if i.Section == "" {
+				continue
+			}
+			var ssid string
+			if json.Unmarshal(i.Config.SSID, &ssid) != nil {
+				ssid = ""
+			}
+			cfg := RoamingConfig{
+				FT:             parseConfigFlag(i.Config.FT),
+				RRM:            parseConfigFlag(i.Config.RRM),
+				BTM:            parseConfigFlag(i.Config.BTM),
+				NeighborReport: parseConfigFlag(i.Config.NR),
+				SSID:           ssid,
+				Radio:          radioKey,
+				Mode:           i.Config.Mode,
+				Owned:          parseConfigFlag(i.Config.Owned),
+			}
+			if prev, seen := roaming[i.Section]; seen && (prev.Ambiguous || prev.Radio != radioKey) {
+				cfg = RoamingConfig{Ambiguous: true}
+			}
+			roaming[i.Section] = cfg
 		}
 	}
 	var configuredButAbsent []string
@@ -1760,6 +1827,7 @@ func decodeIfaceModes(raw json.RawMessage, s *Snapshot) error {
 	s.radioInventory = inventory
 	s.radioInventoryOK = true
 	s.ConfiguredIfacesAbsent = configuredButAbsent
+	s.WirelessRoaming = roaming
 	if s.Topology.expected[TopologySourceWirelessDevices] > 0 {
 		wireless, err := topology.DecodeWirelessDevices(raw)
 		if err != nil {
@@ -1769,6 +1837,46 @@ func decodeIfaceModes(raw json.RawMessage, s *Snapshot) error {
 		s.topologyEvidence(TopologySourceWirelessDevices, len(wireless))
 	}
 	return nil
+}
+
+// parseConfigFlag reads a UCI boolean in either spelling the device uses.
+//
+// getWirelessDevices returns typed values (the captured `disabled` is a JSON
+// boolean) while `uci get` returns strings, and UCI itself accepts several
+// words for each state. Anything else is unrecognised rather than guessed.
+func parseConfigFlag(raw json.RawMessage) ConfigFlag {
+	// json.Unmarshal of `null` into a bool succeeds and leaves false, which
+	// would read an absent value as a deliberate "off".
+	if t := strings.TrimSpace(string(raw)); t == "" || t == "null" {
+		return FlagNotSet
+	}
+	var b bool
+	if json.Unmarshal(raw, &b) == nil {
+		if b {
+			return FlagOn
+		}
+		return FlagOff
+	}
+	var n float64
+	if json.Unmarshal(raw, &n) == nil {
+		switch n {
+		case 1:
+			return FlagOn
+		case 0:
+			return FlagOff
+		}
+		return FlagUnrecognised
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "1", "yes", "on", "true", "enabled":
+			return FlagOn
+		case "0", "no", "off", "false", "disabled":
+			return FlagOff
+		}
+	}
+	return FlagUnrecognised
 }
 
 func decodeRadioFrequencies(key string) func(json.RawMessage, *Snapshot) error {

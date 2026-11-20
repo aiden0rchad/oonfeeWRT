@@ -110,6 +110,35 @@
 .settings-note { margin: 0; }
 .settings-warning-line { color: var(--warning); font-size: var(--text-xs); line-height: var(--leading-xs); }
 
+/* r, k and v in one cell: the letter muted, the word in the text colour; unknown muted, mixed in the warning colour. */
+.roam-flags { display: inline-flex; flex-wrap: wrap; column-gap: var(--space-3); row-gap: var(--space-1); }
+.roam-flag { white-space: nowrap; }
+.roam-flag-letter { color: var(--text-muted); font-weight: 600; }
+.roam-flag[data-flag='unknown'] { color: var(--text-muted); }
+.roam-flag[data-flag='mixed'] { color: var(--warning); }
+.roam-skipped { margin: 0; padding-left: 18px; }
+.roam-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Desired, read back and runtime in a list row: one labelled block, labels aligned in their own column, each group
+ * wrapping only between whole r/k/v pairs. The cell height is lifted for it; SSID lists stay far below the grid's
+ * windowing threshold. */
+/* The label column has a floor in em (the labels share the list's font size): WebKit sizes a bare max-content track
+ * to the narrowest label and lets "Read back" run into its values. */
+.roam-list { display: inline-grid; grid-template-columns: minmax(5.5em, max-content) minmax(0, 1fr); column-gap: var(--space-3); row-gap: 2px; align-items: baseline; line-height: 1.4; }
+.roam-list-label { color: var(--text-secondary); font-size: var(--text-xs); white-space: nowrap; }
+/* Both tracks of the row and the fact cell grow with the text, so enlarged text stacks instead of overlapping. */
+.dg[data-mode='list'] .dg-table tr[data-row]:has(.roam-list) { grid-template-rows: auto auto; height: auto; min-height: 76px; }
+.dg[data-mode='list'] td[data-slot='fact']:has(.roam-list) { line-height: 1.4; }
+.dg[data-mode='list'] td[data-slot='fact'] > .dg-cell:has(> .roam-list) { height: auto; white-space: normal; }
+/* In a table cell the pairs wrap only between whole r/k/v pairs and the row grows to hold them, so a long reading
+ * ("r unknown k unknown v unknown") stacks instead of being cut. Rows stay uniform enough for the grid: SSID lists
+ * are far below its windowing threshold, where row heights are not measured. */
+.dg[data-mode='table'] td:has(> .dg-cell > .roam-flags) { white-space: normal; }
+.dg[data-mode='table'] .dg-cell:has(> .roam-flags) { height: auto; }
+/* A phone-width panel gives the evidence notes the width a 128 px label column would take. */
+@media (max-width: 479.98px) {
+  .roam-panel-section .prop-row { grid-template-columns: 88px minmax(0, 1fr); }
+}
+
 /* The control a search result found: a static backing for two seconds, removed by the page. */
 [data-setting][data-highlight='true'] { background: var(--surface-2); }
 

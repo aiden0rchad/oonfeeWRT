@@ -224,7 +224,8 @@ function PanelBody({
     if (!modal) setAnnouncement(`Showing ${name}`)
   }, [name, modal])
 
-  // A tab panel with nothing focusable in it is a tab stop itself (4.3), so its text can be reached and scrolled.
+  // A body with nothing focusable in it, tabbed or not, is a tab stop itself (4.3), so its text can be reached and
+  // scrolled from the keyboard; a read-only panel (Roaming status) has no control to scroll it into view.
   const [bodyFocusable, setBodyFocusable] = useState(true)
   useLayoutEffect(() => {
     const has = Array.from(body.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []).some((el) => !el.closest('[hidden]'))
@@ -280,9 +281,9 @@ function PanelBody({
             ref={body}
             className="property-panel-content"
             id={tabs ? `${tabsID}-panel` : undefined}
-            role={tabs ? 'tabpanel' : undefined}
-            aria-labelledby={tabs && tab ? `${tabsID}-tab-${tab}` : undefined}
-            tabIndex={tabs && !bodyFocusable ? 0 : undefined}
+            role={tabs ? 'tabpanel' : !bodyFocusable ? 'region' : undefined}
+            aria-labelledby={tabs && tab ? `${tabsID}-tab-${tab}` : !bodyFocusable ? `${id}heading` : undefined}
+            tabIndex={!bodyFocusable ? 0 : undefined}
           >
             {children}
           </div>

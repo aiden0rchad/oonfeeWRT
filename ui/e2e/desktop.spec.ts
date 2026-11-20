@@ -1116,6 +1116,7 @@ async function installControllerFixture(
       '/api/v1/discovery': { networks: [], skipped: [], hosts: 0 },
       '/api/v1/roaming/neighbours': { ran: false },
       '/api/v1/site/mesh-health': { links: [], note: 'No configured mesh links.' },
+      '/api/v1/site/roaming-status': { ssids: [], skipped: [], note: 'No access point carries a WLAN yet.' },
     }
     const body = path.startsWith('/api/v1/stats/')
       ? options.statistics

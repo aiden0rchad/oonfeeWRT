@@ -348,6 +348,29 @@ NR_OWN = {
                       "nr": "020000ab2441ef0900005106070603000100"},
 }
 NR_LISTS = {}
+# The OpenWrt-specific counters get_status carries in its "rrm" and "wnm"
+# tables (patch 590-rrm-wnm-statistics), per interface. Shape from the hostapd
+# source (src/ap/ubus.c, hostapd_bss_get_status), not from a hardware capture:
+# the captured get_status predates this fixture reporting them. Zero unless a
+# test sets them through __test.set_hostapd_counters.
+HOSTAPD_COUNTERS = {}
+
+
+def hostapd_counters(ifname):
+    c = HOSTAPD_COUNTERS.get(ifname, {})
+    return (
+        {"neighbor_report_tx": c.get("neighbor_report_tx", 0)},
+        {"bss_transition_query_rx": c.get("bss_transition_query_rx", 0),
+         "bss_transition_request_tx": c.get("bss_transition_request_tx", 0),
+         "bss_transition_response_rx": c.get("bss_transition_response_rx", 0)},
+    )
+
+
+# UCI options getWirelessDevices reports typed, the way the capture reports
+# `disabled`. Unverified for these three: the capture set none of them, so the
+# boolean typing is carried over from `disabled` rather than observed.
+ROAMING_BOOL_OPTIONS = ("ieee80211r", "ieee80211k", "bss_transition")
+
 
 # What `luci-rpc.getWirelessDevices` reports, shaped from a real capture on an
 # Archer C6 running OpenWrt 25.12.5 (2026-08-16).
@@ -508,6 +531,11 @@ def sync_wireless_runtime():
                 iface["config"]["key"] = values["key"]
             else:
                 iface["config"].pop("key", None)
+            for option in ROAMING_BOOL_OPTIONS:
+                if option in values:
+                    iface["config"][option] = values[option] == "1"
+                else:
+                    iface["config"].pop(option, None)
             iface["iwinfo"]["ssid"] = values.get("ssid", "")
             interfaces.append(iface)
         radio["interfaces"] = interfaces
@@ -555,6 +583,7 @@ def reset_fixture(sid):
         held_calls.clear()
         rollback.clear()
         NR_LISTS.clear()
+        HOSTAPD_COUNTERS.clear()
         IWINFO_PHY_OVERRIDES.clear()
         WIRELESS_DEVICES.clear()
         WIRELESS_DEVICES.update(copy.deepcopy(INITIAL_WIRELESS_DEVICES))
@@ -1225,6 +1254,11 @@ def handle_one(req):
             WIRELESS_DEVICES.setdefault(radio, {"interfaces": []})
             WIRELESS_DEVICES[radio]["interfaces"].append(entry)
         return ok(rid, {"interfaces": len(WIRELESS_DEVICES[radio]["interfaces"])})
+    if obj == "__test" and meth == "set_hostapd_counters":
+        # Set the rrm/wnm counters one interface's get_status reports.
+        with lock:
+            HOSTAPD_COUNTERS[args.get("ifname") or "wlan0"] = dict(args.get("counters") or {})
+        return ok(rid, {})
     if obj == "__test" and meth == "set_wifi_iface_mode":
         # Reconfigure an existing interface in place, keeping its runtime
         # name: a station turned into an AP (or back) under the same ifname,
@@ -1411,12 +1445,14 @@ def handle_one(req):
             # `utilization` is the 802.11 BSS-Load 0-255 scale, NOT a percent —
             # 172 is ~67%. Anything rendering it as a percentage is wrong, so
             # the fixture reports it the way hardware does.
+            rrm, wnm = hostapd_counters(ifname)
             return ok(rid, {"phy": iw.get("phy", "phy0" if g5 else "phy1"),
                             "ssid": iface.get("config", {}).get("ssid", ""),
                             "bssid": iw.get("bssid", "02:00:00:ab:24:42"),
                             "channel": iw.get("channel", 36 if g5 else 6),
                             "freq": iw.get("frequency", 5180 if g5 else 2437),
                             "driver": "nl80211", "status": "ENABLED",
+                            "rrm": rrm, "wnm": wnm,
                             "airtime": {"time": 2132274, "time_busy": 1534433,
                                         "utilization": 172}})
         if meth == "get_clients":
