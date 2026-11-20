@@ -485,7 +485,7 @@ test('mobile navigation traps focus, supports Escape, and reaches the new worksp
   }
   await openAccounts(page)
   await expect(page).toHaveURL(/\/accounts$/)
-  await expect(page.getByRole('heading', { name: 'Accounts', exact: true, level: 1 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'My account', exact: true, level: 1 })).toBeVisible()
   expect(unexpected).toEqual([])
 })
 
@@ -837,8 +837,8 @@ for (const theme of ['dark', 'light'] as const) {
     const menu = page.getByRole('dialog', { name: 'Account', exact: true })
     await expect(menu.getByText('operator', { exact: true })).toBeVisible()
     await expect(menu.getByText('Owner', { exact: true })).toBeVisible()
-    await menu.getByRole('link', { name: 'Account', exact: true }).click()
-    await expect(page.getByRole('heading', { name: 'Accounts', exact: true, level: 1 })).toBeVisible()
+    await menu.getByRole('link', { name: 'My account', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'My account', exact: true, level: 1 })).toBeVisible()
     expect((await readOverflow(page)).document).toBeLessThanOrEqual(1)
     expect(unexpected).toEqual([])
   })
@@ -1158,7 +1158,18 @@ async function chooseTheme(page: Page, theme: 'light' | 'dark') {
 /** Opens Accounts from the avatar menu: it has no rail destination. */
 async function openAccounts(page: Page) {
   await page.getByRole('button', { name: /^Account menu:/ }).click()
-  await page.getByRole('dialog', { name: 'Account', exact: true }).getByRole('link', { name: 'Account', exact: true }).click()
+  await page.getByRole('dialog', { name: 'Account', exact: true }).getByRole('link', { name: 'My account', exact: true }).click()
+}
+
+/** The element lies inside the container (a sheet or a panel, which sit outside main) and inside the viewport. */
+async function expectWithin(page: Page, container: Locator, locator: Locator) {
+  await locator.scrollIntoViewIfNeeded()
+  const [box, element] = await Promise.all([container.boundingBox(), locator.boundingBox()])
+  const viewport = page.viewportSize()!
+  expect(box).not.toBeNull()
+  expect(element).not.toBeNull()
+  expect(element!.x).toBeGreaterThanOrEqual(Math.max(box!.x, 0) - 1)
+  expect(element!.x + element!.width).toBeLessThanOrEqual(Math.min(box!.x + box!.width, viewport.width) + 1)
 }
 
 async function expectWithinMain(page: Page, locator: Locator) {
@@ -1750,9 +1761,9 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 320, height: 568 
   test(`${viewport.width}px account role fields stay aligned and describe every option in both themes`, async ({ page }) => {
     await page.setViewportSize(viewport)
     const unexpectedRequests = await installControllerFixture(page, topology)
-    await page.goto('/accounts')
-    await page.getByRole('tab', { name: 'Manage accounts', exact: true }).click()
-    const form = page.locator('.account-create-form')
+    await page.goto('/settings?section=accounts')
+    await page.getByRole('button', { name: 'Add an account' }).click()
+    const form = page.locator('#account-create-form')
     const role = form.getByRole('combobox', { name: 'Role', exact: true })
 
     for (const theme of ['dark', 'light'] as const) {
@@ -1768,7 +1779,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 320, height: 568 
         await expect(role).toHaveAccessibleName('Role')
         await expect(role).toHaveAccessibleDescription(option.description)
         const layout = await form.evaluate((element) => {
-          const main = document.querySelector<HTMLElement>('#main-content')!
+          // The form is in the property panel, which sits outside main: that is its container.
+          const main = document.querySelector<HTMLElement>('.property-panel')!
           const select = element.querySelector<HTMLSelectElement>('select')!
           const description = document.getElementById(select.getAttribute('aria-describedby')!)!
           const measure = (node: HTMLElement) => {
@@ -1785,7 +1797,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 320, height: 568 
             })),
             overflow: {
               document: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-              main: main.scrollWidth - main.clientWidth,
+              main: document.querySelector<HTMLElement>('.property-panel-content')!.scrollWidth - document.querySelector<HTMLElement>('.property-panel-content')!.clientWidth,
             },
           }
         })
@@ -1800,9 +1812,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 320, height: 568 
         }
         for (const field of layout.fields) {
           expect(Math.abs(field.height - layout.role.height)).toBeLessThanOrEqual(1)
-          if (viewport.width >= 1280) {
-            expect(Math.abs(field.y - layout.role.y)).toBeLessThanOrEqual(1)
-          }
+          // One column: every field is as wide as the role selector.
+          expect(Math.abs(field.width - layout.role.width)).toBeLessThanOrEqual(1)
         }
         expect(layout.overflow.document).toBeLessThanOrEqual(1)
         expect(layout.overflow.main).toBeLessThanOrEqual(1)
@@ -1821,38 +1832,26 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 320, height: 568 
       })
       await page.goto('/accounts')
 
-      const heading = page.getByRole('heading', { level: 1, name: 'Accounts' })
+      const heading = page.getByRole('heading', { level: 1, name: 'My account' })
       await expect(heading).toBeVisible()
       await expect(heading).toBeFocused()
-      await expect(page).toHaveTitle('Accounts — oonfeeWRT')
+      await expect(page).toHaveTitle('My account — oonfeeWRT')
       const navigation = page.getByRole('navigation', { name: 'Main navigation' })
       // Accounts is reached from the avatar menu, so no rail destination is current.
       await expect(navigation.locator('[aria-current="page"]')).toHaveCount(0)
-      const accountTab = page.getByRole('tab', { name: 'My account', exact: true })
-      await expect(accountTab).toHaveAttribute('aria-selected', 'true')
+      // One page, no tabs: the profile is a property list; owners are offered a link to Settings, Accounts.
+      await expect(page.getByRole('tab')).toHaveCount(0)
+      await expect(page.locator('#main-content').getByText('Profile', { exact: true })).toBeVisible()
       for (const label of ['Current password', 'New password', 'Repeat new password']) {
         await expectWithinMain(page, page.getByLabel(label, { exact: true }))
       }
-      await expectWithinMain(page, page.getByRole('tablist', { name: 'Account sections' }))
-
-      const manageTab = page.getByRole('tab', { name: 'Manage accounts', exact: true })
+      const manage = page.getByRole('link', { name: 'Manage accounts', exact: true })
       if (accountRole === 'owner') {
-        await accountTab.focus()
-        await accountTab.press('ArrowRight')
-        await expect(manageTab).toBeFocused()
-        await expect(manageTab).toHaveAttribute('aria-selected', 'true')
-        for (const label of ['Username', 'Password', 'Repeat password']) {
-          await expectWithinMain(page, page.getByLabel(label, { exact: true }).first())
-        }
-        await expectWithinMain(page, page.getByRole('combobox', { name: /^Role/ }))
-        await manageTab.focus()
-        await manageTab.press('Home')
-        await expect(accountTab).toBeFocused()
-        await expect(accountTab).toHaveAttribute('aria-selected', 'true')
-        expect(managementRequests.length).toBeGreaterThan(0)
-        expect(managementRequests.every((method) => method === 'GET')).toBe(true)
+        await expect(manage).toHaveAttribute('href', '/settings?section=accounts')
+        // The page itself asks the controller for nothing about other accounts.
+        expect(managementRequests).toEqual([])
       } else {
-        await expect(manageTab).toHaveCount(0)
+        await expect(manage).toHaveCount(0)
         expect(managementRequests).toEqual([])
       }
 
@@ -1863,15 +1862,20 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 320, height: 568 
       expect(overflow.document).toBeLessThanOrEqual(1)
       expect(overflow.main).toBeLessThanOrEqual(1)
 
+      if (accountRole === 'owner') {
+        await manage.click()
+        await expect(page).toHaveURL(/\/settings\?section=accounts$/)
+        await expect(page.getByRole('table', { name: 'Controller accounts' })).toBeVisible()
+        expect(managementRequests.every((method) => method === 'GET')).toBe(true)
+        await page.goBack()
+        await expect(page).toHaveURL(/\/accounts$/)
+      }
       if (viewport.width <= 720) await page.getByRole('button', { name: 'Open navigation', exact: true }).click()
       await navigation.getByRole('button', { name: 'Settings', exact: true }).click()
       await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible()
-      await expect(page.getByRole('tab', { name: 'My account', exact: true })).toHaveCount(0)
-      await expect(page.getByRole('tab', { name: 'Manage accounts', exact: true })).toHaveCount(0)
       await page.goBack()
       await expect(page).toHaveURL(/\/accounts$/)
       await expect(heading).toBeFocused()
-      await expect(accountTab).toHaveAttribute('aria-selected', 'true')
       expect(unexpectedRequests).toEqual([])
     })
   }
@@ -2094,12 +2098,13 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
       }
       // Accounts (avatar menu) and Adopt (button on Devices) have no rail item.
       await openAccounts(page)
-      await expect(page.getByRole('heading', { level: 1, name: 'Accounts', exact: true })).toHaveCount(1)
-      await expect(page.locator('#main-content').getByText('My account', { exact: true }).first()).toBeVisible()
+      await expect(page.getByRole('heading', { level: 1, name: 'My account', exact: true })).toHaveCount(1)
+      await expect(page.locator('#main-content').getByText('Profile', { exact: true }).first()).toBeVisible()
       await page.getByRole('button', { name: 'Devices', exact: true }).click()
       await page.locator('#main-content').getByRole('button', { name: 'Adopt a device' }).click()
-      await expect(page.getByRole('heading', { level: 1, name: 'Adopt a device', exact: true })).toHaveCount(1)
-      await expect(page.locator('#main-content').getByText('Inspect capabilities', { exact: true }).first()).toBeVisible()
+      // Adoption is a sheet over Devices: the page stays Devices, the sheet is the dialog.
+      await expect(page.getByRole('heading', { level: 1, name: 'Devices', exact: true })).toHaveCount(1)
+      await expect(page.getByRole('dialog', { name: 'Adopt a device' }).getByRole('button', { name: 'Inspect capabilities', exact: true })).toBeVisible()
       overflow = await readOverflow(page)
       expect(overflow.document).toBeLessThanOrEqual(1)
       expect(overflow.main).toBeLessThanOrEqual(1)
@@ -2120,11 +2125,11 @@ test('390x844 responsive routes keep controls and state in view', async ({ page 
   await expectWithinMain(page, page.getByRole('tablist', { name: 'Event views' }))
   await expectWithinMain(page, page.locator('.logs-page .dg-footer').getByRole('button', { name: 'Next' }))
 
-  await page.goto('/accounts')
+  await page.goto('/settings?section=accounts')
   await expect(page.getByRole('heading', { level: 1, name: 'Accounts' })).toBeVisible()
-  await page.getByRole('tab', { name: 'Manage accounts' }).click()
+  await page.getByRole('button', { name: 'Add an account' }).click()
   for (const field of ['Username', 'Password', 'Repeat password']) {
-    await expectWithinMain(page, page.getByLabel(field, { exact: true }).first())
+    await expectWithin(page, page.locator('.property-panel'), page.getByLabel(field, { exact: true }).first())
   }
   await expectWithinMain(page, page.getByRole('combobox', { name: /^Role/ }))
 
@@ -2295,10 +2300,14 @@ for (const viewport of [
       await page.setViewportSize(viewport)
       const unexpectedRequests = await installControllerFixture(page)
       await page.goto('/adopt')
-      await expect(page.getByRole('heading', { level: 1, name: 'Adopt a device' })).toBeVisible()
+      // /adopt is Devices with the adoption sheet open.
+      await expect(page.getByRole('heading', { level: 1, name: 'Devices' })).toBeVisible()
+      const sheet = page.getByRole('dialog', { name: 'Adopt a device' })
+      await expect(sheet).toBeVisible()
       await chooseTheme(page, theme)
+      await expect(sheet).toBeVisible()
       for (const label of ['Address', 'Name (optional)', 'Management port (optional)', 'Device username', 'Device password (for ubus)']) {
-        await expectWithinMain(page, page.getByLabel(label, { exact: true }))
+        await expectWithin(page, sheet, page.getByLabel(label, { exact: true }))
       }
       const consent = page.getByRole('checkbox', { name: /^Install the oonfeeWRT controller access payload/ })
       const access = page.getByRole('group', { name: 'Controller access' })
@@ -2311,13 +2320,13 @@ for (const viewport of [
       await expect(adopt).toBeDisabled()
       await expect(details).not.toHaveAttribute('open')
       await expect(summary).toHaveText('View access details')
-      await expectWithinMain(page, access)
+      await expectWithin(page, sheet, access)
       await summary.focus()
       await page.keyboard.press('Enter')
       await expect(details).toHaveAttribute('open', '')
       await expect(details.getByText('/usr/share/rpcd/acl.d/oonfeewrt.json')).toBeVisible()
       await expect(details.getByText(/Rollback asks for the device administrator login again/)).toBeVisible()
-      await expectWithinMain(page, details)
+      await expectWithin(page, sheet, details)
       await expect(consent).not.toBeChecked()
       await expect(adopt).toBeDisabled()
       await summary.focus()
@@ -2325,13 +2334,76 @@ for (const viewport of [
       await expect(details).not.toHaveAttribute('open')
       await expect(consent).not.toBeChecked()
       await expect(adopt).toBeDisabled()
+      // The summary, the control and Adopt are one screenful apart at most: the consent is beside the control it governs.
+      await consent.scrollIntoViewIfNeeded()
+      const [consentBox, adoptBox] = await Promise.all([consent.boundingBox(), adopt.boundingBox()])
+      expect(Math.abs(adoptBox!.y - consentBox!.y)).toBeLessThan(viewport.height)
       const overflow = await readOverflow(page)
       expect(overflow.document).toBeLessThanOrEqual(1)
       expect(overflow.main).toBeLessThanOrEqual(1)
+      const sheetOverflow = await sheet.evaluate((element) => {
+        const body = element.querySelector<HTMLElement>('.sheet-body')!
+        return { sheet: element.scrollWidth - element.clientWidth, body: body.scrollWidth - body.clientWidth }
+      })
+      expect(sheetOverflow.sheet).toBeLessThanOrEqual(1)
+      expect(sheetOverflow.body).toBeLessThanOrEqual(1)
       expect(unexpectedRequests).toEqual([])
     })
   }
 }
+
+test('a running adoption holds the sheet: Back and the top bar cannot leave it, and the result arrives with the focus on the title', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const unexpectedRequests = await installControllerFixture(page)
+  // The adoption request is answered here, and only when the test says so. Nothing reaches a router.
+  let answer!: () => void
+  const answered = new Promise<void>((resolve) => { answer = resolve })
+  let arrive!: () => void
+  const arrived = new Promise<void>((resolve) => { arrive = resolve })
+  await page.route('**/api/v1/devices/adopt', async (route) => {
+    arrive()
+    await answered
+    await route.fulfill({ json: {
+      device_id: 9, mac: '02:00:00:00:00:09', name: 'Held fixture router', model: 'Fixture model', class: 'router',
+      firmware: 'OpenWrt 24.10.2', functions: ['ap'], management_mode: 'managed',
+      features: [], unobservable: [], quirks: [], notes: [], warnings: ['fixture.warning reported after adoption'],
+    } })
+  })
+  await page.goto('/devices')
+  await page.locator('#main-content').getByRole('button', { name: 'Adopt a device' }).click()
+  await expect(page).toHaveURL(/\/adopt$/)
+  const sheet = page.getByRole('dialog', { name: 'Adopt a device' })
+  await sheet.getByLabel('Address', { exact: true }).fill('192.0.2.9')
+  await sheet.getByLabel('Device password (for ubus)', { exact: true }).fill('fixture-password')
+  await sheet.getByRole('checkbox', { name: /^Install the oonfeeWRT controller access payload/ }).check()
+  await sheet.getByRole('button', { name: 'Adopt', exact: true }).click()
+  await arrived
+  await expect(sheet.getByRole('button', { name: 'Probing and adopting…' })).toBeDisabled()
+
+  // Back mid-request: the sheet stays and the address goes back to it.
+  await page.goBack()
+  await expect(page).toHaveURL(/\/adopt$/)
+  await expect(sheet).toBeVisible()
+  // The top bar (search, account menu) and the rail are out of reach, and so is the search shortcut.
+  await expect(page.locator('.app-topbar')).toHaveAttribute('inert', '')
+  await expect(page.locator('#app-navigation')).toHaveAttribute('inert', '')
+  await page.keyboard.press('ControlOrMeta+K')
+  await expect(page.locator('dialog.command-palette')).toBeHidden()
+  await expect(sheet).toBeVisible()
+
+  answer()
+  await expect(sheet.locator('.adopt-result-line')).toContainText('Held fixture router is now managed.')
+  await expect(sheet.getByText('fixture.warning reported after adoption')).toBeVisible()
+  await expect(sheet.getByRole('heading', { level: 2, name: 'Adopt a device' })).toBeFocused()
+  await expect(page.locator('.app-topbar')).not.toHaveAttribute('inert')
+  await expect(page.locator('#app-navigation')).not.toHaveAttribute('inert')
+
+  // The sheet's own history entry still closes it: Done goes back to the list.
+  await sheet.getByRole('button', { name: 'Done' }).click()
+  await expect(sheet).toHaveCount(0)
+  await expect(page).toHaveURL(/\/devices$/)
+  expect(unexpectedRequests).toEqual([])
+})
 
 async function routeClientObservability(page: Page) {
   await page.route('**/api/v1/clients/*/observability?*', async (route) => {

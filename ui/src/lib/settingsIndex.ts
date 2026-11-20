@@ -11,7 +11,7 @@
  */
 export type SettingsSectionID =
   | 'network' | 'networks' | 'wireless' | 'groups'
-  | 'integrations' | 'firmware' | 'updates' | 'diagnostics' | 'backups'
+  | 'integrations' | 'firmware' | 'updates' | 'diagnostics' | 'backups' | 'accounts'
 
 export interface SettingsSectionInfo {
   id: SettingsSectionID
@@ -31,6 +31,7 @@ export const SETTINGS_SECTIONS: SettingsSectionInfo[] = [
   { id: 'updates', label: 'Updates', controller: true },
   { id: 'diagnostics', label: 'Diagnostics', controller: true },
   { id: 'backups', label: 'Backup and restore', controller: true },
+  { id: 'accounts', label: 'Accounts', controller: true },
 ]
 
 export interface SettingsEntry {
@@ -45,7 +46,7 @@ export interface SettingsEntry {
 const section = (info: SettingsSectionInfo, help: string, terms: string[] = []): SettingsEntry =>
   ({ key: `section:${info.id}`, tab: info.id, label: info.label, help, terms })
 
-const [site, networks, wireless, groups, integrations, firmware, updates, diagnostics, backups] = SETTINGS_SECTIONS
+const [site, networks, wireless, groups, integrations, firmware, updates, diagnostics, backups, accounts] = SETTINGS_SECTIONS
 
 export const SETTINGS_INDEX: SettingsEntry[] = [
   section(site, 'Site name, identity and sending changes to the routers', ['preview', 'apply', 'router changes']),
@@ -57,6 +58,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   section(updates, 'Controller release status and upgrade guidance', ['upgrade', 'version', 'release']),
   section(diagnostics, 'Redacted, stored-only support bundles', ['support', 'bundle']),
   section(backups, 'Encrypted controller backup, preview and restore', ['export', 'import', 'restore']),
+  section(accounts, 'Controller accounts, roles, passwords and sessions', ['users', 'owner', 'administrator', 'operator', 'password', 'sign in', 'sessions']),
 
   { key: 'site-name', tab: 'network', anchor: 'site-name', label: 'Site name', help: 'The name of this site', terms: [] },
   { key: 'site-identity', tab: 'network', anchor: 'site-identity', label: 'Site identifier', help: 'Seeds the 802.11r mobility domain; it does not change', terms: ['uuid', 'mobility domain', '802.11r'] },

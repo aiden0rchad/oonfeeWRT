@@ -101,6 +101,9 @@
   white-space: nowrap;
 }
 
+/* A full-width sheet has the room: a long name wraps in full (an event code, a username) instead of being cut. */
+.property-panel[data-mode='sheet'] .property-panel-name { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; white-space: normal; }
+
 .property-panel-meta {
   display: flex;
   flex-wrap: wrap;

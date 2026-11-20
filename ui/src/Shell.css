@@ -284,10 +284,11 @@ main[tabindex='-1']:focus-visible { outline: none; }
 
 .controller-update-dialog { width: min(500px, calc(100vw - 28px)); max-height: min(680px, calc(100vh - 28px)); padding: var(--space-6); overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-1); color: var(--text-primary); box-shadow: var(--shadow-raised); }
 .controller-update-dialog::backdrop { background: var(--scrim); }
-.controller-update-dialog h2 { max-width: 420px; margin: var(--space-2) 32px var(--space-4) 0; font-size: var(--text-lg); line-height: var(--leading-lg); letter-spacing: -0.01em; }
-.controller-update-dialog p { margin: var(--space-3) 0; color: var(--text-secondary); line-height: 1.55; }
-.controller-update-dialog-kicker { color: var(--accent-text); font-size: var(--text-xs); font-weight: var(--weight-semibold); }
-.controller-update-dialog-close { position: absolute; top: var(--space-4); right: var(--space-4); display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: var(--radius-2); background: transparent; color: var(--text-secondary); cursor: pointer; font-size: var(--text-lg); }
+.controller-update-dialog h2 { max-width: 420px; margin: var(--space-2) 40px var(--space-4) 0; font-size: var(--text-md); font-weight: var(--weight-semibold); line-height: 1.3333334; overflow-wrap: anywhere; }
+.controller-update-dialog p { margin: var(--space-3) 0; color: var(--text-secondary); font-size: var(--text-sm); line-height: calc(20 / 13); overflow-wrap: anywhere; }
+.controller-update-dialog-versions { color: var(--text-primary) !important; font-weight: var(--weight-medium); }
+.controller-update-dialog-kicker { color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.controller-update-dialog-close { position: absolute; top: var(--space-4); right: var(--space-4); display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-2); background: transparent; color: var(--text-secondary); cursor: pointer; }
 .controller-update-dialog-close:hover { background: var(--surface-2); color: var(--text-primary); }
 .controller-update-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-5); }
 

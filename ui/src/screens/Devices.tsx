@@ -30,6 +30,7 @@ import { REFRESH_MS } from '../lib/dashboardEvidence'
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { live } from '../lib/live'
 import { Unadopt } from './Unadopt'
+import { Adopt } from './Adopt'
 import { DeviceOverrides } from './DeviceOverrides'
 import type { LiveStats } from '../lib/live'
 import { DeviceGlyph } from '../components/DeviceGlyph'
@@ -40,6 +41,9 @@ export function Devices({
   devicesLoaded = true,
   devicesError = '',
   onAdopt,
+  adoptOpen = false,
+  onAdoptClose,
+  onAdoptBusyChange,
   onChanged,
   openDeviceID = null,
   onOpenDeviceHandled,
@@ -51,6 +55,11 @@ export function Devices({
   /** Unix seconds of the last successful inventory refresh (the unit DataGrid's `GridStatus.loadedAt` takes). */
   devicesLoadedAt?: number
   onAdopt?: () => void
+  /** The adoption sheet is open over the list (the path is /adopt). */
+  adoptOpen?: boolean
+  onAdoptClose?: () => void
+  /** The adoption request started (true) or ended (false). */
+  onAdoptBusyChange?: (busy: boolean) => void
   onChanged?: () => void
   /** A request from outside (the command palette) to open one device's panel. */
   openDeviceID?: number | null
@@ -301,14 +310,15 @@ export function Devices({
           facts: ['functions', { header: 'Clients', render: phoneClients }],
         }}
         panel={{
-          key: openKey,
+          key: adoptOpen ? null : openKey,
           docked: mode === 'docked',
           onFollow: (d) => { if (!pinned.current) show(d.id, panelTab) },
           onClose: () => show(null),
           onOrder,
         }}
       />
-      {openID !== null && (
+      {adoptOpen && <Adopt onAdopted={() => onChanged?.()} onClose={() => onAdoptClose?.()} onBusyChange={onAdoptBusyChange} />}
+      {openID !== null && !adoptOpen && (
         <DeviceDetailPanel
           key="device-panel"
           id={openID}

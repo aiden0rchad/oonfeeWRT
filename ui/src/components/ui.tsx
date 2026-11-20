@@ -150,6 +150,7 @@ export function Button({
   'aria-describedby': ariaDescribedBy,
   'aria-pressed': ariaPressed,
   'aria-disabled': ariaDisabled,
+  form,
 }: {
   children: ReactNode
   onClick?: MouseEventHandler<HTMLButtonElement>
@@ -162,12 +163,15 @@ export function Button({
   'aria-pressed'?: boolean
   /** A control that stays focusable while it cannot act; the caller keeps its own click guard. */
   'aria-disabled'?: boolean
+  /** The id of the form a submit button outside it belongs to (a panel or sheet footer). */
+  form?: string
 }) {
   return (
     <button
       className="ui-button"
       data-kind={kind}
       type={type}
+      form={form}
       aria-label={ariaLabel}
       aria-describedby={ariaDescribedBy}
       aria-pressed={ariaPressed}

@@ -313,12 +313,14 @@ describe('Adopt', () => {
     })
 
     render(<Adopt onAdopted={vi.fn()} />)
-    expectNoScreenHeading(/Connect OpenWrt hardware/)
+    // The sheet's own title is a level-2 heading; the shell owns the one h1.
+    expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0)
+    expect(screen.getByRole('dialog', { name: 'Adopt a device' })).toBeTruthy()
     await screen.findByText(/found no eligible local addresses/i)
     await screen.findByText(/Starting a new device ecosystem/i)
     const protocol = screen.getByRole('group', { name: 'Protocol' })
-    expect(within(protocol).getByRole('button', { name: 'http' }).getAttribute('aria-pressed')).toBe('true')
-    expect(within(protocol).getByRole('button', { name: 'https' }).getAttribute('aria-pressed')).toBe('false')
+    expect((within(protocol).getByRole('radio', { name: 'http' }) as HTMLInputElement).checked).toBe(true)
+    expect((within(protocol).getByRole('radio', { name: 'https' }) as HTMLInputElement).checked).toBe(false)
     fireEvent.change(screen.getByLabelText('Address'), {
       target: { value: '192.0.2.7' },
     })
@@ -605,10 +607,10 @@ describe('Adopt', () => {
     api.inspectDevice.mockRejectedValue(new Error('fixture inspection unavailable'))
     api.adopt.mockRejectedValue(new Error('fixture adoption unavailable'))
     render(<Adopt onAdopted={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: previousScheme }))
+    fireEvent.click(screen.getByRole('radio', { name: previousScheme }))
     fireEvent.click(await screen.findByRole('button', { name: 'Scan' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Adopt this' }))
-    expect(screen.getByRole('button', { name: scheme }).getAttribute('aria-pressed')).toBe('true')
+    expect((screen.getByRole('radio', { name: scheme }) as HTMLInputElement).checked).toBe(true)
     fireEvent.change(screen.getByLabelText('Device password (for ubus)'), { target: { value: 'router-password' } })
     fireEvent.click(screen.getByRole('button', { name: 'Inspect capabilities' }))
     await screen.findByText(/fixture inspection unavailable/)

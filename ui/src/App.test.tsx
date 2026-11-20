@@ -291,14 +291,14 @@ describe('App session boundaries', () => {
     render(<App />)
     await screen.findByText('dashboard data')
 
-    fireEvent.click(await within(openAvatarMenu()).findByRole('link', { name: 'Account' }))
-    const heading = await screen.findByRole('heading', { level: 1, name: 'Accounts' })
+    fireEvent.click(await within(openAvatarMenu()).findByRole('link', { name: 'My account' }))
+    const heading = await screen.findByRole('heading', { level: 1, name: 'My account' })
     await waitFor(() => expect(document.activeElement).toBe(heading))
     expect(window.location.pathname).toBe('/accounts')
-    expect(document.title).toBe('Accounts — oonfeeWRT')
+    expect(document.title).toBe('My account — oonfeeWRT')
     // Accounts has no rail destination: nothing in the rail is current.
     expect(railItems().some((item) => item.hasAttribute('aria-current'))).toBe(false)
-    expect(screen.getByRole('tab', { name: 'My account' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.queryAllByRole('tab', { name: 'Manage accounts' })).toHaveLength(0)
     expect(await screen.findByLabelText('Current password')).toBeTruthy()
   })
 
@@ -307,9 +307,9 @@ describe('App session boundaries', () => {
     signedIn('viewer')
     render(<App />)
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Accounts' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { level: 1, name: 'My account' })).toBeTruthy()
     expect(await screen.findByLabelText('Current password')).toBeTruthy()
-    expect(screen.queryByRole('tab', { name: 'Manage accounts' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Manage accounts' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Insights' }))
     fireEvent.click(await screen.findByRole('tab', { name: 'Logs' }))
@@ -319,9 +319,9 @@ describe('App session boundaries', () => {
       window.history.replaceState(null, '', '/accounts')
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
-    const heading = await screen.findByRole('heading', { level: 1, name: 'Accounts' })
+    const heading = await screen.findByRole('heading', { level: 1, name: 'My account' })
     await waitFor(() => expect(document.activeElement).toBe(heading))
-    expect(document.title).toBe('Accounts — oonfeeWRT')
+    expect(document.title).toBe('My account — oonfeeWRT')
   })
 
   it('keeps the authenticated UI when logout fails', async () => {
@@ -762,8 +762,8 @@ describe('App session boundaries', () => {
     })
     expect(await screen.findByRole('heading', { name: 'Firmware inventory' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Firmware' }).getAttribute('aria-current')).toBe('page')
-    fireEvent.click(within(openAvatarMenu()).getByRole('link', { name: 'Account' }))
-    expect(await screen.findByRole('heading', { level: 1, name: 'Accounts' })).toBeTruthy()
+    fireEvent.click(within(openAvatarMenu()).getByRole('link', { name: 'My account' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'My account' })).toBeTruthy()
     expect(window.location.pathname).toBe('/accounts')
   })
 
@@ -803,11 +803,11 @@ describe('App session boundaries', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Settings' }))
     expect((await screen.findByRole('alert')).textContent).toMatch(/Device inventory is unavailable: inventory offline/)
-    expect(screen.queryByRole('tab', { name: 'My account' })).toBeNull()
+    expect(screen.queryByLabelText('Current password')).toBeNull()
 
-    fireEvent.click(within(openAvatarMenu()).getByRole('link', { name: 'Account' }))
-    expect(await screen.findByRole('tab', { name: 'My account' })).toBeTruthy()
-    expect(screen.getByRole('tab', { name: 'Manage accounts' })).toBeTruthy()
+    fireEvent.click(within(openAvatarMenu()).getByRole('link', { name: 'My account' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'My account' })).toBeTruthy()
+    expect(await screen.findByRole('link', { name: 'Manage accounts' })).toBeTruthy()
     expect(await screen.findByLabelText('Current password')).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
   })
@@ -922,25 +922,34 @@ describe('Shell navigation', () => {
     expect(document.activeElement).toBe(tab('Statistics'))
   })
 
-  it('shows Adopt a device as a breadcrumb under Devices with a real link back', async () => {
+  it('/adopt is Devices with the adoption sheet open: Devices keeps the heading and the rail mark', async () => {
     window.history.replaceState(null, '', '/adopt')
     signedIn()
     render(<App />)
 
-    const crumbs = await screen.findByRole('navigation', { name: 'Breadcrumb' })
-    const link = within(crumbs).getByRole('link', { name: 'Devices' })
-    expect(link.getAttribute('href')).toBe('/devices')
-    const heading = within(crumbs).getByRole('heading', { level: 1, name: 'Adopt a device' })
-    expect(heading.getAttribute('aria-current')).toBe('page')
-    expect(await screen.findByText('Adopt screen')).toBeTruthy()
-    expect(document.title).toBe('Adopt a device — oonfeeWRT')
-    expect(railItems().some((item) => item.hasAttribute('aria-current'))).toBe(false)
-
-    fireEvent.click(link)
-    expect(window.location.pathname).toBe('/devices')
     expect(await screen.findByRole('heading', { level: 1, name: 'Devices' })).toBeTruthy()
     expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull()
-    expect(document.title).toBe('Devices — oonfeeWRT')
+    expect(await screen.findByText('Adopt screen')).toBeTruthy()
+    expect(document.title).toBe('Adopt a device — oonfeeWRT')
+    expect(railItems().find((item) => item.hasAttribute('aria-current'))?.getAttribute('aria-label')).toBe('Devices')
+    expect(window.location.pathname).toBe('/adopt')
+  })
+
+  it('the Adopt a device button opens the sheet over the list with its own history entry; Back closes it', async () => {
+    window.history.replaceState(null, '', '/devices?status=offline')
+    signedIn()
+    render(<App />)
+    const open = await screen.findByRole('button', { name: 'Adopt a device' })
+    fireEvent.click(open)
+    expect(window.location.pathname).toBe('/adopt')
+    expect(await screen.findByText('Adopt screen')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: 'Devices' })).toBeTruthy()
+    act(() => {
+      window.history.replaceState(null, '', '/devices?status=offline')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await waitFor(() => expect(screen.queryByText('Adopt screen')).toBeNull())
+    expect(window.location.pathname + window.location.search).toBe('/devices?status=offline')
   })
 
   it('names an open device in the top bar as Devices / <device name>, with a link that closes the panel', async () => {
@@ -1035,8 +1044,8 @@ describe('Shell navigation', () => {
     ['/reports', 'Insights'],
     ['/alerts', 'Insights'],
     ['/logs', 'Insights'],
-    ['/adopt', 'Adopt a device'],
-    ['/accounts', 'Accounts'],
+    ['/adopt', 'Devices'],
+    ['/accounts', 'My account'],
     ['/settings', 'Settings'],
   ])('renders exactly one h1 on %s, in the top bar', async (path, title) => {
     window.history.replaceState(null, '', path)
@@ -1190,7 +1199,7 @@ describe('Avatar menu', () => {
     expect(button.getAttribute('aria-controls')).toBe(menu.id)
     expect(within(menu).getByText('admin')).toBeTruthy()
     expect(within(menu).getByText('Owner')).toBeTruthy()
-    expect(within(menu).getByRole('link', { name: 'Account' }).getAttribute('href')).toBe('/accounts')
+    expect(within(menu).getByRole('link', { name: 'My account' }).getAttribute('href')).toBe('/accounts')
     expect(within(menu).getByRole('group', { name: 'Theme' })).toBeTruthy()
     expect(within(menu).getByRole('button', { name: 'Sign out' })).toBeTruthy()
 
@@ -1203,8 +1212,8 @@ describe('Avatar menu', () => {
     render(<App />)
     await screen.findByText('dashboard data')
 
-    fireEvent.click(within(openAvatarMenu()).getByRole('link', { name: 'Account' }))
-    const heading = await screen.findByRole('heading', { level: 1, name: 'Accounts' })
+    fireEvent.click(within(openAvatarMenu()).getByRole('link', { name: 'My account' }))
+    const heading = await screen.findByRole('heading', { level: 1, name: 'My account' })
     expect(screen.queryByRole('dialog', { name: 'Account' })).toBeNull()
     expect(window.location.pathname).toBe('/accounts')
     await waitFor(() => expect(document.activeElement).toBe(heading))
@@ -1215,13 +1224,13 @@ describe('Avatar menu', () => {
     render(<App />)
     await screen.findByText('dashboard data')
 
-    const link = within(openAvatarMenu()).getByRole('link', { name: 'Account' })
+    const link = within(openAvatarMenu()).getByRole('link', { name: 'My account' })
     // fireEvent returns false when the page called preventDefault, i.e. took the click for itself.
     expect(fireEvent.click(link, { ctrlKey: true })).toBe(true)
     expect(fireEvent.click(link, { button: 1 })).toBe(true)
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('dashboard data')
     expect(fireEvent.click(link)).toBe(false)
-    expect(await screen.findByRole('heading', { level: 1, name: 'Accounts' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { level: 1, name: 'My account' })).toBeTruthy()
   })
 
   it('closes on Escape and returns the focus to the avatar', async () => {

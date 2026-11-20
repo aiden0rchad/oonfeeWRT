@@ -12,7 +12,6 @@ import { Alerts } from './screens/Alerts'
 import { Devices } from './screens/Devices'
 import { Clients } from './screens/Clients'
 import { Logs } from './screens/Logs'
-import { Adopt } from './screens/Adopt'
 import { Settings } from './screens/Settings'
 import { settingsWriteAccess } from './lib/writeAccess'
 import type { SettingsTab } from './screens/Settings'
@@ -80,7 +79,7 @@ const screenNames: Record<Screen, string> = {
   logs: 'Logs',
   settings: 'Settings',
   adopt: 'Adopt a device',
-  accounts: 'Accounts',
+  accounts: 'My account',
 }
 const screenIds = Object.keys(screenNames)
 
@@ -98,15 +97,17 @@ const RAIL: { id: Destination; label: string; icon: NavigationIconName; screen: 
   { id: 'settings', label: 'Settings', icon: 'settings', screen: 'settings' },
 ]
 
-/** The rail destination a screen belongs to; Adopt and Accounts have none. */
+/** The rail destination a screen belongs to; Accounts has none. Adopt is the sheet over Devices. */
 function destinationOf(screen: Screen): Destination | null {
   if (insightScreens.includes(screen)) return 'insights'
-  if (screen === 'adopt' || screen === 'accounts') return null
+  if (screen === 'adopt') return 'devices'
+  if (screen === 'accounts') return null
   return screen as Destination
 }
 
 /** The page's one <h1>: the destination, not the Insights tab. */
 function pageTitle(screen: Screen): string {
+  if (screen === 'adopt') return screenNames.devices
   return insightScreens.includes(screen) ? 'Insights' : screenNames[screen]
 }
 
@@ -274,7 +275,7 @@ function AvatarMenu({ username, roleLabel, themePreference, onThemeChange, densi
               event.preventDefault()
               setOpen(false)
               onAccount()
-            }}>Account</a>
+            }}>My account</a>
           </div>
           <fieldset className="app-popover-section">
             <legend>Theme</legend>
@@ -445,9 +446,23 @@ export function App() {
     updateCheckedAt.current = undefined
   }, [])
 
+  // The adoption sheet is opened from Devices by a history entry of its own (so Back closes it); /adopt
+  // opened any other way has no such entry, and closing it replaces the path with /devices.
+  const adoptFromApp = useRef(false)
+  // True while an adoption request runs. Its result (success, failure, rollback) shows only in the sheet, so until
+  // the controller answers nothing leaves /adopt: Back and Forward are undone, navigate refuses another screen,
+  // and the top bar, the rail and the search shortcut are out of reach.
+  const [adoptRunning, setAdoptRunning] = useState(false)
+  const adoptRunningNow = useRef(false)
+  const reportAdoptRunning = useCallback((running: boolean) => {
+    adoptRunningNow.current = running
+    setAdoptRunning(running)
+  }, [])
   const navigate = useCallback((next: Screen, intent: SettingsIntent = null, requestedTab: SettingsTab = 'network', replace = false) => {
+    if (adoptRunningNow.current && next !== 'adopt') return
     setMobileNavigationOpen(false)
     setItemRequest(null)
+    if (next !== 'adopt') adoptFromApp.current = false
     // The IPv6 intent opens the primary network's editor, which lives under Networks.
     const tab: SettingsTab = next === 'settings' && intent === 'ipv6' ? 'networks' : requestedTab
     const path = screenPath(next, tab)
@@ -464,6 +479,13 @@ export function App() {
     setScreen(next)
   }, [])
 
+  const closeAdopt = useCallback(() => {
+    if (adoptFromApp.current) {
+      adoptFromApp.current = false
+      window.history.back()
+    } else navigate('devices', null, 'network', true)
+  }, [navigate])
+
   const prepareUpdateDialog = useCallback(() => {
     setMobileNavigationOpen(false)
   }, [])
@@ -477,7 +499,7 @@ export function App() {
     setPaletteOpen(true)
   }, [])
   const closePalette = useCallback(() => setPaletteOpen(false), [])
-  usePaletteShortcut(togglePalette, username !== null, paletteOpen)
+  usePaletteShortcut(togglePalette, username !== null && !adoptRunning, paletteOpen)
 
   // Below 720 px the top bar grows when its title wraps. The device panel and
   // its backdrop start at the bar's real bottom edge, which the bar publishes
@@ -514,7 +536,7 @@ export function App() {
     const tabs = new Set<SettingsTab>(['network', 'networks', 'wireless', 'groups'])
     if (role) { tabs.add('updates'); tabs.add('firmware'); tabs.add('integrations') }
     if (role === 'owner' || role === 'admin') tabs.add('diagnostics')
-    if (role === 'owner') tabs.add('backups')
+    if (role === 'owner') { tabs.add('backups'); tabs.add('accounts') }
     const entry = (id: Screen, label: string, detail: string, terms: string[], key: string = id): PaletteEntry => ({
       key: `screen:${key}`,
       group: 'screens',
@@ -537,7 +559,7 @@ export function App() {
       entry('alerts', 'Alerts', 'Insights', ['alerts']),
       entry('logs', 'Logs', 'Insights', ['logs']),
       entry('adopt', 'Adopt a device', 'Devices', ['adopt']),
-      entry('accounts', 'Accounts', 'Controller', ['accounts']),
+      entry('accounts', 'My account', 'Account', ['account', 'profile', 'password', 'sessions']),
       ...SETTINGS_INDEX.filter((item) => tabs.has(item.tab)).map((item): PaletteEntry => {
         const section = item.key.startsWith('section:')
         return {
@@ -601,6 +623,11 @@ export function App() {
   useEffect(() => {
     canonicalizeInsightsPath()
     const followHistory = () => {
+      if (adoptRunningNow.current) {
+        if (screenFromPath(window.location.pathname) !== 'adopt') window.history.pushState(null, '', screenPath('adopt'))
+        return
+      }
+      adoptFromApp.current = false
       canonicalizeInsightsPath()
       setPaletteOpen(false)
       setItemRequest(null)
@@ -836,7 +863,7 @@ export function App() {
       if (item) return
       // A panel opened by the URL (a deep link on first load) has already put
       // focus on its own heading; the page heading must not take it back.
-      if (document.activeElement?.closest('.property-panel')) return
+      if (document.activeElement?.closest('.property-panel, .sheet')) return
       if (!focusPageHeading()) mainRef.current?.focus()
     }, 0)
     return () => window.clearTimeout(timer)
@@ -970,9 +997,7 @@ export function App() {
   const openDeviceRecord = openPanel && 'device' in openPanel ? devices.find((d) => d.id === openPanel.device) : undefined
   const openPanelName = openPanel && ('name' in openPanel ? openPanel.name : openDeviceRecord?.name || openDeviceRecord?.mac || 'Device')
   const trail: { parent: { label: string; href: string; go: () => void }; current: string } | null =
-    screen === 'adopt'
-      ? { parent: { label: screenNames.devices, href: screenPath('devices'), go: () => navigate('devices') }, current: title }
-    : openPanel && openPanelName && (screen === 'devices' || screen === 'topology' || screen === 'clients')
+    openPanel && openPanelName && (screen === 'devices' || screen === 'topology' || screen === 'clients')
       ? { parent: { label: title, href: screenPath(screen), go: openPanel.close }, current: openPanelName }
     : openPanel && openPanelName && (screen === 'alerts' || screen === 'logs' || screen === 'settings')
       ? { parent: { label: screenNames[screen], href: screenPath(screen), go: openPanel.close }, current: openPanelName }
@@ -996,6 +1021,7 @@ export function App() {
           data-mobile-open={mobileNavigationOpen}
           data-expanded={showNavigationLabels}
           aria-label="Main navigation"
+          inert={adoptRunning || undefined}
           onKeyDown={onRailKeyDown}
         >
           <button className="app-rail-close" type="button" aria-label="Close navigation" onClick={closeNavigation}>
@@ -1040,7 +1066,7 @@ export function App() {
         </nav>
 
         <div className="app-workspace">
-          <header className="app-topbar" ref={topbarRef} inert={mobileNavigationOpen || undefined}>
+          <header className="app-topbar" ref={topbarRef} inert={mobileNavigationOpen || adoptRunning || undefined}>
             {/* Below 720 px the rail is a closed drawer, so the open-incident dot shows on the button that opens it. */}
             <button ref={menuButtonRef} className="app-menu-button" type="button" aria-label="Open navigation"
               aria-describedby={incidentOpen ? 'insights-incident-status' : undefined}
@@ -1115,7 +1141,7 @@ export function App() {
           )}
           <PanelHostContext.Provider value={panelHost}>
           <OpenPanelContext.Provider value={setOpenPanel}>
-          <ScreenBoundary key={screen} name={title}>
+          <ScreenBoundary key={screen === 'adopt' ? 'devices' : screen} name={title}>
             {screen === 'dashboard' && (dash
               ? <Dashboard data={dash} devices={devices} devicesLoaded={devicesLoaded}
                 onNavigate={(target) => navigate(target)}
@@ -1133,13 +1159,16 @@ export function App() {
               />
             )}
             {screen === 'radios' && <Radios />}
-            {screen === 'devices' && (
+            {(screen === 'devices' || screen === 'adopt') && (
               <Devices
                 devices={devices}
                 devicesLoaded={devicesLoaded}
                 devicesLoadedAt={devicesLoadedAt}
                 devicesError={refreshErrors.devices}
-                onAdopt={() => navigate('adopt')}
+                onAdopt={() => { adoptFromApp.current = true; navigate('adopt') }}
+                adoptOpen={screen === 'adopt'}
+                onAdoptClose={closeAdopt}
+                onAdoptBusyChange={reportAdoptRunning}
                 onChanged={refresh}
                 openDeviceID={itemRequest?.type === 'device' ? itemRequest.id : null}
                 onOpenDeviceHandled={clearItemRequest}
@@ -1169,16 +1198,17 @@ export function App() {
                 updateRefreshing={updateRefreshing}
                 updateCheckNote={updateCheckNote}
                 onRefreshUpdates={() => refreshUpdates(true)}
+                onSessionChange={setSession}
+                onCurrentSessionRevoked={dropSession}
               />
             )}
             {screen === 'accounts' && session && (
               <AccountsPage
                 session={session}
-                onSessionChange={setSession}
                 onCurrentSessionRevoked={dropSession}
+                onManageAccounts={() => navigate('settings', null, 'accounts')}
               />
             )}
-            {screen === 'adopt' && <Adopt onAdopted={refresh} />}
             {screen === 'logs' && insightsPanel(
               <Logs onConfigureIPv6={() => {
                 navigate('settings', 'ipv6')

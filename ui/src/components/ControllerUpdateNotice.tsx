@@ -183,11 +183,14 @@ export function ControllerUpdateNotice({
     onCancel={(event) => { event.preventDefault(); dismiss() }}
     onClose={() => onOpenChange?.(false)}
   >
-    <button className="controller-update-dialog-close" type="button" autoFocus aria-label="Close update notice" onClick={() => dismiss()}>×</button>
+    <button className="controller-update-dialog-close" type="button" autoFocus aria-label="Close update notice" onClick={() => dismiss()}>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"
+        strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="m4 4 8 8m0-8-8 8" /></svg>
+    </button>
     <div className="controller-update-dialog-kicker">Controller update</div>
     <h2 id="controller-update-dialog-title">A newer oonfeeWRT version is available</h2>
-    <p id="controller-update-dialog-description">
-      <code>{status.current_version}</code> <span aria-hidden="true">→</span><span className="controller-update-sr-only">to</span> <code>{status.latest_tag}</code>
+    <p id="controller-update-dialog-description" className="controller-update-dialog-versions">
+      {status.current_version} <span aria-hidden="true">→</span><span className="controller-update-sr-only">to</span> {status.latest_tag}
     </p>
     <p>Stay current with the latest fixes and features. Review the release notes before upgrading.</p>
     {status.install_kind === 'container' && <p>For Docker Compose, pull the newer image and recreate the controller container while preserving its data volume and passphrase.</p>}

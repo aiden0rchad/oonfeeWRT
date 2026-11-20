@@ -160,10 +160,12 @@ describe('App command palette', () => {
     await start()
     await choose('adopt')
     expect(window.location.pathname).toBe('/adopt')
-    expect(screen.getByRole('heading', { level: 1, name: 'Adopt a device' })).toBeTruthy()
-    await choose('accounts')
+    // Adoption is a sheet over Devices: the page is Devices, the document names the task.
+    expect(screen.getByRole('heading', { level: 1, name: 'Devices' })).toBeTruthy()
+    expect(document.title).toBe('Adopt a device — oonfeeWRT')
+    await choose('my account')
     expect(window.location.pathname).toBe('/accounts')
-    expect(screen.getByRole('heading', { level: 1, name: 'Accounts' })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: 'My account' })).toBeTruthy()
   })
 
   it('jumps straight to a Settings tab', async () => {
@@ -185,7 +187,7 @@ describe('App command palette', () => {
     chord()
     await flush()
     const labels = () => screen.queryAllByRole('option').map((row) => row.querySelector('.command-palette-option-label')?.textContent)
-    for (const name of ['Dashboard', 'Clients', 'Insights', 'Statistics', 'Logs', 'Adopt a device', 'Accounts']) expect(labels()).toContain(name)
+    for (const name of ['Dashboard', 'Clients', 'Insights', 'Statistics', 'Logs', 'Adopt a device', 'My account']) expect(labels()).toContain(name)
     // Settings has its own group, found by typing, one entry per section.
     const search = async (text: string) => {
       fireEvent.change(field(), { target: { value: text } })

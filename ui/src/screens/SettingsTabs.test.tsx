@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   saveAdguard: vi.fn(),
   lastNeighbours: vi.fn(),
   meshHealth: vi.fn(),
+  accounts: vi.fn(),
 }))
 
 vi.mock('../lib/api', async (importOriginal) => {
@@ -95,7 +96,7 @@ describe('Settings sections', () => {
     expect(current()).toBe('Site')
     expect(sectionNames()).toEqual([
       'Site', 'Networks', 'Wireless', 'Access point groups', 'Integrations', 'Firmware',
-      'Updates', 'Diagnostics', 'Backup and restore',
+      'Updates', 'Diagnostics', 'Backup and restore', 'Accounts',
     ])
     expect(screen.getByText('Controller')).toBeTruthy()
 
@@ -124,6 +125,7 @@ describe('Settings sections', () => {
       Updates: '/settings?section=updates',
       Diagnostics: '/settings?section=diagnostics',
       'Backup and restore': '/settings?section=backups',
+      Accounts: '/settings?section=accounts',
     })
   })
 
@@ -137,6 +139,25 @@ describe('Settings sections', () => {
     expect(sectionNames()).toContain('Diagnostics')
     expect(sectionNames()).not.toContain('Backup and restore')
     expect(sectionNames()).not.toContain('Accounts')
+  })
+
+  it('opens Accounts for an owner on the standard table; an administrator\'s deep link lands on Site and asks the controller for nothing', async () => {
+    mocks.accounts.mockResolvedValue({
+      accounts: [{ id: 1, username: 'owner', role: 'owner', role_label: 'Owner', enabled: true, created_at: 1, last_login_at: 2, active_session_count: 1 }],
+      roles: [],
+    })
+    const view = render(<Settings devices={[]} devicesLoaded={false} session={owner} initialTab="accounts" />)
+    expect(current()).toBe('Accounts')
+    expect(await screen.findByRole('table', { name: 'Controller accounts' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Accounts · 1' })).toBeTruthy()
+    expect(mocks.accounts).toHaveBeenCalledOnce()
+    view.unmount()
+
+    mocks.accounts.mockClear()
+    render(<Settings devices={[]} devicesLoaded={false} session={{ ...owner, role: 'admin', role_label: 'Administrator' }} initialTab="accounts" />)
+    expect(current()).toBe('Site')
+    expect(screen.queryByRole('table', { name: 'Controller accounts' })).toBeNull()
+    expect(mocks.accounts).not.toHaveBeenCalled()
   })
 
   it('hides Diagnostics from operators without treating visibility as authorization', async () => {

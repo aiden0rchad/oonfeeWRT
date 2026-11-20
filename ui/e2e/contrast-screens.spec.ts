@@ -55,8 +55,8 @@ async function adoptOptionText(page: Page): Promise<TextSample[]> {
       return layers.reverse().reduce<Colour>((below, layer) => blend(layer, below), [bottom[0], bottom[1], bottom[2]])
     }
     const out: Array<{ selected: boolean; node: string; foreground: Colour | null; background: Colour | null }> = []
-    for (const option of document.querySelectorAll('.adopt-function-choice')) {
-      const selected = option.getAttribute('data-selected') === 'true'
+    for (const option of document.querySelectorAll('.adopt-choices .adopt-choice')) {
+      const selected = (option.querySelector('input') as HTMLInputElement).checked
       const walker = document.createTreeWalker(option, NodeFilter.SHOW_TEXT)
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const text = (node.textContent ?? '').trim()
@@ -79,14 +79,14 @@ test('Adopt: text on a selected and on an unselected function option meets 4.5:1
   const failures: string[] = []
   for (const theme of themes) {
     await page.goto('/adopt')
-    await expect(page.locator('.app-topbar h1')).toHaveText('Adopt a device')
+    await expect(page.getByRole('dialog', { name: 'Adopt a device' })).toBeVisible()
     await chooseTheme(page, theme)
-    const options = page.locator('.adopt-function-choice')
+    const options = page.locator('.adopt-choices', { hasText: 'Device functions' }).locator('.adopt-choice')
     expect(await options.count()).toBeGreaterThan(1)
     // The default selection is one function; select one more so two options are in the selected state.
     const boxes = options.locator('input[type="checkbox"]')
     for (let index = 0; index < 2; index += 1) await boxes.nth(index).check()
-    await expect(page.locator('.adopt-function-choice[data-selected="true"]')).not.toHaveCount(0)
+    await expect(page.locator('.adopt-choices input[type="checkbox"]:checked')).not.toHaveCount(0)
 
     const samples = await adoptOptionText(page)
     expect(samples.some((sample) => sample.selected)).toBe(true)

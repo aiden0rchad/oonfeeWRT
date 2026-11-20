@@ -262,7 +262,7 @@ test('no text in the shell is below 12 px: rail, tooltip, top bar, tabs, avatar 
 
 // ---- layout: no horizontal page scroll at 320 px ----
 
-for (const [path, ready] of [['/', 'Dashboard'], ['/devices', 'Devices'], ['/adopt', 'Adopt a device']] as const) {
+for (const [path, ready] of [['/', 'Dashboard'], ['/devices', 'Devices'], ['/adopt', 'Devices']] as const) {
   test(`320px ${path} has no horizontal page scroll`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 640 })
     await page.goto(path)
@@ -340,7 +340,7 @@ function expectBackLinkOnScreen(geometry: BackLinkGeometry) {
 for (const width of [320, 390]) {
   test(`${width}px the back link is a whole 44 px target inside the 48 px bar, and its focus ring is all on screen`, async ({ page }) => {
     await page.setViewportSize({ width, height: 640 })
-    for (const [path, title] of [['/adopt', 'Adopt a device'], ['/settings?section=firmware', 'Firmware']] as const) {
+    for (const [path, title] of [['/settings?section=firmware', 'Firmware']] as const) {
       await page.goto(path)
       await expect(page.locator('.app-topbar h1')).toHaveText(title)
       await page.waitForLoadState('networkidle')
@@ -374,9 +374,9 @@ for (const width of [320, 390]) {
 
 test('320px a title that wraps to two lines grows the bar and keeps the back link wholly inside it', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 })
-  await page.goto('/adopt')
+  await page.goto('/settings?section=firmware')
   const title = page.locator('.app-topbar h1')
-  await expect(title).toHaveText('Adopt a device')
+  await expect(title).toHaveText('Firmware')
   await page.waitForLoadState('networkidle')
   // A longer name than the demo holds, to force the wrap.
   await title.evaluate((h1) => { h1.textContent = 'Upstairs access point' })
@@ -689,16 +689,32 @@ test('/insights redirects to /statistics; the four Insights tabs each have a URL
   expect(await tablist.getByRole('tab').evaluateAll((list) => list.map((item) => item.getAttribute('tabindex')))).toEqual(['0', '-1', '-1', '-1'])
 })
 
-test('/adopt keeps a breadcrumb link back to Devices', async ({ page }) => {
+test('/adopt opens the adoption sheet over Devices; closing it goes to /devices and the focus returns', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/adopt')
-  const crumb = page.getByRole('navigation', { name: 'Breadcrumb' })
-  await expect(page.locator('.app-topbar h1')).toHaveText('Adopt a device')
-  await expect(crumb.getByRole('link', { name: 'Devices', exact: true })).toHaveAttribute('href', '/devices')
-  await crumb.getByRole('link', { name: 'Devices', exact: true }).click()
-  await expect(page).toHaveURL(/\/devices$/)
+  const sheet = page.getByRole('dialog', { name: 'Adopt a device' })
   await expect(page.locator('.app-topbar h1')).toHaveText('Devices')
+  await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toHaveCount(0)
+  await expect(sheet).toBeVisible()
+  await expect(sheet.getByRole('heading', { name: 'Adopt a device' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  await expect(page).toHaveURL(/\/devices$/)
   await expect(page.locator('.app-topbar h1')).toBeFocused()
+})
+
+test('the Adopt a device button opens the sheet, Escape closes it with its own history entry, and focus returns to the button', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/devices?status=online')
+  const open = page.locator('#main-content').getByRole('button', { name: 'Adopt a device' })
+  await open.click()
+  await expect(page).toHaveURL(/\/adopt$/)
+  const sheet = page.getByRole('dialog', { name: 'Adopt a device' })
+  await expect(sheet).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  await expect(page).toHaveURL(/\/devices\?status=online$/)
+  await expect(open).toBeFocused()
 })
 
 test('an open device titles the bar "Devices / <name>" and the link closes it; no Workspace level', async ({ page }) => {
@@ -849,13 +865,13 @@ test.describe('the 720 px breakpoint', () => {
 // h1, in the top bar, and no page error (the afterEach above).
 const oldUrls: Array<[string, string]> = [
   ['/', 'Dashboard'], ['/devices', 'Devices'], ['/clients', 'Clients'], ['/topology', 'Topology'], ['/radios', 'Radios'],
-  ['/policy', 'Policy'], ['/adopt', 'Adopt a device'], ['/statistics', 'Insights'], ['/reports', 'Insights'],
+  ['/policy', 'Policy'], ['/adopt', 'Devices'], ['/statistics', 'Insights'], ['/reports', 'Insights'],
   ['/alerts', 'Insights'], ['/logs', 'Insights'], ['/settings', 'Settings'],
   // Old: every Settings URL titled the bar "Settings". New: a section other than the first is the current level of "Settings / <section>".
   // Diagnostics (owner/admin) and Backup & Restore (owner) do not exist for this viewer session, so those URLs land on Network.
   ['/settings?section=network', 'Settings'], ['/settings?section=updates', 'Updates'], ['/settings?section=firmware', 'Firmware'],
   ['/settings?section=integrations', 'Integrations'], ['/settings?section=diagnostics', 'Settings'], ['/settings?section=backups', 'Settings'],
-  ['/firmware', 'Firmware'], ['/integrations', 'Integrations'], ['/accounts', 'Accounts'],
+  ['/firmware', 'Firmware'], ['/integrations', 'Integrations'], ['/accounts', 'My account'],
 ]
 for (const [path, heading] of oldUrls) {
   test(`old URL ${path} opens "${heading}" in the new shell`, async ({ page }) => {
@@ -903,9 +919,9 @@ test.describe('avatar menu', () => {
     await expect(avatar).toBeFocused()
 
     await avatar.click()
-    await menu.getByRole('link', { name: 'Account', exact: true }).click()
+    await menu.getByRole('link', { name: 'My account', exact: true }).click()
     await expect(page).toHaveURL(/\/accounts$/)
-    await expect(page.locator('.app-topbar h1')).toHaveText('Accounts')
+    await expect(page.locator('.app-topbar h1')).toHaveText('My account')
   })
 })
 
@@ -1022,12 +1038,12 @@ test.describe('a top-bar disclosure opened over a device panel', () => {
 
     // Tab walks the menu's items; the panel's trap does not take focus or close the menu.
     await page.keyboard.press('Tab')
-    await expect(menu.getByRole('link', { name: 'Account', exact: true })).toBeFocused()
+    await expect(menu.getByRole('link', { name: 'My account', exact: true })).toBeFocused()
     await page.keyboard.press('Tab')
     await expect(menu.getByRole('group', { name: 'Theme' }).getByRole('radio', { checked: true })).toBeFocused()
     await expect(menu).toBeVisible()
     await page.keyboard.press('Shift+Tab')
-    await expect(menu.getByRole('link', { name: 'Account', exact: true })).toBeFocused()
+    await expect(menu.getByRole('link', { name: 'My account', exact: true })).toBeFocused()
     await page.keyboard.press('Tab')
     await expect(menu.getByRole('group', { name: 'Theme' }).getByRole('radio', { checked: true })).toBeFocused()
 

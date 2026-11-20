@@ -31,6 +31,7 @@ import type { SettingsSectionID } from '../lib/settingsIndex'
 import { Diagnostics } from './Diagnostics'
 import { ControllerFacts } from './ControllerFacts'
 import { Backups } from './Backups'
+import { Accounts } from './Accounts'
 import { Firmware } from './Firmware'
 import { Integrations } from './Integrations'
 import { ControllerUpdates } from './ControllerUpdates'
@@ -78,6 +79,10 @@ interface SettingsProps {
   updateRefreshing?: boolean
   updateCheckNote?: boolean
   onRefreshUpdates?: () => void
+  /** Settings, Accounts (owner): the signed-in account's own record changed. */
+  onSessionChange?: (session: SessionInfo) => void
+  /** An account action ended this session. */
+  onCurrentSessionRevoked?: () => void
 }
 
 function SettingsView({
@@ -96,6 +101,8 @@ function SettingsView({
   updateRefreshing = false,
   updateCheckNote = false,
   onRefreshUpdates,
+  onSessionChange,
+  onCurrentSessionRevoked,
 }: SettingsProps) {
   const [selectedTab, setTab] = useState<SettingsTab>(initialTab)
   const [query, setQuery] = useState('')
@@ -115,6 +122,7 @@ function SettingsView({
     }
     if (diagnosticsTab) ids.add('diagnostics')
     if (backupsTab) ids.add('backups')
+    if (session?.role === 'owner') ids.add('accounts')
     return ids
   }, [session, diagnosticsTab, backupsTab])
   const sections = SETTINGS_SECTIONS.filter((item) => allowed.has(item.id))
@@ -274,7 +282,7 @@ function SettingsView({
             />
           : devicesError
             ? <div role="alert"><Banner tone="critical">
-                Device inventory is unavailable: {devicesError}. Account settings remain available in Accounts in the sidebar.
+                Device inventory is unavailable: {devicesError}. Account settings remain available in My account, from the avatar menu.
               </Banner></div>
             : <div role="status">Loading device inventory…</div>)}
         {tab === 'diagnostics' && diagnosticsTab && <>
@@ -282,6 +290,9 @@ function SettingsView({
           <div className="settings-sections settings-sections-after"><ControllerFacts /></div>
         </>}
         {tab === 'backups' && backupsTab && session && <Backups session={session} />}
+        {tab === 'accounts' && session?.role === 'owner' && (
+          <Accounts session={session} onSessionChange={onSessionChange ?? (() => {})} onCurrentSessionRevoked={onCurrentSessionRevoked ?? (() => {})} />
+        )}
         {tab === 'updates' && session && <ControllerUpdates
           status={updateStatus}
           error={updateError}
