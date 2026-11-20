@@ -23,6 +23,7 @@ import { DataGrid } from '../components/DataGrid'
 import { useColumnPrefs, useUrlFilters } from '../components/gridHooks'
 import type { Column } from '../components/DataGrid'
 import { Trend } from '../components/Trend'
+import { WiFiQualityPanel } from '../components/WiFiQuality'
 import { TimeChart, alignChartPoints } from '../components/Chart'
 import { average, bandName, decimal, duration, loadAverage, percent, rate, rateFromBytes, axisPercent, volume, withUnit } from '../lib/format'
 import { Age, Quantity } from '../components/Quantity'
@@ -939,6 +940,11 @@ export function DeviceDetailPanel({
     {deviceFunctions(detail).includes('ap') && (
       <PanelSection title="Clients by band">
         <BandBreakdown listed={polled} />
+      </PanelSection>
+    )}
+    {deviceFunctions(detail).includes('ap') && (
+      <PanelSection title="Wi-Fi quality">
+        <WiFiQualityPanel deviceID={id} />
       </PanelSection>
     )}
     <PanelSection title="Properties">

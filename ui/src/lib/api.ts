@@ -935,6 +935,63 @@ export interface DashboardAccessPoint {
   clients: DashboardMetric
   /** kind 'ap_airtime_pct', unit '%': the busiest radio. */
   airtime_pct: DashboardMetric
+  /** The same reading as GET /wifi-quality; absent on a controller from before it. */
+  wifi_quality?: WiFiQuality
+}
+
+/** A radio's part in its access point's reading. Only 'measured' carries a score; 'no_clients' and 'off' are
+ *  known states left out of the access point's reading; 'unavailable' is a missing input and makes it null. */
+export type WiFiRadioState = 'measured' | 'no_clients' | 'off' | 'unavailable'
+export type WiFiQualityInput = 'client_experience' | 'utilization' | 'retry'
+
+export interface WiFiQualityRadio {
+  /** The stable UCI radio key. */
+  radio_key: string
+  band?: string
+  state: WiFiRadioState
+  /** ap-wifi-v1, 0–100; null unless every input is present. */
+  score: number | null
+  missing: WiFiQualityInput[]
+  reason?: string
+  /** Mean wifi-v1 score of the clients placed on this radio in the bucket. */
+  client_experience: number | null
+  utilization_pct: number | null
+  retry_pct: number | null
+  /** Distinct clients with a wifi-v1 reading placed on this radio in the bucket. */
+  clients_covered: number
+  /** Distinct clients the stored associations place on this radio in the bucket; null when they cannot be placed. */
+  clients_associated: number | null
+}
+
+export interface WiFiQuality {
+  device_id: number
+  name: string
+  status: string
+  /** The lowest measured radio; null when any radio is missing an input, none has clients, or the inventory is unknown. */
+  score: number | null
+  freshness: DashboardMetricStatus
+  /** Start of the 5-minute bucket the reading was looked for in, Unix ms; null when no bucket in 6 hours qualifies. */
+  bucket_start: number | null
+  /** End of that bucket, Unix ms. Freshness describes the bucket, not the score: a null score keeps its bucket. */
+  as_of: number | null
+  /** Why the score is null. */
+  reason?: string
+  clients_covered: number
+  /** Distinct clients the stored associations show on the access point in the bucket; null when not read in full. */
+  clients_associated: number | null
+  /** Clients with a reading that could not be placed on one radio. */
+  clients_unattributed: number
+  radios: WiFiQualityRadio[]
+}
+
+export interface WiFiQualityResponse {
+  generated_at: number
+  resolution: string
+  bucket_ms: number
+  from: number
+  to: number
+  formula: { name: string; client_formula: string; weights: Record<string, number>; missing_policy: string; aggregate: string; coverage: string }
+  access_points: WiFiQuality[]
 }
 
 export type DashboardWANFreshness = 'fresh' | 'last_observed' | 'unavailable'
@@ -2354,6 +2411,8 @@ export const api = {
   },
 
   radios: () => get<RadiosResponse>('/radios'),
+  wifiQuality: (deviceID: number, signal?: AbortSignal) =>
+    get<WiFiQualityResponse>(`/wifi-quality?device_id=${Math.trunc(deviceID)}`, { signal }),
   scanRadio: (deviceID: number, radioKey: string, acknowledgeDisruption: boolean) =>
     post<{ scan: RadioScan; observations: RadioScanBSS[] }>(
       `/devices/${deviceID}/radios/${encodeURIComponent(radioKey)}/scan`,

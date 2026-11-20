@@ -9,6 +9,7 @@ const api = {
   clients: vi.fn(),
   device: vi.fn(),
   deviceSeries: vi.fn(),
+  wifiQuality: vi.fn(() => new Promise(() => {})),
   overhead: vi.fn(),
   stats: vi.fn(),
   lldpCapability: vi.fn(),

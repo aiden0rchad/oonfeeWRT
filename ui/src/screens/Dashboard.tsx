@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { api } from '../lib/api'
 import type {
@@ -10,6 +10,7 @@ import type {
   EventRow,
   SpeedTestCollection,
   SpeedTestJob,
+  WiFiQuality,
 } from '../lib/api'
 import type { AlertResponse } from '../lib/alerts'
 import { ipv6RACondition } from '../lib/eventCondition'
@@ -17,6 +18,8 @@ import { Button, DetailsPopover, Status, Unknown } from '../components/ui'
 import { average, dateTime, dateTimeMs, decimal, duration, latency, lowerBound, percent, rate, timeOfDay, volume } from '../lib/format'
 import { Age, Quantity } from '../components/Quantity'
 import { Trend } from '../components/Trend'
+import { WiFiQualityMethod, WiFiQualityRadios, WiFiQualitySummary } from '../components/WiFiQuality'
+import { coverageText, qualityScore } from '../lib/wifiQuality'
 import { attentionGroups, deviceName, weightOf } from '../lib/dashboardAttention'
 import type { Attention, AttentionItem } from '../lib/dashboardAttention'
 import { headline } from '../lib/dashboardHeadline'
@@ -769,7 +772,41 @@ function Internet({ data, now }: { data: DashboardData; now: number }) {
 // ---- access points ----
 
 /** The figure columns: the table's headers, and each cell's `data-label`, printed beside the figure where a row is laid out as a block. */
-const AP_COLUMNS = { clients: 'Avg clients', airtime: 'Airtime, %', trend: 'Client trend' }
+const AP_COLUMNS = { clients: 'Avg clients', airtime: 'Airtime, %', quality: 'Wi-Fi quality, /100', trend: 'Client trend' }
+
+/**
+ * The reading out of 100, or the dash, and how many clients it rests on. Where there are radios to show, the figure
+ * is a disclosure that opens them, with their components, in a row directly beneath the access point.
+ */
+function QualityValue({ quality, name, now, open, detailID, onToggle }: {
+  quality: WiFiQuality | undefined
+  name: string
+  now: number
+  open: boolean
+  detailID: string
+  onToggle: () => void
+}) {
+  if (!quality) return <Unknown why="this controller does not report Wi-Fi quality" />
+  const score = quality.score == null ? null : qualityScore(quality.score)
+  const covered = quality.as_of == null ? null : coverageText(quality.clients_covered, quality.clients_associated)
+  const observed = quality.freshness === 'last_observed' && quality.as_of != null && (
+    <span className="dash-observed"><Age ms={quality.as_of} now={now} prefix="last observed " /></span>
+  )
+  if (quality.radios.length === 0) {
+    return score == null ? <Unknown why={quality.reason || 'no reading'} /> : <><Quantity text={score} />{covered && <small>{covered}</small>}{observed}</>
+  }
+  return (
+    <>
+      <button type="button" className="dash-quality-toggle" aria-expanded={open} aria-controls={open ? detailID : undefined}
+        aria-label={`Wi-Fi quality on ${name}: ${score == null ? 'not computed' : `${score} out of 100`}${covered ? `, ${covered}` : ''}. Radios and components`}
+        onClick={onToggle}>
+        <span className={score == null ? 'dash-quality-dash' : undefined}>{score ?? '—'}</span>
+      </button>
+      {covered && <small>{covered}</small>}
+      {observed}
+    </>
+  )
+}
 
 /** Client counts are 5-minute averages, so they can be fractional; the text alternative says so. */
 function ClientTrend({ metric, name }: { metric: DashboardMetric; name: string }) {
@@ -789,6 +826,8 @@ function AccessPoints({ points, bucketMs, now, onNavigate, onOpenDevice }: {
   onNavigate: (target: DashboardTarget) => void
   onOpenDevice: (deviceID: number) => void
 }) {
+  const [openQuality, setOpenQuality] = useState<number | null>(null)
+  const detailBase = useId()
   // The newest evidence over every access point: the section is as current as its freshest figure.
   const newest = (points ?? []).flatMap((point) => [point.clients?.as_of, point.airtime_pct?.as_of])
     .filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
@@ -808,27 +847,48 @@ function AccessPoints({ points, bucketMs, now, onNavigate, onOpenDevice }: {
                 <th scope="col">Name</th>
                 <th scope="col" className="num">{AP_COLUMNS.clients}</th>
                 <th scope="col" className="num">{AP_COLUMNS.airtime}</th>
+                <th scope="col" className="num">{AP_COLUMNS.quality}</th>
                 <th scope="col">{AP_COLUMNS.trend}</th>
               </tr>
             </thead>
             <tbody>
-              {points.slice(0, MAX_ROWS).map((point) => (
-                <tr key={point.device_id}>
-                  <th scope="row">
-                    <button type="button" className="dash-row-open" onClick={() => onOpenDevice(point.device_id)}>
-                      {point.name}<span className="dash-sr">, opens the device</span>
-                    </button>
-                    {point.status !== 'online' && <Status value={point.status} />}
-                  </th>
-                  <td className="num" data-label={AP_COLUMNS.clients}>
-                    <MetricValue metric={point.clients} format={average} now={now} missing="no current client count" />
-                  </td>
-                  <td className="num" data-label={AP_COLUMNS.airtime}>
-                    <MetricValue metric={point.airtime_pct} format={airtime} now={now} missing="no current airtime measurement" />
-                  </td>
-                  <td data-label={AP_COLUMNS.trend}><ClientTrend metric={point.clients} name={point.name} /></td>
-                </tr>
-              ))}
+              {points.slice(0, MAX_ROWS).map((point) => {
+                const open = openQuality === point.device_id && point.wifi_quality != null
+                const detailID = `${detailBase}-quality-${point.device_id}`
+                return (
+                  <Fragment key={point.device_id}>
+                    <tr>
+                      <th scope="row">
+                        <button type="button" className="dash-row-open" onClick={() => onOpenDevice(point.device_id)}>
+                          {point.name}<span className="dash-sr">, opens the device</span>
+                        </button>
+                        {point.status !== 'online' && <Status value={point.status} />}
+                      </th>
+                      <td className="num" data-label={AP_COLUMNS.clients}>
+                        <MetricValue metric={point.clients} format={average} now={now} missing="no current client count" />
+                      </td>
+                      <td className="num" data-label={AP_COLUMNS.airtime}>
+                        <MetricValue metric={point.airtime_pct} format={airtime} now={now} missing="no current airtime measurement" />
+                      </td>
+                      <td className="num" data-label={AP_COLUMNS.quality}>
+                        <QualityValue quality={point.wifi_quality} name={point.name} now={now} open={open} detailID={detailID}
+                          onToggle={() => setOpenQuality(open ? null : point.device_id)} />
+                      </td>
+                      <td data-label={AP_COLUMNS.trend}><ClientTrend metric={point.clients} name={point.name} /></td>
+                    </tr>
+                    {open && point.wifi_quality && (
+                      <tr className="dash-quality-detail" id={detailID}>
+                        <td colSpan={5}>
+                          <section className="dash-quality-body" aria-label={`Wi-Fi quality on ${point.name}`}>
+                            <WiFiQualitySummary quality={point.wifi_quality} now={now} />
+                            <WiFiQualityRadios quality={point.wifi_quality} />
+                          </section>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                )
+              })}
             </tbody>
           </table>
           {points.length > MAX_ROWS && (
@@ -842,10 +902,11 @@ function AccessPoints({ points, bucketMs, now, onNavigate, onOpenDevice }: {
               <dl className="dash-measure">
                 <div><dt>{AP_COLUMNS.clients}</dt><dd>{points[0].clients?.meaning || 'Unavailable'}</dd></div>
                 <div><dt>{AP_COLUMNS.airtime}</dt><dd>{points[0].airtime_pct?.meaning || 'Unavailable'}</dd></div>
+                <div><dt>{AP_COLUMNS.quality}</dt><dd><WiFiQualityMethod /></dd></div>
               </dl>
               <p>
-                Figures are five-minute averages. A period without a complete count is left empty in the trend; it is
-                never drawn as zero, and the figure shows the last complete one with its age.
+                Client counts and airtime are five-minute averages. A period without a complete count is left empty in
+                the trend; it is never drawn as zero, and the figure shows the last complete one with its age.
               </p>
             </DetailsPopover>
           </div>

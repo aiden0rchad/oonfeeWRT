@@ -1450,7 +1450,8 @@ test('Dashboard text keeps clear of itself when text is doubled at 320 px', asyn
     }
   })
   const clear = { headline: 0, subline: 0, attention: 0, activity: 0, accessPoints: 0, title: 0 }
-  const columnNames = ['Airtime, %', 'Avg clients', 'Client trend', 'Name']
+  // At 320 px the four figure columns leave no room for a name, so each access point is a block from the start.
+  const columnNames = ['Airtime, %', 'Avg clients', 'Client trend', 'Wi-Fi quality, /100']
 
   await page.setViewportSize({ width: 320, height: 844 })
   await page.goto('/')
@@ -1466,12 +1467,12 @@ test('Dashboard text keeps clear of itself when text is doubled at 320 px', asyn
   expect(doubled.titleFontSize).toBe(plain.titleFontSize * 2)
   expect(doubled.collisions).toEqual(clear)
   // Every figure column is still named on screen, and each name stays inside its own cell.
-  expect(doubled.shownNames).toEqual(expect.arrayContaining(columnNames.filter((name) => name !== 'Name')))
+  expect(doubled.shownNames).toEqual(expect.arrayContaining(columnNames))
   expect(doubled.namesOutside).toEqual([])
   expect(doubled.titleClipped).toBeLessThanOrEqual(0)
   expect(doubled.mainOverflow).toBeLessThanOrEqual(0)
   // The table is still a table to assistive technology, and the row still opens its device.
-  await expect(accessPoints.getByRole('columnheader')).toHaveCount(4)
+  await expect(accessPoints.getByRole('columnheader')).toHaveCount(5)
   expect(unexpectedRequests).toEqual([])
   await accessPoints.getByRole('button', { name: /^Access point/ }).click()
   await expect(page).toHaveURL(/\/devices/)

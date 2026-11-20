@@ -821,6 +821,14 @@ func (p *poller) reconcileRadios(snap *Snapshot) {
 			// standing denial does not re-read every poll.
 			p.inventoryRetryAt = attemptAt
 		}
+		if !snap.radioInventoryOK {
+			// A failed read cannot vouch for the interface mapping in between,
+			// so the next successful read starts every radio's span afresh
+			// instead of bridging the gap.
+			for i := range p.radios {
+				p.radios[i].InterfacesSince = 0
+			}
+		}
 		p.radioAttemptAt, p.radioAttemptOK = attemptAt, snap.radioInventoryOK
 	}
 
@@ -838,6 +846,18 @@ func (p *poller) reconcileRadios(snap *Snapshot) {
 		sort.Slice(inventory, func(i, j int) bool { return inventory[i].Key < inventory[j].Key })
 		next := make([]radio.LiveState, 0, len(inventory))
 		seen := map[string]bool{}
+		// A radio added or removed restarts every radio's span: a bucket
+		// recorded before the change may have had clients on a radio that the
+		// current mapping no longer names.
+		sameRadios := p.radiosKnown
+		for _, item := range inventory {
+			if _, ok := previous[item.Key]; !ok {
+				sameRadios = false
+			}
+			seen[item.Key] = true
+		}
+		sameRadios = sameRadios && len(seen) == len(previous)
+		clear(seen)
 		targetsChanged := !p.radiosKnown || len(previous) != len(inventory)
 		for _, item := range inventory {
 			if seen[item.Key] {
@@ -845,7 +865,12 @@ func (p *poller) reconcileRadios(snap *Snapshot) {
 			}
 			seen[item.Key] = true
 			state := radio.LiveState{InventoryRadio: cloneRadioInventory(item),
-				InventoryObservedAt: observedAt.UnixMilli(), Frequencies: []radio.Frequency{}}
+				InventoryObservedAt: observedAt.UnixMilli(), InterfacesSince: observedAt.UnixMilli(),
+				Frequencies: []radio.Frequency{}}
+			if old, ok := previous[item.Key]; ok && sameRadios && old.InterfacesSince > 0 &&
+				sameInterfaceNames(old.Interfaces, item.Interfaces) {
+				state.InterfacesSince = old.InterfacesSince
+			}
 			if old, ok := previous[item.Key]; ok && sameRadioFrequencyIdentity(old.InventoryRadio, item) {
 				state.Frequencies = cloneRadioFrequencies(old.Frequencies)
 				state.FrequenciesKnown = old.FrequenciesKnown
@@ -910,6 +935,25 @@ func (p *poller) reconcileRadios(snap *Snapshot) {
 func sameRadioFrequencyIdentity(old, next radio.InventoryRadio) bool {
 	return old.Key == next.Key && old.Band == next.Band &&
 		preferredRadioInterface(old.Interfaces) == preferredRadioInterface(next.Interfaces)
+}
+
+// sameInterfaceNames reports whether two inventory reads gave a radio the
+// same set of interface names, in any order.
+func sameInterfaceNames(old, next []radio.Interface) bool {
+	if len(old) != len(next) {
+		return false
+	}
+	names := make(map[string]int, len(old))
+	for _, iface := range old {
+		names[iface.Name]++
+	}
+	for _, iface := range next {
+		if names[iface.Name] == 0 {
+			return false
+		}
+		names[iface.Name]--
+	}
+	return true
 }
 
 func cloneRadioStates(states []radio.LiveState) []radio.LiveState {

@@ -438,6 +438,49 @@ SELECT id, child_node, child_mac, parent_node, parent_device_id,
 	return edges, truncated, nil
 }
 
+// WirelessAssociationsBetween returns the measured wireless association
+// intervals whose parent is one of parentIDs, valid at some point in
+// [from,to) and seen at or after from: the clients observed on those access
+// points during the window. Unlike TopologyEdgesBetween, other devices' and
+// wired edges cannot use up the limit. truncated says the limit cut the read.
+func (db *DB) WirelessAssociationsBetween(ctx context.Context, parentIDs []int64, from, to int64,
+	limit int) ([]model.TopologyEdge, bool, error) {
+	if from <= 0 || to <= from {
+		return nil, false, errors.New("store: association history requires 0 < from < to")
+	}
+	if limit <= 0 || limit > 100_000 {
+		return nil, false, errors.New("store: association history limit must be within 1..100000")
+	}
+	if len(parentIDs) == 0 || len(parentIDs) > 512 {
+		return nil, false, errors.New("store: association history needs 1..512 access points")
+	}
+	args := make([]any, 0, len(parentIDs)+4)
+	for _, id := range parentIDs {
+		args = append(args, id)
+	}
+	args = append(args, to, from, from, limit+1)
+	rows, err := db.sql.QueryContext(ctx, `
+SELECT id, child_node, child_mac, parent_node, parent_device_id,
+ parent_port, medium, confidence, valid_from, valid_to, last_seen,
+ evidence_json, ambiguity_json FROM topology_edges
+ WHERE medium = 'wireless' AND confidence = 'measured'
+ AND parent_device_id IN (?`+strings.Repeat(",?", len(parentIDs)-1)+`)
+ AND valid_from < ? AND (valid_to IS NULL OR valid_to > ?) AND last_seen >= ?
+ ORDER BY id LIMIT ?`, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	edges, err := scanTopologyEdges(rows)
+	if err != nil {
+		return nil, false, err
+	}
+	truncated := len(edges) > limit
+	if truncated {
+		edges = edges[:limit]
+	}
+	return edges, truncated, nil
+}
+
 func scanTopologyEdges(rows *sql.Rows) ([]model.TopologyEdge, error) {
 	defer rows.Close()
 	out := []model.TopologyEdge{}

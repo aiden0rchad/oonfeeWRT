@@ -39,6 +39,7 @@ const api = {
   device: vi.fn(),
   deviceSeries: vi.fn(),
   deviceTrends: vi.fn(() => new Promise(() => {})),
+  wifiQuality: vi.fn(() => new Promise(() => {})),
   overhead: vi.fn(),
   setPollInterval: vi.fn(),
   setDevicePaused: vi.fn(),

@@ -1207,13 +1207,15 @@ type dashboardPoint struct {
 }
 
 // dashboardAccessPoint is one adopted access point. Name and Status are the
-// device list's own values for the device.
+// device list's own values for the device. WiFiQuality is the same reading
+// GET /api/v1/wifi-quality serves.
 type dashboardAccessPoint struct {
-	DeviceID   int64           `json:"device_id"`
-	Name       string          `json:"name"`
-	Status     string          `json:"status"`
-	Clients    dashboardMetric `json:"clients"`
-	AirtimePct dashboardMetric `json:"airtime_pct"`
+	DeviceID    int64           `json:"device_id"`
+	Name        string          `json:"name"`
+	Status      string          `json:"status"`
+	Clients     dashboardMetric `json:"clients"`
+	AirtimePct  dashboardMetric `json:"airtime_pct"`
+	WiFiQuality wifiQualityAP   `json:"wifi_quality"`
 }
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -1526,7 +1528,8 @@ func (s *Server) dashboardAccessPoints(ctx context.Context, devices []*store.Dev
 			Clients: newDashboardMetric(telemetry.KindDeviceClients, "stations",
 				dashboardAPClientsMeaning, from, to),
 			AirtimePct: newDashboardMetric(telemetry.KindAPAirtime, "%",
-				dashboardAPAirtimeMeaning, from, to)})
+				dashboardAPAirtimeMeaning, from, to),
+			WiFiQuality: newWiFiQualityAP(v.ID, v.Name, v.Status)})
 		ids = append(ids, v.ID)
 	}
 	if len(out) == 0 {
@@ -1539,6 +1542,14 @@ func (s *Server) dashboardAccessPoints(ctx context.Context, devices []*store.Dev
 		}
 		return out[i].DeviceID < out[j].DeviceID
 	})
+	quality := make([]wifiQualityAP, len(out))
+	for i := range out {
+		quality[i] = out[i].WiFiQuality
+	}
+	s.wifiQuality(ctx, quality, from, to, now)
+	for i := range out {
+		out[i].WiFiQuality = quality[i]
+	}
 
 	rows, _, _, err := s.Store.QueryObservabilityRollups(ctx, store.ObservabilityRollupQuery{
 		DeviceIDs: ids,

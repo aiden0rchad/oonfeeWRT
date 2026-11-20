@@ -69,7 +69,13 @@ type ScanBSS struct {
 // poll has successfully completed.
 type LiveState struct {
 	InventoryRadio
-	InventoryObservedAt   int64       `json:"inventory_observed_at"`
+	InventoryObservedAt int64 `json:"inventory_observed_at"`
+	// InterfacesSince is the first of the consecutive inventory reads that all
+	// gave this radio the same interface names; zero when not known. With
+	// InventoryObservedAt it bounds the span over which the controller saw one
+	// interface mapping, so history keyed by interface name can be placed on a
+	// radio only inside that span.
+	InterfacesSince       int64       `json:"interfaces_since,omitempty"`
 	Frequencies           []Frequency `json:"frequencies"`
 	FrequenciesKnown      bool        `json:"frequencies_known"`
 	FrequenciesObservedAt int64       `json:"frequencies_observed_at,omitempty"`

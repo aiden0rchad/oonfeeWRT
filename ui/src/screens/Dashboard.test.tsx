@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dashboard, DashboardSkeleton } from './Dashboard'
-import type { Dashboard as DashboardData, DashboardAccessPoint, DashboardMetric, Device } from '../lib/api'
+import type { Dashboard as DashboardData, DashboardAccessPoint, DashboardMetric, Device, WiFiQuality } from '../lib/api'
 import type { AlertResponse } from '../lib/alerts'
 import { alertResponse, dashboard, device, feedEvent, metric, rule, withWAN } from '../lib/dashboardTestData'
 
@@ -515,6 +515,61 @@ describe('dashboard access points', () => {
 
     fireEvent.click(within(rows[1]).getByRole('button', { name: /Hall AP/ }))
     expect(onOpenDevice).toHaveBeenCalledWith(2)
+  })
+
+  const quality = (over: Partial<WiFiQuality> = {}): WiFiQuality => ({
+    device_id: 2, name: 'Hall AP', status: 'online', score: 77.5, freshness: 'fresh', bucket_start: Date.now() - 600_000,
+    as_of: Date.now() - 300_000, clients_covered: 2, clients_associated: 3, clients_unattributed: 0,
+    radios: [{ radio_key: 'radio0', band: '5g', state: 'measured', score: 77.5, missing: [], client_experience: 80,
+      utilization_pct: 40, retry_pct: 10, clients_covered: 2, clients_associated: 3 }],
+    ...over,
+  })
+
+  it('prints the Wi-Fi quality with how many clients it rests on, and opens its radios in a row beneath the access point', () => {
+    show({ data: dashboard({ access_points: [point(2, { name: 'Hall AP', wifi_quality: quality() }), point(3, { name: 'Patio AP' })] }) })
+    const aps = within(section('Access points'))
+    expect(aps.getByRole('columnheader', { name: 'Wi-Fi quality, /100' })).toBeTruthy()
+    const row = aps.getAllByRole('row')[1]
+    const cell = within(row).getAllByRole('cell')[2]
+    expect(cell.querySelector(':scope > small')?.textContent).toBe('2 of 3 clients measured')
+    const toggle = within(row).getByRole('button', { name: 'Wi-Fi quality on Hall AP: 78 out of 100, 2 of 3 clients measured. Radios and components' })
+    expect(toggle.textContent).toBe('78')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    const rows = aps.getAllByRole('row')
+    // The breakdown is the very next row, before the next access point.
+    expect(rows[2].id).toBe(toggle.getAttribute('aria-controls'))
+    expect(within(rows[3]).getByRole('rowheader').textContent).toContain('Patio AP')
+    const detail = within(within(rows[2]).getByRole('region', { name: 'Wi-Fi quality on Hall AP' }))
+    expect(detail.getByText('5 GHz (radio0)')).toBeTruthy()
+    expect(detail.getByText('Utilisation').nextSibling?.textContent).toBe('40%')
+    expect(detail.getByText('Retries').nextSibling?.textContent).toBe('10.0%')
+    expect(detail.getByText('Client experience').nextSibling?.textContent).toBe('80')
+    fireEvent.click(toggle)
+    expect(aps.getAllByRole('row')).toHaveLength(3)
+  })
+
+  it('shows a null Wi-Fi quality as the dash, never a number, and still opens its radios and reason', () => {
+    const reason = 'Not computed: 2.4 GHz (radio1) has no retry rate.'
+    show({ data: dashboard({ access_points: [
+      point(2, { name: 'Hall AP', wifi_quality: quality({ score: null, reason }) }),
+      point(3, { name: 'Patio AP' }),
+      point(4, { name: 'Shed AP', wifi_quality: quality({ score: null, reason: 'No reading in the last 6 hours.', as_of: null, bucket_start: null, radios: [] }) }),
+    ] }) })
+    const rows = within(section('Access points')).getAllByRole('row')
+    const hall = within(rows[1]).getAllByRole('cell')[2]
+    const toggle = within(hall).getByRole('button', { name: 'Wi-Fi quality on Hall AP: not computed, 2 of 3 clients measured. Radios and components' })
+    expect(toggle.textContent).toBe('—')
+    expect(hall.querySelector(':scope > small')?.textContent).toBe('2 of 3 clients measured')
+    fireEvent.click(toggle)
+    const detail = within(within(section('Access points')).getByRole('region', { name: 'Wi-Fi quality on Hall AP' }))
+    expect(detail.getByText(reason)).toBeTruthy()
+    expect(detail.getByText('Utilisation').nextSibling?.textContent).toBe('40%')
+    expect(within(rows[2]).getByRole('button', { name: 'Unknown: this controller does not report Wi-Fi quality' })).toBeTruthy()
+    const shed = within(rows[3]).getAllByRole('cell')[2]
+    expect(within(shed).getByRole('button', { name: 'Unknown: No reading in the last 6 hours.' })).toBeTruthy()
+    expect(shed.textContent).not.toMatch(/\d/)
   })
 
   it('shows five rows and links to the rest', () => {

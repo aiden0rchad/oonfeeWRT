@@ -1,0 +1,172 @@
+/* Wi-Fi quality (ap-wifi-v1): the device panel's reading and the summary and
+ * per-radio list the dashboard's expanded row shares. No colour judges a score
+ * (design direction 4.2). */
+
+.wifi-quality-panel > * + * {
+  margin-top: var(--space-3);
+}
+
+.wifi-quality-score {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+
+.wifi-quality-figure {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+
+.wifi-quality-of,
+.wifi-quality-note {
+  color: var(--text-secondary);
+}
+
+.wifi-quality-note {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+.wifi-quality-reason {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+
+.wifi-quality-observed {
+  display: block;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+.wifi-quality-failure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+/* The first load, after 150 ms: static blocks where the reading will be
+ * (design direction 4.10). No spinner, no shimmer. */
+.wifi-quality-block {
+  display: block;
+  height: 12px;
+  border-radius: var(--radius-1);
+  background: var(--surface-2);
+}
+
+.wifi-quality-block + .wifi-quality-block {
+  margin-top: var(--space-3);
+}
+
+.wifi-quality-loading > .wifi-quality-note {
+  margin-top: var(--space-3);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.wifi-quality-method > summary {
+  width: fit-content;
+  max-width: 100%;
+  color: var(--accent-text);
+  cursor: pointer;
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+.wifi-quality-method-body {
+  margin-top: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+.wifi-quality-method-body > * {
+  margin: 0;
+}
+
+.wifi-quality-method-body > * + * {
+  margin-top: var(--space-2);
+}
+
+.wifi-quality-method-body ul {
+  padding-left: var(--space-5);
+}
+
+.wifi-quality-method-body b {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+
+@media (pointer: coarse) {
+  .wifi-quality-method > summary {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+
+.wifi-quality-radios {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wifi-quality-radios > li {
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--border);
+}
+
+.wifi-quality-radios > li > * + * {
+  margin-top: var(--space-2);
+}
+
+.wifi-quality-radio-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--space-4);
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+
+.wifi-quality-radio-name {
+  font-weight: var(--weight-medium);
+}
+
+.wifi-quality-components {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+.wifi-quality-components > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.wifi-quality-components dt {
+  color: var(--text-secondary);
+}
+
+.wifi-quality-components dd {
+  margin: 0;
+  text-align: right;
+}

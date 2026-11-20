@@ -1,5 +1,5 @@
 import type { api as ControllerAPI, AccountSession, Client, ClientObservability, EventPage, SessionInfo } from '../lib/api'
-import { alerts, assertRange, catalog, clients, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, policyMaster, radios, series, site, speedTests, topology } from './fixtures'
+import { alerts, assertRange, catalog, clients, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, policyMaster, radios, series, site, speedTests, topology, wifiQuality } from './fixtures'
 
 export type * from '../lib/api'
 export const isDemo = true
@@ -125,7 +125,19 @@ const readers = {
   clientObservability: (mac: string, from: number, to: number) => reply(clientObservability(mac, from, to)),
   topology: (at?: number, signal?: AbortSignal) => reply(topology(undefined, at ?? demoNow), signal),
   topologyHistory: (from: number, to: number, signal?: AbortSignal) => { assertRange(from, to, 1000); return reply(topology(from, to), signal) },
-  radios: () => reply(radios), site: () => reply(site), wlan: (id: number) => {
+  radios: () => reply(radios), wifiQuality: (id: number, signal?: AbortSignal) => {
+    if (!devices.some((device) => device.id === id && device.functions?.includes('ap'))) throw new ApiError(404, 'No demonstration access point has that id.')
+    const now = Date.now()
+    const to = Math.floor(now / 300_000) * 300_000
+    return reply({
+      generated_at: now, resolution: '5m', bucket_ms: 300_000, from: to - 6 * 3600_000, to,
+      formula: { name: 'ap-wifi-v1', client_formula: 'wifi-v1', weights: { client_experience: .5, utilization_headroom: .25, retry_headroom: .25 },
+        missing_policy: 'a radio\'s score is null when its client experience, utilisation or retry input is missing; weights are never renormalised',
+        aggregate: 'the access point\'s score is its lowest measured radio', coverage: 'synthetic demonstration clients only' },
+      access_points: [wifiQuality(id, now)],
+    }, signal)
+  },
+  site: () => reply(site), wlan: (id: number) => {
     const wlan = site.wlans.find((item) => item.id === id)
     if (!wlan) throw new ApiError(404, 'Unknown demonstration WLAN.')
     return reply(wlan)

@@ -889,6 +889,51 @@ portable station sample; missing/reset/roamed/zero-packet inputs produce no
 score, and weights are never renormalized. Only the rollup is persisted. Show
 the three components and missing-input reason in the UI.
 
+Per access point and radio, `ap-wifi-v1` is read from stored rollups only
+(`internal/api/wifi_quality.go`); nothing is collected for it:
+
+```
+ap-wifi-v1 (radio) = 0.50·client_experience + 0.25·(100 − utilisation_pct)
+                   + 0.25·(100 − retry_delta_pct)
+```
+
+`client_experience` is the mean `wifi-v1` of the clients placed on the radio
+in one five-minute bucket. A client is placed only when one measured wireless
+association spans the whole bucket (a complete station read saw it at or
+before the bucket began and again at or after it ended), only when every poll
+in the bucket counted that radio's clients (a poll without a per-radio split
+may have seen the client on another radio), and only when inventory reads
+before the bucket began and after it ended gave every radio the same
+interface names (`radio.LiveState.InterfacesSince` to `InventoryObservedAt`),
+so the stored interface name still names the radio. That span restarts for
+every radio after a failed inventory read and whenever a radio is added or
+removed. Polls are counted from the most any series of the device counted in
+the bucket: load, memory, the radio series and each client's `wifi-v1`. A
+client on two radios, on an interface the inventory does not name, seen
+through a truncated association read, or present for only part of the bucket
+is placed nowhere. Each access point's bucket is its newest one with a
+utilisation or retry rate inside that confirmed span, else its newest one,
+whose clients then cannot be placed. The radio score is all-or-null like
+`wifi-v1`. The access point's score is its lowest measured radio; it is null
+when any radio that should be measured is missing an input, when a client was
+associated on an interface no current radio has, or when the radio inventory
+is unknown or stale. A radio is left out by name only on the bucket's own
+evidence, and only when every client of the access point is accounted for on
+one radio (no unplaced reading, no unresolved interface): `off` when the
+inventory says disabled or down, every poll in the bucket produced a
+per-radio client split without it (it had no network), and nothing else was
+recorded for it; `no_clients` when every poll in the bucket counted zero
+clients on it, no retry rate was recorded and no association places a client
+there. Anything less, or contradicting it, is `unavailable` and nulls the
+access point. Coverage is one population: `clients_covered` distinct clients
+with a placed reading, of `clients_associated` distinct clients the
+associations show in the same bucket; `clients_unattributed` counts the
+readings the final placements did not keep. Utilisation, retries and
+per-client `wifi-v1` are recorded only by focused polls, so a reading exists
+only for buckets in which someone had the access point open;
+`bucket_start`/`as_of` and `freshness` describe that bucket, not the score. A
+store read failure is an HTTP 500, never a reading with every input missing.
+
 ---
 
 ### 5.1 Client scoping — whose network is this host on?
@@ -1249,6 +1294,7 @@ GET    /api/v1/events/:id                  ← exact durable detail
 GET    /api/v1/topology[?at=<ms>]          ← current or historical instant
 GET    /api/v1/topology/history            ?from=<ms>&to=<ms>
 GET    /api/v1/radios                      ← last-known state + freshness/gaps
+GET    /api/v1/wifi-quality                ?device_id=<id> ← ap-wifi-v1 per AP and radio, with components and coverage
 POST   /api/v1/devices/:id/radios/:radio/scan
 GET    /api/v1/speedtests                  ← descriptor, bounded history and active job
 POST   /api/v1/speedtests                  ← acknowledgement + current descriptor plan_id; start

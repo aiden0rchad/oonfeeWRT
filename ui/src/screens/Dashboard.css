@@ -887,12 +887,26 @@
 }
 
 .dash-ap-table thead th:nth-child(2),
-.dash-ap-table thead th:nth-child(3) {
+.dash-ap-table thead th:nth-child(3),
+.dash-ap-table thead th:nth-child(4) {
   width: calc(88em / 12);
 }
 
-.dash-ap-table thead th:nth-child(4) {
-  width: 40%;
+.dash-ap-table thead th:nth-child(5) {
+  width: 30%;
+}
+
+/* Wide enough for the quality figure, "/100" and its coverage on two lines:
+ * the quality column takes about 145 px at 12 px, from the trend. Narrower
+ * sections and enlarged text keep the 88 px column, which wraps. */
+@container (min-width: 60em) {
+  .dash-ap-table thead th:nth-child(4) {
+    width: calc(145em / 12);
+  }
+
+  .dash-ap-table thead th:nth-child(5) {
+    width: 25%;
+  }
 }
 
 /* Too narrow, at this text size, for two 88 px figures and a 40% trend beside
@@ -904,22 +918,24 @@
   }
 
   .dash-ap-table thead th:nth-child(2),
-  .dash-ap-table thead th:nth-child(4) {
+  .dash-ap-table thead th:nth-child(5) {
     width: calc(56em / 12);
   }
 
-  .dash-ap-table thead th:nth-child(3) {
+  .dash-ap-table thead th:nth-child(3),
+  .dash-ap-table thead th:nth-child(4) {
     width: calc(76em / 12);
   }
 }
 
-/* Too narrow for any columns: each access point is a block, its name and then
+/* Too narrow for the columns: four figures of 56-76 px leave the name under
+ * 90 px. Each access point is a block instead, its name and then
  * each figure beside the header it belongs to, as the Internet history does
  * below 720 px. The header row leaves the page but stays in the table, so the
  * cells keep their headers for assistive technology; the header's words are
  * printed beside each figure from `data-label`, with an empty text
  * alternative where that is supported so they are not read twice. */
-@container (max-width: 20em) {
+@container (max-width: 28em) {
   .dash-ap-table,
   .dash-ap-table tbody,
   .dash-ap-table tbody tr {
@@ -967,7 +983,8 @@
     content: attr(data-label) / '';
   }
 
-  .dash-ap-table .dash-observed {
+  .dash-ap-table .dash-observed,
+  .dash-ap-table td > small {
     flex: 0 0 100%;
   }
 
@@ -976,6 +993,30 @@
     width: auto;
     min-width: 0;
     align-self: center;
+  }
+
+  /* The value ends at the cell's right edge, so its target grows leftwards,
+   * over the cell's own label row, not out past the section. */
+  .dash-ap-table tbody td .unknown-value-trigger::before {
+    right: 0;
+    left: auto;
+    transform: translateY(-50%);
+  }
+
+  /* The open radios are one block under their access point, with no label of their own. */
+  .dash-ap-table tbody tr.dash-quality-detail > td {
+    display: block;
+    padding-right: 0;
+    padding-left: 0;
+  }
+
+  .dash-ap-table tbody tr.dash-quality-detail > td::before {
+    content: none;
+  }
+
+  .dash-ap-table tbody tr.dash-quality-detail {
+    padding-right: var(--space-3);
+    padding-left: var(--space-3);
   }
 }
 
@@ -988,8 +1029,78 @@
   display: block;
 }
 
-.dash-ap-table .unknown-value {
+.dash-ap-table .unknown-value,
+.dash-quality-toggle {
+  position: relative;
   z-index: 1;
+}
+
+/* The score opens its radios: underlined like the table's other things to
+ * open, with a chevron that turns when the row beneath is open. */
+.dash-quality-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: var(--radius-2);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.dash-quality-toggle::after {
+  width: 5px;
+  height: 5px;
+  margin-top: -3px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+  content: '';
+}
+
+.dash-quality-toggle[aria-expanded='true']::after {
+  margin-top: 3px;
+  transform: rotate(-135deg);
+}
+
+.dash-quality-toggle:hover {
+  color: var(--accent-text);
+}
+
+.dash-quality-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.dash-quality-dash {
+  color: var(--text-muted);
+}
+
+.dash-ap-table tbody tr.dash-quality-detail,
+.dash-ap-table tbody tr.dash-quality-detail:hover {
+  background: var(--surface-2);
+}
+
+.dash-ap-table tbody tr.dash-quality-detail > td {
+  padding-top: var(--space-4);
+  padding-bottom: var(--space-4);
+  text-align: left;
+  white-space: normal;
+}
+
+.dash-quality-body {
+  max-width: 36em;
+  margin-left: auto;
+}
+
+.dash-quality-body > * + * {
+  margin-top: var(--space-3);
 }
 
 .dash-row-open {
@@ -1532,18 +1643,19 @@
     line-height: calc(16 / 12);
   }
 
-  /* Narrow figures and a 56 px trend leave the name two lines at 320 px. */
+  /* Narrow figures and a 56 px trend, where the section is still wide enough for columns. */
   .dash-ap-table th,
   .dash-ap-table td {
     padding-right: var(--space-3);
   }
 
   .dash-ap-table thead th:nth-child(2),
-  .dash-ap-table thead th:nth-child(4) {
+  .dash-ap-table thead th:nth-child(5) {
     width: calc(56em / 12);
   }
 
-  .dash-ap-table thead th:nth-child(3) {
+  .dash-ap-table thead th:nth-child(3),
+  .dash-ap-table thead th:nth-child(4) {
     width: calc(76em / 12);
   }
 
@@ -1626,6 +1738,13 @@
   .dash-ap-table td {
     padding-top: var(--space-4);
     padding-bottom: var(--space-4);
+  }
+
+  .dash-quality-toggle {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: flex-end;
+    margin-block: -8px;
   }
 }
 

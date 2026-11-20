@@ -1,7 +1,7 @@
 import type {
   Client, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow,
   PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadiosResponse, RadioScanBSS, Series, Site, SpeedTestCollection,
-  TopologyEdge, TopologySnapshot,
+  TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
 } from '../lib/api'
 import demoScans from './radioScans.json'
 import type { AlertResponse } from '../lib/alerts'
@@ -157,6 +157,66 @@ function wanMetric(kind: string, sourceKind: string, unit: string, key: string):
 
 const syntheticMeaning = 'Synthetic demonstration observations; not measured network traffic.'
 
+/** ap-wifi-v1 as the controller computes it (internal/telemetry/experience.go): fixed weights, null on any missing input. */
+const clamp = (value: number) => Math.max(0, Math.min(100, value))
+const wifiV1 = (signal: number, retry: number, failed: number) => .45 * clamp((signal + 90) * 2.5) + .35 * (100 - clamp(retry)) + .2 * (100 - clamp(failed))
+const apQuality = (experience: number | null, utilization: number | null, retry: number | null) =>
+  experience == null || utilization == null || retry == null ? null : .5 * clamp(experience) + .25 * (100 - clamp(utilization)) + .25 * (100 - clamp(retry))
+
+/**
+ * Each demo access point's Wi-Fi quality as GET /wifi-quality answers it, from the newest five-minute bucket of the demo
+ * series. The workspace access point has both radios measured. The lounge access point is null: Meeting display is heard
+ * on both of its radios, so it is placed on neither (counted on the access point, not on a radio), which leaves its
+ * 5 GHz radio with no client experience, and its 2.4 GHz radio has no retry rate (one client sent no counters in that
+ * bucket). The radio that does have inputs is never scored alone.
+ */
+const bandWords: Record<string, string> = { '2g': '2.4 GHz', '5g': '5 GHz' }
+const inputWords = { client_experience: 'client experience', utilization: 'utilisation', retry: 'retry rate' } as const
+export function wifiQuality(id: number, now = demoNow): WiFiQuality {
+  const device = devices.find((item) => item.id === id && item.functions?.includes('ap'))
+  if (!device) throw new Error('Unknown demo access point.')
+  const bucket = Math.floor(now / 300_000) * 300_000 - 300_000
+  const at = bucket / 1000
+  const online = clients.filter((client) => client.online && client.device_id === id)
+  const ambiguous = online.filter((client) => client.association_ambiguous)
+  const radios: WiFiQualityRadio[] = (['radio0', 'radio1'] as const).map((key) => {
+    const band = key === 'radio0' ? '5g' : '2g'
+    const associated = online.filter((client) => !client.association_ambiguous && client.band === band)
+    const placed = associated.filter((client) => client.signal != null)
+    const experience = placed.length === 0 ? null
+      : placed.reduce((sum, client) => sum + wifiV1(client.signal!, client.tx_retry_pct ?? 0, .3), 0) / placed.length
+    const utilization = metricValue('radio_utilization_pct', at, id, key)
+    const retry = id === 3 && key === 'radio1' ? null : metricValue('radio_retry_delta_pct', at, id, key)
+    const score = apQuality(experience, utilization, retry)
+    const missing: WiFiQualityRadio['missing'] = [
+      ...(experience == null ? ['client_experience' as const] : []), ...(retry == null ? ['retry' as const] : []),
+    ]
+    return {
+      radio_key: key, band, state: score == null ? 'unavailable' : 'measured', score, missing,
+      ...(score == null ? { reason: [
+        ...(experience == null ? [ambiguous.length > 0
+          ? 'No client experience could be placed on this radio: a reading is placed only for a client associated with one radio for the whole bucket.'
+          : 'No client associated with this radio for the whole bucket had a wifi-v1 reading.'] : []),
+        ...(retry == null ? ['No retry rate was recorded: it needs every associated client\'s counters in a poll.'] : []),
+      ].join(' ') } : {}),
+      client_experience: experience, utilization_pct: utilization, retry_pct: retry,
+      clients_covered: placed.length, clients_associated: associated.length,
+    }
+  })
+  const unavailable = radios.filter((radio) => radio.score == null)
+  const score = unavailable.length > 0 ? null : Math.min(...radios.map((radio) => radio.score!))
+  const reason = `Not computed: ${unavailable.map((radio) => `${bandWords[radio.band!]} (${radio.radio_key}) has no ${radio.missing.map((input) => inputWords[input]).join(', ')}`).join('; ')}.`
+    + (unavailable.length < radios.length ? ' The radios that have every input are not scored alone.' : '')
+  return {
+    device_id: id, name: device.name, status: device.status, score, freshness: 'fresh',
+    bucket_start: bucket, as_of: bucket + 300_000,
+    ...(score == null ? { reason } : {}),
+    clients_covered: radios.reduce((sum, radio) => sum + radio.clients_covered, 0),
+    clients_associated: online.length,
+    clients_unattributed: ambiguous.filter((client) => client.signal != null).length, radios,
+  }
+}
+
 /** Each demo access point with the stations the demo clients list puts on it and the busier of its two radios. */
 const accessPoints: DashboardAccessPoint[] = devices.filter((device) => device.functions?.includes('ap')).map((device) => {
   const from = demoSeconds - 6 * 3600
@@ -174,6 +234,7 @@ const accessPoints: DashboardAccessPoint[] = devices.filter((device) => device.f
       value: stations.at(-1)?.value ?? null, as_of: demoNow, points: stations },
     airtime_pct: { kind: 'ap_airtime_pct', unit: '%', meaning: syntheticMeaning, status: 'fresh',
       value: busiest.at(-1)?.value ?? null, as_of: demoNow, points: busiest },
+    wifi_quality: wifiQuality(device.id),
   }
 })
 
@@ -226,6 +287,7 @@ export function dashboard(now = Date.now()): Dashboard {
       ...point,
       clients: stamp(point.clients),
       airtime_pct: stamp(point.airtime_pct),
+      wifi_quality: wifiQuality(point.device_id, now),
     })),
   }
 }

@@ -48,6 +48,7 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"GET /api/v1/topology",
 		"GET /api/v1/topology/history",
 		"GET /api/v1/radios",
+		"GET /api/v1/wifi-quality",
 		"GET /api/v1/dashboard",
 		"GET /api/v1/alerts",
 		"GET /api/v1/firmware",

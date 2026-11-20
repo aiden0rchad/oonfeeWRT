@@ -17,6 +17,23 @@ func WiFiExperienceV1(rssiDBM int, retryPct, txFailPct *float64) (float64, bool)
 	return 0.45*rssi + 0.35*retry + 0.20*fail, true
 }
 
+// APQualityFormula names the per-radio reading APQualityV1 computes.
+const APQualityFormula = "ap-wifi-v1"
+
+// APQualityV1 is one radio's Wi-Fi quality from three stored inputs: the mean
+// wifi-v1 score of the clients placed on the radio, its channel utilisation
+// and its retry delta. Like wifi-v1 it is fixed-weight and returns false when
+// any input is missing or not a number: it never renormalises around a gap.
+func APQualityV1(clientExperience, utilizationPct, retryPct *float64) (float64, bool) {
+	if clientExperience == nil || utilizationPct == nil || retryPct == nil ||
+		!finitePercent(*clientExperience) || !finitePercent(*utilizationPct) || !finitePercent(*retryPct) {
+		return 0, false
+	}
+	return 0.50*clamp(*clientExperience, 0, 100) +
+		0.25*(100-clamp(*utilizationPct, 0, 100)) +
+		0.25*(100-clamp(*retryPct, 0, 100)), true
+}
+
 func finitePercent(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 func clamp(v, lo, hi float64) float64 {

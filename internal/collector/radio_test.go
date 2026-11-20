@@ -669,6 +669,72 @@ func TestSnapshotMarksOverdueRadioInventoryStale(t *testing.T) {
 	}
 }
 
+// InterfacesSince stays at the first of consecutive reads that agree on a
+// radio's interface names, and restarts when they change.
+func TestRadioInterfacesSinceRestartsWhenTheNamesChange(t *testing.T) {
+	now := time.Unix(100, 0)
+	c := New(newRecorder(), Options{Now: func() time.Time { return now }})
+	p := &poller{c: c}
+	read := func(names ...string) radio.LiveState {
+		item := radio.InventoryRadio{Key: "radio0", Band: "5g"}
+		for _, name := range names {
+			item.Interfaces = append(item.Interfaces, radio.Interface{Name: name, Mode: "ap"})
+		}
+		snap := Snapshot{At: now, radioInventory: []radio.InventoryRadio{item}}
+		p.reconcileRadios(&snap)
+		return p.radios[0]
+	}
+	first := read("phy0-ap0", "phy0-ap1")
+	now = now.Add(rediscoverInterval)
+	same := read("phy0-ap1", "phy0-ap0")
+	if same.InterfacesSince != first.InventoryObservedAt || same.InventoryObservedAt != now.UnixMilli() {
+		t.Fatalf("unchanged names: since %d observed %d, want since %d", same.InterfacesSince, same.InventoryObservedAt, first.InventoryObservedAt)
+	}
+	now = now.Add(rediscoverInterval)
+	if moved := read("phy1-ap0", "phy0-ap1"); moved.InterfacesSince != now.UnixMilli() {
+		t.Fatalf("changed names: since %d, want %d", moved.InterfacesSince, now.UnixMilli())
+	}
+}
+
+// A failed inventory read, or a radio added or removed, restarts every radio's
+// span: neither can vouch for the mapping across the change.
+func TestRadioInterfacesSinceRestartsAfterAFailedReadOrARadioSetChange(t *testing.T) {
+	now := time.Unix(100, 0)
+	c := New(newRecorder(), Options{Now: func() time.Time { return now }})
+	p := &poller{c: c}
+	item := func(key, iface string) radio.InventoryRadio {
+		return radio.InventoryRadio{Key: key, Band: "5g", Interfaces: []radio.Interface{{Name: iface, Mode: "ap"}}}
+	}
+	read := func(items ...radio.InventoryRadio) int64 {
+		snap := Snapshot{At: now, radioInventoryAsked: true, radioInventoryOK: true, radioInventory: items}
+		p.reconcileRadios(&snap)
+		return p.radios[0].InterfacesSince
+	}
+	both := []radio.InventoryRadio{item("radio0", "phy0-ap0"), item("radio1", "phy1-ap0")}
+	start := read(both...)
+	now = now.Add(rediscoverInterval)
+	if since := read(both...); since != start {
+		t.Fatalf("unchanged: since %d, want %d", since, start)
+	}
+
+	now = now.Add(rediscoverInterval)
+	failed := Snapshot{At: now, radioInventoryAsked: true}
+	p.reconcileRadios(&failed)
+	now = now.Add(rediscoverInterval)
+	if since := read(both...); since != now.UnixMilli() {
+		t.Fatalf("after a failed read: since %d, want %d", since, now.UnixMilli())
+	}
+
+	now = now.Add(rediscoverInterval)
+	if since := read(both[0]); since != now.UnixMilli() {
+		t.Fatalf("radio1 removed: radio0 since %d, want %d", since, now.UnixMilli())
+	}
+	now = now.Add(rediscoverInterval)
+	if since := read(both...); since != now.UnixMilli() {
+		t.Fatalf("radio1 added back: radio0 since %d, want %d", since, now.UnixMilli())
+	}
+}
+
 func TestRadioCachePreservesSuccessBetweenCadencesAndFailureBecomesUnknown(t *testing.T) {
 	c := New(newRecorder(), fastOptions())
 	c.Add(Target{DeviceID: 7})
