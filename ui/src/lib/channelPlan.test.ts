@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bandStrip, occupiedSpan } from './channelPlan'
+import { bandStrip, occupiedSpan, stripAxis } from './channelPlan'
 import type { RadioChannel, RadioView } from './api'
 
 const channel = (band: string, number: number, mhz: number, state: RadioChannel['state'] = 'enabled'): RadioChannel => ({
@@ -27,6 +27,31 @@ describe('occupiedSpan', () => {
     expect(occupiedSpan('2g', 2462, 'HT40-')).toEqual({ from: 2432, to: 2472, sideUnknown: false }) // 11 with 7 below
     expect(occupiedSpan('2g', 2437, 'HT40')).toEqual({ from: 2427, to: 2447, sideUnknown: true })
     expect(occupiedSpan('2g', 2437, 'HT20')).toEqual({ from: 2427, to: 2447, sideUnknown: false })
+  })
+
+  it('places only the primary 20 MHz where the block is not established, as the controller does for a scan', () => {
+    // 6 GHz channel 33 lies in both 320 MHz channelisations; 144 has no 160 MHz block.
+    expect(occupiedSpan('6g', 6115, 'EHT320')).toEqual({ from: 6105, to: 6125, sideUnknown: true })
+    expect(occupiedSpan('5g', 5720, 'VHT160')).toEqual({ from: 5710, to: 5730, sideUnknown: true })
+    expect(occupiedSpan('6g', 5955, 'EHT320')).toEqual({ from: 5945, to: 6265, sideUnknown: false })
+  })
+})
+
+describe('stripAxis', () => {
+  it('draws a neighbour whole when it covers a listed channel’s 20 MHz, though its own channel is not listed', () => {
+    // Channels 1 and 11; a 20 MHz network on 4 (2417–2437) covers 5 MHz of channel 1, which the score counts.
+    const axis = stripAxis('2g', [2412, 2462], [{ home: 2427, from: 2417, to: 2437 }])
+    expect(axis.segments[0]).toEqual({ from: 2409.5, to: 2437 })
+    // A network covering no listed channel's 20 MHz is left off.
+    expect(stripAxis('2g', [2412, 2462], [{ home: 2437, from: 2427, to: 2447 }]).segments[0]).toEqual({ from: 2409.5, to: 2414.5 })
+  })
+
+  it('gives the same axis whatever order the spans come in', () => {
+    // With only 36 listed, 5180–5220 covers 36's 20 MHz and 5200–5240 does not, in either order.
+    const spans = [{ home: 5200, from: 5180, to: 5220 }, { home: 5220, from: 5200, to: 5240 }]
+    const forward = stripAxis('5g', [5180], spans)
+    expect(stripAxis('5g', [5180], [...spans].reverse())).toEqual(forward)
+    expect(forward.segments).toEqual([{ from: 5170, to: 5220 }])
   })
 })
 

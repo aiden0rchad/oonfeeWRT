@@ -340,9 +340,21 @@ describe('Radios', () => {
     api.radios.mockResolvedValue(two)
     render(<Radios />)
     const tick = within(await screen.findByRole('list', { name: '2.4 GHz channels' })).getByText('6')
-    expect(tick.getAttribute('aria-label')).toMatch(/secondary channel side is not reported/)
-    expect(tick.getAttribute('title')).toMatch(/secondary channel side is not reported/)
-    expect(screen.getByText(/secondary side is not reported, so only the primary 20 MHz is drawn/)).toBeTruthy()
+    expect(tick.getAttribute('aria-label')).toMatch(/40\sMHz channel whose secondary side is not reported, so only the primary 20 MHz is drawn/)
+    expect(tick.getAttribute('title')).toMatch(/40\sMHz channel whose secondary side is not reported/)
+    expect(screen.getByText(/is on a 40\sMHz channel whose secondary side is not reported, so only the primary 20 MHz is drawn/)).toBeTruthy()
+  })
+
+  it('names the reported width of a 6 GHz 320 MHz channel whose block is not established, not 40 MHz', async () => {
+    const two = structuredClone(response)
+    const radio = two.devices[0].radios[0]
+    // Channel 33 lies in both 320 MHz channelisations.
+    radio.band = '6g'; radio.htmode = 'EHT320'; radio.current_channel = 33; radio.current_mhz = 6115
+    radio.channels = [{ band: '6g', channel: 33, mhz: 6115, state: 'in-use', availability: 'enabled', in_use: true, restricted: false, dfs: null, excluded: null, flags: [] }]
+    api.radios.mockResolvedValue(two)
+    render(<Radios />)
+    expect(await screen.findByText(/is on a 320 MHz channel whose position in the band is not established, so only the primary 20 MHz is drawn/)).toBeTruthy()
+    expect(screen.queryByText(/40 MHz channel/)).toBeNull()
   })
 
   it('names DFS in a tick only on 5 GHz', async () => {

@@ -3176,6 +3176,216 @@ test('390px the Suggestion popover wraps its text inside the panel', async ({ pa
   expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
 })
 
+/** The fixture radio with one stored scan rolled up, with the values the controller computes for it: a −50 dBm 20 MHz
+ *  network on 36 (congestion 50.0), a −51 dBm one on 44 (49.5), 52 restricted, 60 unknown, and the suggestion the
+ *  same scan gives (44: its score is 100 − its congestion). */
+function analysedRadios() {
+  const analysed = structuredClone(radios)
+  const observedAt = 1_788_000_000_000 - 2 * 60 * 60 * 1000
+  const empty = { networks: 0, overlapping: 0, unknown_signal: 0, widths: [], unknown_width: 0 }
+  Object.assign(analysed.devices[0].radios[0], {
+    latest_scan: { id: 9, radio: { device_id: 7, radio_key: 'radio0' }, status: 'completed', started_at: observedAt - 20_000, finished_at: observedAt, detail: {} },
+    latest_observations: [
+      { scan_id: 9, bssid: '02:00:5e:00:00:01', ssid: 'Neighbour', mhz: 5180, channel: 36, signal: -50, width: 20,
+        span_from_mhz: 5170, span_to_mhz: 5190, span_width_mhz: 20, span_width_known: true },
+      { scan_id: 9, bssid: '02:00:5e:00:00:02', ssid: 'Next door', mhz: 5220, channel: 44, signal: -51, width: 20,
+        span_from_mhz: 5210, span_to_mhz: 5230, span_width_mhz: 20, span_width_known: true },
+    ],
+    analysis: { basis: 'scan-v2 congestion', scan_id: 9, observed_at: observedAt, unlisted: 0, channels: [
+      { band: '5g', channel: 36, mhz: 5180, availability: 'enabled', networks: 1, overlapping: 1, strongest_dbm: -50, unknown_signal: 0,
+        widths: [{ mhz: 20, networks: 1 }], unknown_width: 0, congestion: 50 },
+      { band: '5g', channel: 44, mhz: 5220, availability: 'enabled', networks: 1, overlapping: 1, strongest_dbm: -51, unknown_signal: 0,
+        widths: [{ mhz: 20, networks: 1 }], unknown_width: 0, congestion: 49.5 },
+      { band: '5g', channel: 52, mhz: 5260, availability: 'restricted', ...empty, congestion: null },
+      { band: '5g', channel: 60, mhz: 5300, availability: 'unknown', ...empty, congestion: null },
+    ] },
+    suggested: { channel: 44, mhz: 5220, score: 50.5, basis: 'scan-v2', scan_id: 9, observed_at: observedAt },
+  })
+  return analysed
+}
+
+test('the neighbour chart is a dated snapshot, names unknown channels, agrees with the suggestion, and offers no apply', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const unexpectedRequests = await installControllerFixture(page, topology, { statistics: true })
+  await page.route('**/api/v1/radios', (route) => route.fulfill({ status: 200, json: analysedRadios() }))
+  await page.goto('/radios')
+  const article = page.getByRole('article', { name: 'Fixture AP · radio0' })
+  await expect(article).toContainText('Snapshot, not continuous')
+  await expect(article).toContainText(/Scanned \d+ \w+, \d\d:\d\d \(\d+ \w+ ago\)/)
+  const strip = article.getByRole('listbox', { name: /^Scan congestion by channel/ })
+  // A channel without a value says why, in its name and on its face; it is never a blank cell, and it never claims
+  // the channel is empty.
+  await expect(strip.getByRole('option', { name: /^Channel 52: restricted, so no congestion value$/ })).toHaveText('–')
+  await expect(strip.getByRole('option', { name: /^Channel 60: congestion unknown: availability not reported$/ })).toHaveText('?')
+  // The radio's own measurement is a separate, differently named reading, with no channel number it cannot vouch for.
+  await expect(article.locator('.radio-analysis-utilization')).toContainText('Utilization measured by the radio on its own channel')
+  await expect(article.locator('.radio-analysis-utilization')).not.toContainText(/congestion|channel \d/i)
+  // The suggestion and the strip agree, to the suggestion's own precision. A cell shows the whole number below its
+  // value, so 49.5 stays in the moderate step, under 50; its name and tooltip carry the exact value.
+  const fortyFour = strip.getByRole('option', { name: /^Channel 44: scan congestion 49\.5 of 100/ })
+  await expect(fortyFour).toHaveText('49')
+  await expect(fortyFour).toHaveAttribute('data-level', 'moderate')
+  // Hovering a cell shows its facts in a visible tooltip, by the cell. The pointer can cross the gap onto the tooltip
+  // and stay there (WCAG 1.4.13, hoverable); Escape dismisses it; leaving both puts it away.
+  const tip = page.locator('.radio-heat-tip')
+  await fortyFour.hover()
+  await expect(tip).toBeVisible()
+  await expect(tip).toHaveText(/^Channel 44scan congestion 49\.5 of 100/)
+  await expect(tip).toHaveAttribute('data-placement', 'below')
+  const [cellBox, tipBox] = [await fortyFour.boundingBox(), await tip.boundingBox()]
+  expect(Math.abs(tipBox!.y - (cellBox!.y + cellBox!.height + 4))).toBeLessThanOrEqual(1)
+  await page.mouse.move(cellBox!.x + cellBox!.width / 2, tipBox!.y + tipBox!.height / 2, { steps: 12 })
+  await page.waitForTimeout(600)
+  await expect(tip).toBeVisible()
+  await expect(tip).toHaveAttribute('data-channel', '44')
+  await page.keyboard.press('Escape')
+  await expect(tip).toBeHidden()
+  await fortyFour.hover()
+  await expect(tip).toBeVisible()
+  await page.mouse.move(0, 0)
+  await expect(tip).toBeHidden()
+  await page.getByRole('button', { name: 'Suggested channel for Fixture AP radio0' }).click()
+  const panel = page.getByRole('dialog', { name: 'Suggested channel · Fixture AP radio0' })
+  await expect(panel).toContainText('Channel 44, score 50.5')
+  // Advice only: neither the suggestion nor the analyser has anything that changes a channel.
+  await expect(panel.getByRole('button', { name: /apply|use channel|set channel|change/i })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  // The popover hands focus back to its button; wait for that before taking focus to the strip.
+  await expect(panel).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Suggested channel for Fixture AP radio0' })).toBeFocused()
+  await expect(article.getByRole('button', { name: /apply|use channel|set channel|change/i })).toHaveCount(0)
+  // One tab stop; the arrow keys move along the strip and the readout follows.
+  const first = strip.getByRole('option', { selected: true })
+  await first.focus()
+  await expect(first).toBeFocused()
+  // The same tooltip follows keyboard focus, and Escape puts it away without moving focus.
+  await expect(tip).toHaveAttribute('data-channel', '36')
+  await page.keyboard.press('ArrowRight')
+  await expect(article.locator('.radio-analysis-readout')).toContainText('Channel 44 · scan congestion 49.5 of 100')
+  await expect(tip).toHaveAttribute('data-channel', '44')
+  await expect(tip).toBeVisible()
+  await page.keyboard.press('End')
+  await expect(strip.getByRole('option', { name: /^Channel 60/ })).toBeFocused()
+  await expect(article.locator('.radio-analysis-readout')).toHaveText('Channel 60 · congestion unknown: availability not reported')
+  await expect(tip).toHaveText('Channel 60congestion unknown: availability not reported')
+  await page.keyboard.press('Escape')
+  await expect(tip).toBeHidden()
+  await expect(strip.getByRole('option', { name: /^Channel 60/ })).toBeFocused()
+  // Reading the analyser and the suggestion sent nothing: every request the fixture did not expect is recorded here.
+  expect(unexpectedRequests).toEqual([])
+})
+
+test('the radio’s own channel gets an unknown cell when the scanned list leaves it out, and a weak overlap is not "none"', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await installControllerFixture(page, topology, { statistics: true })
+  const analysed = analysedRadios()
+  const radio = analysed.devices[0].radios[0] as unknown as {
+    latest_observations: Array<{ channel: number; signal: number }>
+    analysis: { channels: Array<{ channel: number; congestion: number | null; strongest_dbm?: number }> }
+  }
+  radio.analysis.channels = radio.analysis.channels.filter((row) => row.channel !== 36)
+  // The network on 44 at −100 dBm overlaps it but is too weak to count: the controller gives 44 exactly 0.
+  radio.latest_observations = radio.latest_observations.filter((row) => row.channel === 44).map((row) => ({ ...row, signal: -100 }))
+  Object.assign(radio.analysis.channels[0], { congestion: 0, strongest_dbm: -100 })
+  await page.route('**/api/v1/radios', (route) => route.fulfill({ status: 200, json: analysed }))
+  await page.goto('/radios')
+  const strip = page.getByRole('listbox', { name: /^Scan congestion by channel/ })
+  await expect(strip.getByRole('option', { name: /^Channel 36, this radio’s channel: congestion unknown: not in this radio’s channel list$/ })).toHaveText('?')
+  await expect(strip.getByRole('option', { name: /^Channel 44: scan congestion 0\.0 of 100: the networks overlapping it are too weak to count/ })).toHaveText('0')
+})
+
+test('a neighbour that counts toward a listed channel is drawn at its full width, though its own channel is not listed', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await installControllerFixture(page, topology, { statistics: true })
+  const analysed = analysedRadios()
+  const radio = analysed.devices[0].radios[0] as unknown as { latest_observations: unknown[]; analysis: { channels: unknown[] } }
+  // Only 36 and 149 are listed. An 80 MHz network on 157 occupies 149–161 (5735–5815 MHz) and overlaps 149.
+  radio.latest_observations = [{ scan_id: 9, bssid: '02:00:5e:00:00:03', ssid: 'Wide', mhz: 5785, channel: 157, signal: -60, width: 80,
+    span_from_mhz: 5735, span_to_mhz: 5815, span_width_mhz: 80, span_width_known: true }]
+  radio.analysis.channels = [
+    { band: '5g', channel: 36, mhz: 5180, availability: 'enabled', networks: 0, overlapping: 0, unknown_signal: 0, widths: [], unknown_width: 0, congestion: 0 },
+    { band: '5g', channel: 149, mhz: 5745, availability: 'enabled', networks: 0, overlapping: 1, strongest_dbm: -60, unknown_signal: 0,
+      widths: [{ mhz: 80, networks: 1 }], unknown_width: 0, congestion: 44.4 },
+  ]
+  await page.route('**/api/v1/radios', (route) => route.fulfill({ status: 200, json: analysed }))
+  await page.goto('/radios')
+  const article = page.getByRole('article', { name: 'Fixture AP · radio0' })
+  const cell = await article.getByRole('option', { name: /^Channel 149/ }).boundingBox()
+  const mark = await article.locator('.radio-neighbour').boundingBox()
+  // A heat cell is one 20 MHz channel: the mark starts at 149's cell and is four cells wide, not clipped to one.
+  expect(Math.abs(mark!.x - cell!.x)).toBeLessThanOrEqual(1)
+  expect(mark!.width / cell!.width).toBeCloseTo(4, 1)
+  await expect(article).not.toContainText('not drawn')
+})
+
+test('near the bottom of the window the heat tooltip opens above its cell, whole', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await installControllerFixture(page, topology, { statistics: true })
+  await page.route('**/api/v1/radios', (route) => route.fulfill({ status: 200, json: analysedRadios() }))
+  await page.goto('/radios')
+  const strip = page.getByRole('article', { name: 'Fixture AP · radio0' }).getByRole('listbox', { name: /^Scan congestion by channel/ })
+  const cell = strip.getByRole('option', { name: /^Channel 44/ })
+  // The fixture page is too short to scroll the strip to the bottom edge, so the window is made just taller than the
+  // cell's bottom: there is no room for the tooltip below it.
+  const before = (await cell.boundingBox())!
+  const height = Math.ceil(before.y + before.height) + 12
+  await page.setViewportSize({ width: 1440, height })
+  const cellBox = (await cell.boundingBox())!
+  expect(cellBox.y + cellBox.height).toBeGreaterThan(height - 40)
+  await cell.hover()
+  const tip = page.locator('.radio-heat-tip')
+  await expect(tip).toHaveAttribute('data-placement', 'above')
+  const tipBox = (await tip.boundingBox())!
+  expect(Math.abs(tipBox.y + tipBox.height + 4 - cellBox.y)).toBeLessThanOrEqual(1)
+  expect(tipBox.y).toBeGreaterThanOrEqual(8)
+  // Still hoverable when it opens above: the pointer crosses up onto it and it stays.
+  await page.mouse.move(cellBox.x + cellBox.width / 2, tipBox.y + tipBox.height / 2, { steps: 12 })
+  await page.waitForTimeout(600)
+  await expect(tip).toBeVisible()
+})
+
+for (const width of [320, 390]) {
+  test(`${width}px the neighbour chart fits the band to the screen, keeps its signal labels in their gutter, and offers a channel picker`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await installControllerFixture(page, topology, { statistics: true })
+    const wide = analysedRadios()
+    // Twelve channels with three digits: wider than a phone at a desktop's smallest slot.
+    const channels = [36, 40, 44, 48, 52, 56, 60, 64, 149, 153, 157, 161]
+    wide.devices[0].radios[0].channels = channels.map((channel) => ({ band: '5g', channel, mhz: 5000 + channel * 5, state: channel === 36 ? 'in-use' : 'enabled',
+      availability: 'enabled', in_use: channel === 36, restricted: false, dfs: null, excluded: null, flags: [] })) as never
+    ;(wide.devices[0].radios[0] as unknown as { analysis: { channels: unknown[] } }).analysis.channels = channels.map((channel) => ({
+      band: '5g', channel, mhz: 5000 + channel * 5, availability: 'enabled', networks: 0, overlapping: 0, unknown_signal: 0, widths: [], unknown_width: 0, congestion: 0 }))
+    await page.route('**/api/v1/radios', (route) => route.fulfill({ status: 200, json: wide }))
+    await page.goto('/radios')
+    const scroller = page.locator('.radio-analysis-scroll')
+    await expect(scroller).toBeVisible()
+    // Every channel is in view at once: nothing scrolls, and the last cell ends inside the plot.
+    expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    const last = await page.getByRole('option', { name: /^Channel 161/ }).evaluate((el) => el.getBoundingClientRect().right)
+    expect(last).toBeLessThanOrEqual(await scroller.evaluate((el) => el.getBoundingClientRect().right) + 1)
+    const label = await page.locator('.radio-analysis-yaxis span').first().evaluate((el) => {
+      const plot = el.closest('.radio-analysis-plot')!.querySelector('.radio-analysis-scroll')!.getBoundingClientRect()
+      return { right: el.getBoundingClientRect().right, plotLeft: plot.left }
+    })
+    expect(label.right).toBeLessThanOrEqual(label.plotLeft)
+    // The picker is the touch target, and the readout follows it.
+    const picker = page.getByRole('combobox', { name: 'Channel, Fixture AP · radio0' })
+    expect((await picker.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    await picker.selectOption('161')
+    await expect(page.locator('.radio-analysis-readout')).toContainText('Channel 161 · scan congestion 0.0 of 100')
+    // A tooltip for the last cell is measured at its natural width and moved in from the right edge, not squeezed
+    // into the few pixels right of the cell.
+    await page.getByRole('option', { name: /^Channel 161/ }).focus()
+    const tip = (await page.locator('.radio-heat-tip').boundingBox())!
+    expect(tip.x).toBeGreaterThanOrEqual(8)
+    expect(tip.x + tip.width).toBeLessThanOrEqual(width - 8 + 1)
+    expect(tip.width).toBeGreaterThan(200)
+    const overflow = await readOverflow(page)
+    expect(overflow.document).toBeLessThanOrEqual(1)
+    expect(overflow.main).toBeLessThanOrEqual(1)
+  })
+}
+
 for (const width of [720, 768, 900]) {
   test(`${width}px a long device name leaves the Suggestion button inside its cell and nothing scrolls sideways`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })

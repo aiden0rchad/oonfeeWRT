@@ -8,8 +8,9 @@ import { DataGrid } from '../components/DataGrid'
 import type { Column, ListCell } from '../components/DataGrid'
 import { StateLine } from './InsightsState'
 import { age as ageText, dateTimeMs, dbm, decimal, percent, plainNumber, withUnit } from '../lib/format'
-import { bandStrip, htmodeWidth } from '../lib/channelPlan'
+import { SLOT_MAX, bandStrip, htmodeWidth, slotMin } from '../lib/channelPlan'
 import type { BandStrip, StripTick } from '../lib/channelPlan'
+import { ChannelAnalyser } from './ChannelAnalyser'
 import './Radios.css'
 
 const metricKinds = [
@@ -34,16 +35,10 @@ const metricQueryBoundaryAllowanceSeconds = 5 * 60
 const metricRefreshMilliseconds = 5 * 60 * 1000
 
 const BANDS = ['2g', '5g', '6g'] as const
-/** A channel slot on the strip: never narrower than its widest label needs (a strip of three-digit channels
- *  needs more room per slot than one of two-digit channels), never so wide that the strip reads as empty. */
-const SLOT_MIN_TWO_DIGITS = 20
-const SLOT_MIN_THREE_DIGITS = 27
-const SLOT_MAX = 44
-const slotMin = (strip: BandStrip) =>
-  strip.ticks.some((tick) => tick.channel >= 100) ? SLOT_MIN_THREE_DIGITS : SLOT_MIN_TWO_DIGITS
 
 const radioID = (deviceID: number, key: string) => `${deviceID}/${key}`
 const radioName = (row: Row) => `${row.deviceName} ${row.radio.radio_key}`
+const canScan = (row: Row) => row.radio.scan_capability === 'present' && (row.radio.interfaces ?? []).some((iface) => iface.name.trim() !== '')
 
 export function Radios() {
   const [data, setData] = useState<RadiosResponse | null>(null)
@@ -244,7 +239,7 @@ export function Radios() {
   const fiveGHz = rows.filter((row) => row.radio.band === '5g')
   const dfsUnreported = fiveGHz.filter((row) => row.radio.channels_known && row.radio.channels.some((channel) => channel.dfs == null))
   const listUnreported = rows.filter((row) => !row.radio.channels_known)
-  const partialSide = strips.flatMap((strip) => strip.blocks.filter((block) => block.sideUnknown).flatMap((block) => block.users))
+  const partial = strips.flatMap((strip) => strip.blocks.filter((block) => block.sideUnknown))
   const mixed = strips.flatMap((strip) => strip.ticks.filter((tick) => tick.state === 'mixed').map((tick) => tick.channel))
 
   return (
@@ -308,7 +303,7 @@ export function Radios() {
           <div className="radios-strips">
             {strips.map((strip) => <ChannelStrip key={strip.band} strip={strip} />)}
           </div>
-          {(dfsUnreported.length > 0 || listUnreported.length > 0 || mixed.length > 0 || partialSide.length > 0) && (
+          {(dfsUnreported.length > 0 || listUnreported.length > 0 || mixed.length > 0 || partial.length > 0) && (
             <div className="radios-caveat">
               {dfsUnreported.length > 0 && (
                 <span>
@@ -318,11 +313,11 @@ export function Radios() {
               {listUnreported.length > 0 && (
                 <span>{listUnreported.length === 1 ? 'The channel list of' : 'The channel lists of'} {names(listUnreported)} {listUnreported.length === 1 ? 'is' : 'are'} not reported.</span>
               )}
-              {partialSide.length > 0 && (
-                <span>
-                  {partialSide.join(' and ')} {partialSide.length === 1 ? 'is' : 'are'} on a 40 MHz channel whose secondary side is not reported, so only the primary 20 MHz is drawn.
+              {partial.map((block) => (
+                <span key={`${block.channel}/${block.users.join()}`}>
+                  {block.users.join(' and ')} {block.users.length === 1 ? 'is' : 'are'} on {partialPlacement(block)}, so only the primary 20 MHz is drawn.
                 </span>
-              )}
+              ))}
               {mixed.length > 0 && (
                 <span>{mixed.length === 1 ? 'Channel' : 'Channels'} {mixed.join(', ')} {mixed.length === 1 ? 'is' : 'are'} restricted on some of these radios only.</span>
               )}
@@ -360,6 +355,31 @@ export function Radios() {
             empty={filtered ? 'No radios match these filters.' : 'No radios are reported.'}
           />
         </section>
+      )}
+
+      {data && (
+        <ChannelAnalyser
+          radios={rows.map((row) => ({ id: radioID(row.deviceID, row.radio.radio_key), deviceName: row.deviceName, radio: row.radio,
+            canScan: canScan(row), utilization: metrics[radioID(row.deviceID, row.radio.radio_key)]?.radio_utilization_pct }))}
+          why={(
+            <WhyPopover label="Why? About neighbouring networks" title="Neighbouring networks">
+              <p>
+                A scan lists the networks this radio could hear at that moment. It cannot see networks out of its
+                range, non-Wi-Fi interference, or how much the neighbours transmit. The controller keeps one scan
+                per radio, so there is no trend; scans run only when you start one.
+              </p>
+              <p>
+                {rows.find((row) => row.radio.analysis)?.radio.analysis?.basis ?? 'Scan congestion is worked out from the networks one scan saw.'}{' '}
+                A network whose width the scan does not report is counted as 40 MHz centred on its channel. The scan
+                does not say which side a 2.4 GHz 40 MHz network&apos;s second half is on, so that is drawn centred too.
+              </p>
+              <p>
+                Utilization is different: the radio measures how busy its own channel was, on every poll. Neither
+                value changes a channel; this is advice only.
+              </p>
+            </WhyPopover>
+          )}
+        />
       )}
     </div>
     {scanTarget && (
@@ -443,7 +463,7 @@ function ChannelStrip({ strip }: { strip: BandStrip }) {
       <div className="radio-band-label" aria-hidden="true">{label}</div>
       <div ref={scroller} className="radio-strip-scroll" data-scroll-x
         {...(overflows ? { tabIndex: 0, role: 'region', 'aria-label': `${label} channel plan, scrolls sideways` } : {})}>
-        <div className="radio-strip" style={{ minWidth: strip.slots * slotMin(strip), maxWidth: strip.slots * SLOT_MAX }}>
+        <div className="radio-strip" style={{ minWidth: strip.slots * slotMin(strip.ticks.map((tick) => tick.channel)), maxWidth: strip.slots * SLOT_MAX }}>
           {strip.blocks.map((block) => (
             <span
               key={`${block.from}-${block.to}-${block.channel}`}
@@ -475,9 +495,15 @@ function ChannelStrip({ strip }: { strip: BandStrip }) {
   )
 }
 
+/** Why a bonded channel in use is drawn as its primary 20 MHz only. */
+function partialPlacement(block: BandStrip['blocks'][number]) {
+  const width = block.widthMHz == null ? 'a bonded channel' : `a ${withUnit(block.widthMHz, 'MHz')} channel`
+  return block.from < 3000 ? `${width} whose secondary side is not reported` : `${width} whose position in the band is not established`
+}
+
 function blockLabel(block: BandStrip['blocks'][number]) {
   const width = block.widthMHz == null ? 'width not reported' : withUnit(block.widthMHz, 'MHz')
-  const side = block.sideUnknown ? '; the secondary channel side is not reported, so only the primary 20 MHz is drawn' : ''
+  const side = block.sideUnknown ? `; ${partialPlacement(block)}, so only the primary 20 MHz is drawn` : ''
   return `In use by ${block.users.join(' and ')}: channel ${block.channel}, ${width}, ${decimal(block.from)}–${withUnit(block.to, 'MHz')}${side}`
 }
 
@@ -487,8 +513,8 @@ function tickLabel(tick: StripTick, strip: BandStrip) {
     ? `in use by ${users.join(' and ') || 'a radio'}`
     : tick.state === 'mixed' ? 'restricted on some radios only'
       : tick.state === 'unknown' ? 'availability not reported' : tick.state
-  const partial = strip.blocks.some((block) => block.channel === tick.channel && block.sideUnknown)
-    ? '; the secondary channel side is not reported, so only the primary 20 MHz is drawn' : ''
+  const partialBlock = strip.blocks.find((block) => block.channel === tick.channel && block.sideUnknown)
+  const partial = partialBlock ? `; ${partialPlacement(partialBlock)}, so only the primary 20 MHz is drawn` : ''
   return `Channel ${tick.channel} · ${withUnit(tick.mhz, 'MHz')}, ${state}${tick.covered && tick.state !== 'in-use' ? ', inside a channel in use' : ''}${strip.band === '5g' ? ', DFS unknown' : ''}${partial}`
 }
 
@@ -501,7 +527,6 @@ const FIT_ORDER = ['airtime', 'interference', 'retry', 'suggested', 'signal']
 /** The table's columns, less every column that is unavailable on every row; `hiddenNote` says which and why. */
 function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, openScan: (row: Row) => void, pageWidth: number) {
   const values = (row: Row) => metrics[radioID(row.deviceID, row.radio.radio_key)] ?? {}
-  const canScan = (row: Row) => row.radio.scan_capability === 'present' && (row.radio.interfaces ?? []).some((iface) => iface.name.trim() !== '')
   const reported = (kinds: MetricKind[]) => rows.some((row) => kinds.some((kind) => metricKnown(values(row)[kind])))
 
   const metricColumn = (key: string, header: string, kinds: MetricKind[], format: (value: number) => string, width = 96): Column<Row> => ({

@@ -554,6 +554,44 @@ export interface RadioScanBSS {
   channel: number
   signal?: number
   width?: number
+  /** The span the scan-v2 score gives this network (internal/radio/score.go OccupiedSpan); a chart draws exactly what was scored. */
+  span_from_mhz: number
+  span_to_mhz: number
+  /** The width drawn and scored: the reported one, or 40 MHz when the scan does not report it. */
+  span_width_mhz: number
+  span_width_known: boolean
+  /** The scan does not establish where the span lies: an unknown width (40 MHz assumed), a 2.4 GHz 40 MHz network
+   *  (secondary side not reported), a 6 GHz 320 MHz network in both channelisations, or a width no standard block
+   *  allows on that primary. The span is then centred on the primary. */
+  span_placement_estimated?: boolean
+}
+
+/** One channel of the radio's list against the latest completed scan. */
+export interface RadioChannelRollup {
+  band?: string
+  channel: number
+  mhz: number
+  availability: 'enabled' | 'restricted' | 'unknown'
+  /** Networks whose primary channel is this one. */
+  networks: number
+  /** Networks whose span covers any of this channel's 20 MHz, those on it included. */
+  overlapping: number
+  strongest_dbm?: number
+  unknown_signal: number
+  widths: { mhz: number; networks: number }[]
+  unknown_width: number
+  /** Scan congestion, 0–100, higher is busier. Only for an enabled channel; null otherwise. Not airtime, not a percentage. */
+  congestion: number | null
+}
+
+/** The per-channel roll-up of one stored scan: a snapshot dated `observed_at`, whatever its age. */
+export interface RadioChannelAnalysis {
+  basis: string
+  channels: RadioChannelRollup[]
+  /** Networks whose primary channel is not in the radio's channel list. */
+  unlisted: number
+  scan_id: number
+  observed_at: number
 }
 
 export interface RadioScan {
@@ -594,6 +632,8 @@ export interface RadioView {
   scan_capability: 'present' | 'absent' | 'not-observable' | 'unknown'
   latest_scan?: RadioScan
   latest_observations: RadioScanBSS[]
+  /** Present when the latest scan completed. */
+  analysis?: RadioChannelAnalysis
   suggested?: RadioSuggestion
 }
 

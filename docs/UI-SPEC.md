@@ -463,8 +463,10 @@ screen, forever.
 Scatter/bubble/map forms use only the **first three slots** all-pairs; beyond
 that, facet.
 
-Sequential (heatmaps — the Channel Plan grid, the TX-retries timeline): one hue,
-light→dark blue ramp. Diverging (only where polarity is real): blue↔red with a
+Sequential (heatmaps — the Channel Plan grid, the TX-retries timeline, the
+scan-congestion strip): one hue, a blue ramp that runs from the surface toward
+full `--series-1`, so more is always further from the surface: darker on light,
+brighter on dark. Diverging (only where polarity is real): blue↔red with a
 gray midpoint.
 
 ### Type & density
@@ -1146,6 +1148,10 @@ button that cannot work.
 - Filter chips and the Columns menu are keyboard operable; the grid supports
   arrow-key row movement.
 - Focus rings visible on the dark surface (`--accent` at 2px, 2px offset).
+  Where a scroller would clip an offset ring and the element also shows a
+  selection (the heat strip's cells), focus is a 2px dashed `--text-primary`
+  outline inset inside the solid selection ring, so the two read apart on
+  every step of the ramp.
 - Respect `prefers-reduced-motion` — every transition (panel, sheet, popover)
   has a static path; the three motion tokens are 0 ms under it.
 - Dark is the primary theme, but light must be a real, separately validated

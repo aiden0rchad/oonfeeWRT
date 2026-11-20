@@ -59,8 +59,24 @@ type radioView struct {
 	ChannelsKnown       bool                 `json:"channels_known"`
 	ScanCapability      string               `json:"scan_capability"`
 	LatestScan          *model.RadioScan     `json:"latest_scan,omitempty"`
-	LatestObservations  []model.RadioScanBSS `json:"latest_observations"`
+	LatestObservations  []observationView    `json:"latest_observations"`
+	Analysis            *channelAnalysisView `json:"analysis,omitempty"`
 	Suggested           *radioSuggestionView `json:"suggested,omitempty"`
+}
+
+// observationView is one stored scan row with the span the score gives it, so
+// a chart draws exactly what was scored.
+type observationView struct {
+	model.RadioScanBSS
+	radio.Span
+}
+
+// channelAnalysisView is the per-channel roll-up of the latest completed scan.
+// It is a snapshot of that one scan, whatever its age; ObservedAt says when.
+type channelAnalysisView struct {
+	radio.ChannelAnalysis
+	ScanID     int64 `json:"scan_id"`
+	ObservedAt int64 `json:"observed_at"`
 }
 
 type radioSuggestionView struct {
@@ -138,7 +154,7 @@ func (s *Server) handleRadios(w http.ResponseWriter, r *http.Request) {
 				InventoryObservedAt: state.InventoryObservedAt,
 				ChannelsObservedAt:  state.FrequenciesObservedAt, Stale: status.Stale || !statusKnown,
 				ChannelsKnown: state.FrequenciesKnown, ScanCapability: caps.State(capability.FeatRadioScan).String(),
-				LatestObservations: []model.RadioScanBSS{}}
+				LatestObservations: []observationView{}}
 			if !state.FrequenciesKnown {
 				response.Gaps = append(response.Gaps, fmt.Sprintf("device:%d/%s: channel list is unknown", device.ID, state.Key))
 			}
@@ -147,10 +163,24 @@ func (s *Server) handleRadios(w http.ResponseWriter, r *http.Request) {
 			}
 			scan, observations, err := s.Store.LatestRadioScan(r.Context(), model.RadioKey{DeviceID: device.ID, Section: state.Key})
 			if err == nil {
-				view.LatestScan, view.LatestObservations = &scan, observations
+				rows := scanRows(observations)
+				// One candidate list for the roll-up and the suggestion: a PHY can list
+				// frequencies of several bands, and a suggestion off the radio's band
+				// would have no place on its heat strip.
+				band := radioBand(inventory)
+				candidates, bandResolved := bandFrequencies(band, state.Frequencies)
+				view.LatestScan = &scan
+				for _, observation := range observations {
+					view.LatestObservations = append(view.LatestObservations,
+						observationView{RadioScanBSS: observation, Span: radio.OccupiedSpan(observation.MHz, observation.Width)})
+				}
+				if scan.Status == model.RadioScanCompleted && scan.FinishedAt != nil {
+					view.Analysis = &channelAnalysisView{ScanID: scan.ID, ObservedAt: *scan.FinishedAt,
+						ChannelAnalysis: radio.AnalyseChannels(candidates, state.FrequenciesKnown, rows)}
+				}
 				if scan.Status == model.RadioScanCompleted && freshRadioScan(now, scan.FinishedAt) &&
-					!view.Stale && freshRadioChannelPlan(now, state) {
-					suggestions := radio.ScoreChannels(state.Frequencies, scanRows(observations))
+					!view.Stale && freshRadioChannelPlan(now, state) && bandResolved {
+					suggestions := radio.ScoreChannels(candidates, rows)
 					if len(suggestions) > 0 {
 						sort.Slice(suggestions, func(i, j int) bool {
 							if suggestions[i].Score == suggestions[j].Score {
@@ -161,6 +191,10 @@ func (s *Server) handleRadios(w http.ResponseWriter, r *http.Request) {
 						view.Suggested = &radioSuggestionView{Suggestion: suggestions[0],
 							ScanID: scan.ID, ObservedAt: *scan.FinishedAt}
 					}
+				} else if scan.Status == model.RadioScanCompleted && !bandResolved {
+					response.Gaps = append(response.Gaps, fmt.Sprintf(
+						"device:%d/%s: RF suggestion unavailable because the radio's band is not reported and its channel list spans several bands",
+						device.ID, state.Key))
 				} else if scan.Status == model.RadioScanCompleted {
 					response.Gaps = append(response.Gaps, fmt.Sprintf(
 						"device:%d/%s: RF suggestion unavailable because the scan, radio state, or channel plan is stale",
@@ -180,6 +214,44 @@ func (s *Server) handleRadios(w http.ResponseWriter, r *http.Request) {
 
 const radioSuggestionMaxAge = 24 * time.Hour
 const radioChannelPlanMaxAge = 15 * time.Minute
+
+// radioBand is the radio's band: the configured one, else the band of its
+// unambiguous current frequency, else "".
+func radioBand(inventory radio.InventoryRadio) string {
+	if inventory.Band != "" {
+		return inventory.Band
+	}
+	if inventory.CurrentMHz != nil && !inventory.CurrentAmbiguous {
+		return radio.BandForMHz(*inventory.CurrentMHz)
+	}
+	return ""
+}
+
+// bandFrequencies is the part of a channel list in the radio's band. With no
+// band it is the whole list, resolved only when the list is of one band.
+func bandFrequencies(band string, frequencies []radio.Frequency) ([]radio.Frequency, bool) {
+	bandOf := func(frequency radio.Frequency) string {
+		if frequency.Band != "" {
+			return frequency.Band
+		}
+		return radio.BandForMHz(frequency.MHz)
+	}
+	if band == "" {
+		for _, frequency := range frequencies {
+			if bandOf(frequency) != bandOf(frequencies[0]) {
+				return frequencies, false
+			}
+		}
+		return frequencies, true
+	}
+	out := make([]radio.Frequency, 0, len(frequencies))
+	for _, frequency := range frequencies {
+		if bandOf(frequency) == band {
+			out = append(out, frequency)
+		}
+	}
+	return out, true
+}
 
 func freshRadioScan(now time.Time, finishedAt *int64) bool {
 	if finishedAt == nil {

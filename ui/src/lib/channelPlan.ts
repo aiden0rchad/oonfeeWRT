@@ -1,4 +1,5 @@
 import type { ChannelPlanState, RadioChannel, RadioView } from './api'
+import bondedBlocks from './bondedBlocks.json'
 
 /** A channel's state across the radios of one band. `mixed`: restricted on some of the radios that report it, not all. */
 export type TickState = ChannelPlanState | 'mixed'
@@ -25,7 +26,8 @@ export interface StripBlock {
   /** The occupied span in MHz, as it is (never clipped). `left` and `width` draw it at its real MHz position. */
   from: number
   to: number
-  /** A 40 MHz 2.4 GHz channel whose secondary side is not reported: only the primary 20 MHz is drawn. */
+  /** A bonded channel whose placement is not established (a bare 2.4 GHz "HT40", or a 5/6 GHz width no single
+   *  standard block holds on that primary): only the primary 20 MHz is drawn. */
   sideUnknown: boolean
   left: number
   width: number
@@ -59,24 +61,34 @@ export function htmodeWidth(htmode?: string): number | null {
   return match ? Number(match[1]) : null
 }
 
+/** The bonded blocks of 5 and 6 GHz as [lowest MHz, width], written from the controller's own table (internal/radio). */
+const BONDED_BLOCKS: Record<string, number[][]> = { '5g': bondedBlocks['5g'], '6g': bondedBlocks['6g'] }
+
 /**
- * The MHz span of a channel in use. On 5 and 6 GHz a bonded channel is the aligned block of the standard
- * channelisation that holds the primary channel (5 GHz: from 5170 MHz below channel 149, from 5735 MHz above;
- * 6 GHz: from 5945 MHz). On 2.4 GHz a 40 MHz channel lies above or below the primary as "HT40+" or "HT40-" say;
- * a bare "HT40" does not say which, so only the primary 20 MHz is placed.
+ * The MHz span of a channel in use, placed by the same rule the controller places a scanned network by. On 5 and
+ * 6 GHz a bonded channel is the standard block that holds the primary as one of its 20 MHz channels, when exactly
+ * one does. On 2.4 GHz a 40 MHz channel lies above or below the primary as "HT40+" or "HT40-" say. Where the
+ * placement is not established (a bare "HT40", a 6 GHz 320 MHz primary inside both channelisations, a width no block
+ * allows there), only the primary 20 MHz is placed and `sideUnknown` says so.
  */
 export function occupiedSpan(band: string, mhz: number, htmode?: string): { from: number; to: number; sideUnknown: boolean } {
-  const width = htmodeWidth(htmode) ?? 20
-  if (width <= 20) return { from: mhz - 10, to: mhz + 10, sideUnknown: false }
+  const width = Math.min(320, htmodeWidth(htmode) ?? 20)
+  const primary = { from: mhz - 10, to: mhz + 10 }
+  if (width <= 20) return { ...primary, sideUnknown: false }
   if (band === '2g') {
-    if (htmode?.endsWith('+')) return { from: mhz - 10, to: mhz + width - 10, sideUnknown: false }
-    if (htmode?.endsWith('-')) return { from: mhz - width + 10, to: mhz + 10, sideUnknown: false }
-    return { from: mhz - 10, to: mhz + 10, sideUnknown: true }
+    if (htmode?.endsWith('+')) return { from: mhz - 10, to: mhz + 30, sideUnknown: false }
+    if (htmode?.endsWith('-')) return { from: mhz - 30, to: mhz + 10, sideUnknown: false }
+    return { ...primary, sideUnknown: true }
   }
-  const base = band === '6g' ? 5945 : mhz >= 5735 ? 5735 : 5170
-  const from = base + Math.floor((mhz - base) / width) * width
-  return { from, to: from + width, sideUnknown: false }
+  const holding = (BONDED_BLOCKS[band] ?? []).filter(([from, size]) => size === width && mhz > from && mhz < from + size && (mhz - from) % 20 === 10)
+  if (holding.length !== 1) return { ...primary, sideUnknown: true }
+  const [from, size] = holding[0]
+  return { from, to: from + size, sideUnknown: false }
 }
+
+/** Whether a span covers any of these channels' 20 MHz, the interval the controller scores a channel on. */
+export const overlapsChannels = (centres: number[], from: number, to: number) =>
+  centres.some((mhz) => Math.min(mhz + 10, to) > Math.max(mhz - 10, from))
 
 function combine(states: ChannelPlanState[]): TickState {
   if (states.includes('in-use')) return 'in-use'
@@ -86,6 +98,74 @@ function combine(states: ChannelPlanState[]): TickState {
   if (states.every((state) => state === 'unknown')) return 'unknown'
   return 'enabled'
 }
+
+/** A channel slot on a strip: never narrower than its widest label needs (three-digit channels need more room per
+ *  slot than two-digit ones), never so wide that the strip reads as empty. */
+export const SLOT_MAX = 44
+export const slotMin = (channels: number[]) => channels.some((channel) => channel >= 100) ? 27 : 20
+
+/** A band's horizontal axis: runs of reported channels, linear in MHz inside a run, one empty slot between runs. */
+export interface StripAxis {
+  segments: Array<{ from: number; to: number }>
+  offsets: number[]
+  /** Total MHz drawn, gaps included. */
+  length: number
+  spacing: number
+}
+
+/**
+ * The axis for these channel centres. A span that covers one of the channels' 20 MHz (the interval the controller
+ * scores a channel on) is drawn whole: the run that holds its `home` frequency, or failing that the run of the first
+ * channel it covers, reaches as far as the span does. Runs are chosen before any is extended, so the result does not
+ * depend on the order of the spans; runs that then touch are one run. Other spans are left off the axis.
+ */
+export function stripAxis(band: string, centres: number[], spans: Array<{ home: number; from: number; to: number }> = []): StripAxis {
+  const spacing = spacingOf(band)
+  const sorted = [...centres].sort((a, b) => a - b)
+  // Segments in MHz, each from half a channel below its first centre to half a channel above its last.
+  const segments: Array<{ from: number; to: number }> = []
+  for (const mhz of sorted) {
+    const last = segments.at(-1)
+    const gap = last ? mhz - (last.to - spacing / 2) : 0
+    if (last && gap <= breakOf(band) && gap % spacing === 0) last.to = mhz + spacing / 2
+    else segments.push({ from: mhz - spacing / 2, to: mhz + spacing / 2 })
+  }
+  const holds = (segment: { from: number; to: number }, mhz: number) => mhz >= segment.from && mhz <= segment.to
+  const reach = spans.flatMap((span) => {
+    const first = sorted.find((mhz) => overlapsChannels([mhz], span.from, span.to))
+    if (first == null) return []
+    const home = segments.find((segment) => holds(segment, span.home)) ?? segments.find((segment) => holds(segment, first))
+    return home ? [{ home, span }] : []
+  })
+  for (const { home, span } of reach) {
+    home.from = Math.min(home.from, span.from)
+    home.to = Math.max(home.to, span.to)
+  }
+  // Extended runs that now touch or overlap are one run.
+  segments.sort((a, b) => a.from - b.from)
+  const merged: Array<{ from: number; to: number }> = []
+  for (const segment of segments) {
+    const last = merged.at(-1)
+    if (last && segment.from <= last.to) last.to = Math.max(last.to, segment.to)
+    else merged.push({ ...segment })
+  }
+  const offsets: number[] = []
+  let length = 0
+  merged.forEach((segment, index) => {
+    if (index > 0) length += spacing
+    offsets.push(length)
+    length += segment.to - segment.from
+  })
+  return { segments: merged, offsets, length, spacing }
+}
+
+/** The index of the run that holds this frequency, or -1. */
+export const axisSegment = (axis: StripAxis, mhz: number) =>
+  axis.segments.findIndex((segment) => mhz >= segment.from && mhz <= segment.to)
+
+/** A frequency's position along the axis, 0..1, measured inside run `index`. */
+export const axisAt = (axis: StripAxis, mhz: number, index: number) =>
+  (axis.offsets[index] + mhz - axis.segments[index].from) / axis.length
 
 /**
  * One strip for the radios of one band. Ticks are the channels any of them reports (and each radio's current
@@ -110,42 +190,14 @@ export function bandStrip(band: string, radios: StripRadio[]): BandStrip {
   const sorted = [...byChannel.entries()].map(([channel, entry]) => ({ channel, ...entry })).sort((a, b) => a.mhz - b.mhz)
   if (sorted.length === 0) return { band, ticks: [], blocks: [], slots: 0 }
 
-  // Segments in MHz, each from half a channel below its first centre to half a channel above its last.
-  const segments: Array<{ from: number; to: number }> = []
-  for (const { mhz } of sorted) {
-    const last = segments.at(-1)
-    const gap = last ? mhz - (last.to - spacing / 2) : 0
-    if (last && gap <= breakOf(band) && gap % spacing === 0) last.to = mhz + spacing / 2
-    else segments.push({ from: mhz - spacing / 2, to: mhz + spacing / 2 })
-  }
   // A run reaches as far as the bandwidth in use does, so no fill is cut short at the run's edge.
-  for (const { radio } of radios) {
+  const axis = stripAxis(band, sorted.map(({ mhz }) => mhz), radios.flatMap(({ radio }) => {
     const current = currentOf(radio)
-    if (!current) continue
-    const span = occupiedSpan(band, current.mhz, radio.htmode)
-    const home = segments.find((segment) => current.mhz >= segment.from && current.mhz <= segment.to)
-    if (!home) continue
-    home.from = Math.min(home.from, span.from)
-    home.to = Math.max(home.to, span.to)
-  }
-  // Extended runs that now touch or overlap are one run.
-  segments.sort((a, b) => a.from - b.from)
-  const merged: Array<{ from: number; to: number }> = []
-  for (const segment of segments) {
-    const last = merged.at(-1)
-    if (last && segment.from <= last.to) last.to = Math.max(last.to, segment.to)
-    else merged.push({ ...segment })
-  }
-  segments.splice(0, segments.length, ...merged)
-  const offsets: number[] = []
-  let length = 0
-  segments.forEach((segment, index) => {
-    if (index > 0) length += spacing
-    offsets.push(length)
-    length += segment.to - segment.from
-  })
-  const segmentOf = (mhz: number) => segments.findIndex((segment) => mhz >= segment.from && mhz <= segment.to)
-  const at = (mhz: number, index: number) => (offsets[index] + mhz - segments[index].from) / length
+    return current ? [{ home: current.mhz, ...occupiedSpan(band, current.mhz, radio.htmode) }] : []
+  }))
+  const { length } = axis
+  const segmentOf = (mhz: number) => axisSegment(axis, mhz)
+  const at = (mhz: number, index: number) => axisAt(axis, mhz, index)
 
   const blocks: StripBlock[] = []
   // The fill is drawn at its real MHz coordinates; labels are placed on their own.

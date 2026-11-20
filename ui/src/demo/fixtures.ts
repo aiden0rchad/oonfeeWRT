@@ -1,7 +1,9 @@
 import type {
   Client, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow,
-  PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadiosResponse, Series, Site, SpeedTestCollection, TopologyEdge, TopologySnapshot,
+  PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadiosResponse, RadioScanBSS, Series, Site, SpeedTestCollection,
+  TopologyEdge, TopologySnapshot,
 } from '../lib/api'
+import demoScans from './radioScans.json'
 import type { AlertResponse } from '../lib/alerts'
 
 // Original synthetic fixtures. No captured controller responses or identities.
@@ -287,6 +289,33 @@ export function topology(from = demoNow - day * 1000, to = demoNow): TopologySna
   }
 }
 
+/** The demo's stored scans (radioScans.json): their spans and roll-ups are this controller's own output for them, kept
+ *  equal by a Go test. Each scan's channel list is also the radio's channel list, so the plan and the roll-up agree. */
+const storedScans = demoScans.scans as Array<{
+  device_id: number; radio_key: string; minutes_ago: number
+  channels: Array<{ channel: number; mhz: number; availability: 'enabled' | 'restricted' | 'unknown' }>
+  observations: Array<Omit<RadioScanBSS, 'scan_id'>>
+  analysis: Omit<RadioChannelAnalysis, 'scan_id' | 'observed_at'>
+}>
+
+const scanAvailability = (deviceID: number, radioKey: string, channel: number) =>
+  storedScans.find((scan) => scan.device_id === deviceID && scan.radio_key === radioKey)?.channels
+    .find((row) => row.channel === channel)?.availability ?? 'enabled'
+
+function storedScan(deviceID: number, radioKey: string) {
+  const index = storedScans.findIndex((scan) => scan.device_id === deviceID && scan.radio_key === radioKey)
+  if (index < 0) return {}
+  const scan = storedScans[index]
+  const id = 700 + index
+  const finishedAt = demoNow - scan.minutes_ago * 60_000
+  return {
+    latest_scan: { id, radio: { device_id: deviceID, radio_key: radioKey }, started_at: finishedAt - 9_000, finished_at: finishedAt,
+      status: 'completed' as const, detail: {} },
+    latest_observations: scan.observations.map((row) => ({ ...row, scan_id: id })),
+    analysis: { ...scan.analysis, scan_id: id, observed_at: finishedAt },
+  }
+}
+
 export const radios: RadiosResponse = {
   generated_at: demoNow, gaps: [], devices: devices.filter((device) => device.functions?.includes('ap')).map((device) => ({
     device_id: device.id, name: device.name, status: { observed_at: demoNow, last_poll_ok: true, consecutive_failures: 0, stale: false },
@@ -295,11 +324,13 @@ export const radios: RadiosResponse = {
       return { radio_key: `radio${index}`, up: true, band: index === 0 ? '5g' : '2g', configured_channel: String(currentChannel),
         htmode: index === 0 ? 'VHT80' : 'HT20', current_channel: currentChannel, current_mhz: index === 0 ? 5000 + currentChannel * 5 : 2407 + currentChannel * 5,
         inventory_observed_at: demoNow, channels_observed_at: demoNow, stale: false, interfaces: [{ name: `phy${index}-ap0`, mode: 'ap' }], channels_known: true,
-        channels: (index === 0 ? [36, 40, 44, 48, 52, 56, 60, 64, 149, 153, 157, 161] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]).map((channel) => ({
-          band: index === 0 ? '5g' : '2g', channel, mhz: index === 0 ? 5000 + channel * 5 : 2407 + channel * 5,
-          state: channel === currentChannel ? 'in-use' as const : 'enabled' as const, availability: 'enabled' as const, in_use: channel === currentChannel,
-          restricted: false, dfs: index === 0 && channel >= 52 && channel <= 64, excluded: false, flags: [],
-        })), scan_capability: 'absent' as const, latest_observations: [],
+        channels: (index === 0 ? [36, 40, 44, 48, 52, 56, 60, 64, 149, 153, 157, 161] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]).map((channel) => {
+          const availability = scanAvailability(device.id, `radio${index}`, channel)
+          return { band: index === 0 ? '5g' : '2g', channel, mhz: index === 0 ? 5000 + channel * 5 : 2407 + channel * 5,
+            state: channel === currentChannel ? 'in-use' as const : availability, availability, in_use: channel === currentChannel,
+            restricted: availability === 'unknown' ? null : availability === 'restricted',
+            dfs: index === 0 && channel >= 52 && channel <= 64, excluded: false, flags: [] }
+        }), scan_capability: 'absent' as const, latest_observations: [], ...storedScan(device.id, `radio${index}`),
       }
     }),
   })),
