@@ -357,6 +357,53 @@ func TestDeleteDevicePurgesTelemetryBeforeSQLiteReusesItsID(t *testing.T) {
 	}
 }
 
+// A removed router's rollups leave with it in the deletion's own transaction.
+// The orphan sweep that follows the commit may fail (it is only logged), and
+// rollups name their series by number alone: the next device's series can be
+// handed the freed number and would read the old router's history as its own.
+func TestDeleteDeviceRemovesRollupsEvenWhenTheOrphanSweepFails(t *testing.T) {
+	ctx := context.Background()
+	d := openDaemon(t)
+	at := int64(1)
+	old := &store.Device{MAC: "02:00:00:00:0e:21", Host: "192.0.2.21", Name: "old", Role: "ap", AdoptedAt: &at}
+	if err := d.Store.UpsertDevice(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().Truncate(telemetry.DefaultWindow).Add(-telemetry.DefaultWindow)
+	m := telemetry.NewMaintainer(d.Store, d.Samples, quietLogger())
+	m.Lifecycle = &d.telemetryLifecycle
+	m.Now = func() time.Time { return base.Add(2 * telemetry.DefaultWindow) }
+	// The old router's history is in an earlier bucket than anything the
+	// replacement writes, so nothing of the replacement's overwrites it.
+	d.Samples.Gauge(telemetry.SeriesKey{DeviceID: old.ID, Kind: telemetry.KindLoad1},
+		base.Add(-telemetry.DefaultWindow+time.Second).Unix(), 1)
+	m.Tick(ctx)
+	// The sweep fails on any rollup whose series is already gone; rows deleted
+	// while their series still exists pass.
+	if _, err := d.Store.SQL().ExecContext(ctx, `CREATE TRIGGER test_sweep_fails BEFORE DELETE ON rollup_5m
+		WHEN NOT EXISTS (SELECT 1 FROM series WHERE id = OLD.series_id)
+		BEGIN SELECT RAISE(ABORT, 'injected sweep failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.deleteDevice(ctx, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	replacement := &store.Device{MAC: "02:00:00:00:0e:22", Host: "192.0.2.22", Name: "replacement", Role: "ap", AdoptedAt: &at}
+	if err := d.Store.UpsertDevice(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	d.Samples.Gauge(telemetry.SeriesKey{DeviceID: replacement.ID, Kind: telemetry.KindLoad1}, base.Add(2*time.Second).Unix(), 99)
+	m.Tick(ctx)
+	got, err := d.Store.QuerySeries(ctx, replacement.ID, string(telemetry.KindLoad1), "",
+		base.Add(-telemetry.DefaultWindow), base.Add(3*telemetry.DefaultWindow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Points) != 1 || got.Points[0].Avg != 99 || got.Points[0].Cnt != 1 {
+		t.Fatalf("replacement read the removed router's rollups: %+v", got.Points)
+	}
+}
+
 func TestQueuedApplyHonorsCancellationAndRemainsInTheGlobalDrain(t *testing.T) {
 	d := openDaemon(t)
 	blob, err := d.Keys.SealCredential("02:00:00:00:0e:03", "root", "good")

@@ -542,8 +542,8 @@ acknowledgement and rollback boundary as controller-owned sections.
   cannot hold exactly, is refused at creation.
 - **Schema 29 rollup poll spans:** each `rollup_5m` row stores the lowest and
   highest identity of the polls whose readings it aggregates (`poll_first`,
-  `poll_last`; NULL for rows written before v29, holding a reading from no
-  poll, or of a window that lost a reading to a full in-memory ring). An
+  `poll_last`; NULL for rows written before v29 or holding a reading from no
+  poll). An
   identity is a durable generation (`poll_generation`, raised once per daemon
   start) above a per-process sequence, and a flush drains a poll's readings
   all at once, so a later flush's rows for one window come from later polls,
@@ -553,11 +553,22 @@ acknowledgement and rollback boundary as controller-owned sections.
   lies inside it (a replay, even after later flushes were merged), and
   otherwise replaces it with no span (an overlap, an earlier span, a malformed
   or unknown one on either side). The Wi-Fi quality score reads only the rows
-  whose span lies inside the bucket's `poll_radio_split` record. A window whose
-  polls did not all reach the database (its write failed, or a full ring
-  dropped a reading) has that record written again with no span and no
-  reading, ahead of the next write: no span is ever given back, so no score
-  is read from it. Hourly rows carry none.
+  whose span lies inside the bucket's `poll_radio_split` record, and needs its
+  inputs to count as many polls as the record does. A poll reaches the
+  database whole or not at all: one that lost a reading to a full in-memory
+  ring is dropped from every series at the flush, and a flush whose write
+  failed is kept and written again ahead of newer rows at the next tick (in
+  the same transaction, so rows arrive in drain order), for up to 12 attempts,
+  then dropped whole. Polls lost whole (dropped, or still unwritten when the
+  daemon stops) are missing from the record and the inputs alike, as polls
+  that never ran. Rows waiting to be written hold nothing back: a late row in
+  an hour the hourly fold has passed is folded again in the transaction that
+  writes it, and one in an hour whose 5-minute rows were pruned is dropped
+  with every row of that hour in the batch (the hourly row is then the only
+  copy). A failed fold holds back only the 5-minute pruning. A new series
+  first deletes any rollups left under its reused id. A device's removal
+  deletes its rollups in the inventory transaction and its waiting rows with
+  it. Hourly rows carry no span.
 - **Time series**: a dedicated rollup schema in the same SQLite file for v1
   (see §5). Graduate to VictoriaMetrics only if you exceed ~50 devices.
 - **Secrets**: Argon2id derives a key-encryption key from the operator

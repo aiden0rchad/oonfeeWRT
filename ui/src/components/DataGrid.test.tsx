@@ -93,6 +93,84 @@ describe('DataGrid truncation tip with a popover in the cell', () => {
     expect(tipOver(container.querySelector('.cut-name')!)).toBe('alpha access point · radio0')
     expect(tipOver(screen.getByText('Signal −49 dBm'))).toBeNull()
   })
+
+  it('shows no tip for a cell whose only cut-short content is its popover', () => {
+    vi.useFakeTimers()
+    // The popover's trigger label is the one thing wider than its box.
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('details-popover-trigger') ? 200 : 0
+    })
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('details-popover-trigger') ? 80 : 0
+    })
+    const onlyReadings: Column<Row>[] = [
+      { key: 'name', header: 'Name', render: (r) => <span>{r.name}</span> },
+      { key: 'readings', header: 'Readings', render: (r) => <span><DetailsPopover triggerLabel="Readings" title={`Readings · ${r.name}`}>Signal −49 dBm</DetailsPopover></span> },
+    ]
+    const { container } = render(<DataGrid {...base} rows={rows.slice(0, 1)} columns={onlyReadings} />)
+    fireEvent.mouseOver(screen.getByRole('button', { name: 'Readings' }))
+    act(() => { vi.advanceTimersByTime(500) })
+    expect(container.querySelector('.dg-tip')).toBeNull()
+  })
+
+  // The value beside the popover shows whole; only the trigger's label is cut, which makes the box holding both wider
+  // than it is. That is not a cut value, so no tip repeats the value that is already in view, by pointer or by a row
+  // focused from the keyboard.
+  it('shows no tip when only the trigger beside a whole value is cut', () => {
+    vi.useFakeTimers()
+    const wide = (el: HTMLElement) => el.classList.contains('details-popover-trigger') || el.classList.contains('band-and-details')
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) { return wide(this) ? 200 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return wide(this) ? 80 : 0 })
+    const matches = Element.prototype.matches
+    vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+      return selector === ':focus-visible' ? this === document.activeElement : matches.call(this, selector)
+    })
+    const mixed: Column<Row>[] = [{
+      key: 'band', header: 'Band',
+      render: (r) => <span className="band-and-details">5 GHz<DetailsPopover triggerLabel="Details" title={`Details · ${r.name}`}>Signal −49 dBm</DetailsPopover></span>,
+    }]
+    const { container } = render(<DataGrid {...base} rows={rows.slice(0, 1)} columns={mixed} />)
+    fireEvent.mouseOver(screen.getByText('5 GHz'))
+    act(() => { vi.advanceTimersByTime(500) })
+    expect(container.querySelector('.dg-tip')).toBeNull()
+    act(() => { container.querySelector<HTMLElement>('tbody tr[data-row]')!.focus() })
+    act(() => { vi.advanceTimersByTime(500) })
+    expect(container.querySelector('.dg-tip')).toBeNull()
+  })
+
+  // The value itself runs past the cell, though its wrapper (wider than the cell) holds it whole: it is cut, and its
+  // tip shows, by pointer and by a row focused from the keyboard.
+  it('shows the tip when the value beside a popover runs past the cell', () => {
+    vi.useFakeTimers()
+    const matches = Element.prototype.matches
+    vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+      return selector === ':focus-visible' ? this === document.activeElement : matches.call(this, selector)
+    })
+    const rect = (left: number, right: number) => ({ left, right, width: right - left, top: 0, bottom: 20, height: 20, x: left, y: 0, toJSON: () => ({}) }) as DOMRect
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return this.classList.contains('band-and-details') ? rect(0, 400) : rect(0, 100)
+    })
+    const range = Range.prototype as Range & { getBoundingClientRect?: () => DOMRect }
+    const had = Object.prototype.hasOwnProperty.call(range, 'getBoundingClientRect')
+    const original = range.getBoundingClientRect
+    range.getBoundingClientRect = () => rect(0, 300)
+    try {
+      const mixed: Column<Row>[] = [{
+        key: 'band', header: 'Band',
+        render: (r) => <span className="band-and-details">5 GHz<DetailsPopover triggerLabel="Details" title={`Details · ${r.name}`}>Signal −49 dBm</DetailsPopover></span>,
+      }]
+      const { container } = render(<DataGrid {...base} rows={rows.slice(0, 1)} columns={mixed} />)
+      fireEvent.mouseOver(screen.getByText('5 GHz'))
+      act(() => { vi.advanceTimersByTime(500) })
+      expect(container.querySelector('.dg-tip')?.textContent).toBe('5 GHz')
+      fireEvent.mouseLeave(container.querySelector('tbody')!)
+      act(() => { container.querySelector<HTMLElement>('tbody tr[data-row]')!.focus() })
+      expect(container.querySelector('.dg-tip')?.textContent).toBe('Band: 5 GHz')
+    } finally {
+      if (had) range.getBoundingClientRect = original
+      else delete (range as { getBoundingClientRect?: unknown }).getBoundingClientRect
+    }
+  })
 })
 
 describe('DataGrid', () => {

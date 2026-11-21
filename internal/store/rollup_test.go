@@ -78,6 +78,48 @@ func TestWriteRollupsCreatesSeriesOnce(t *testing.T) {
 	}
 }
 
+// Rollups name their series by number alone, and SQLite hands a freed number to
+// the next series. Rows left under a number whose series is gone (a database
+// from before device removal deleted its rollups in its own transaction, or a
+// restored one, with the orphan sweep failed) are not the new series' history.
+func TestWriteRollupsGivesANewSeriesNoStaleRowsUnderItsNumber(t *testing.T) {
+	ctx := context.Background()
+	db := open(t)
+	seedDevices(t, db, 1)
+	base := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Hour).Unix()
+	if err := db.WriteRollups(ctx, rows(1, "load1", "", base, [4]float64{1, 1, 1, 1})); err != nil {
+		t.Fatal(err)
+	}
+	var stale int64
+	if err := db.SQL().QueryRowContext(ctx, `SELECT MAX(id) + 1 FROM series`).Scan(&stale); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"rollup_5m", "rollup_1h"} {
+		if _, err := db.SQL().ExecContext(ctx, `INSERT INTO `+table+` (series_id, ts, avg, min, max, cnt) VALUES (?, ?, 9, 9, 9, 9)`, stale, base); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.WriteRollups(ctx, rows(1, "mem_pct", "", base+300, [4]float64{40, 40, 40, 1})); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := db.SQL().QueryRowContext(ctx, `SELECT id FROM series WHERE device_id = 1 AND kind = 'mem_pct'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if id != stale {
+		t.Fatalf("the new series got number %d, not the freed %d; the test shows nothing", id, stale)
+	}
+	for _, table := range []string{"rollup_5m", "rollup_1h"} {
+		var n int
+		if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE series_id = ? AND cnt = 9`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatalf("%s: the new series kept %d stale rows", table, n)
+		}
+	}
+}
+
 func TestWriteRollupsSkipsOnlyRowsWhoseDeviceWasDeleted(t *testing.T) {
 	ctx := context.Background()
 	db := open(t)
@@ -844,6 +886,69 @@ func TestFoldHourlyNeverShrinksAnHour(t *testing.T) {
 	if cnt != 12 || avg != 5.5 {
 		t.Fatalf("re-folding from a partial hour rewrote it: avg=%v cnt=%d, "+
 			"want the original 5.5/12", avg, cnt)
+	}
+}
+
+// A late row (a retried flush, a clock stepped back) lands after its hour was
+// folded: the hour is folded again as it lands, with no fold to wait for. One
+// that lands after its hour's 5-minute rows were pruned is dropped with the
+// rest of that hour's rows: folding it alone would overwrite the hourly row,
+// the hour's only copy, with a part of the hour.
+func TestWriteRollupsFoldsALateRowsHourAndDropsAPrunedOnes(t *testing.T) {
+	ctx := context.Background()
+	db := open(t)
+	seedDevices(t, db, 1)
+	hour := time.Date(2026, 8, 13, 9, 0, 0, 0, time.UTC).Unix()
+	hourly := func(ts int64) (avg float64, cnt int) {
+		t.Helper()
+		if err := db.SQL().QueryRowContext(ctx, `SELECT r.avg, r.cnt FROM rollup_1h r JOIN series s ON s.id = r.series_id
+			WHERE s.kind = 'sys_load1' AND r.ts = ?`, ts).Scan(&avg, &cnt); err != nil {
+			t.Fatal(err)
+		}
+		return avg, cnt
+	}
+	write := func(ts int64, v float64) {
+		t.Helper()
+		if err := db.WriteRollups(ctx, []RollupRow{
+			{DeviceID: 1, Kind: "sys_load1", TS: ts, Avg: v, Min: v, Max: v, Cnt: 1},
+			{DeviceID: 1, Kind: "sys_mem_pct", TS: ts, Avg: v, Min: v, Max: v, Cnt: 1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(hour, 10)
+	write(hour+3600, 20)
+	if err := db.FoldHourly(ctx, time.Unix(hour+7200, 0)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Folded hour: the late row is in the hourly row straight away.
+	write(hour+300, 70)
+	if avg, cnt := hourly(hour); cnt != 2 || avg != 40 {
+		t.Fatalf("late row in a folded hour: hourly avg=%v cnt=%d, want 40/2", avg, cnt)
+	}
+
+	// Pruned hour: the late rows are dropped, every series of the hour, and the
+	// hourly row stays as folded.
+	if _, err := db.SQL().ExecContext(ctx, `DELETE FROM rollup_5m WHERE ts < ?`, hour+3600); err != nil {
+		t.Fatal(err)
+	}
+	write(hour+600, 100)
+	var left int
+	if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM rollup_5m WHERE ts < ?`, hour+3600).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Fatalf("%d late rows written into a pruned hour", left)
+	}
+	if err := db.FoldHourly(ctx, time.Unix(hour+7200, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if avg, cnt := hourly(hour); cnt != 2 || avg != 40 {
+		t.Fatalf("pruned hour rewritten: hourly avg=%v cnt=%d, want 40/2", avg, cnt)
+	}
+	if _, cnt := hourly(hour + 3600); cnt != 1 {
+		t.Fatalf("next hour's count %d, want 1", cnt)
 	}
 }
 

@@ -573,28 +573,46 @@ export function DataGrid<T>({
   // A popover panel opened from a cell lives inside it in the document but is not its value: it is neither what makes
   // a value cut short nor part of the tip's text, and pointing at it shows no tip.
   const POPOVER_PANEL = '.details-popover-panel'
-  // A value is cut short when its cell, or anything inside it, is wider than its box. MAC and IP never are.
+  // A value is cut short when its cell, or anything inside it, is wider than its box. MAC and IP never are. A popover
+  // (its trigger too) is a control beside the value: a cut trigger label is not a cut value, and a box holding one is
+  // cut only when its own text runs past what shows of it: its own edge if it clips, and the cell's, which always does.
   const clipped = (td: HTMLElement) => {
     if (td.dataset.kind === 'mac' || td.dataset.kind === 'ip') return false
     const inner = td.firstElementChild as HTMLElement | null
     if (!inner) return false
     // A visually hidden fact (the date in a grouped Logs time cell) is 1 px wide by design, not cut short.
-    return [inner, ...Array.from(inner.querySelectorAll<HTMLElement>('*'))]
-      .some((el) => !el.classList.contains('dg-sr-only') && !el.closest(POPOVER_PANEL) && el.scrollWidth > el.clientWidth + 1)
+    return [inner, ...Array.from(inner.querySelectorAll<HTMLElement>('*'))].some((el) => {
+      if (el.classList.contains('dg-sr-only') || el.closest('.details-popover')) return false
+      if (!el.querySelector('.details-popover')) return el.scrollWidth > el.clientWidth + 1
+      const clips = [td, inner, ...(getComputedStyle(el).overflowX !== 'visible' ? [el] : [])].map((box) => box.getBoundingClientRect())
+      const left = Math.max(...clips.map((box) => box.left))
+      const right = Math.min(...clips.map((box) => box.right))
+      return Array.from(el.childNodes).some((node) => {
+        if (node.nodeType !== Node.TEXT_NODE || !node.textContent?.trim()) return false
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        // No layout to measure (a test DOM): nothing is known to be cut.
+        if (typeof range.getBoundingClientRect !== 'function') return false
+        const text = range.getBoundingClientRect()
+        return text.width > 0 && (text.right > right + 1 || text.left < left - 1)
+      })
+    })
   }
   const headerOf = (key: string | undefined) => columns.find((c) => c.key === key)?.header ?? ''
   // What the tooltip prints for a cell: the text a screen reader hears, which drops decoration hidden from it and so
   // never runs a hidden full form into the visible short one. A popover in the cell (its trigger's label, its panel)
-  // is a control beside the value, not the value, so it is left out too, whether the panel is open or not.
+  // is a control beside the value, not the value, so it is left out too, whether the panel is open or not. A cell
+  // that holds nothing else has no value to print.
   const cellText = (td: HTMLElement) => {
     const copy = td.cloneNode(true) as HTMLElement
     copy.querySelectorAll('[aria-hidden="true"], .details-popover').forEach((el) => el.remove())
-    const text = copy.textContent?.trim() ?? ''
-    return text !== '' ? text : (td.textContent ?? '')
+    return copy.textContent?.trim() ?? ''
   }
   const showRowTip = (row: HTMLElement) => {
     const lines = Array.from(row.querySelectorAll<HTMLElement>('td')).filter(clipped)
-      .map((td) => `${headerOf(td.dataset.col)}: ${cellText(td)}`)
+      .map((td) => [headerOf(td.dataset.col), cellText(td)] as const)
+      .filter(([, text]) => text !== '')
+      .map(([header, text]) => `${header}: ${text}`)
     if (lines.length === 0) return
     const rect = row.getBoundingClientRect()
     setTip({ x: Math.max(8, rect.left + 12), y: rect.bottom + 4, lines })
@@ -818,10 +836,11 @@ export function DataGrid<T>({
         const target = event.target as HTMLElement
         const td = target.closest(POPOVER_PANEL) ? null : target.closest<HTMLElement>('td[data-col]')
         if (tipTimer.current) clearTimeout(tipTimer.current)
-        if (!td || !clipped(td)) { setTip(null); return }
+        const text = td && clipped(td) ? cellText(td) : ''
+        if (!td || text === '') { setTip(null); return }
         tipTimer.current = setTimeout(() => {
           const rect = td.getBoundingClientRect()
-          setTip({ x: Math.max(8, rect.left + 12), y: rect.bottom + 4, lines: [cellText(td)] })
+          setTip({ x: Math.max(8, rect.left + 12), y: rect.bottom + 4, lines: [text] })
         }, 400)
       }}
       onMouseLeave={hideTip}

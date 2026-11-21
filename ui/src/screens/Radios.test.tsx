@@ -381,6 +381,65 @@ describe('Radios', () => {
     }
   })
 
+  // The page crosses 720 px while the confirmation is open: the list row whose Details opened it is drawn again as a
+  // table row. Cancel then returns focus to that radio's Scan… in the table, not to the detached Details button.
+  it('returns focus to the same radio when the layout changed under the scan confirmation', async () => {
+    let narrow = true
+    const listeners = new Set<() => void>()
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() { return narrow }, media: query,
+      addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+    }))
+    try {
+      render(<Radios />)
+      const details = await screen.findByRole('button', { name: 'Details for Gateway AP radio0' })
+      fireEvent.click(details)
+      const panel = screen.getByRole('dialog', { name: 'Details · Gateway AP radio0' })
+      fireEvent.click(within(panel).getByRole('button', { name: 'Scan…' }))
+      act(() => {
+        narrow = false
+        listeners.forEach((fn) => fn())
+      })
+      expect(details.isConnected).toBe(false)
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      const row = (await screen.findByRole('table', { name: 'Per-radio observability' })).querySelector('[data-scan-radio="7/radio0"]')!
+      await waitFor(() => expect(document.activeElement).toBe(within(row as HTMLElement).getByRole('button', { name: 'Scan…' })))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  // Two access points with the same name: focus goes back to the radio whose Scan… was pressed, found by device and
+  // radio key, when the page narrows under the confirmation and the row is drawn again in the list.
+  it('returns focus to the right one of two same-named radios when the page narrows under the confirmation', async () => {
+    const twins = structuredClone(response)
+    twins.devices.push({ ...structuredClone(response.devices[0]), device_id: 8 })
+    api.radios.mockResolvedValue(twins)
+    let narrow = false
+    const listeners = new Set<() => void>()
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() { return narrow }, media: query,
+      addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+    }))
+    try {
+      render(<Radios />)
+      const table = await screen.findByRole('table', { name: 'Per-radio observability' })
+      const second = table.querySelector<HTMLElement>('[data-scan-radio="8/radio0"]')!
+      fireEvent.click(within(second).getByRole('button', { name: 'Scan…' }))
+      act(() => {
+        narrow = true
+        listeners.forEach((fn) => fn())
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(document.activeElement)
+        .toBe(document.querySelector('.radios-list-state[data-scan-radio="8/radio0"] .details-popover-trigger')))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('does not tell the operator to scan from a column that has no Scan button', async () => {
     const noScan = structuredClone(response)
     const radio = noScan.devices[0].radios[0]

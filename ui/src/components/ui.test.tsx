@@ -401,6 +401,38 @@ describe('DetailsPopover inside a fixed box', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Earlier row' }))
   })
 
+  it('does not count a control as seen whole when a bar is drawn over one of its edges', async () => {
+    rects.set('page', { top: 0, bottom: 2000 })
+    rects.set('sheet', { top: 100, bottom: 300 })
+    rects.set('trigger', { top: 150, bottom: 170 })
+    // Nearer, and inside the sheet, but a sticky header is drawn over its top edge; its middle still shows.
+    rects.set('neighbour', { top: 260, bottom: 280 })
+    rects.set('far', { top: 200, bottom: 220 })
+    const header = document.createElement('div')
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: (_x: number, y: number) => {
+        if (y >= 255 && y <= 262) return header
+        for (const box of ['trigger', 'neighbour', 'far']) {
+          const r = rects.get(box)!
+          if (y >= r.top && y <= r.bottom) {
+            return box === 'trigger' ? document.querySelector('.details-popover-trigger') : document.querySelector(`[data-box="${box}"]`)
+          }
+        }
+        return document.body
+      },
+    })
+    try {
+      const trigger = mount()
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close Reason' })))
+      moveTrigger(320)
+      expect(trigger.getAttribute('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Earlier row' }))
+    } finally {
+      delete (document as { elementFromPoint?: unknown }).elementFromPoint
+    }
+  })
+
   it('ignores the clip of a box above the fixed one, which does not scroll it', () => {
     rects.set('page', { top: 0, bottom: 50 })
     rects.set('sheet', { top: 100, bottom: 300 })

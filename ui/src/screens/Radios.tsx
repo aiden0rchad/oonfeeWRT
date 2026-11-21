@@ -59,6 +59,8 @@ export function Radios() {
   const scanAlertRef = useRef<HTMLDivElement>(null)
   const dialogWasOpenRef = useRef(false)
   const returnFocusRef = useRef<HTMLButtonElement | null>(null)
+  const scanOpenerRef = useRef<Row | null>(null)
+  const tableHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const requestGeneration = useRef(0)
   const pageRef = useRef<HTMLDivElement>(null)
   const [pageWidth, setPageWidth] = useState(0)
@@ -142,7 +144,18 @@ export function Radios() {
       dialogTitleRef.current?.focus()
     } else if (dialogWasOpenRef.current) {
       dialogWasOpenRef.current = false
-      returnFocusRef.current?.focus()
+      // The control that opened the confirmation, or, when the layout changed under it (the page crossed 720 px and
+      // the row was drawn again), the same radio's opener in the new layout, found by device and radio key (names can
+      // repeat): its Scan… in the table, its Details in the list. With the radio gone (filtered out, removed), or focus
+      // refused, the Radios heading.
+      const opener = returnFocusRef.current
+      const row = scanOpenerRef.current
+      const page = pageRef.current
+      const again = opener?.isConnected ? opener : row && page
+        ? page.querySelector<HTMLElement>(`[data-scan-radio="${CSS.escape(radioID(row.deviceID, row.radio.radio_key))}"] button`)
+        : null
+      again?.focus()
+      if (!again || document.activeElement !== again) tableHeadingRef.current?.focus()
     }
   }, [scanTarget])
 
@@ -193,10 +206,11 @@ export function Radios() {
     setScanError('')
   }
 
-  // `returnTo`: where focus goes when the confirmation closes, when it is not the control pressed (a Scan… inside a
-  // Details panel, which closes as the confirmation opens).
-  const openScan = (row: Row, returnTo?: HTMLButtonElement | null) => {
-    returnFocusRef.current = returnTo ?? (document.activeElement instanceof HTMLButtonElement ? document.activeElement : null)
+  // `returnTo`: where focus goes when the confirmation closes: the Scan… pressed, or, for a Scan… inside a Details
+  // panel (which closes as the confirmation opens), that panel's trigger.
+  const openScan = (row: Row, returnTo: HTMLButtonElement | null) => {
+    returnFocusRef.current = returnTo
+    scanOpenerRef.current = row
     setScanTarget({ deviceID: row.deviceID, name: row.deviceName, radio: row.radio })
     setAcknowledged(false)
     setScanError('')
@@ -232,7 +246,7 @@ export function Radios() {
   const stateCell: ListCell<Row> = {
     header: 'Band',
     render: (row) => (
-      <span className="radios-list-state">
+      <span className="radios-list-state" data-scan-radio={radioID(row.deviceID, row.radio.radio_key)}>
         {bandName(row.radio.band)}
         {listDetails(row)}
       </span>
@@ -345,7 +359,7 @@ export function Radios() {
 
       {!(error && data == null) && (
         <section className="radios-section" aria-labelledby="radios-table-heading">
-          <h2 id="radios-table-heading" className="radios-heading">Radios</h2>
+          <h2 ref={tableHeadingRef} id="radios-table-heading" className="radios-heading" tabIndex={-1}>Radios</h2>
           <DataGrid
             tableLabel="Per-radio observability"
             noun="radios"
@@ -532,7 +546,7 @@ const FIT_ORDER = ['airtime', 'interference', 'retry', 'suggested', 'signal']
 const METRIC_KEYS = ['utilization', 'interference', 'airtime', 'retry', 'signal']
 
 /** The table's columns, less every column that is unavailable on every row; `hiddenNote` says which and why. */
-function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, openScan: (row: Row, returnTo?: HTMLButtonElement | null) => void, pageWidth: number, narrow: boolean) {
+function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, openScan: (row: Row, returnTo: HTMLButtonElement | null) => void, pageWidth: number, narrow: boolean) {
   const values = (row: Row) => metrics[radioID(row.deviceID, row.radio.radio_key)] ?? {}
   const reported = (kinds: MetricKind[]) => rows.some((row) => kinds.some((kind) => metricKnown(values(row)[kind])))
 
@@ -560,11 +574,15 @@ function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, o
       {readingsBody(row)}
     </DetailsPopover>
   )
-  // The latest scan as one line of text, for a list row's Details.
+  // The latest scan as one line of text, for a list row's Details. Only a completed scan has a neighbour count: a
+  // failed or unfinished one stored no observations to count.
   const scanStatus = (row: Row) => {
     const scan = row.radio.latest_scan
     if (!scan) return 'No scan is stored.'
-    return `Latest scan ${scan.status}, ${when(scan.finished_at ?? scan.started_at)}: ${decimal(row.radio.latest_observations.length)} BSS.`
+    const at = when(scan.finished_at ?? scan.started_at)
+    return scan.status === 'completed'
+      ? `Latest scan completed, ${at}: ${decimal(row.radio.latest_observations.length)} BSS.`
+      : `Latest scan ${scan.status}, ${at}; no neighbours counted.`
   }
   // A list row's one control: the suggestion alone keeps its own name; readings, a scan the radio can run, or both
   // with a suggestion, are the radio's Details. The row itself has room for no second 44 px target, so Scan… is here.
@@ -589,7 +607,7 @@ function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, o
                 <Button onClick={(event) => {
                   const trigger = event.currentTarget.closest('.details-popover')?.querySelector<HTMLButtonElement>('.details-popover-trigger')
                   close()
-                  openScan(row, trigger)
+                  openScan(row, trigger ?? null)
                 }}>Scan…</Button>
               </div>
             )}
@@ -636,15 +654,15 @@ function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, o
     { shown: rows.some((row) => canScan(row) || row.radio.latest_scan), column: {
       key: 'scan', header: 'RF scan', width: 168,
       render: (row) => (
-        <span className="radios-scan">
+        <span className="radios-scan" data-scan-radio={radioID(row.deviceID, row.radio.radio_key)}>
           {canScan(row)
             // A list row's fact slot is one line: it shows the scan's state, and Scan… sits in the row's Details.
-            ? (narrow ? !row.radio.latest_scan && <span className="radios-muted">Not scanned</span> : <Button onClick={() => openScan(row)}>Scan…</Button>)
+            ? (narrow ? !row.radio.latest_scan && <span className="radios-muted">Not scanned</span> : <Button onClick={(event) => openScan(row, event.currentTarget)}>Scan…</Button>)
             : !row.radio.latest_scan && <Unknown why={`This radio cannot be scanned (capability: ${row.radio.scan_capability})`} />}
           {row.radio.latest_scan && (
             <span className="radios-muted"
               title={`Latest scan ${row.radio.latest_scan.status}, ${when(row.radio.latest_scan.finished_at ?? row.radio.latest_scan.started_at)}`}>
-              {row.radio.latest_scan.status === 'completed' ? '' : `${row.radio.latest_scan.status} · `}{decimal(row.radio.latest_observations.length)} BSS
+              {row.radio.latest_scan.status === 'completed' ? `${decimal(row.radio.latest_observations.length)} BSS` : `Scan ${row.radio.latest_scan.status}`}
               <span className="radios-sr">, latest scan {when(row.radio.latest_scan.finished_at ?? row.radio.latest_scan.started_at)}</span>
             </span>
           )}

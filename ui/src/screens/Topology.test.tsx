@@ -115,6 +115,8 @@ describe('Topology map', () => {
     fireEvent.click(screen.getByRole('button', { name: /Not currently placed/ }))
     const unplaced = screen.getByRole('list', { name: 'Not currently placed' })
     expect(within(unplaced).getByText('Garage AP')).toBeTruthy()
+    // Its state is a word, not only the dot's colour.
+    expect(within(unplaced).getByText('offline')).toBeTruthy()
     expect(within(unplaced).getByText(/^last on Gateway lan4, \d+ (h|d) ago$/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: /sources? not observed|Coverage incomplete/ })).toBeNull()
   })
@@ -414,6 +416,20 @@ describe('Topology arrangement saved in this browser', () => {
     const saved = parseTopologyPositions(localStorage.getItem(key()))['device:2']
     expect(saved).toEqual({ x: automatic.x + 92 + 80, y: automatic.y + 22 + 40 })
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  // The tree draws its own focus ring while walked from the keyboard; a drag that follows (whose node stops the
+  // pointer press from reaching the tree) still ends it.
+  it('drops the keyboard focus ring when a drag starts after arrowing', async () => {
+    render(<Topology userKey={account} controllerKey={controller} />)
+    const tree = await screen.findByRole('tree')
+    fireEvent.click(screen.getByRole('button', { name: 'Arrange layout' }))
+    const node = item(/^Arrange Hall AP/)
+    fireEvent.keyDown(node, { key: 'ArrowRight' })
+    expect(tree.dataset.keyboard).toBe('true')
+    fireEvent.pointerDown(node, { button: 0, pointerId: 11, clientX: 100, clientY: 100 })
+    expect(tree.dataset.keyboard).toBeUndefined()
+    fireEvent.pointerUp(node, { pointerId: 11 })
   })
 
   it('keeps arranging usable when storage is denied, and says the layout is not saved', async () => {

@@ -133,7 +133,8 @@ type Rollup struct {
 	// draws above every earlier one (SetPollGeneration), and a flush drains
 	// every reading of a poll at once, so two flushes' rows for one window
 	// never overlap, even across a restart or a clock step (see Store.Observe
-	// and store.WriteRollups, which merges them).
+	// and store.WriteRollups, which merges them). A poll is never stored in
+	// part: one that lost a reading to a full ring is dropped whole (Flush).
 	PollFirst int64
 	PollLast  int64
 }
@@ -201,16 +202,15 @@ type Store struct {
 	pollSeq  uint32
 	poll     uint32
 
-	// Windows, per device, that lost a reading to a full ring. Their rollups
-	// carry no poll span: the polls left in a window no longer account for
-	// every reading in it, so the radio-split record could vouch for a poll
-	// whose failed split was the reading that was lost.
-	lossy map[lossyWindow]bool
-}
-
-type lossyWindow struct {
-	deviceID int64
-	start    int64
+	// Polls that lost a reading to a full ring. Flush drops every other
+	// reading of such a poll, so a poll reaches the database whole or not at
+	// all: the rings evict independently, and a poll whose radio-split record
+	// was evicted while its inputs were kept would otherwise be read beside a
+	// record that does not count it. A poll missing whole is a poll that never
+	// ran, which the Wi-Fi quality guard already allows for. A poll is listed
+	// only while a reading of it is still in a ring (Flush), so the list is
+	// bounded by the rings, even with a clock that never reaches its window.
+	evicted map[uint32]struct{}
 }
 
 // New returns an empty Store.
@@ -222,7 +222,7 @@ func New(opts Options) *Store {
 		ratios:   map[SeriesKey]*ratioState{},
 		quality:  map[stationQualityKey]stationQualityState{},
 		reboots:  map[int64]*rebootState{},
-		lossy:    map[lossyWindow]bool{},
+		evicted:  map[uint32]struct{}{},
 	}
 }
 
@@ -267,9 +267,8 @@ func (s *Store) appendLocked(k SeriesKey, ts int64, v float64) {
 		r = newRing(s.opts.Capacity)
 		s.series[k] = r
 	}
-	if lost, ok := r.append(Sample{TS: ts, V: float32(v), Poll: s.poll}); ok {
-		window := int64(s.opts.Window.Seconds())
-		s.lossy[lossyWindow{k.DeviceID, lost.TS - lost.TS%window}] = true
+	if lost, ok := r.append(Sample{TS: ts, V: float32(v), Poll: s.poll}); ok && lost.Poll != 0 {
+		s.evicted[lost.Poll] = struct{}{}
 	}
 }
 
@@ -301,11 +300,7 @@ func (s *Store) ForgetDevice(deviceID int64) {
 	}
 	s.forgetCounters(deviceID)
 	delete(s.reboots, deviceID)
-	for w := range s.lossy {
-		if w.deviceID == deviceID {
-			delete(s.lossy, w)
-		}
-	}
+	// Its evicted polls are forgotten at the next flush, their readings gone.
 }
 
 // Flush drains every window that has completely elapsed and returns the
@@ -327,12 +322,9 @@ func (s *Store) Flush(now time.Time) []Rollup {
 
 	var out []Rollup
 	for k, r := range s.series {
-		rolled := r.drain(cutoff, int64(s.opts.Window.Seconds()), s.pollBase)
+		rolled := r.drain(cutoff, int64(s.opts.Window.Seconds()), s.pollBase, s.evicted)
 		for _, w := range rolled {
 			w.SeriesKey = k
-			if s.lossy[lossyWindow{k.DeviceID, w.TS}] {
-				w.PollFirst, w.PollLast = 0, 0
-			}
 			out = append(out, w)
 		}
 		if len(rolled) > 0 {
@@ -350,28 +342,24 @@ func (s *Store) Flush(now time.Time) []Rollup {
 			}
 		}
 	}
-	// Every reading of a window before the cutoff has now been drained. A
-	// window that lost a reading may have lost the one that mattered, a poll's
-	// failed split, with nothing else of that poll left to drain: its rows
-	// above carry no span, but a window none of whose rows were drained would
-	// leave the record an earlier flush stored vouching for polls it no longer
-	// counts. So the device's split record for every such window is written
-	// again without a span (and with no reading), which no later flush gives
-	// back: store.WriteRollups never restores a span to a row without one.
-	emitted := map[lossyWindow]bool{}
-	for _, w := range out {
-		if w.Kind == KindPollRadioSplit && w.Key == "" {
-			emitted[lossyWindow{w.DeviceID, w.TS}] = true
+	// An evicted poll is forgotten once no reading of it is left in any ring:
+	// drained (its readings were left out) or evicted everywhere.
+	if len(s.evicted) > 0 {
+		alive := make(map[uint32]bool, len(s.evicted))
+		for _, r := range s.series {
+			start := (r.head - r.n + len(r.buf)) % len(r.buf)
+			for i := range r.n {
+				if poll := r.buf[(start+i)%len(r.buf)].Poll; poll != 0 {
+					if _, ok := s.evicted[poll]; ok {
+						alive[poll] = true
+					}
+				}
+			}
 		}
-	}
-	for w := range s.lossy {
-		if w.start >= cutoff {
-			continue
-		}
-		delete(s.lossy, w)
-		split := SeriesKey{DeviceID: w.deviceID, Kind: KindPollRadioSplit}
-		if _, polled := s.series[split]; polled && !emitted[w] {
-			out = append(out, Rollup{SeriesKey: split, TS: w.start})
+		for poll := range s.evicted {
+			if !alive[poll] {
+				delete(s.evicted, poll)
+			}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -426,9 +414,9 @@ func (r *ring) samples() []Sample {
 }
 
 // drain aggregates and removes every sample older than cutoff, grouped into
-// windows of windowSec seconds. A window's poll span is set only when every
-// reading in it came from a poll.
-func (r *ring) drain(cutoff, windowSec, pollBase int64) []Rollup {
+// windows of windowSec seconds, leaving out every reading of an evicted poll.
+// A window's poll span is set only when every reading in it came from a poll.
+func (r *ring) drain(cutoff, windowSec, pollBase int64, evicted map[uint32]struct{}) []Rollup {
 	if r.n == 0 || windowSec <= 0 {
 		return nil
 	}
@@ -441,9 +429,12 @@ func (r *ring) drain(cutoff, windowSec, pollBase int64) []Rollup {
 			kept = append(kept, smp)
 			continue
 		}
+		if _, gone := evicted[smp.Poll]; gone && smp.Poll != 0 {
+			continue
+		}
 		byWindow[start] = append(byWindow[start], smp)
 	}
-	if len(byWindow) == 0 {
+	if len(kept) == len(all) {
 		return nil
 	}
 

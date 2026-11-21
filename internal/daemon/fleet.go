@@ -220,8 +220,12 @@ func (d *Daemon) purgeDeviceStateLocked(deviceID int64) {
 	delete(d.lastVitals, deviceID)
 	delete(d.lastStations, deviceID)
 	delete(d.lastPresence, deviceID)
-	apiServer := d.api
+	apiServer, maint := d.api, d.maint
 	d.mu.Unlock()
+	// Flushes waiting for a successful write may hold the device's rows.
+	if maint != nil {
+		maint.ForgetDevice(deviceID)
+	}
 
 	d.meshes.forget(deviceID)
 	d.roaming.forget(deviceID)

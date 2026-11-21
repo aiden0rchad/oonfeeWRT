@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Browser, type Locator, type Page } from '@playwright/test'
 
 const pageErrors = new WeakMap<Page, string[]>()
 test.beforeEach(async ({ page }) => {
@@ -439,7 +439,7 @@ test('firmware catalogue checks are explicit and a failed retry removes stale su
   expect(unexpected).toEqual([])
 })
 
-test('mobile navigation traps focus, supports Escape, and reaches the new workspaces', async ({ page }) => {
+test('mobile navigation traps focus, supports Escape, and reaches the new workspaces', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 320, height: 568 })
   const unexpected = await installControllerFixture(page, topology, { statistics: true })
   await page.goto('/')
@@ -452,12 +452,18 @@ test('mobile navigation traps focus, supports Escape, and reaches the new worksp
   const current = nav.getByRole('button', { name: 'Dashboard', exact: true })
   await expect(current).toBeFocused()
   await expect(page.getByRole('main', { includeHidden: true })).toHaveAttribute('inert', '')
-  await page.keyboard.press('Shift+Tab')
-  await expect(close).toBeFocused()
-  await page.keyboard.press('Shift+Tab')
-  await expect(current).toBeFocused()
-  await page.keyboard.press('Tab')
-  await expect(close).toBeFocused()
+  // WebKit, as Safari by default, moves Tab only between text fields and links: buttons join the order only with
+  // "Press Tab to highlight each item" on, which Playwright's WebKit does not set. The loop is checked in Chromium.
+  if (browserName !== 'webkit') {
+    await page.keyboard.press('Shift+Tab')
+    await expect(close).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(current).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(close).toBeFocused()
+  } else {
+    await close.focus()
+  }
   await page.keyboard.press('Escape')
   await expect(open).toBeFocused()
   await expect(page.getByRole('main')).not.toHaveAttribute('inert')
@@ -901,7 +907,10 @@ test.describe('coarse-pointer shell', () => {
   })
 })
 
-test('installed app shows a static offline page without caching controller data', async ({ page, context }) => {
+test('installed app shows a static offline page without caching controller data', async ({ page, context, browserName }) => {
+  // Playwright's WebKit fails any navigation while the context is offline with "internal error" before a service
+  // worker can answer it, so the offline page is checked in Chromium only.
+  test.skip(browserName === 'webkit', 'Playwright WebKit cannot navigate offline through a service worker')
   const unexpected = await installControllerFixture(page)
   await page.goto('/')
   // The h1 says "Dashboard" until the data loads, then the headline sentence.
@@ -2069,10 +2078,11 @@ test('1280px a Topology client group too big for the canvas stays in sight by ke
   expect(unexpectedRequests).toEqual([])
 })
 
-// On a phone at the highest map zoom one node is wider than the canvas. Focus reached by the arrow keys still lands on
-// a node whose start (its name, the focus ring's leading edge) is in the canvas and which sits clear of the legend and
-// zoom controls: the axis the node fits is scrolled as usual, the other brings in its start.
-test('320px at 200% map zoom a focused Topology node wider than the canvas shows its start above the legend', { tag: '@webkit' }, async ({ page }) => {
+// On a phone at the highest map zoom one node is wider than the canvas. Focus reached by the arrow keys lands on a node
+// drawn only as wide as the canvas shows, wholly inside it (its focus ring too, painted), clear of the legend and zoom
+// controls, its name cut with an ellipsis rather than by the canvas's edge, and a group's chevron in sight. So does
+// focus that stays put through a keyboard zoom, or comes into the tree by Tab.
+test('320px at 200% map zoom a focused Topology node wider than the canvas is fitted inside it, above the legend', { tag: '@webkit' }, async ({ page, browserName }) => {
   await page.setViewportSize({ width: 320, height: 720 })
   const clients = Array.from({ length: 6 }, (_, i) => ({ id: `client:${i + 1}`, kind: 'client', name: `Laptop ${i + 1}`, synthetic: false }))
   const crowded = {
@@ -2089,13 +2099,23 @@ test('320px at 200% map zoom a focused Topology node wider than the canvas shows
   const zoomIn = page.getByRole('button', { name: 'Zoom in' })
   while (await zoomIn.isEnabled()) await zoomIn.click()
   const shown = () => page.evaluate(() => {
-    const item = document.activeElement!
+    const item = document.activeElement as HTMLElement
+    if (item?.getAttribute('role') !== 'treeitem') return `focus on ${item?.outerHTML.slice(0, 80) ?? 'nothing'}`
     const r = item.getBoundingClientRect()
     const canvas = document.querySelector('.topology-viewport')!.getBoundingClientRect()
     const foot = Math.min(...['.topology-legend', '.topology-zoom'].map((s) => document.querySelector(s)!.getBoundingClientRect().top))
     const name = item.getAttribute('aria-label')!.split(',')[0]
-    const wide = r.width > canvas.width
-    return wide && r.left >= canvas.left && r.left + 48 <= canvas.right && r.top >= canvas.top && r.bottom <= foot ? name : `${name} hidden`
+    const label = item.querySelector<HTMLElement>('.topology-node-name')!
+    const chevron = item.querySelector('.topology-node-chevron')?.getBoundingClientRect()
+    // The closed "Not currently placed" handle floats over the canvas's top, as the legend does over its foot.
+    const handle = document.querySelector('.topology-unplaced:not([data-open="true"])')?.getBoundingClientRect()
+    const head = Math.max(canvas.top, handle && handle.right > r.left && handle.left < r.right ? handle.bottom : canvas.top)
+    const inside = r.left - 4 >= canvas.left && r.right + 4 <= canvas.right && r.top >= head && r.bottom <= foot
+    const ellipsis = label.scrollWidth > label.clientWidth || label.textContent === name
+    const chevronShown = !chevron || (chevron.left >= canvas.left && chevron.right <= canvas.right)
+    const style = getComputedStyle(item)
+    const ring = style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0
+    return inside && ellipsis && chevronShown && ring ? name : `${name} hidden ${JSON.stringify({ inside, ellipsis, chevronShown, ring })}`
   })
   const group = page.getByRole('treeitem', { name: /^6 clients/ })
   await group.focus()
@@ -2110,7 +2130,107 @@ test('320px at 200% map zoom a focused Topology node wider than the canvas shows
   }
   await page.keyboard.press('ArrowLeft')
   await expect.poll(shown).toBe('6 clients')
+  // Zoomed out a step and back in from the keyboard, the focused node is fitted again at each zoom.
+  await page.keyboard.press('-')
+  await expect.poll(shown).toBe('6 clients')
+  await page.keyboard.press('+')
+  await expect.poll(shown).toBe('6 clients')
+  // Focus that comes in by Tab, with the node scrolled away, brings it back fitted. (WebKit, as Safari by default,
+  // tabs only to fields and links, so this is Chromium's.)
+  if (browserName !== 'webkit') {
+    await page.keyboard.press('Shift+Tab')
+    await page.locator('.topology-viewport').evaluate((viewport) => viewport.scrollTo(0, 0))
+    await page.keyboard.press('Tab')
+    await expect.poll(shown).toBe('6 clients')
+  }
+  // A key event the browser does not count as keyboard use (synthetic, after a pointer press elsewhere) still leaves a
+  // ring on the node it focuses: the tree draws it itself while it is walked from the keyboard.
+  await page.getByRole('heading', { name: 'Topology' }).click()
+  await group.evaluate((item) => item.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
+  await expect.poll(shown).toBe('Laptop 1')
+  // The zoomed drawing makes the canvas tall; the wrapped toolbar above it keeps all its rows, none under the canvas.
+  const covered = await page.evaluate(() => {
+    const stage = document.querySelector('.topology-stage')!.getBoundingClientRect()
+    return [...document.querySelectorAll('[aria-label="Topology controls"] button, [aria-label="Topology controls"] label')]
+      .filter((control) => control.getBoundingClientRect().bottom > stage.top).map((control) => control.textContent)
+  })
+  expect(covered).toEqual([])
+  // Opened on a phone, the "Not currently placed" list stands above the canvas instead of lying over the drawing.
+  await page.getByRole('button', { name: /Not currently placed/ }).click()
+  const overlap = await page.evaluate(() => document.querySelector('.topology-unplaced')!.getBoundingClientRect().bottom
+    - document.querySelector('.topology-viewport')!.getBoundingClientRect().top)
+  expect(overlap).toBeLessThanOrEqual(0)
   expect(unexpectedRequests).toEqual([])
+})
+
+// A classic scrollbar (one that takes room, as on a desktop with a mouse) appearing in the property panel's body must
+// not narrow its content: WebKit then rewrapped a property value onto another line without growing its grid row, and
+// the value ran over the next section. Headless Chromium hides scrollbars by default, so this test launches its own
+// without that flag and styles the scrollbars, which makes them classic.
+test.describe('property panel with classic scrollbars', () => {
+  let browser: Browser | undefined
+  test.afterEach(async () => { await browser?.close() })
+
+  test('1440px the property panel content keeps its width when a classic scrollbar appears', async ({ playwright, browserName, baseURL }) => {
+    // WebKit reserves a gutter only when the platform's scrollbars are classic, and Playwright's WebKit on macOS has
+    // overlay ones: a styled scrollbar there takes room, but `scrollbar-gutter` reserves none, so this cannot be
+    // shown headless in WebKit. It is shown in the in-app browser with classic scrollbars.
+    test.skip(browserName === 'webkit', 'WebKit reserves no gutter under overlay platform scrollbars')
+    browser = await playwright.chromium.launch({ ignoreDefaultArgs: ['--hide-scrollbars'] })
+    const page = await (await browser.newContext({ baseURL })).newPage()
+    await page.setViewportSize({ width: 1440, height: 2400 })
+    const unexpectedRequests = await installControllerFixture(page)
+    const now = Math.floor(Date.now() / 1000)
+    const gateway = {
+      id: 1, name: 'Gateway', mac: '02:00:00:00:10:01', host: '192.0.2.1', role: 'ap', functions: ['ap'],
+      management_mode: 'managed', adopted: true, adopted_at: 1, class: null, firmware: 'OpenWrt 24.10.2',
+      last_seen: now - 60, poll_state: 'baseline', status: 'online', paused_at: null,
+      vitals: { as_of: now - 60, uptime_s: 3600, load1: 0.1, mem_pct: 40, clients: 1 },
+    }
+    await page.route('**/api/v1/wifi-quality**', (route) => route.fulfill({ status: 404, json: { error: 'not found' } }))
+    await page.route('**/api/v1/devices**', async (route) => {
+      const path = new URL(route.request().url()).pathname
+      if (path === '/api/v1/devices') return route.fulfill({ json: { devices: [gateway] } })
+      if (path === '/api/v1/devices/1') {
+        return route.fulfill({ json: { ...gateway, capabilities: null, interfaces: [], radios: [], stations: [],
+          broadcast_known: true, owned_sections: [], owned_sections_known: true } })
+      }
+      if (path === '/api/v1/devices/1/series') return route.fulfill({ json: { series: {} } })
+      if (path === '/api/v1/devices/1/overhead') return route.fulfill({ status: 404, json: { error: 'this device is not being polled' } })
+      if (path === '/api/v1/devices/1/capabilities/lldp') {
+        return route.fulfill({ json: { device_id: 1, name: 'Gateway', state: 'not_installed', requested_packages: ['lldpd'], added_packages: [] } })
+      }
+      return route.fallback()
+    })
+    await page.goto('/devices')
+    await page.addStyleTag({ content: `
+      .property-panel-body, #scrollbar-probe { scrollbar-color: auto !important; scrollbar-width: auto !important; }
+      .property-panel-body::-webkit-scrollbar, #scrollbar-probe::-webkit-scrollbar { width: 15px; background: #ddd; }
+      .property-panel-body::-webkit-scrollbar-thumb, #scrollbar-probe::-webkit-scrollbar-thumb { background: #888; }` })
+    // The scrollbars really take room in this browser, so the width check below means something.
+    const bar = await page.evaluate(() => {
+      const probe = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'scrollbar-probe' }))
+      Object.assign(probe.style, { position: 'absolute', width: '100px', height: '20px', overflowY: 'scroll' })
+      probe.appendChild(document.createElement('div')).style.height = '200px'
+      const width = probe.offsetWidth - probe.clientWidth
+      probe.remove()
+      return width
+    })
+    expect(bar).toBeGreaterThanOrEqual(10)
+    await page.locator('tr[data-row]', { hasText: 'Gateway' }).click()
+    const body = page.locator('.property-panel-body')
+    await expect(body).toBeVisible()
+    const measure = () => body.evaluate((el) => ({
+      scrolls: el.scrollHeight > el.clientHeight,
+      content: el.querySelector('.property-panel-content')!.getBoundingClientRect().width,
+    }))
+    const tall = await measure()
+    expect(tall.scrolls, 'the body does not scroll in a tall window').toBe(false)
+    await page.setViewportSize({ width: 1440, height: 300 })
+    await expect.poll(async () => (await measure()).scrolls).toBe(true)
+    expect((await measure()).content).toBe(tall.content)
+    expect(unexpectedRequests).toEqual([])
+  })
 })
 
 test('Settings sits at the rail foot and stays reachable when the rail scrolls', async ({ page }) => {

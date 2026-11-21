@@ -230,11 +230,17 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
   const [showClients, setShowClients] = useState(true)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [zoom, setZoom] = useState(1)
+  // A node focused by the keyboard that is wider than the canvas at this zoom (a phone at a high zoom) is drawn only
+  // as wide as the canvas shows, its name cut with an ellipsis rather than by the canvas's edge. In map units.
+  const [fitNode, setFitNode] = useState<{ id: string; zoom: number; width: number } | null>(null)
   const [panning, setPanning] = useState(false)
   const [arranging, setArranging] = useState(false)
   const [layoutNodeID, setLayoutNodeID] = useState('')
   const [layoutMessage, setLayoutMessage] = useState('')
   const [activeID, setActiveID] = useState('')
+  // The tree is being walked from the keyboard (a key pressed in it since the last pointer press). The focused node
+  // then draws its ring whether or not the browser's own heuristic would (WebKit, after a pointer press, may not).
+  const [keyboardNav, setKeyboardNav] = useState(false)
   const [unplacedOpen, setUnplacedOpen] = useState(false)
   const [coverageOpen, setCoverageOpen] = useState(false)
   const [clientList, setClientList] = useState<Client[]>([])
@@ -573,6 +579,8 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
     const factor = zoom / previous
     viewport.scrollLeft = (viewport.scrollLeft + viewport.clientWidth / 2) * factor - viewport.clientWidth / 2
     viewport.scrollTop = (viewport.scrollTop + viewport.clientHeight / 2) * factor - viewport.clientHeight / 2
+    // A focused node is fitted and revealed again at the new zoom (a node fitted for the old one is the wrong width).
+    refitFocused()
   }, [zoom])
   const zoomBy = (factor: number) => setZoom((value) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(value * factor * 100) / 100)))
   const fitScale = () => {
@@ -740,8 +748,9 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
       return next
     })
   }
-  // Scrolls the map by no more than it takes to show these nodes clear of the canvas's edges and of the legend and
-  // zoom controls drawn over its foot, at the zoom the reader chose. False, and nothing scrolled, when they cannot
+  // Scrolls the map by no more than it takes to show these nodes clear of the canvas's edges, of the legend and zoom
+  // controls drawn over its foot, and of the closed "Not currently placed" handle drawn over its top, at the zoom the
+  // reader chose. False, and nothing scrolled, when they cannot
   // all be shown at once. With `eachAxis` (one node, focused) each axis is scrolled on its own: one the node does not
   // fit (a wide node on a phone at a high zoom) brings in its start, so its name and the focus ring's leading edge show,
   // and the other still clears the legend; true unless the node is not drawn.
@@ -760,12 +769,16 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
     if (minX > maxX) return false
     const sizer = viewport.querySelector<HTMLElement>('.topology-sizer')
     const legend = viewport.parentElement?.querySelector<HTMLElement>('.topology-legend')
-    const under = legend ? Math.max(0, viewport.getBoundingClientRect().bottom - legend.getBoundingClientRect().top) : 0
+    const box = viewport.getBoundingClientRect()
+    const under = legend ? Math.max(0, box.bottom - legend.getBoundingClientRect().top) : 0
+    // Closed, the handle floats over the canvas; open, it is docked beside it and covers nothing.
+    const handle = viewport.parentElement?.querySelector<HTMLElement>('.topology-unplaced:not([data-open="true"])')
+    const over = handle ? Math.max(0, handle.getBoundingClientRect().bottom - box.top) : 0
     const MARGIN = 16
     const ox = sizer?.offsetLeft ?? 0
     const oy = sizer?.offsetTop ?? 0
     const [left, right] = [ox + minX * zoom - MARGIN, ox + maxX * zoom + MARGIN]
-    const [top, bottom] = [oy + minY * zoom - MARGIN, oy + maxY * zoom + MARGIN + under]
+    const [top, bottom] = [oy + minY * zoom - MARGIN - over, oy + maxY * zoom + MARGIN + under]
     const fitsX = right - left <= viewport.clientWidth
     const fitsY = bottom - top <= viewport.clientHeight
     if (!eachAxis && (!fitsX || !fitsY)) return false
@@ -773,8 +786,25 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
       !fits ? Math.max(0, from) : from < scroll ? Math.max(0, from) : to > scroll + size ? to - size : scroll
     viewport.scrollLeft = into(left, right, viewport.scrollLeft, viewport.clientWidth, fitsX)
     viewport.scrollTop = into(top, bottom, viewport.scrollTop, viewport.clientHeight, fitsY)
+    if (eachAxis) setFitNode(fitsX ? null : { id: ids[0], zoom, width: Math.max(44, (viewport.clientWidth - 2 * MARGIN) / zoom) })
     return true
   }
+  // The focused node of the tree, fitted and revealed again: after a zoom, a resize of the canvas, or focus arriving
+  // from the keyboard (Tab) rather than by the arrow keys, which reveal it themselves.
+  const refitFocused = () => {
+    const item = document.activeElement
+    const id = item instanceof HTMLElement && item.getAttribute('role') === 'treeitem' && pageRef.current?.contains(item) ? item.dataset.mapId : undefined
+    if (id) revealNodes([id], true)
+  }
+  const refitRef = useRef(refitFocused)
+  refitRef.current = refitFocused
+  useEffect(() => {
+    const viewport = viewportRef.current
+    if (!hasMap || !viewport || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => refitRef.current())
+    observer.observe(viewport)
+    return () => observer.disconnect()
+  }, [hasMap])
   // The opened group and its clients are scrolled into view: a new branch drawn off the edge, or under the legend,
   // would otherwise go unseen. A branch too big for the canvas brings the group itself into view, so the focus
   // ring stays in sight; the reader arrows on from there. Focus stays where it is.
@@ -931,6 +961,11 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
                     <span className="topology-node-glyph">{subject.glyph}</span>
                     <span className="topology-node-text">
                       <span className="topology-node-name">{subject.name}</span>
+                      {(subject.paused || subject.offline) && (
+                        <span className="ui-status topology-table-state" data-tone={subject.paused ? 'paused' : 'critical'}>
+                          <span className="ui-status-word">{subject.paused ? 'paused' : 'offline'}</span>
+                        </span>
+                      )}
                       <span className="topology-node-line">
                         {last
                           ? `last on ${[parent ? subjectOf(parent).name : '', last.parent_port].filter(Boolean).join(' ')}, ${age(Math.floor((last.valid_to ?? last.last_seen) / 1000), now)}`
@@ -1015,7 +1050,10 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
                   ))}
                 </div>
                 <div role="tree" aria-label={mode === 'current' ? 'Network map' : `Network map at ${dateTimeMs(historyAt)}`}
-                  aria-describedby={arranging ? layoutHelpID : undefined} className="topology-tree">
+                  aria-describedby={arranging ? layoutHelpID : undefined} className="topology-tree"
+                  data-keyboard={keyboardNav || undefined}
+                  onKeyDown={() => { if (!keyboardNav) setKeyboardNav(true) }}
+                  onPointerDownCapture={() => { if (keyboardNav) setKeyboardNav(false) }}>
                   {map.order.map((id) => {
                     const node = map.nodes.get(id)!
                     const position = layout.positions.get(id)
@@ -1052,8 +1090,16 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
                           subject.line,
                           uplink ? linkLabelOf(uplink) : '',
                         ].filter(Boolean).join(', ')}
-                        style={{ left: position.x - NODE_W / 2, top: position.y - NODE_H / 2 }}
-                        onFocus={() => setActiveID(id)}
+                        style={{
+                          left: position.x - NODE_W / 2, top: position.y - NODE_H / 2,
+                          width: fitNode && fitNode.id === id && fitNode.zoom === zoom ? Math.min(NODE_W, fitNode.width) : undefined,
+                        }}
+                        onFocus={(event) => {
+                          setActiveID(id)
+                          let keyboard = false
+                          try { keyboard = event.currentTarget.matches(':focus-visible') } catch { keyboard = false }
+                          if (keyboard) refitFocused()
+                        }}
                         onClick={() => {
                           if (draggedRecently.current) {
                             draggedRecently.current = false
@@ -1070,6 +1116,13 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
                         onPointerCancel={(event) => finishNodeDrag(event, true)}
                         onLostPointerCapture={(event) => finishNodeDrag(event, true)}
                       >
+                        {/* A group's chevron leads, so it shows wherever the node's start does. */}
+                        {node.kind === 'clients' && (
+                          <svg className="topology-node-chevron" data-open={node.children.length > 0 || undefined} width="16" height="16" viewBox="0 0 16 16"
+                            fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                            <path d="m6 4 4 4-4 4" />
+                          </svg>
+                        )}
                         <span className="topology-node-glyph">{subject.glyph}</span>
                         <span className="topology-node-text">
                           <span className="topology-node-name">{subject.name}</span>
@@ -1078,12 +1131,6 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
                           <span className="topology-node-line">{subject.line}</span>
                         </span>
                         <SubjectMark subject={subject} />
-                        {node.kind === 'clients' && (
-                          <svg className="topology-node-chevron" data-open={node.children.length > 0 || undefined} width="16" height="16" viewBox="0 0 16 16"
-                            fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-                            <path d="m6 4 4 4-4 4" />
-                          </svg>
-                        )}
                       </div>
                     )
                   })}

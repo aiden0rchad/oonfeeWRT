@@ -72,6 +72,14 @@ const (
 	replayedPolls = `(` + spannedPolls + ` AND excluded.poll_first >= poll_first AND excluded.poll_last <= poll_last)`
 )
 
+// hourlyUpsert ends every statement that folds 5-minute rows into hourly ones.
+// The guard makes it monotonic: an hour can be completed or re-stated with at
+// least as many samples, never quietly reduced (FoldHourly says why).
+const hourlyUpsert = `
+ON CONFLICT(series_id, ts) DO UPDATE SET
+  avg=excluded.avg, min=excluded.min, max=excluded.max, cnt=excluded.cnt
+  WHERE excluded.cnt >= rollup_1h.cnt`
+
 // WriteRollups persists a flush in ONE transaction.
 //
 // One transaction per flush is decision D4's write shape and the reason this
@@ -100,6 +108,16 @@ const (
 // containing the other, which no flush produces) cannot be told apart from a
 // replay: the incoming row replaces the stored one and the result carries no
 // span, so nothing reads it as the work of known polls.
+//
+// A late row (a flush written again after failed writes, a clock stepped
+// back) can land in an hour already folded or already pruned. One in an hour
+// the hourly fold has passed is folded again here, in the same transaction,
+// so the hourly row has it whatever happens to the process next. One in an
+// hour whose 5-minute rows were pruned is dropped, with every other row of
+// that hour in the batch: the hourly row is then the only copy of the hour,
+// and folding the late rows alone would overwrite it with a part of the hour.
+// A poll's rows share one window, so this drops whole polls, read as polls
+// that never ran.
 func (db *DB) WriteRollups(ctx context.Context, rows []RollupRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -143,15 +161,45 @@ func (db *DB) WriteRollups(ctx context.Context, rows []RollupRow) error {
 	// up per row is the difference between one query and hundreds.
 	ids := map[RollupRow]int64{}
 	deletedDevices := map[int64]bool{}
+	// An hour holding hourly rows and no 5-minute row was pruned: Prune cuts on
+	// an hour boundary, and every other path that deletes 5-minute rows (a
+	// device's removal, a stale series) deletes its hourly rows with them.
+	prunedHour, err := tx.PrepareContext(ctx, `SELECT EXISTS (SELECT 1 FROM rollup_1h WHERE ts = ?)
+		AND NOT EXISTS (SELECT 1 FROM rollup_5m WHERE ts >= ? AND ts < ?)`)
+	if err != nil {
+		return err
+	}
+	defer prunedHour.Close()
+	pruned := map[int64]bool{}
 	for _, r := range rows {
-		if deletedDevices[r.DeviceID] {
+		hour := r.TS - r.TS%3600
+		if _, seen := pruned[hour]; seen {
+			continue
+		}
+		var gone bool
+		if err := prunedHour.QueryRowContext(ctx, hour, hour, hour+3600).Scan(&gone); err != nil {
+			return fmt.Errorf("store: check pruned hour %d: %w", hour, err)
+		}
+		pruned[hour] = gone
+	}
+	// The fold has passed every hour before the newest hourly row; it folds
+	// that one again itself.
+	var folded int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(ts), 0) FROM rollup_1h`).Scan(&folded); err != nil {
+		return fmt.Errorf("store: read hourly fold mark: %w", err)
+	}
+	type seriesHour struct{ series, hour int64 }
+	refold := map[seriesHour]bool{}
+	for _, r := range rows {
+		hour := r.TS - r.TS%3600
+		if deletedDevices[r.DeviceID] || pruned[hour] {
 			continue
 		}
 		ck := RollupRow{DeviceID: r.DeviceID, Kind: r.Kind, Key: r.Key}
 		id, ok := ids[ck]
 		if !ok {
-			var parentExists bool
-			id, parentExists, err = seriesID(ctx, findSeries, addSeries,
+			var parentExists, created bool
+			id, parentExists, created, err = seriesID(ctx, findSeries, addSeries,
 				r.DeviceID, r.Kind, r.Key)
 			if err != nil {
 				return err
@@ -163,6 +211,19 @@ func (db *DB) WriteRollups(ctx context.Context, rows []RollupRow) error {
 				deletedDevices[r.DeviceID] = true
 				continue
 			}
+			if created {
+				// SQLite hands a freed series number to the next series, and
+				// rollups name their series by number alone, with no foreign
+				// key. Rows still filed under the number belong to a series
+				// that is gone (a database from before device removal deleted
+				// its rollups in the same transaction, or a restored one); the
+				// new series must not read them as its own history.
+				for _, table := range []string{"rollup_5m", "rollup_1h"} {
+					if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE series_id=?`, id); err != nil {
+						return fmt.Errorf("store: clear stale %s of series %s/%s: %w", table, r.Kind, r.Key, err)
+					}
+				}
+			}
 			ids[ck] = id
 		}
 		// A malformed span (one end missing, reversed, not positive) is no span.
@@ -173,6 +234,19 @@ func (db *DB) WriteRollups(ctx context.Context, rows []RollupRow) error {
 		if _, err := insert.ExecContext(ctx, id, r.TS, r.Avg, r.Min, r.Max, r.Cnt, first, last); err != nil {
 			return fmt.Errorf("store: write rollup %s/%s: %w", r.Kind, r.Key, err)
 		}
+		if hour < folded {
+			refold[seriesHour{id, hour}] = true
+		}
+	}
+	for sh := range refold {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO rollup_1h (series_id, ts, avg, min, max, cnt)
+SELECT series_id, ?, SUM(avg * cnt) / SUM(cnt), MIN(min), MAX(max), SUM(cnt)
+  FROM rollup_5m
+ WHERE series_id = ? AND ts >= ? AND ts < ? AND cnt > 0
+ GROUP BY series_id`+hourlyUpsert, sh.hour, sh.series, sh.hour, sh.hour+3600); err != nil {
+			return fmt.Errorf("store: fold late rollups of hour %d: %w", sh.hour, err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit rollups: %w", err)
@@ -180,32 +254,33 @@ func (db *DB) WriteRollups(ctx context.Context, rows []RollupRow) error {
 	return nil
 }
 
+// seriesID finds or creates the series; created reports a new one. A parent
+// device that no longer exists yields parentExists false.
 func seriesID(ctx context.Context, find, add *sql.Stmt, deviceID int64,
-	kind, key string) (int64, bool, error) {
-	var id int64
-	err := find.QueryRowContext(ctx, deviceID, kind, key).Scan(&id)
+	kind, key string) (id int64, parentExists, created bool, err error) {
+	err = find.QueryRowContext(ctx, deviceID, kind, key).Scan(&id)
 	if err == nil {
-		return id, true, nil
+		return id, true, false, nil
 	}
 	if err != sql.ErrNoRows {
-		return 0, false, fmt.Errorf("store: look up series %s/%s: %w", kind, key, err)
+		return 0, false, false, fmt.Errorf("store: look up series %s/%s: %w", kind, key, err)
 	}
 	res, err := add.ExecContext(ctx, deviceID, kind, key, deviceID)
 	if err != nil {
-		return 0, false, fmt.Errorf("store: create series %s/%s: %w", kind, key, err)
+		return 0, false, false, fmt.Errorf("store: create series %s/%s: %w", kind, key, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return 0, false, fmt.Errorf("store: inspect created series %s/%s: %w", kind, key, err)
+		return 0, false, false, fmt.Errorf("store: inspect created series %s/%s: %w", kind, key, err)
 	}
 	if n == 0 {
-		return 0, false, nil
+		return 0, false, false, nil
 	}
 	id, err = res.LastInsertId()
 	if err != nil {
-		return 0, false, fmt.Errorf("store: identify created series %s/%s: %w", kind, key, err)
+		return 0, false, false, fmt.Errorf("store: identify created series %s/%s: %w", kind, key, err)
 	}
-	return id, true, nil
+	return id, true, true, nil
 }
 
 // FoldHourly aggregates completed 5-minute rollups into hourly ones.
@@ -216,7 +291,8 @@ func seriesID(ctx context.Context, find, add *sql.Stmt, deviceID int64,
 // and an unweighted average would let a sparse window pull the hour around.
 //
 // before must be an hour boundary at or below the current hour; anything later
-// would fold an hour that is still accumulating.
+// would fold an hour that is still accumulating. A late row in an hour before
+// the newest one folded is folded by WriteRollups as it lands.
 func (db *DB) FoldHourly(ctx context.Context, before time.Time) error {
 	cutoff := before.Truncate(time.Hour).Unix()
 	// Fold only from the last hour already folded. Without this floor every tick
@@ -230,10 +306,10 @@ func (db *DB) FoldHourly(ctx context.Context, before time.Time) error {
 	// from a shrinking suffix and overwrites the correct hourly aggregate with a
 	// partial one. By then the hourly row is the only copy of that hour left.
 	//
-	// The `WHERE excluded.cnt >= rollup_1h.cnt` guard makes the upsert
-	// monotonic: an hour can be completed or re-stated with at least as many
-	// samples, never quietly reduced. Prune aligning its own cutoff to an hour
-	// boundary is the other half.
+	// The hourlyUpsert guard makes the upsert monotonic: an hour can be
+	// completed or re-stated with at least as many samples, never quietly
+	// reduced. Prune aligning its own cutoff to an hour boundary is the other
+	// half.
 	_, err := db.sql.ExecContext(ctx, `
 INSERT INTO rollup_1h (series_id, ts, avg, min, max, cnt)
 SELECT series_id, ts - (ts % 3600) AS hour,
@@ -241,10 +317,7 @@ SELECT series_id, ts - (ts % 3600) AS hour,
   FROM rollup_5m
  WHERE ts >= (SELECT COALESCE(MAX(ts), 0) FROM rollup_1h)
    AND ts < ? AND cnt > 0
- GROUP BY series_id, hour
-ON CONFLICT(series_id, ts) DO UPDATE SET
-  avg=excluded.avg, min=excluded.min, max=excluded.max, cnt=excluded.cnt
-  WHERE excluded.cnt >= rollup_1h.cnt`, cutoff)
+ GROUP BY series_id, hour`+hourlyUpsert, cutoff)
 	if err != nil {
 		return fmt.Errorf("store: fold hourly rollups: %w", err)
 	}

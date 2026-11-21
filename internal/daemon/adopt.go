@@ -587,6 +587,15 @@ UPDATE topology_edges
 	if _, err := tx.ExecContext(ctx, `UPDATE events SET device_id=NULL WHERE device_id=?`, id); err != nil {
 		return fmt.Errorf("daemon: detach device %d event history: %w", id, err)
 	}
+	// Rollups do not cascade (they reference a series by number only), and a
+	// series ID freed below can be handed to the next device's series. Left for
+	// the orphan sweep after the commit, a failed sweep would give the removed
+	// router's history to that series.
+	for _, table := range []string{"rollup_5m", "rollup_1h"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE series_id IN (SELECT id FROM series WHERE device_id=?)`, id); err != nil {
+			return fmt.Errorf("daemon: delete device %d %s: %w", id, table, err)
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM devices WHERE id=?`, id); err != nil {
 		return fmt.Errorf("daemon: delete device %d: %w", id, err)
 	}

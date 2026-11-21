@@ -392,22 +392,21 @@ export function closeOutOfSight(panel: RefObject<HTMLElement | null>, trigger: R
   if (!hadFocus || !button) return
   if (cover) {
     revealFrom(button, cover)
-    if (inSight(button)) {
+    // Its middle clear of the bar, not merely a strip of it, and focus taken, so the ring is seen.
+    if (seen(button, false)) {
       button.focus({ preventScroll: true })
-      return
+      if (document.activeElement === button) return
     }
   }
   if (!focusNearestInSight(button, shown)) button.focus({ preventScroll: true })
 }
 
-function inSight(el: HTMLElement) {
-  return hiddenBy(el, el, el.getBoundingClientRect(), document.documentElement.clientWidth, window.innerHeight) === 'shown'
-}
-
 const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 /** Whether a control can be seen whole (`whole`) or at least at its middle: its box, or its middle point, inside the
- *  window and every box that clips it, and its middle not drawn over. A sliver at a clip's edge is neither. */
+ *  window and every box that clips it, and not drawn over there: whole, at its middle and a pixel in from the middle
+ *  of each edge (a sticky header over one edge is not whole); in part, at its middle. A sliver at a clip's edge is
+ *  neither. */
 function seen(el: HTMLElement, whole: boolean) {
   const r = el.getBoundingClientRect()
   if (r.width <= 0 || r.height <= 0) return false
@@ -419,8 +418,13 @@ function seen(el: HTMLElement, whole: boolean) {
   if (!fits) return false
   // No layout to probe (a test DOM): the boxes are all there is to go on.
   if (typeof document.elementFromPoint !== 'function') return true
-  const hit = document.elementFromPoint(x, y)
-  return !hit || el.contains(hit)
+  const points = whole
+    ? [[x, y], [x, r.top + 1], [x, r.bottom - 1], [r.left + 1, y], [r.right - 1, y]]
+    : [[x, y]]
+  return points.every(([px, py]) => {
+    const hit = document.elementFromPoint(px, py)
+    return !hit || el.contains(hit)
+  })
 }
 
 /** Focuses the focusable control in sight closest to `from`, looked for in its innermost ancestor that holds one: its

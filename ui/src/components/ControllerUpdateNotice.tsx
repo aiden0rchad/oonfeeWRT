@@ -88,6 +88,8 @@ export function ControllerUpdateNotice({
     let preparationPending = false
     let timer = 0
     let snoozeTimer = 0
+    let frame = 0
+    let framesWaited = 0
     const open = () => {
       if (stopped || element.open || dismissed()) return
       const remaining = snoozeRemaining()
@@ -109,8 +111,23 @@ export function ControllerUpdateNotice({
         return
       }
       if (preparationPending) return
+      // Nothing focused: a modal that just closed (a device panel) may still be handing focus back to its opener once
+      // the shell stops being inert, a frame or two later. Opening now would make that opener inert and leave nothing
+      // to give focus back to when this notice closes, so it waits up to five painted frames for the hand-back. Calls
+      // in between (the observer fires on every mutation) wait on the frame already queued, not on a new one.
       const active = document.activeElement
-      if (active instanceof HTMLElement && !element.contains(active)) previousFocus.current = active
+      if ((!active || active === document.body) && framesWaited < 5) {
+        if (!frame) {
+          frame = requestAnimationFrame(() => {
+            frame = 0
+            framesWaited++
+            open()
+          })
+        }
+        return
+      }
+      framesWaited = 0
+      if (active instanceof HTMLElement && active !== document.body && !element.contains(active)) previousFocus.current = active
       element.showModal()
       onOpenChange?.(true)
     }
@@ -126,6 +143,7 @@ export function ControllerUpdateNotice({
       stopped = true
       window.clearTimeout(timer)
       window.clearTimeout(snoozeTimer)
+      cancelAnimationFrame(frame)
       observer.disconnect()
       if (element.open) element.close()
       onOpenChange?.(false)

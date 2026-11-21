@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 )
 
 // Each rollup carries the span of polls that wrote it. A poll observed after
@@ -63,51 +65,75 @@ func TestRollupsCarryTheSpanOfThePollsThatWroteThem(t *testing.T) {
 	}
 }
 
-// A window that lost a reading to a full ring no longer holds every poll that
-// wrote it, so none of the device's rows for it carries a span: the polls left
-// could otherwise make the record vouch for a poll whose failed split was the
-// reading lost (the rings evict independently, so another series may still
-// hold that poll's reading). Windows that lost nothing keep their spans.
-func TestAWindowThatLostAReadingClaimsNoPolls(t *testing.T) {
+// The rings evict independently: a poll that lost one reading to a full ring
+// may keep others in rings with room. Such a poll is dropped whole, every
+// reading of it in every series, so no row of the window holds a poll the
+// window's radio-split record does not count (the lost reading may be its
+// failed split). The window keeps its other polls, spans included, and a
+// WAN-only poll's loss touches no other poll's rows.
+func TestAPollThatLostAReadingIsDroppedWhole(t *testing.T) {
 	ctx := context.Background()
-	s := New(Options{Window: 60 * time.Second, Capacity: 2, IdleWindows: 2})
+	s := New(Options{Window: 60 * time.Second, Capacity: 3, IdleWindows: 2})
 	if err := s.SetPollGeneration(1); err != nil {
 		t.Fatal(err)
 	}
 	s.Observe(ctx, snapshot(1, 10, 100))
 	s.Flush(at(70))
-	// The clock steps back into the flushed window: two more polls land in
-	// it, then one in the next window evicts the first of them.
+	// The clock steps back into the flushed window: poll B (with memory), then
+	// C and E without, then D in the next window. D evicts B from every ring
+	// that is full (load, split); B's memory reading has room and stays.
+	noMemory := func(ts, uptime int64) collector.Snapshot {
+		snap := snapshot(1, ts, uptime)
+		snap.Memory = collector.Memory{}
+		return snap
+	}
 	s.Observe(ctx, snapshot(1, 20, 110))
-	s.Observe(ctx, snapshot(1, 30, 120))
-	s.Observe(ctx, snapshot(1, 70, 160))
-	s.Gauge(SeriesKey{DeviceID: 2, Kind: KindLoad1}, 20, 0.2)
-	var lossy, kept, other int
-	for _, row := range s.Flush(at(130)) {
-		switch {
-		case row.DeviceID == 2:
-			other++
-		case row.TS == 0:
-			lossy++
-			if row.PollFirst != 0 || row.PollLast != 0 {
-				t.Errorf("%s/%s in the window that lost a reading has span %d..%d, want none", row.Kind, row.Key, row.PollFirst, row.PollLast)
-			}
-		default:
-			kept++
-			if row.PollFirst == 0 || row.PollLast != row.PollFirst {
-				t.Errorf("%s/%s in the next window has span %d..%d, want its one poll", row.Kind, row.Key, row.PollFirst, row.PollLast)
-			}
+	s.Observe(ctx, noMemory(30, 120))
+	s.Observe(ctx, noMemory(40, 130))
+	s.Observe(ctx, noMemory(70, 160))
+	// Device 2: a WAN-only poll that a full ring evicts, beside a full poll
+	// in the same window that loses nothing.
+	wan := func(ts int64) collector.Snapshot {
+		return collector.Snapshot{DeviceID: 2, At: at(ts), WANOnly: true, WAN: &collector.WANProbe{Up: true}}
+	}
+	s.Observe(ctx, snapshot(2, 15, 100))
+	for _, ts := range []int64{16, 17, 18, 19} {
+		s.Observe(ctx, wan(ts))
+	}
+	rows := s.Flush(at(130))
+	byKind := map[Kind]Rollup{}
+	for _, row := range rows {
+		if row.DeviceID == 1 && row.TS == 0 {
+			byKind[row.Kind] = row
 		}
 	}
-	if lossy == 0 || kept == 0 || other != 1 {
-		t.Fatalf("rows: %d in the lossy window, %d in the next, %d of the other device", lossy, kept, other)
+	split, ok := byKind[KindPollRadioSplit]
+	if !ok || split.Cnt != 2 || split.PollFirst == 0 || split.PollLast != split.PollFirst+1 {
+		t.Fatalf("stepped-back window's poll record = %+v, want polls C and E only", split)
 	}
-	// The loss is forgotten once its window is drained: a later poll stepped
-	// back into it again is spanned as usual.
-	s.Observe(ctx, snapshot(1, 40, 170))
+	if mem, kept := byKind[KindMemPct]; kept {
+		t.Fatalf("evicted poll B kept its memory reading: %+v", mem)
+	}
+	for kind, row := range byKind {
+		if row.PollFirst < split.PollFirst || row.PollLast > split.PollLast {
+			t.Errorf("%s spans %d..%d, outside the record's %d..%d", kind, row.PollFirst, row.PollLast, split.PollFirst, split.PollLast)
+		}
+	}
+	var other *Rollup
+	for i, row := range rows {
+		if row.DeviceID == 2 && row.Kind == KindPollRadioSplit {
+			other = &rows[i]
+		}
+	}
+	if other == nil || other.Cnt != 1 || other.PollFirst == 0 {
+		t.Fatalf("device 2's full poll record = %+v, want its one poll with its span", other)
+	}
+	// The evicted polls are forgotten once their window drains: a later poll
+	// stepped back into it is kept, span and all.
+	s.Observe(ctx, snapshot(1, 50, 170))
 	for _, row := range s.Flush(at(190)) {
-		if row.TS == 0 && row.PollFirst == 0 {
-			t.Fatalf("%s after the lossy window was drained has no span", row.Kind)
+		if row.DeviceID == 1 && row.TS == 0 && (row.Cnt != 1 || row.PollFirst == 0) {
+			t.Fatalf("%s after the window drained = %+v, want the one later poll", row.Kind, row)
 		}
 	}
 }
