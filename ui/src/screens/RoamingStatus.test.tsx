@@ -113,7 +113,99 @@ it('opens the panel from the URL and clears it on close', async () => {
     await screen.findByRole('table', { name: 'Roaming status' })
     await vi.waitFor(() => expect(window.location.search).toBe('?section=wireless'))
     expect(screen.queryByRole('dialog')).toBeNull()
+    // Dropped, but not silently.
+    expect(screen.getByText(/^This SSID is no longer in the roaming report/).getAttribute('role')).toBe('status')
   } finally {
     window.history.replaceState(null, '', '/')
+  }
+})
+
+// The open SSID leaves the report on a refresh: the panel goes, the note says
+// why, and the keyboard focus that was in the panel lands on the note rather
+// than on the page body. Opening another SSID clears the note.
+it('says where an open panel went when its SSID leaves the report, and takes the focus there', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    const other = { ...result.ssids[0], wlan_id: 2, ssid: 'Guest' }
+    mocks.roamingStatus.mockResolvedValue({ ...result, ssids: [...result.ssids, other] })
+    render(<Settings devices={[]} session={owner} initialTab="wireless" />)
+    const table = await screen.findByRole('table', { name: 'Roaming status' })
+    fireEvent.click(await within(table).findByText('Home'))
+    const panel = await screen.findByRole('dialog', { name: 'Home' })
+    within(panel).getAllByRole('button', { name: 'Close' })[0].focus()
+
+    mocks.roamingStatus.mockResolvedValue({ ...result, ssids: [other] })
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Home' })).toBeNull())
+    const note = screen.getByText(/^This SSID is no longer in the roaming report/)
+    expect(document.activeElement).toBe(note)
+
+    fireEvent.click(within(table).getByText('Guest'))
+    await screen.findByRole('dialog', { name: 'Guest' })
+    expect(screen.queryByText(/^This SSID is no longer in the roaming report/)).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// The panel followed the cursor from Home to Guest, and Guest leaves the
+// report while Home stays. The panel was opened from Home's row, so its
+// cleanup would hand the focus back there; the note must take it, since that
+// is where the panel the reader was in went.
+it('takes the focus to the note when the panel that followed the cursor loses its SSID', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    const other = { ...result.ssids[0], wlan_id: 2, ssid: 'Guest' }
+    mocks.roamingStatus.mockResolvedValue({ ...result, ssids: [...result.ssids, other] })
+    render(<Settings devices={[]} session={owner} initialTab="wireless" />)
+    const table = await screen.findByRole('table', { name: 'Roaming status' })
+    const home = await within(table).findByText('Home')
+    home.closest('tr')!.focus()
+    fireEvent.click(home)
+    await screen.findByRole('dialog', { name: 'Home' })
+    fireEvent.click(within(table).getByText('Guest'))
+    const panel = await screen.findByRole('dialog', { name: 'Guest' })
+    within(panel).getAllByRole('button', { name: 'Close' })[0].focus()
+
+    mocks.roamingStatus.mockResolvedValue(result)
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Guest' })).toBeNull())
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(document.activeElement).toBe(screen.getByText(/^This SSID is no longer in the roaming report/))
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// Docked, the panel follows the row cursor while the focus stays on the row.
+// When that SSID leaves the report, the focus on its row goes too: the note
+// takes it, not the row the panel was first opened from.
+it('takes the focus to the note when the focused row of the open SSID leaves the report', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('min-width: 1280px'), media: query, addEventListener: () => {}, removeEventListener: () => {},
+  }))
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    const other = { ...result.ssids[0], wlan_id: 2, ssid: 'Guest' }
+    mocks.roamingStatus.mockResolvedValue({ ...result, ssids: [...result.ssids, other] })
+    render(<Settings devices={[]} session={owner} initialTab="wireless" />)
+    const table = await screen.findByRole('table', { name: 'Roaming status' })
+    const home = await within(table).findByText('Home')
+    home.closest('tr')!.focus()
+    fireEvent.click(home)
+    await screen.findByRole('complementary', { name: 'Details: Home' })
+    const guest = within(table).getByText('Guest')
+    fireEvent.click(guest)
+    await screen.findByRole('complementary', { name: 'Details: Guest' })
+    guest.closest('tr')!.focus()
+
+    mocks.roamingStatus.mockResolvedValue(result)
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    await vi.waitFor(() => expect(screen.queryByRole('complementary', { name: 'Details: Guest' })).toBeNull())
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(document.activeElement).toBe(screen.getByText(/^This SSID is no longer in the roaming report/))
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
   }
 })

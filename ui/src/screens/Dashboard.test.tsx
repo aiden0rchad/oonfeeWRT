@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dashboard, DashboardSkeleton } from './Dashboard'
+import { HOVER_DISMISS_GRACE_MS } from '../components/ui'
 import type { Dashboard as DashboardData, DashboardAccessPoint, DashboardMetric, Device, WiFiQuality } from '../lib/api'
 import type { AlertResponse } from '../lib/alerts'
 import { alertResponse, dashboard, device, feedEvent, metric, rule, withWAN } from '../lib/dashboardTestData'
@@ -514,7 +515,12 @@ describe('dashboard access points', () => {
     expect(within(rows[2]).getAllByRole('cell').map((cell) => cell.textContent).join('')).not.toMatch(/\d/)
 
     fireEvent.click(within(rows[1]).getByRole('button', { name: /Hall AP/ }))
-    expect(onOpenDevice).toHaveBeenCalledWith(2)
+    expect(onOpenDevice.mock.calls).toEqual([[2]])
+    // Anywhere else on the row opens it too, once; a control in the row does only its own thing.
+    fireEvent.click(within(rows[2]).getAllByRole('cell')[3])
+    expect(onOpenDevice.mock.calls).toEqual([[2], [3]])
+    fireEvent.click(within(rows[2]).getByRole('button', { name: 'Unknown: no station report' }))
+    expect(onOpenDevice.mock.calls).toEqual([[2], [3]])
   })
 
   const quality = (over: Partial<WiFiQuality> = {}): WiFiQuality => ({
@@ -537,6 +543,7 @@ describe('dashboard access points', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(toggle)
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(onOpenDevice).not.toHaveBeenCalled()
     const rows = aps.getAllByRole('row')
     // The breakdown is the very next row, before the next access point.
     expect(rows[2].id).toBe(toggle.getAttribute('aria-controls'))
@@ -869,7 +876,12 @@ describe('dashboard speed test', () => {
     fireEvent.click(impact, { detail: 1 })
     expect(screen.getByRole('dialog', name)).toBeTruthy()
     fireEvent.pointerLeave(region, { pointerType: 'mouse' })
-    expect(screen.queryByRole('dialog', name)).toBeNull()
+    expect(screen.getByRole('dialog', name)).toBeTruthy()
+    fireEvent.pointerEnter(region, { pointerType: 'mouse' })
+    await new Promise((resolve) => setTimeout(resolve, HOVER_DISMISS_GRACE_MS + 50))
+    expect(screen.getByRole('dialog', name)).toBeTruthy()
+    fireEvent.pointerLeave(region, { pointerType: 'mouse' })
+    await waitFor(() => expect(screen.queryByRole('dialog', name)).toBeNull())
 
     fireEvent.click(impact, { detail: 0 })
     const keyboardDialog = screen.getByRole('dialog', name)

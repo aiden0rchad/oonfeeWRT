@@ -14,7 +14,7 @@ import type {
 } from '../lib/api'
 import type { AlertResponse } from '../lib/alerts'
 import { ipv6RACondition } from '../lib/eventCondition'
-import { Button, DetailsPopover, Status, Unknown } from '../components/ui'
+import { Button, DetailsPopover, Status, Unknown, closeOutOfSight, useAnchoredPanel, useHoverDismiss } from '../components/ui'
 import { average, dateTime, dateTimeMs, decimal, duration, latency, lowerBound, percent, rate, timeOfDay, volume } from '../lib/format'
 import { Age, Quantity } from '../components/Quantity'
 import { Trend } from '../components/Trend'
@@ -732,8 +732,7 @@ function Internet({ data, now }: { data: DashboardData; now: number }) {
       <TrafficChart times={times} bucket={bucket} download={metrics?.download_bps} upload={metrics?.upload_bps}
         span={span} now={now} />
       <div className="dash-internet-foot">
-        <DetailsPopover triggerLabel="How is this measured?" title="How the internet figures are measured"
-          panelClassName="dash-measure-panel">
+        <DetailsPopover triggerLabel="How is this measured?" title="How the internet figures are measured">
           <dl className="dash-measure">
             <div><dt>Probe</dt><dd>ICMP ping to {target}, sent from the gateway</dd></div>
             <div><dt>Gateway</dt><dd>{wan?.gateway?.name ?? 'Unavailable'}</dd></div>
@@ -857,7 +856,13 @@ function AccessPoints({ points, bucketMs, now, onNavigate, onOpenDevice }: {
                 const detailID = `${detailBase}-quality-${point.device_id}`
                 return (
                   <Fragment key={point.device_id}>
-                    <tr>
+                    <tr onClick={(event) => {
+                      // The name button opens it itself; other controls in the row do their own thing; a drag that
+                      // selected text is not a click on the row.
+                      if ((event.target as Element).closest('button, a, summary, input, select')) return
+                      if (window.getSelection()?.toString()) return
+                      onOpenDevice(point.device_id)
+                    }}>
                       <th scope="row">
                         <button type="button" className="dash-row-open" onClick={() => onOpenDevice(point.device_id)}>
                           {point.name}<span className="dash-sr">, opens the device</span>
@@ -897,12 +902,11 @@ function AccessPoints({ points, bucketMs, now, onNavigate, onOpenDevice }: {
             </p>
           )}
           <div className="dash-internet-foot">
-            <DetailsPopover triggerLabel="How are these counted?" title="How the access point figures are counted"
-              panelClassName="dash-measure-panel">
+            <DetailsPopover triggerLabel="How are these counted?" title="How the access point figures are counted">
               <dl className="dash-measure">
                 <div><dt>{AP_COLUMNS.clients}</dt><dd>{points[0].clients?.meaning || 'Unavailable'}</dd></div>
                 <div><dt>{AP_COLUMNS.airtime}</dt><dd>{points[0].airtime_pct?.meaning || 'Unavailable'}</dd></div>
-                <div><dt>{AP_COLUMNS.quality}</dt><dd><WiFiQualityMethod /></dd></div>
+                <div className="dash-measure-wide"><dt>{AP_COLUMNS.quality}</dt><dd><WiFiQualityMethod /></dd></div>
               </dl>
               <p>
                 Client counts and airtime are five-minute averages. A period without a complete count is left empty in
@@ -1190,7 +1194,7 @@ function SpeedTestImpact({
     if (restoreFocus) window.requestAnimationFrame(() => triggerRef.current?.focus())
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     try {
       if (open) panelRef.current?.showPopover?.()
       else panelRef.current?.hidePopover?.()
@@ -1201,6 +1205,8 @@ function SpeedTestImpact({
       window.requestAnimationFrame(() => closeRef.current?.focus())
     }
   }, [open])
+  useAnchoredPanel(open, triggerRef, panelRef, () => closeOutOfSight(panelRef, triggerRef, close))
+  const hover = useHoverDismiss(open, () => openMode.current !== 'persistent', close)
 
   useEffect(() => {
     if (!open) return
@@ -1237,9 +1243,8 @@ function SpeedTestImpact({
     <div
       ref={regionRef}
       className="speedtest-impact"
-      onPointerLeave={(event) => {
-        if (event.pointerType === 'mouse' && openMode.current !== 'persistent') close()
-      }}
+      onPointerEnter={hover.onPointerEnter}
+      onPointerLeave={hover.onPointerLeave}
     >
       <button
         ref={triggerRef}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
-import { Banner, Button, Notice, Status, Unknown } from './ui'
+import { Banner, Button, HOVER_DISMISS_GRACE_MS, Notice, Status, Unknown } from './ui'
 import { axisLabels, widenTo } from './Chart'
 import { axisPercent } from '../lib/format'
 
@@ -219,8 +219,14 @@ describe('Notice', () => {
     fireEvent.pointerDown(trigger, { pointerType: 'mouse' })
     fireEvent.click(trigger, { detail: 1 })
     expect(screen.getByRole('dialog', { name: 'Information: Metrics' })).toBeTruthy()
+    // A grace to cross the gap to the panel: coming back within it keeps the panel open.
     fireEvent.pointerLeave(region, { pointerType: 'mouse' })
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Information: Metrics' })).toBeTruthy()
+    fireEvent.pointerEnter(region, { pointerType: 'mouse' })
+    await new Promise((resolve) => setTimeout(resolve, HOVER_DISMISS_GRACE_MS + 50))
+    expect(screen.getByRole('dialog', { name: 'Information: Metrics' })).toBeTruthy()
+    fireEvent.pointerLeave(region, { pointerType: 'mouse' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
     fireEvent.click(trigger, { detail: 0 })
     fireEvent.pointerLeave(region, { pointerType: 'mouse' })

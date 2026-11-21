@@ -438,12 +438,14 @@ table .unknown-value-trigger {
   text-underline-offset: 2px;
 }
 
+/* Beside its trigger: useAnchoredPanel sets the top, left and the room it may fill. The fallbacks are the old corner
+ * placement, for the frame before it has measured. */
 .details-popover-panel {
   position: fixed;
   z-index: 40;
-  inset: 56px 16px auto auto;
+  inset: var(--anchor-top, 56px) auto auto var(--anchor-left, calc(100vw - 16px - min(520px, 100vw - 32px)));
   width: min(520px, calc(100vw - 32px));
-  max-height: calc(100dvh - 72px);
+  max-height: min(var(--anchor-max-height, 100dvh), calc(100dvh - 72px));
   margin: 0;
   padding: 12px;
   overflow: auto;
@@ -460,12 +462,20 @@ table .unknown-value-trigger {
   overflow-wrap: anywhere;
 }
 
+/* The title and Close stay in view while a long panel scrolls: the heading sticks to the top of the panel's padding
+ * box, spanning the padding with the panel's own background so text scrolls away beneath it. At rest it sits where it
+ * did. */
 .details-popover-heading {
+  position: sticky;
+  z-index: 1;
+  top: -12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 8px;
+  margin: -12px -12px 8px;
+  padding: 12px 12px 0;
+  background: var(--surface-1);
 }
 
 .details-popover-close {
@@ -677,10 +687,33 @@ table .unknown-value-trigger {
 }
 
 @media (max-width: 719.98px) {
+  /* Full width less the margins, still opened under (or over) its trigger rather than at the top of the window. */
   .details-popover-panel {
-    inset: 56px 8px auto 72px;
+    inset: var(--anchor-top, 56px) 8px auto 8px;
     width: auto;
-    max-height: calc(100dvh - 64px);
+    max-height: min(var(--anchor-max-height, 100dvh), calc(100dvh - 64px));
+  }
+}
+
+/* A finger's target on touch: the close button grows to 44 px without moving the heading, and the trigger's target
+ * grows to 44 px around its text without moving the line it sits on. */
+@media (pointer: coarse) {
+  .details-popover-close {
+    width: 44px;
+    height: 44px;
+    margin: -8px;
+  }
+  .details-popover-trigger {
+    position: relative;
+  }
+  .details-popover-trigger::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
   }
 }
 

@@ -116,11 +116,18 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 	// Under the stable UCI radio key, never the runtime interface name, which
 	// a reconfiguration can move to another radio. Unknown is nothing
 	// recorded, never zero.
-	if radios, ok := snap.RadioClients(); ok {
+	radios, split := snap.RadioClients()
+	if split {
 		for _, r := range radios {
 			gauge(KindRadioClients, r.Key, float64(r.Clients))
 		}
 	}
+	// The denominator for the per-radio counts above, recorded either way.
+	splitPoint := 0.0
+	if split {
+		splitPoint = 1
+	}
+	gauge(KindPollRadioSplit, "", splitPoint)
 
 	// Current frequency is measured by hostapd per BSS or the fresh sanitized
 	// iwinfo inventory. Survey may include off-channel rows; only a row matching
@@ -275,6 +282,14 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 			}
 		}
 	}
+	// A client listed more than once in one poll (a repeated assoclist row,
+	// or the same MAC on two interfaces) gets no experience sample from it:
+	// the scorer reads one sample per client per poll, and which row is the
+	// client's is not known.
+	listed := make(map[string]int, len(snap.Stations))
+	for _, st := range snap.Stations {
+		listed[strings.ToLower(st.MAC)]++
+	}
 
 	for _, st := range snap.Stations {
 		mac := strings.ToLower(st.MAC)
@@ -325,7 +340,7 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 			failed := float64(delta.PacketsFailed) * 100 / float64(delta.Packets+delta.PacketsFailed)
 			gauge(KindStaRetryDelta, mac, retry)
 			gauge(KindStaTXFailDelta, mac, failed)
-			if experience, valid := WiFiExperienceV1(st.Signal, &retry, &failed); signalKnown && valid {
+			if experience, valid := WiFiExperienceV1(st.Signal, &retry, &failed); signalKnown && valid && listed[mac] == 1 {
 				gauge(KindStaExperienceWiFiV1, mac, experience)
 			}
 			if aggregate != nil {

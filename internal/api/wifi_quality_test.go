@@ -25,6 +25,21 @@ func wqRow(kind telemetry.Kind, key string, avg float64) store.ObservabilityRoll
 		Avg: avg, Min: avg, Max: avg, Cnt: 3}
 }
 
+// wqSplit is the bucket's record of its polls: cnt of them, every one with a
+// complete per-radio split when min is 1, at least one without when 0.
+func wqSplit(cnt int, min float64) store.ObservabilityRollup {
+	return store.ObservabilityRollup{DeviceID: wqDevice, Kind: string(telemetry.KindPollRadioSplit), TS: wqBucket,
+		Avg: min, Min: min, Max: 1, Cnt: cnt}
+}
+
+// wqResplit replaces the bucket's poll record.
+func wqResplit(rows []store.ObservabilityRollup, split store.ObservabilityRollup) []store.ObservabilityRollup {
+	rows = slices.DeleteFunc(rows, func(row store.ObservabilityRollup) bool {
+		return row.Kind == string(telemetry.KindPollRadioSplit)
+	})
+	return append(rows, split)
+}
+
 // wqEdge is an association a complete station read saw before wqBucket began
 // and again after it ended.
 func wqEdge(mac, port string) model.TopologyEdge {
@@ -54,6 +69,7 @@ func wqHealthy() ([]store.ObservabilityRollup, []model.TopologyEdge, wifiInvento
 		wqRow(telemetry.KindRadioClients, "radio1", 1),
 		wqRow(telemetry.KindStaExperienceWiFiV1, "02:00:00:00:00:01", 80),
 		wqRow(telemetry.KindStaExperienceWiFiV1, "02:00:00:00:00:02", 90),
+		wqSplit(3, 1),
 	}
 	edges := []model.TopologyEdge{wqEdge("02:00:00:00:00:01", "phy0-ap0"), wqEdge("02:00:00:00:00:02", "phy1-ap0")}
 	inventory := wifiInventory{known: true, states: []radio.LiveState{wqRadio("radio0", "phy0-ap0"), wqRadio("radio1", "phy1-ap0")}}
@@ -141,9 +157,7 @@ func TestWiFiQualityPlacesClientsOnlyInsideAConfirmedMappingSpan(t *testing.T) {
 // is placed only on a radio whose clients every poll in the bucket counted.
 func TestWiFiQualityPlacesNoReadingOnARadioSomePollDidNotCount(t *testing.T) {
 	rows, edges, inventory := wqHealthy()
-	load := wqRow(telemetry.KindLoad1, "", 0.2)
-	load.Cnt = 5
-	ap := wqBuild(append(rows, load), edges, true, inventory)
+	ap := wqBuild(wqResplit(rows, wqSplit(5, 0)), edges, true, inventory)
 	if ap.Score != nil || ap.ClientsCovered != 0 || ap.ClientsUnattributed != 2 {
 		t.Fatalf("score %v covered %d unattributed %d", deref(ap.Score), ap.ClientsCovered, ap.ClientsUnattributed)
 	}
@@ -151,6 +165,55 @@ func TestWiFiQualityPlacesNoReadingOnARadioSomePollDidNotCount(t *testing.T) {
 		if r.State != wifiRadioUnavailable || !strings.Contains(r.Reason, "not every poll in the bucket counted its clients") {
 			t.Fatalf("%s = %+v", r.RadioKey, r)
 		}
+	}
+}
+
+// Each series is recorded only by the polls that read its own source, so the
+// counts of other series cannot stand in for the bucket's polls: here one
+// poll split the clients per radio and read experience while another did
+// neither, and every radio series still counts 1. Only the bucket's own poll
+// record can say not every poll split; a bucket without it (recorded before
+// it existed) has unknown coverage and places nothing.
+func TestWiFiQualityCoverageNeedsTheBucketsPollRecord(t *testing.T) {
+	sparse := func() ([]store.ObservabilityRollup, []model.TopologyEdge, wifiInventory) {
+		rows, edges, inventory := wqHealthy()
+		rows = slices.DeleteFunc(rows, func(row store.ObservabilityRollup) bool {
+			return row.Key == "radio1" || row.Key == "02:00:00:00:00:02" || row.Kind == string(telemetry.KindPollRadioSplit)
+		})
+		for i := range rows {
+			rows[i].Cnt = 1
+		}
+		inventory.states = inventory.states[:1]
+		return rows, edges[:1], inventory
+	}
+	rows, edges, inventory := sparse()
+	if ap := wqBuild(append(rows, wqSplit(1, 1)), edges, true, inventory); ap.Score == nil || ap.ClientsCovered != 1 {
+		t.Fatalf("control, one poll that split: score %v covered %d (%s)", deref(ap.Score), ap.ClientsCovered, ap.Reason)
+	}
+	rows, edges, inventory = sparse()
+	ap := wqBuild(append(rows, wqSplit(2, 0)), edges, true, inventory)
+	if ap.Score != nil || ap.ClientsCovered != 0 || ap.ClientsUnattributed != 1 {
+		t.Fatalf("two polls, one split: score %v covered %d unattributed %d", deref(ap.Score), ap.ClientsCovered, ap.ClientsUnattributed)
+	}
+	rows, edges, inventory = sparse()
+	ap = wqBuild(rows, edges, true, inventory)
+	r := wqRadioOf(t, ap, "radio0")
+	if ap.Score != nil || ap.ClientsCovered != 0 || !strings.Contains(r.Reason, "holds no record") {
+		t.Fatalf("no poll record: score %v covered %d radio0 %+v", deref(ap.Score), ap.ClientsCovered, r)
+	}
+	// A bucket that mixes polls from before the record existed with one
+	// after: the old poll left an experience reading and nothing else, the new
+	// one split and counted the radio. The record says one poll, but the
+	// reading was counted by two, so the record does not cover it.
+	rows, edges, inventory = sparse()
+	for i := range rows {
+		if rows[i].Kind == string(telemetry.KindStaExperienceWiFiV1) {
+			rows[i].Cnt = 2
+		}
+	}
+	ap = wqBuild(append(rows, wqSplit(1, 1)), edges, true, inventory)
+	if ap.Score != nil || ap.ClientsCovered != 0 {
+		t.Fatalf("mixed old and new polls: score %v covered %d (%s)", deref(ap.Score), ap.ClientsCovered, ap.Reason)
 	}
 }
 
@@ -281,7 +344,7 @@ func TestWiFiQualityLeavesOutRadiosWithNoClientsOrSwitchedOff(t *testing.T) {
 	}
 
 	// Every radio idle: nothing to score, and the reason says so.
-	idle := []store.ObservabilityRollup{wqRow(telemetry.KindRadioUtilization, "radio0", 5), wqRow(telemetry.KindRadioClients, "radio0", 0)}
+	idle := []store.ObservabilityRollup{wqRow(telemetry.KindRadioUtilization, "radio0", 5), wqRow(telemetry.KindRadioClients, "radio0", 0), wqSplit(3, 1)}
 	ap = wqBuild(idle, nil, true, wifiInventory{known: true, states: []radio.LiveState{wqRadio("radio0", "phy0-ap0")}})
 	if ap.Score != nil || !strings.Contains(ap.Reason, "No client") {
 		t.Fatalf("idle: score %v reason %q", deref(ap.Score), ap.Reason)
@@ -330,16 +393,15 @@ func TestWiFiQualityLeavesARadioOutOnlyOnTheBucketsEvidence(t *testing.T) {
 			t.Fatalf("radio1 = %+v, score %v", r, deref(ap.Score))
 		}
 	})
-	// A poll whose station read failed records no radio series but still
-	// records the device's load: the zero count then is not every poll's.
+	// A poll whose station read failed records no radio series, and its poll
+	// record says it produced no split: the zero count then is not every poll's.
 	t.Run("zero clients in every radio series, but a poll counted no radio at all", func(t *testing.T) {
 		rows, edges, inventory := wqHealthy()
 		rows = slices.DeleteFunc(rows, func(row store.ObservabilityRollup) bool {
 			return row.Key == "radio1" || row.Key == "02:00:00:00:00:02"
 		})
-		load := wqRow(telemetry.KindLoad1, "", 0.2)
-		load.Cnt = 4
-		rows = append(rows, wqRow(telemetry.KindRadioUtilization, "radio1", 12), wqRow(telemetry.KindRadioClients, "radio1", 0), load)
+		rows = append(rows, wqRow(telemetry.KindRadioUtilization, "radio1", 12), wqRow(telemetry.KindRadioClients, "radio1", 0))
+		rows = wqResplit(rows, wqSplit(4, 0))
 		ap := wqBuild(rows, edges[:1], true, inventory)
 		if r := wqRadioOf(t, ap, "radio1"); r.State != wifiRadioUnavailable || ap.Score != nil {
 			t.Fatalf("radio1 = %+v, score %v", r, deref(ap.Score))
@@ -362,10 +424,7 @@ func TestWiFiQualityLeavesARadioOutOnlyOnTheBucketsEvidence(t *testing.T) {
 		off := wqRadio("radio2", "phy2-ap0")
 		off.Disabled = &disabled
 		inventory.states = append(inventory.states, off)
-		load := wqRow(telemetry.KindLoad1, "", 0.2)
-		load.Cnt = 4
-		rows = append(rows, load)
-		ap := wqBuild(rows, edges, true, inventory)
+		ap := wqBuild(wqResplit(rows, wqSplit(4, 0)), edges, true, inventory)
 		if r := wqRadioOf(t, ap, "radio2"); r.State != wifiRadioUnavailable || ap.Score != nil {
 			t.Fatalf("radio2 = %+v, score %v", r, deref(ap.Score))
 		}
@@ -495,7 +554,8 @@ func TestWiFiQualityAPI(t *testing.T) {
 				Avg: value, Min: value, Max: value, Cnt: 4})
 		}
 		rows = append(rows, store.RollupRow{DeviceID: ap.ID, Kind: string(telemetry.KindStaExperienceWiFiV1), Key: mac,
-			TS: at.Unix(), Avg: 70, Min: 70, Max: 70, Cnt: 4})
+			TS: at.Unix(), Avg: 70, Min: 70, Max: 70, Cnt: 4},
+			store.RollupRow{DeviceID: ap.ID, Kind: string(telemetry.KindPollRadioSplit), TS: at.Unix(), Avg: 1, Min: 1, Max: 1, Cnt: 4})
 	}
 	if err := h.db.WriteRollups(ctx, rows); err != nil {
 		t.Fatal(err)

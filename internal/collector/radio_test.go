@@ -503,8 +503,15 @@ func TestFailedBatchCarryingDiscoveryKeepsCountsUnknown(t *testing.T) {
 		"radio": "radio1", "ifname": "wlan1-1", "section": "guest", "mode": "ap",
 	})
 	m.p.mu.Lock()
+	before := map[string]int64{}
+	for _, r := range m.p.radios {
+		before[r.Key] = r.InterfacesSince
+	}
 	m.p.inventoryRetryAt = time.Now().Add(-time.Second)
 	m.p.mu.Unlock()
+	if len(before) == 0 {
+		t.Fatal("fixture: no radio span before the failed batch")
+	}
 	m.call("hold", map[string]any{"object": "luci-rpc", "method": "getWirelessDevices"})
 	short, cancel := context.WithTimeout(m.ctx, 300*time.Millisecond)
 	m.p.tick(short)
@@ -534,6 +541,15 @@ func TestFailedBatchCarryingDiscoveryKeepsCountsUnknown(t *testing.T) {
 	}
 	if _, ok := counted.ClientCount(); !ok {
 		t.Fatal("a batch asking every listed BSS left the total unknown")
+	}
+	// The inventory read after the failed batch starts every radio's mapping
+	// span afresh: the failed batch cannot vouch for the mapping across it.
+	m.p.mu.Lock()
+	defer m.p.mu.Unlock()
+	for _, r := range m.p.radios {
+		if old, ok := before[r.Key]; ok && old > 0 && r.InterfacesSince == old {
+			t.Errorf("%s: the mapping span from %d bridged the failed batch", r.Key, old)
+		}
 	}
 }
 

@@ -192,11 +192,13 @@ function PanelBody({
       // The row of the subject shown last, which prev/next may have changed
       // since opening, else the opener. While the panel was modal the content
       // stays inert until the shell renders again, a frame or two later, and
-      // nothing inert takes focus; so it is tried again each frame until it lands.
+      // nothing inert takes focus; so it is tried again each frame until it
+      // lands. Focus that landed meanwhile was put there by someone else (a
+      // note saying where the panel's subject went) and is left alone.
       const landed = () => document.activeElement !== null && document.activeElement !== document.body
       const back = (frames: number) => {
         if (!(toRow.current?.() && landed()) && opener?.isConnected) opener.focus({ preventScroll: true })
-        if (!landed() && frames > 0) requestAnimationFrame(() => back(frames - 1))
+        if (!landed() && frames > 0) requestAnimationFrame(() => { if (!landed()) back(frames - 1) })
       }
       back(10)
     }

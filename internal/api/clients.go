@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -501,11 +502,21 @@ func (s *Server) rfNote(ctx context.Context) string {
 			"and DHCP, and their signal, access point and retry rate belong to " +
 			"whatever is actually serving them — opening a device will not fill " +
 			"these in"
+	case unknownDevices > 0:
+		// Some access points report clients and another cannot say: the rows
+		// without values may be on the one that cannot.
+		return "every baseline poll asks the managed access points for association, access point and " +
+			"signal, but " + strconv.Itoa(unknownDevices) + " of them could not say which clients are " +
+			"associated, so a row without those values may be served by one of them or by an access point " +
+			"this controller does not manage. A signal is also left out where an access point gave none or " +
+			"the client's access point is ambiguous. TX retry rate alone needs the focused poll tier; open " +
+			"the associated access point to populate it"
 	}
-	return "managed access points report association, access point and signal " +
-		"on every baseline poll. Rows without those values are not currently " +
-		"reported by a managed access point. TX retry rate alone needs the " +
-		"focused poll tier; open the associated access point to populate it"
+	return "every baseline poll asks the managed access points for association, access point and " +
+		"signal. Rows without association and access point are not currently reported by a managed " +
+		"access point; a signal is also left out where an access point gave none or the client's access " +
+		"point is ambiguous. TX retry rate alone needs the focused poll tier; open the associated access " +
+		"point to populate it"
 }
 
 type stationRF struct {

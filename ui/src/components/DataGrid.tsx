@@ -158,6 +158,14 @@ export interface DataGridProps<T> {
    *  others. Scrolling mounts rows without re-rendering the caller, so a caller that sizes a column from its drawn
    *  cells measures again here. */
   onRowsDrawn?: () => void
+  /** Rows wrap to different heights (cells that keep whole phrases together rather than clip). A windowed grid then
+   *  places the window from every row's measured height: before the first paint of a row set, a column layout, a
+   *  width or a density it has not measured, it draws the rows it lacks once, unwindowed, measures them and only then
+   *  paints the window, so the scroll range is right on the first pass. The function gives what a row draws (the
+   *  values its cells print, as one string): a refresh that changes it measures that row again, and one that changes
+   *  only what the row does not draw keeps its height. Without it the rows are uniform by construction and one is
+   *  measured. */
+  rowsWrap?: (row: T) => string
 }
 
 /**
@@ -195,7 +203,7 @@ export interface GridPanel<T> {
  */
 export function DataGrid<T>({
   rows, columns, rowKey, noun, onRowClick, tableLabel, totalRows, rowOffset = 0, prefs, onPrefsChange,
-  count, note, filters, search, exportAction, action, empty = 'Nothing to show.', emptyAction, status, paging, list, listWhenCramped, panel, group, onRowsDrawn,
+  count, note, filters, search, exportAction, action, empty = 'Nothing to show.', emptyAction, status, paging, list, listWhenCramped, panel, group, onRowsDrawn, rowsWrap,
 }: DataGridProps<T>) {
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
@@ -208,6 +216,14 @@ export function DataGrid<T>({
   const [rootWidth, setRootWidth] = useState(0)
   const root = useRef<HTMLDivElement>(null)
   const [rowH, setRowH] = useState(ROW_HEIGHT)
+  // Heights of wrapping rows by row key, so a sort or refresh keeps what was measured, for the layout they were
+  // measured in (`heightsLayout`): any change of width, columns, column widths, list mode or density measures
+  // again. Each height keeps the row it was measured from and what that row drew; a refresh that hands over a new
+  // object for the same key keeps the height only while it draws the same (`measuredHeight`). `heightsSeen`
+  // re-renders when a measurement moves the offsets.
+  const heights = useRef(new Map<string, { row: T; drawn?: string; h: number }>())
+  const heightsLayout = useRef('')
+  const [, setHeightsSeen] = useState(0)
   const [cursor, setCursor] = useState(0)
   const [labelWidths, setLabelWidths] = useState<Record<string, number>>({})
   const [localWidths, setLocalWidths] = useState<Record<string, number>>({})
@@ -240,16 +256,18 @@ export function DataGrid<T>({
     // The header text plus its padding, and room for the sort arrow, so a header never meets its neighbour.
     return Math.max(floor, Math.ceil(label) + 24 + (c.sortBy ? 16 : 0))
   }
+  const startOf = (c: Column<T>) => Math.max(minOf(c), c === subject ? (c.width ?? SUBJECT_MIN) : (c.width ?? KIND_WIDTH[kindOf(c)]))
   const widthOf = (c: Column<T>) => {
     const chosen = dragWidth?.key === c.key ? dragWidth.width : widths[c.key]
-    const start = c === subject ? (c.width ?? SUBJECT_MIN) : (c.width ?? KIND_WIDTH[kindOf(c)])
-    return Math.max(minOf(c), Math.round(chosen ?? start))
+    return chosen == null ? startOf(c) : Math.max(minOf(c), Math.round(chosen))
   }
   const tableColumns = (isTight: boolean) =>
     visible.filter((c) => c === subject || !(isTight && c.priority === 3) && !(panel?.docked && panel.key !== null && c.priority === 2))
-  // Judged on the container, not the grid: the grid's own width moves with its mode.
+  // Judged on the container, not the grid: the grid's own width moves with its mode. And on the columns' default
+  // widths, not the ones a reader chose: widening a column (by drag or Alt+Arrow) scrolls the table sideways rather
+  // than turn it into a list mid-drag, which would remove the handle being dragged and the header being widened.
   const cramped = listWhenCramped === true && rootWidth > 0 &&
-    rootWidth < tableColumns(rootWidth < 1024).reduce((sum, c) => sum + widthOf(c), 0)
+    rootWidth < tableColumns(rootWidth < 1024).reduce((sum, c) => sum + startOf(c), 0)
   const narrow = narrowViewport || cramped
   const factCells = (list?.facts ?? []).slice(0, 2)
   const spanning = factCells.length === 1 && typeof factCells[0] !== 'string' && factCells[0].wide === true
@@ -343,6 +361,51 @@ export function DataGrid<T>({
     if (h > 0 && Math.abs(h - rowH) > 0.5) setRowH(h)
   }, [rowH, shown.length, narrow, density, view.length === 0])
 
+  // Wrapping rows: measure every drawn row after each commit, and lay the window out again when one moved. The
+  // layout key drops heights measured under another layout first. A column being dragged counts as one layout
+  // until it is let go: the drawn rows are measured as they rewrap, and the rest once the width is settled.
+  const layoutKey = `${gridWidth}|${narrow}|${density}|${shown.map((c) => `${c.key}:${dragWidth?.key === c.key ? 'drag' : widthOf(c)}`).join(',')}`
+  if (rowsWrap && heightsLayout.current !== layoutKey) {
+    heights.current = new Map()
+    heightsLayout.current = layoutKey
+  }
+  /** The measured height of a row, unless it was measured while drawing something else. */
+  const measuredHeight = (row: T): number | undefined => {
+    const key = rowKey(row)
+    const seen = heights.current.get(key)
+    if (!seen || !rowsWrap) return undefined
+    if (seen.row === row) return seen.h
+    seen.drawn ??= rowsWrap(seen.row)
+    const drawn = rowsWrap(row)
+    if (drawn !== seen.drawn) {
+      heights.current.delete(key)
+      return undefined
+    }
+    heights.current.set(key, { row, drawn, h: seen.h })
+    return seen.h
+  }
+  // A windowed grid draws, once, every row it has no height for, before painting: the offsets the window and the
+  // scroll range rest on are then measured, not estimated.
+  const measureAll = !!rowsWrap && virtual && gridWidth > 0 && view.some((row) => measuredHeight(row) === undefined)
+  useLayoutEffect(() => {
+    if (!rowsWrap) return
+    let moved = false
+    body.current?.querySelectorAll<HTMLElement>('tr[data-row]').forEach((tr) => {
+      const row = viewNow.current[Number(tr.dataset.index)]
+      const h = tr.getBoundingClientRect().height
+      if (row === undefined || h <= 0) return
+      const key = rowKey(row)
+      const seen = heights.current.get(key)
+      if (!seen || seen.row !== row || Math.abs(seen.h - h) > 0.5) {
+        heights.current.set(key, { row, h })
+        moved = moved || !seen || Math.abs(seen.h - h) > 0.5
+      }
+    })
+    // Only a height that moved lays the window out again; a row that measures nothing (not laid out yet) waits
+    // for a later commit rather than render again for nothing.
+    if (moved) setHeightsSeen((n) => n + 1)
+  })
+
   // Measure the header labels: a column is never narrower than its header.
   useLayoutEffect(() => {
     const next: Record<string, number> = {}
@@ -402,13 +465,21 @@ export function DataGrid<T>({
 
   const activeCursor = Math.min(cursor, Math.max(0, view.length - 1))
   // Body offsets: where row i starts (below its group header, if it opens a group), where its block starts
-  // (the header included), and the body's whole height.
-  const bodyHeight = view.length * rowH + (grouped ? heads[view.length - 1] * GROUP_HEIGHT : 0)
-  const rowTop = (i: number) => i * rowH + (grouped ? heads[i] * GROUP_HEIGHT : 0)
+  // (the header included), and the body's whole height. Wrapping rows sum their measured heights.
+  const heightOf = (i: number) => (rowsWrap ? measuredHeight(view[i]) ?? rowH : rowH)
+  const above: number[] = []
+  if (rowsWrap) {
+    above.length = view.length + 1
+    above[0] = 0
+    for (let i = 0; i < view.length; i++) above[i + 1] = above[i] + heightOf(i)
+  }
+  const rowsAbove = (i: number) => (rowsWrap ? above[i] : i * rowH)
+  const bodyHeight = rowsAbove(view.length) + (grouped ? heads[view.length - 1] * GROUP_HEIGHT : 0)
+  const rowTop = (i: number) => rowsAbove(i) + (grouped ? heads[i] * GROUP_HEIGHT : 0)
   const blockTop = (i: number) => i >= view.length ? bodyHeight : rowTop(i) - (grouped && starts[i] ? GROUP_HEIGHT : 0)
   /** The row whose block holds body offset `y`. */
   const rowAt = (y: number) => {
-    if (!grouped) return Math.floor(y / rowH)
+    if (!grouped && !rowsWrap) return Math.floor(y / rowH)
     let lo = 0
     let hi = view.length - 1
     while (lo < hi) {
@@ -420,11 +491,11 @@ export function DataGrid<T>({
   }
   let first = 0
   let last = view.length
-  if (virtual) {
+  if (virtual && !measureAll) {
     first = Math.max(0, rowAt(scrollTop) - OVERSCAN)
     last = Math.min(view.length, rowAt(scrollTop + viewport) + 1 + OVERSCAN)
   }
-  const slice = virtual ? view.slice(first, last) : view
+  const slice = virtual && !measureAll ? view.slice(first, last) : view
   const rowsDrawn = useRef(onRowsDrawn)
   rowsDrawn.current = onRowsDrawn
   useLayoutEffect(() => {
@@ -442,7 +513,7 @@ export function DataGrid<T>({
     const el = scroller.current
     if (!virtual || !el) return
     const top = blockTop(index)
-    const bottom = rowTop(index) + rowH
+    const bottom = rowTop(index) + heightOf(index)
     const headerH = narrow ? 0 : HEADER_HEIGHT
     if (top < el.scrollTop) el.scrollTop = top
     else if (bottom > el.scrollTop + el.clientHeight - headerH) el.scrollTop = bottom - el.clientHeight + headerH
@@ -460,18 +531,37 @@ export function DataGrid<T>({
   // The row whose panel is open takes the cursor and is brought into view once
   // per subject, including one that arrives before its row has loaded. Focus
   // stays put, and a later refresh that reorders the rows does not scroll back.
+  // The scroll waits for a commit that drew the windowed rows from measured
+  // heights, and for the row itself to be drawn.
   const revealed = useRef<string | null>(null)
+  const pendingReveal = useRef<number | null>(null)
   useEffect(() => {
-    if (openKey === null) { revealed.current = null; return }
+    if (openKey === null) { revealed.current = null; pendingReveal.current = null; return }
     if (openIndex < 0) return
     // Same subject at a new index (a sort, a refresh): the cursor follows it, without scrolling.
     if (revealed.current === openKey) { setCursor(openIndex); return }
     revealed.current = openKey
     setCursor(openIndex)
-    reveal(openIndex)
-    body.current?.querySelector<HTMLElement>(`tr[data-index="${openIndex}"]`)?.scrollIntoView?.({ block: 'nearest' })
+    pendingReveal.current = openIndex
+    setHeightsSeen((n) => n + 1)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openKey, openIndex])
+  useLayoutEffect(() => {
+    const index = pendingReveal.current
+    if (index == null || measureAll || index >= view.length) return
+    reveal(index)
+    const row = body.current?.querySelector<HTMLElement>(`tr[data-index="${index}"]`)
+    if (!row) {
+      // The scroll moved the window; draw it now rather than on the scroll event. A window that cannot move gives
+      // up rather than render again for nothing.
+      const top = scroller.current?.scrollTop ?? scrollTop
+      if (top !== scrollTop) setScrollTop(top)
+      else pendingReveal.current = null
+      return
+    }
+    pendingReveal.current = null
+    row.scrollIntoView?.({ block: 'nearest' })
+  })
 
   const headerTargets = () => Array.from(head.current?.querySelectorAll<HTMLElement>('[data-th]') ?? [])
 
@@ -528,10 +618,13 @@ export function DataGrid<T>({
     }
     // A field or a select owns its arrow keys; Escape returns to the row.
     if (target !== rowEl && isEntryControl(target)) return
-    const page = Math.max(1, Math.floor(viewport / rowH) - 1)
+    // A page is the box's height less a row, by the rows' own offsets (measured, when they wrap).
+    const span = Math.max(rowH, viewport - (narrow ? 0 : HEADER_HEIGHT) - rowH)
+    const pageDown = Math.max(index + 1, rowAt(rowTop(index) + span))
+    const pageUp = Math.min(index - 1, rowAt(Math.max(0, rowTop(index) - span)))
     const jump: Record<string, number> = {
       ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: view.length - 1,
-      PageDown: index + page, PageUp: index - page,
+      PageDown: pageDown, PageUp: pageUp,
     }
     if (event.key in jump) {
       event.preventDefault()

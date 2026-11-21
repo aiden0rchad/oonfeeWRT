@@ -678,9 +678,11 @@ type RoamingConfig struct {
 	Radio string
 	// Mode is the configured mode ("ap", "mesh", "sta"...); empty when absent.
 	Mode string
-	// Owned is the controller's ownership marker option when the reply
-	// carries it. FlagNotSet also covers a reply that leaves it out.
-	Owned ConfigFlag
+	// Owned is true only when the reply carries the controller's ownership
+	// marker exactly as the renderer writes it and an apply's prune tests it
+	// (the string "1", render.Existing.OwnedIn). Any other spelling, a typed
+	// value or no value is not proof an apply would remove the section.
+	Owned bool
 	// Ambiguous marks a section the reply listed under more than one radio:
 	// which entry is the section is unknown, so none of it is used.
 	Ambiguous bool

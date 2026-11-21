@@ -314,6 +314,31 @@ func TestRadioClientsAreStoredUnderTheStableRadioKey(t *testing.T) {
 	}
 }
 
+// Every full poll records whether it split its clients per radio, split or
+// not, so a bucket can tell its polls apart from the polls of any one series.
+func TestEveryPollRecordsWhetherItSplitClientsPerRadio(t *testing.T) {
+	s := testStore()
+	two := 2
+	for i, split := range []bool{true, false, true} {
+		ts := int64(10 + 10*i)
+		snap := snapshot(1, ts, 100+ts)
+		snap.APsFresh, snap.RadiosKnown = true, true
+		snap.IfaceRadios = map[string]string{"phy0-ap0": "radio0"}
+		snap.Radios = []radio.LiveState{{InventoryRadio: radio.InventoryRadio{Key: "radio0"}}}
+		snap.APs = []collector.AP{{Iface: "phy0-ap0"}}
+		if split {
+			snap.APs[0].Clients = &two
+		}
+		s.Observe(context.Background(), snap)
+	}
+	rows := s.Flush(at(120))
+	polls, ok := findKind(rows, KindPollRadioSplit)
+	clients, _ := findKind(rows, KindRadioClients)
+	if !ok || polls.Key != "" || polls.Cnt != 3 || polls.Min != 0 || polls.Max != 1 || clients.Cnt != 2 {
+		t.Fatalf("poll record %+v ok=%v, radio clients %+v: want 3 polls, one without a split, beside 2 counts", polls, ok, clients)
+	}
+}
+
 // The device total is recorded only from a complete count: one BSS that did
 // not answer leaves no sample, never the sum of the ones that did.
 func TestDeviceClientsAreRecordedOnlyWhenEveryBSSWasCounted(t *testing.T) {

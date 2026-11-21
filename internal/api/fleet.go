@@ -1670,8 +1670,12 @@ func combineSeries(sources map[string][]*float64, buckets int,
 }
 
 // fill copies per-bucket values into the points and derives Value, AsOf and
-// Status from the newest bucket that holds one, exactly as the WAN metrics do.
+// Status from the newest bucket that holds one. Unlike the WAN metrics, a
+// figure is "fresh" only when it comes from the newest completed bucket: when
+// that bucket has no complete count, the figure shown is an older one, and it
+// is "last_observed" so the dashboard prints its age as the help promises.
 func (m *dashboardMetric) fill(values []*float64, now time.Time) {
+	newest := false
 	for i, v := range values {
 		if v == nil || i >= len(m.Points) {
 			continue
@@ -1679,8 +1683,12 @@ func (m *dashboardMetric) fill(values []*float64, now time.Time) {
 		m.Points[i].Value = v
 		asOf := m.Points[i].TS + dashboardWANBucketMS
 		m.Value, m.AsOf = v, &asOf
+		newest = i == len(m.Points)-1
 	}
 	m.settle(now)
+	if m.Status == "fresh" && !newest {
+		m.Status = "last_observed"
+	}
 }
 
 // wouldAlsoBroadcast names the OTHER devices that would start transmitting a

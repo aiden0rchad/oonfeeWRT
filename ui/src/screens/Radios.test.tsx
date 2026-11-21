@@ -14,6 +14,7 @@ vi.mock('../lib/api', () => ({ api }))
 vi.mock('../lib/live', () => ({ live }))
 
 const { Radios } = await import('./Radios')
+const { ChannelAnalyser } = await import('./ChannelAnalyser')
 
 const response: RadiosResponse = {
   generated_at: 1_787_100_000_000,
@@ -446,5 +447,28 @@ describe('Radios', () => {
     expect(releases[0]).toHaveBeenCalledTimes(1)
     expect(releases[1]).toHaveBeenCalledTimes(1)
     vi.useRealTimers()
+  })
+})
+
+describe('ChannelAnalyser heat strip', () => {
+  it('leaves no tooltip hide timer behind when it unmounts with one pending', () => {
+    vi.useFakeTimers()
+    const radio = structuredClone(response.devices[0].radios[0])
+    radio.latest_scan = { id: 9, radio: { device_id: 7, radio_key: 'radio0' }, status: 'completed', started_at: 1, finished_at: 2, detail: {} }
+    radio.analysis = {
+      basis: 'scan-v2 congestion', unlisted: 0, scan_id: 9, observed_at: Date.now(),
+      channels: [
+        { band: '5g', channel: 36, mhz: 5180, availability: 'enabled', networks: 1, overlapping: 1, strongest_dbm: -50, unknown_signal: 0, widths: [], unknown_width: 0, congestion: 40 },
+        { band: '5g', channel: 44, mhz: 5220, availability: 'enabled', networks: 0, overlapping: 0, unknown_signal: 0, widths: [], unknown_width: 0, congestion: 0 },
+      ],
+    }
+    const view = render(<ChannelAnalyser radios={[{ id: '7/radio0', deviceName: 'Gateway AP', radio, canScan: true }]} why={null} />)
+    const cell = screen.getByRole('option', { name: /^Channel 44/ })
+    fireEvent.mouseEnter(cell)
+    fireEvent.mouseLeave(cell)
+    // The pointer has left the cell: the tooltip's hide is pending.
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+    view.unmount()
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

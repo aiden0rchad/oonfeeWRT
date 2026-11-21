@@ -803,6 +803,16 @@ func (c *Collector) RadioStatus(deviceID int64) (radio.CollectionStatus, bool) {
 	return status, true
 }
 
+// restartInterfaceSpansLocked makes the next successful inventory read start
+// every radio's span afresh. A failed read, a single call or the whole batch
+// carrying it, cannot vouch for the interface mapping in between, so the span
+// must not bridge it.
+func (p *poller) restartInterfaceSpansLocked() {
+	for i := range p.radios {
+		p.radios[i].InterfacesSince = 0
+	}
+}
+
 func (p *poller) reconcileRadios(snap *Snapshot) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -822,12 +832,7 @@ func (p *poller) reconcileRadios(snap *Snapshot) {
 			p.inventoryRetryAt = attemptAt
 		}
 		if !snap.radioInventoryOK {
-			// A failed read cannot vouch for the interface mapping in between,
-			// so the next successful read starts every radio's span afresh
-			// instead of bridging the gap.
-			for i := range p.radios {
-				p.radios[i].InterfacesSince = 0
-			}
+			p.restartInterfaceSpansLocked()
 		}
 		p.radioAttemptAt, p.radioAttemptOK = attemptAt, snap.radioInventoryOK
 	}
@@ -1437,6 +1442,9 @@ func (p *poller) tick(ctx context.Context) {
 		// batch in which each one failed.
 		p.mu.Lock()
 		p.recordDiscoveryLocked(snap)
+		if snap.radioInventoryAsked {
+			p.restartInterfaceSpansLocked()
+		}
 		p.mu.Unlock()
 		p.fail(ctx, snap)
 		return

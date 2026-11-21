@@ -79,8 +79,11 @@ CREATE TABLE IF NOT EXISTS ap_group_members (
   device_id INTEGER REFERENCES devices(id) ON DELETE CASCADE,
   PRIMARY KEY (group_id, device_id)
 );
+-- AUTOINCREMENT from v28: a deleted WLAN's id is never given to a new one,
+-- because its sections (oowrt_wlan<id>_<radio>) stay on access points until an
+-- apply prunes them. Keep in step with wlanTableSQL in schema_v28.go.
 CREATE TABLE IF NOT EXISTS wlans (
-  id INTEGER PRIMARY KEY, ssid TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ssid TEXT NOT NULL,
   network_id INTEGER NOT NULL REFERENCES networks(id),
   group_id INTEGER NOT NULL REFERENCES ap_groups(id),
   bands TEXT NOT NULL DEFAULT '2g,5g',

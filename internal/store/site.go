@@ -788,6 +788,9 @@ func (db *DB) wlansOn(ctx context.Context, q siteReader, revealSecrets bool) ([]
 	return out, rows.Err()
 }
 
+// maxWLANID is the largest WLAN id a browser holds exactly (2^53-1).
+const maxWLANID = 1<<53 - 1
+
 // SaveWLAN inserts or updates a WLAN.
 //
 // An empty Security.Key on an UPDATE means "leave the key alone", not "clear
@@ -835,6 +838,12 @@ func (db *DB) SaveWLAN(ctx context.Context, w *model.WLAN) error {
 			return fmt.Errorf("store: create WLAN: %w", err)
 		}
 		id, _ := res.LastInsertId()
+		// The API carries WLAN ids as JSON numbers: past 2^53-1 two ids are one
+		// number to the browser, which would open, link and key the wrong WLAN.
+		// The sequence never goes back, so nothing is created past it.
+		if id > maxWLANID {
+			return fmt.Errorf("store: create WLAN: id %d is beyond the largest the browser holds exactly (%d)", id, int64(maxWLANID))
+		}
 		w.ID = int(id)
 		if w.Security.Key != "" {
 			sealed, err := db.sealText(w.Security.Key, wlanKeyAAD(w.ID))

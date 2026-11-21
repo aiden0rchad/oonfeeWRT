@@ -1768,7 +1768,7 @@ func decodeIfaceModes(raw json.RawMessage, s *Snapshot) error {
 				SSID:           ssid,
 				Radio:          radioKey,
 				Mode:           i.Config.Mode,
-				Owned:          parseConfigFlag(i.Config.Owned),
+				Owned:          ownershipMarked(i.Config.Owned),
 			}
 			if prev, seen := roaming[i.Section]; seen && (prev.Ambiguous || prev.Radio != radioKey) {
 				cfg = RoamingConfig{Ambiguous: true}
@@ -1837,6 +1837,15 @@ func decodeIfaceModes(raw json.RawMessage, s *Snapshot) error {
 		s.topologyEvidence(TopologySourceWirelessDevices, len(wireless))
 	}
 	return nil
+}
+
+// ownershipMarked reports whether a read-back ownership option is the marker
+// the renderer writes and the prune requires, the UCI string "1". The generic
+// flag reading would also take "on" or a JSON true, neither of which an apply
+// treats as ours.
+func ownershipMarked(raw json.RawMessage) bool {
+	var s string
+	return json.Unmarshal(raw, &s) == nil && s == "1"
 }
 
 // parseConfigFlag reads a UCI boolean in either spelling the device uses.

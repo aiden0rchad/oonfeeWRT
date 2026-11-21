@@ -73,6 +73,7 @@ export function Devices({
   const openID = /^\d+$/.test(open) ? Number(open) : requestedAtMount.current
   const panelTab: DeviceTab = isDeviceTab(tab) ? tab : 'overview'
   const mode = usePanelMode()
+  const unreachableSince = useRef<UnreachableSince>(new Map()).current
   const pageRef = useRef<HTMLDivElement>(null)
   const takenRequest = useRef<number | null>(null)
   const handled = useRef(onOpenDeviceHandled)
@@ -392,6 +393,7 @@ export function Devices({
       {adoptOpen && <Adopt onAdopted={() => onChanged?.()} onClose={() => onAdoptClose?.()} />}
       {openID !== null && !adoptOpen && (
         <DeviceDetailPanel
+          unreachableSince={unreachableSince}
           key="device-panel"
           id={openID}
           listed={listed}
@@ -632,6 +634,11 @@ export function deviceGlyph(device: Pick<Device, 'functions' | 'role'>): 'gatewa
 type ChartRange = 1 | 24 | 168
 const rangeLabel = (value: ChartRange) => (value === 1 ? '1 hour' : value === 24 ? '1 day' : '1 week')
 
+/** The newest failed poll the live channel reported, per device. The screen that lists the devices holds it, so it
+ *  outlives the panel: compared with the list row's own poll time, an old entry stops mattering once the list has a
+ *  newer poll. */
+export type UnreachableSince = Map<number, number>
+
 /**
  * The device panel (design direction 4.3): Overview, Insights and Manage in a
  * property panel. Docked beside the list from 1280 px, a modal overlay or a
@@ -660,6 +667,7 @@ export function DeviceDetailPanel({
   onClose,
   onChanged,
   onRemoved,
+  unreachableSince,
 }: {
   id: number
   /** The device's row in the list, if there is one: its name heads the panel while the detail loads. */
@@ -677,6 +685,8 @@ export function DeviceDetailPanel({
   onClose: () => void
   onChanged: () => void
   onRemoved: () => void
+  /** Failed polls seen while any panel of this list was open: see `UnreachableSince`. */
+  unreachableSince: UnreachableSince
 }) {
   const [ownTab, setOwnTab] = useState<DeviceTab>('overview')
   const tab = tabProp ?? ownTab
@@ -693,7 +703,9 @@ export function DeviceDetailPanel({
   const [stats, setStats] = useState<LiveStats | null>(null)
   // Unix seconds of the newest failed poll the live channel reported, so the
   // list's counts from before it are not shown as current (see `polled`).
-  const [unreachableAt, setUnreachableAt] = useState<number | null>(null)
+  // Kept per device beyond the panel (`unreachableSince`): closing and
+  // reopening before the list refreshes must not bring the counts back.
+  const [unreachableAt, setUnreachableAt] = useState<number | null>(() => unreachableSince.get(id) ?? null)
   const [err, setErr] = useState('')
   const [seriesErr, setSeriesErr] = useState('')
   const loadGeneration = useRef(0)
@@ -779,7 +791,7 @@ export function DeviceDetailPanel({
     setSeries({})
     setOverhead(null)
     setStats(null)
-    setUnreachableAt(null)
+    setUnreachableAt(unreachableSince.get(id) ?? null)
     setErr('')
     setSeriesErr('')
     load()
@@ -799,7 +811,8 @@ export function DeviceDetailPanel({
       if (msg.type === 'device.unreachable' && msg.device_id === id && typeof msg.ts === 'number') {
         const ts = msg.ts
         setStats((current) => (current && current.ts > ts ? current : null))
-        setUnreachableAt((current) => Math.max(current ?? 0, ts))
+        unreachableSince.set(id, Math.max(unreachableSince.get(id) ?? 0, ts))
+        setUnreachableAt(unreachableSince.get(id)!)
       }
     })
     // The slower things — the series index and the overhead totals — still come

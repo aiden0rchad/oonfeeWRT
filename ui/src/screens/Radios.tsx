@@ -4,6 +4,7 @@ import { api } from '../lib/api'
 import { live } from '../lib/live'
 import type { RadiosResponse, RadioView } from '../lib/api'
 import { Banner, Button, DetailsPopover, Unknown } from '../components/ui'
+import { NARROW_QUERY, useMedia } from '../lib/media'
 import { DataGrid } from '../components/DataGrid'
 import type { Column, ListCell } from '../components/DataGrid'
 import { StateLine } from './InsightsState'
@@ -221,16 +222,17 @@ export function Radios() {
     }
   }
 
-  const { columns, hiddenNote, scanColumn, readingsDetails } = radioColumns(rows, metrics, showingLastGood, openScan, pageWidth)
+  const narrow = useMedia(NARROW_QUERY)
+  const { columns, hiddenNote, scanColumn, listDetails } = radioColumns(rows, metrics, showingLastGood, openScan, pageWidth, narrow)
 
-  // Below 720 px the Suggested column is not drawn; its facts stay one press away, as text only.
+  // Below 720 px the Suggested column is not drawn; its facts, and any readings that gave way, stay one press away
+  // as text, behind one control beside the band: a 56 px row has room for one 44 px touch target, not two.
   const stateCell: ListCell<Row> = {
     header: 'Band',
     render: (row) => (
       <span className="radios-list-state">
         {bandName(row.radio.band)}
-        {suggestionDetails(row, 'radios-list-details')}
-        {readingsDetails(row, 'radios-list-details')}
+        {listDetails(row)}
       </span>
     ),
   }
@@ -525,7 +527,7 @@ const FIT_SLACK = 16
 const FIT_ORDER = ['airtime', 'interference', 'retry', 'suggested', 'signal']
 
 /** The table's columns, less every column that is unavailable on every row; `hiddenNote` says which and why. */
-function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, openScan: (row: Row) => void, pageWidth: number) {
+function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, openScan: (row: Row) => void, pageWidth: number, narrow: boolean) {
   const values = (row: Row) => metrics[radioID(row.deviceID, row.radio.radio_key)] ?? {}
   const reported = (kinds: MetricKind[]) => rows.some((row) => kinds.some((kind) => metricKnown(values(row)[kind])))
 
@@ -541,15 +543,33 @@ function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, o
   let suggestionMoved = false
   // The metric columns that gave way, with their values kept one press away as text.
   let droppedMetrics: Column<Row>[] = []
+  const readingsBody = (row: Row) => droppedMetrics.length === 0 ? null : (
+    <ul className="radios-readings">
+      {droppedMetrics.map((column) => <li key={column.key}><span>{column.header}</span><span>{column.render(row)}</span></li>)}
+    </ul>
+  )
   const readingsDetails = (row: Row, className: string) => droppedMetrics.length === 0 ? null : (
     <DetailsPopover triggerLabel="Readings" triggerAriaLabel={`Readings for ${radioName(row)}`}
       openTriggerAriaLabel={`Readings for ${radioName(row)}`} title={`Readings · ${radioName(row)}`}
       className={`radios-why ${className}`} panelClassName="radios-why-panel">
-      <ul className="radios-readings">
-        {droppedMetrics.map((column) => <li key={column.key}><span>{column.header}</span><span>{column.render(row)}</span></li>)}
-      </ul>
+      {readingsBody(row)}
     </DetailsPopover>
   )
+  // A list row's one control: the suggestion alone keeps its own name; readings, with or without a suggestion, are
+  // the radio's Details.
+  const listDetails = (row: Row) => {
+    const readings = readingsBody(row)
+    if (!readings) return suggestionDetails(row, 'radios-list-details')
+    const suggestion = suggestionBody(row)
+    return (
+      <DetailsPopover triggerLabel="Details" triggerAriaLabel={`Details for ${radioName(row)}`}
+        openTriggerAriaLabel={`Details for ${radioName(row)}`} title={`Details · ${radioName(row)}`}
+        className="radios-why radios-list-details" panelClassName="radios-why-panel">
+        {suggestion && <><p className="radios-why-head">Suggested channel</p>{suggestion}<p className="radios-why-head">Readings</p></>}
+        {readings}
+      </DetailsPopover>
+    )
+  }
   const candidates: Array<{ column: Column<Row>; shown: boolean }> = [
     { shown: true, column: {
       key: 'radio', header: 'Radio', kind: 'name',
@@ -629,7 +649,7 @@ function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, o
     // Back in column order, as the table would print them.
     droppedMetrics = candidates.map((candidate) => candidate.column).filter((column) => droppedMetrics.includes(column))
     const names = droppedMetrics.map((column) => column.header)
-    parts.push(`${list(names)} ${names.length === 1 ? 'is' : 'are'} hidden at this width: open Readings beside the radio's name to read ${names.length === 1 ? 'it' : 'them'}.`)
+    parts.push(`${list(names)} ${names.length === 1 ? 'is' : 'are'} hidden at this width: open ${narrow ? "Details beside the radio's band" : "Readings beside the radio's name"} to read ${names.length === 1 ? 'it' : 'them'}.`)
   }
   const anyCanScan = rows.some(canScan)
   const cannot = rows.length === 1 ? 'this radio cannot' : 'none of these radios can'
@@ -642,21 +662,32 @@ function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, o
       ? 'Suggested channels appear after an RF scan: run a scan from the RF scan column.'
       : `Suggested channels appear after an RF scan, and ${cannot} be scanned now.`)
   }
-  return { columns, hiddenNote: parts.length > 0 ? parts.join(' ') : undefined, scanColumn: !scanHidden && rows.length > 0, readingsDetails }
+  return { columns, hiddenNote: parts.length > 0 ? parts.join(' ') : undefined, scanColumn: !scanHidden && rows.length > 0, listDetails }
 }
 
-/** The suggestion's evidence as text in a nonmodal popover; informational only, no control to apply it. */
-function suggestionDetails(row: Row, className: string) {
+/** The suggestion's evidence as text; informational only, no control to apply it. */
+function suggestionBody(row: Row) {
   const suggested = row.radio.suggested
   if (!suggested) return null
   return (
-    <DetailsPopover triggerLabel="Suggestion" triggerAriaLabel={`Suggested channel for ${radioName(row)}`}
-      openTriggerAriaLabel={`Suggested channel for ${radioName(row)}`} title={`Suggested channel · ${radioName(row)}`}
-      className={`radios-why ${className}`} panelClassName="radios-why-panel">
+    <>
       <p>
         Channel {suggested.channel}, score {plainNumber(suggested.score, 1)}. Based on scan {when(suggested.observed_at)}. {suggested.basis}
       </p>
       <p>This is advice only; the controller changes no channel.</p>
+    </>
+  )
+}
+
+/** The suggestion's evidence in a nonmodal popover. */
+function suggestionDetails(row: Row, className: string) {
+  const body = suggestionBody(row)
+  if (!body) return null
+  return (
+    <DetailsPopover triggerLabel="Suggestion" triggerAriaLabel={`Suggested channel for ${radioName(row)}`}
+      openTriggerAriaLabel={`Suggested channel for ${radioName(row)}`} title={`Suggested channel · ${radioName(row)}`}
+      className={`radios-why ${className}`} panelClassName="radios-why-panel">
+      {body}
     </DetailsPopover>
   )
 }

@@ -150,11 +150,12 @@ func TestDashboardAccessPointClients(t *testing.T) {
 		},
 		{
 			// In bucket 71 one BSS answered with zero and the other did not:
-			// no complete total, so the value is bucket 70's, never that zero.
-			name:   "a BSS that did not answer in the newest bucket leaves the last complete total",
+			// no complete total, so the value is bucket 70's, never that zero,
+			// and it is shown with its age rather than as current.
+			name:   "a BSS that did not answer in the newest bucket leaves the last complete total, with its age",
 			series: apSeries{"": {69: 3, 70: 3}},
 			bss:    apSeries{"phy0-ap0": {69: 2, 70: 2, 71: 0}, "phy1-ap0": {69: 1, 70: 1}},
-			want:   map[int]float64{69: 3, 70: 3}, latest: 70, status: "fresh",
+			want:   map[int]float64{69: 3, 70: 3}, latest: 70, status: "last_observed",
 		},
 		{
 			name:   "a missing total between samples stays null",
@@ -167,15 +168,17 @@ func TestDashboardAccessPointClients(t *testing.T) {
 			want:   map[int]float64{71: 0}, latest: 71, status: "fresh",
 		},
 		{
-			name:   "newest value exactly at the freshness limit is fresh",
-			series: apSeries{"": {69: 4}},
-			want:   map[int]float64{69: 4}, latest: 69, status: "fresh",
+			name:    "a total from the newest bucket stays fresh until the next bucket completes",
+			sinceTo: telemetry.DefaultWindow - time.Second,
+			series:  apSeries{"": {71: 4}},
+			want:    map[int]float64{71: 4}, latest: 71, status: "fresh",
 		},
 		{
-			name:    "newest value just past the freshness limit is last observed",
-			sinceTo: time.Second,
-			series:  apSeries{"": {69: 4}},
-			want:    map[int]float64{69: 4}, latest: 69, status: "last_observed",
+			// Inside the WAN rule's ten minutes, but the newest five-minute
+			// bucket is empty: the figure is an older count.
+			name:   "a total one bucket old is last observed",
+			series: apSeries{"": {70: 4}},
+			want:   map[int]float64{70: 4}, latest: 70, status: "last_observed",
 		},
 		{
 			name: "per-BSS counts alone are unavailable, not their sum",

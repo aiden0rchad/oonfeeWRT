@@ -113,6 +113,26 @@ func TestObserveEmitsDeltaQualityAndFixedExperience(t *testing.T) {
 	}
 }
 
+// A client listed twice in one poll, with counters that both rose since the
+// last poll, would give two experience samples for one poll; the scorer reads
+// a bucket's count as its polls. Neither row gets one.
+func TestObserveGivesARepeatedClientNoExperienceSample(t *testing.T) {
+	s := testStore()
+	row := func(packets, connected int64) collector.Station {
+		return collector.Station{Iface: "phy0-ap1", MAC: "aa:bb:cc:11:22:33", Signal: -70,
+			ConnectedTime: connected, TX: collector.Rate{Packets: packets, Retries: packets / 10, Failed: 2}}
+	}
+	first := snapshot(1, 10, 100)
+	first.Stations = []collector.Station{row(100, 10)}
+	second := snapshot(1, 20, 110)
+	second.Stations = []collector.Station{row(150, 20), row(180, 20)}
+	s.Observe(context.Background(), first)
+	s.Observe(context.Background(), second)
+	if experience, ok := findKind(s.Flush(at(120)), KindStaExperienceWiFiV1); ok {
+		t.Fatalf("a client listed twice in one poll got an experience sample: %+v", experience)
+	}
+}
+
 func TestObserveZeroPacketIntervalIsUnavailableAndRebases(t *testing.T) {
 	s := testStore()
 	for _, sample := range []struct {

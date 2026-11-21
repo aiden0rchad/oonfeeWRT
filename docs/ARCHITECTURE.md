@@ -534,6 +534,12 @@ acknowledgement and rollback boundary as controller-owned sections.
   role/state/delete and password mutations share a transaction with their audit
   event. Role-bearing sessions, declarative REST/live authorization, My Account
   and owner-only account/session administration are implemented on this store.
+- **Schema 28 WLAN ids:** `wlans.id` is `AUTOINCREMENT`, so a deleted WLAN's id
+  is never given to a new one (its `oowrt_wlan<id>_*` sections may still be on an
+  access point). The migration keeps every id (sealed passphrases are bound to
+  it) and starts the sequence above both the highest id and the highest WLAN id
+  the ownership ledger still names. A WLAN id past 2^53-1, which the browser
+  cannot hold exactly, is refused at creation.
 - **Time series**: a dedicated rollup schema in the same SQLite file for v1
   (see §5). Graduate to VictoriaMetrics only if you exceed ~50 devices.
 - **Secrets**: Argon2id derives a key-encryption key from the operator

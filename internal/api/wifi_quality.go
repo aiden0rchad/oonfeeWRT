@@ -289,7 +289,7 @@ func (s *Server) wifiQuality(ctx context.Context, aps []wifiQualityAP, from, to 
 				DeviceIDs: chunk, From: b, To: b + dashboardWANBucketMS,
 				Kinds: []string{string(telemetry.KindStaExperienceWiFiV1), string(telemetry.KindRadioUtilization),
 					string(telemetry.KindRadioRetryDelta), string(telemetry.KindRadioClients),
-					string(telemetry.KindLoad1), string(telemetry.KindMemPct)},
+					string(telemetry.KindPollRadioSplit)},
 			})
 			if err != nil {
 				return failed("stored Wi-Fi quality inputs", err)
@@ -422,12 +422,17 @@ func buildWiFiQuality(ap *wifiQualityAP, bucket int64, rows []store.Observabilit
 	peakPolls := map[string]int{}
 	experience := map[string]float64{}
 	keys := map[string]bool{}
-	// The most polls any series counted in the bucket. The device's load and
-	// memory are recorded by every poll that reached system.info, and a
-	// client's wifi-v1 by every focused poll that read it, so a poll whose
-	// station read failed still counts here and keeps a radio's count from
-	// passing as every poll's.
-	polls := 0
+	// The bucket's polls and whether every one produced a complete per-radio
+	// split, from the one series every full poll records either way. Without
+	// it (a bucket from before it was recorded) coverage is unknown: counts
+	// of other series cannot stand in, because each is recorded only by the
+	// polls that read its own source.
+	polls, splitAll := 0, false
+	// Every poll that records the marker records it once, and each input
+	// series at most once, so an input counted by more polls than the marker
+	// was partly recorded by polls from before the marker existed: the marker
+	// then does not cover the rows it would vouch for.
+	inputPolls := 0
 	for _, row := range rows {
 		if row.TS != bucket {
 			continue
@@ -435,21 +440,24 @@ func buildWiFiQuality(ap *wifiQualityAP, bucket int64, rows []store.Observabilit
 		switch row.Kind {
 		case string(telemetry.KindRadioUtilization):
 			utilization[row.Key], keys[row.Key] = row.Avg, true
-			polls = max(polls, row.Cnt)
+			inputPolls = max(inputPolls, row.Cnt)
 		case string(telemetry.KindRadioRetryDelta):
 			retry[row.Key], keys[row.Key] = row.Avg, true
-			polls = max(polls, row.Cnt)
+			inputPolls = max(inputPolls, row.Cnt)
 		case string(telemetry.KindRadioClients):
 			peak[row.Key], least[row.Key], peakPolls[row.Key], keys[row.Key] = int(math.Round(row.Max)), int(math.Round(row.Min)), row.Cnt, true
-			polls = max(polls, row.Cnt)
-		case string(telemetry.KindLoad1), string(telemetry.KindMemPct):
+			inputPolls = max(inputPolls, row.Cnt)
+		case string(telemetry.KindPollRadioSplit):
 			if row.Key == "" {
-				polls = max(polls, row.Cnt)
+				polls, splitAll = row.Cnt, row.Cnt > 0 && row.Min >= 1
 			}
 		case string(telemetry.KindStaExperienceWiFiV1):
 			experience[strings.ToLower(row.Key)] = row.Avg
-			polls = max(polls, row.Cnt)
+			inputPolls = max(inputPolls, row.Cnt)
 		}
+	}
+	if inputPolls > polls {
+		polls, splitAll = 0, false
 	}
 
 	// The interfaces of radios whose identity is not in doubt. A radio whose
@@ -526,10 +534,11 @@ func buildWiFiQuality(ap *wifiQualityAP, bucket int64, rows []store.Observabilit
 		unplacedWhy = "no radio inventory read before and after this interval confirmed which radio each interface belonged to"
 	}
 
-	// A radio's clients were counted by every poll in the bucket. Only then is
-	// a client's experience placed on it: a poll without a per-radio split may
+	// A radio's clients were counted by every poll in the bucket: every poll
+	// produced a complete split, and each counted this radio. Only then is a
+	// client's experience placed on it: a poll without a per-radio split may
 	// have seen the client on another radio of this access point.
-	everyPoll := func(key string) bool { return peakPolls[key] > 0 && peakPolls[key] >= polls }
+	everyPoll := func(key string) bool { return splitAll && peakPolls[key] > 0 && peakPolls[key] == polls }
 	associated := map[string]int{}
 	throughout := map[string]int{}
 	placed := map[string][]float64{}
@@ -564,13 +573,9 @@ func buildWiFiQuality(ap *wifiQualityAP, bucket int64, rows []store.Observabilit
 	for _, scores := range placed {
 		unattributed -= len(scores)
 	}
-	// Some radio's clients were counted by every poll in the bucket: every
-	// poll produced a complete per-radio split, in which a radio with a
+	// Every poll produced a complete per-radio split, in which a radio with a
 	// network always has a row, even of zero.
-	splitEveryPoll := false
-	for key := range peakPolls {
-		splitEveryPoll = splitEveryPoll || everyPoll(key)
-	}
+	splitEveryPoll := splitAll
 	if edgesOK {
 		n := len(clients)
 		ap.ClientsAssociated = &n
@@ -646,7 +651,7 @@ func buildWiFiQuality(ap *wifiQualityAP, bucket int64, rows []store.Observabilit
 			if r.RetryPct == nil {
 				r.Missing = append(r.Missing, wifiInputRetry)
 			}
-			r.Reason = wifiMissingReason(r, unplacedWhy, unattributed, strays, peak[key], countedEveryPoll)
+			r.Reason = wifiMissingReason(r, unplacedWhy, unattributed, strays, peak[key], countedEveryPoll, polls > 0)
 		}
 		if r.State == wifiRadioUnavailable {
 			unavailable = append(unavailable, r)
@@ -692,12 +697,14 @@ func buildWiFiQuality(ap *wifiQualityAP, bucket int64, rows []store.Observabilit
 }
 
 // wifiMissingReason says, in words, why an unavailable radio has no score.
-func wifiMissingReason(r wifiQualityRadio, unplacedWhy string, unattributed, strays, peak int, countedEveryPoll bool) string {
+func wifiMissingReason(r wifiQualityRadio, unplacedWhy string, unattributed, strays, peak int, countedEveryPoll, splitRecorded bool) string {
 	parts := []string{}
 	if r.ClientExperience == nil {
 		switch {
 		case unplacedWhy != "":
 			parts = append(parts, "No client experience: "+unplacedWhy+".")
+		case !splitRecorded:
+			parts = append(parts, "No client experience could be placed on this radio: the bucket holds no record of whether every poll counted each radio's clients, so a client may have spent part of it on another radio.")
 		case peak == 0 && !countedEveryPoll:
 			parts = append(parts, "No client experience, and not every poll in the bucket counted this radio's clients, so it is not known to have had none.")
 		case !countedEveryPoll:

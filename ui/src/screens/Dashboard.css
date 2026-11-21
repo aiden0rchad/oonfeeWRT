@@ -748,6 +748,11 @@
   margin: 0 0 var(--space-3);
 }
 
+/* A long explanation (the Wi-Fi quality method) reads across both columns under the short definitions. */
+.dash-measure-wide {
+  grid-column: 1 / -1;
+}
+
 .dash-measure dt {
   color: var(--text-muted);
 }
@@ -862,9 +867,12 @@
 }
 
 /* A row of the access points table opens its device: the name is the button
- * and its hit area covers the row. */
-.dash-ap-table tbody tr {
-  position: relative;
+ * keyboards and screen readers use, and a click anywhere else on the row does
+ * the same (Dashboard.tsx). Not a stretched ::after over the row: WebKit takes
+ * no table row as the containing block of an absolute descendant, so the hit
+ * area would cover the whole page. */
+.dash-ap-table tbody tr:not(.dash-quality-detail) {
+  cursor: pointer;
 }
 
 .dash-ap-table tbody tr:hover {
@@ -1029,12 +1037,6 @@
   display: block;
 }
 
-.dash-ap-table .unknown-value,
-.dash-quality-toggle {
-  position: relative;
-  z-index: 1;
-}
-
 /* The score opens its radios: underlined like the table's other things to
  * open, with a chevron that turns when the row beneath is open. */
 .dash-quality-toggle {
@@ -1115,20 +1117,10 @@
   text-align: left;
 }
 
-.dash-row-open::after {
-  position: absolute;
-  inset: 0;
-  content: '';
-}
-
 .dash-row-open:focus-visible {
-  outline: none;
-}
-
-.dash-row-open:focus-visible::after {
-  border-radius: var(--radius-2);
+  border-radius: var(--radius-1);
   outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline-offset: 2px;
 }
 
 .dash-trend {
@@ -1144,16 +1136,16 @@
 
 /* ---- speed test ---- */
 
-/* The speed-test area keeps its pre-round-5 line heights (owner: its styling is deferred). */
+/* Unitless line heights, so lines grow with the text the browser draws: fixed px under enlarged text crowded. */
 .dash-speed {
-  line-height: var(--leading-sm);
+  line-height: calc(20 / 13);
 }
 
 .dash-speed-result {
   margin: 0 0 var(--space-4);
   color: var(--text-primary);
   font-size: var(--text-sm);
-  line-height: var(--leading-sm);
+  line-height: calc(20 / 13);
 }
 
 .speedtest-launch,
@@ -1168,14 +1160,14 @@
   min-width: 0;
   color: var(--text-secondary);
   font-size: var(--text-xs);
-  line-height: var(--leading-xs);
+  line-height: calc(16 / 12);
   overflow-wrap: anywhere;
 }
 
 .speedtest-plan-unavailable {
   color: var(--warning);
   font-size: var(--text-xs);
-  line-height: var(--leading-xs);
+  line-height: calc(16 / 12);
 }
 
 .speedtest-launch-actions {
@@ -1229,9 +1221,10 @@
 .speedtest-impact-popover {
   position: fixed;
   z-index: 30;
-  inset: 76px 16px auto auto;
+  /* Beside its trigger (useAnchoredPanel); the fallbacks are the old corner, for the frame before it measures. */
+  inset: var(--anchor-top, 76px) auto auto var(--anchor-left, calc(100vw - 16px - min(500px, 100vw - 32px)));
   width: min(500px, calc(100vw - 32px));
-  max-height: calc(100dvh - 92px);
+  max-height: min(var(--anchor-max-height, 100dvh), calc(100dvh - 92px));
   margin: 0;
   padding: var(--space-4);
   overflow: auto;
@@ -1244,12 +1237,18 @@
   line-height: 1.4;
 }
 
+/* The title and Close stay in view while the panel scrolls (as in the shared details popover). */
 .speedtest-impact-heading {
+  position: sticky;
+  z-index: 1;
+  top: calc(-1 * var(--space-4));
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
-  margin-bottom: var(--space-3);
+  margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) var(--space-3);
+  padding: var(--space-4) var(--space-4) 0;
+  background: var(--surface-1);
 }
 
 .speedtest-impact-popover p {
@@ -1329,7 +1328,7 @@
 .speedtest-live-metrics dt {
   color: var(--text-secondary);
   font-size: var(--text-xs);
-  line-height: var(--leading-xs);
+  line-height: calc(16 / 12);
 }
 
 .speedtest-live-metrics dd {
@@ -1566,13 +1565,6 @@
     content: none;
   }
 
-  /* A sheet along the bottom edge, clear of the chart it explains. */
-  .details-popover-panel.dash-measure-panel {
-    inset: auto var(--space-4) max(var(--space-4), env(safe-area-inset-bottom));
-    width: auto;
-    max-height: 70vh;
-  }
-
   /* The Internet history reflows instead of scrolling sideways: each interval
    * is a line with its time and reply, then its four figures in equal columns
    * under the headings, which are laid out the same way. */
@@ -1683,9 +1675,9 @@
   }
 
   .speedtest-impact-popover {
-    inset: 56px 8px auto 8px;
+    inset: var(--anchor-top, 56px) 8px auto 8px;
     width: auto;
-    max-height: calc(100dvh - 64px);
+    max-height: min(var(--anchor-max-height, 100dvh), calc(100dvh - 64px));
   }
 
   .speedtest-impact-popover .speedtest-plan,
@@ -1727,8 +1719,7 @@
     content: '';
   }
 
-  .speedtest-impact-close,
-  .dash-measure-panel .details-popover-close {
+  .speedtest-impact-close {
     width: 44px;
     height: 44px;
     margin: -8px;

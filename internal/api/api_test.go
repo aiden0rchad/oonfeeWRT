@@ -3541,6 +3541,26 @@ func TestClientsNoteNamesTheActualReasonTheRadioColumnsAreEmpty(t *testing.T) {
 	if !strings.Contains(partial, "could not determine") {
 		t.Errorf("with one access point unknown the note was %q", partial)
 	}
+
+	// One access point reports clients and another cannot say: the rows
+	// without values may be on the second, so the note must not say they are
+	// not on a managed access point.
+	mixed := note(func(h *harness, id int64) {
+		other := h.seedDevice("ap-other", true, nil)
+		four := 4
+		h.fleet.clients = map[int64]*int{id: &four, other.ID: nil}
+	})
+	if strings.Contains(mixed, "not currently reported by a managed access point") ||
+		!strings.Contains(mixed, "1 of them could not say") {
+		t.Errorf("with one access point reporting clients and one unknown the note was %q", mixed)
+	}
+	// A station can be associated with no RSSI, and an ambiguous access point
+	// has its signal withheld: neither note may promise a signal per poll.
+	for _, n := range []string{some, mixed} {
+		if strings.Contains(n, "signal on every baseline poll") || !strings.Contains(n, "signal is also left out") {
+			t.Errorf("the note promises a signal on every poll: %q", n)
+		}
+	}
 }
 
 // A client associated RIGHT NOW must show as wireless, on the right AP, with

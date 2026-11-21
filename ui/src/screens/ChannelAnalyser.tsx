@@ -160,6 +160,34 @@ function RadioNeighbours({ item }: { item: AnalyserRadio }) {
   const slots = axis.length / axis.spacing
   const canvasStyle = { '--radio-analysis-min': `${slots * slotMin(channels.map((row) => row.channel))}px`, maxWidth: slots * SLOT_MAX } as CSSProperties
   const labelled = phoneLabels(axis, channels, current)
+  // On a phone the radio's own channel label is a badge wider than its slot. It is centred on its tick and, where that
+  // would cross an edge of the plot, held just inside it: measured from the badge's real width, so a sparse list's
+  // wide slots, an edge channel and enlarged text all place it right. A badge wider than the whole plot (one channel,
+  // large text) starts at the plot's left edge, which is the scroller's, and runs into the space beside a plot capped
+  // short of the screen. `null` until measured: then CSS centres it.
+  const axisRef = useRef<HTMLUListElement>(null)
+  const [badgeLeft, setBadgeLeft] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    const plot = axisRef.current
+    const slot = plot?.querySelector<HTMLElement>('.radio-channel[data-state="in-use"]')
+    const label = slot?.querySelector<HTMLElement>('.radio-channel-label')
+    if (!plot || !slot || !label) {
+      setBadgeLeft(null)
+      return
+    }
+    const measure = () => {
+      const [p, s, width] = [plot.getBoundingClientRect(), slot.getBoundingClientRect(), label.getBoundingClientRect().width]
+      if (p.width <= 0) return
+      const centred = s.width / 2 - width / 2
+      const left = Math.max(p.left - s.left, Math.min(p.right - s.left - width, centred))
+      setBadgeLeft((was) => was != null && Math.abs(was - left) < 0.5 ? was : left)
+    }
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(plot)
+    observer?.observe(label)
+    measure()
+    return () => observer?.disconnect()
+  }, [axis, currentChannel])
 
   return (
     <article className="radio-analysis" aria-labelledby={headingID}>
@@ -195,15 +223,16 @@ function RadioNeighbours({ item }: { item: AnalyserRadio }) {
             <div className="radio-analysis-scroll" data-scroll-x>
               <div className="radio-analysis-canvas" style={canvasStyle}>
                 <NeighbourChart axis={axis} band={band} radio={radio} observations={drawn} selected={selectedRow} />
-                <ul className="radio-analysis-axis" aria-hidden="true">
+                <ul ref={axisRef} className="radio-analysis-axis" aria-hidden="true">
                   {channels.map((row) => {
                     const slot = slotOf(axis, row.mhz)
-                    // A phone badge is wider than its slot: centred on its tick, and held inside the plot at either end.
-                    const align = !slot ? undefined : slot.left < 0.06 ? 'start' : slot.left + slot.width > 0.94 ? 'end' : undefined
+                    const inUse = row.channel === currentChannel
                     return slot && (
-                      <li key={row.channel} className="radio-channel" data-state={row.channel === currentChannel ? 'in-use' : undefined}
-                        data-minor={labelled.has(row.channel) ? undefined : 'true'} data-align={align}
-                        style={{ left: `${slot.left * 100}%`, width: `${slot.width * 100}%` }}>
+                      <li key={row.channel} className="radio-channel" data-state={inUse ? 'in-use' : undefined}
+                        data-minor={labelled.has(row.channel) ? undefined : 'true'}
+                        data-badge-placed={inUse && badgeLeft != null ? 'true' : undefined}
+                        style={{ left: `${slot.left * 100}%`, width: `${slot.width * 100}%`,
+                          ...(inUse && badgeLeft != null ? { '--radio-badge-left': `${badgeLeft}px` } : {}) } as CSSProperties}>
                         <span className="radio-channel-label">{row.channel}</span>
                       </li>
                     )

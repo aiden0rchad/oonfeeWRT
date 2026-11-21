@@ -2515,6 +2515,13 @@ const roamingListFact: ListCell<RoamingSSID> = {
   ),
 }
 
+/** What a roaming row prints, in table and list alike, for the grid's height cache: a refresh that changes none of
+ *  it (a newer runtime time in the panel detail, say) keeps the row's measured height. */
+const roamingRowDrawn = (s: RoamingSSID) => JSON.stringify([
+  s.ssid, s.desired, s.desired_tally, s.read_back, s.read_back_tally, s.runtime, s.runtime_tally, s.drift, s.drift_count,
+  s.aps.length, s.aps.filter((a) => a.drift === 'unknown').length, s.not_compared?.length ?? 0,
+])
+
 function RoamingDriftCell({ s, compact }: { s: RoamingSSID; compact?: boolean }) {
   const of = s.aps.length
   const unverified = s.aps.filter((a) => a.drift === 'unknown').length
@@ -2598,10 +2605,37 @@ function RoamingStatus({ site, open, onOpen }: { site: Site; open: number | null
   ]
 
   const selected = res?.ssids.find((s) => s.wlan_id === open) ?? null
-  // A link to an SSID the report no longer lists (deleted, or no access point carries it) opens nothing: drop it.
+  // A link to an SSID the report no longer lists (deleted, or no access point carries it) opens nothing: it is
+  // dropped and a note beside the list says why. If the keyboard focus went with it, in the open panel or on the
+  // SSID's own row (docked, the panel follows the row cursor while the focus stays in the table), the note takes the
+  // focus. That is read while rendering the commit that removes them, before the panel's own cleanup hands the focus
+  // back to a row (which may be another SSID's).
+  // Counts the SSIDs dropped since one was last opened: 0 hides the note, and each new drop focuses it again.
+  const [goneNote, setGoneNote] = useState(0)
+  const goneRef = useRef<HTMLParagraphElement>(null)
+  const panelShown = useRef(false)
+  const focusGone = useRef(false)
+  const vanished = res != null && open != null && selected == null
+  if (vanished && !focusGone.current) {
+    const active = document.activeElement
+    focusGone.current = (panelShown.current && !!active?.closest('.property-panel')) ||
+      !!active?.closest('tr')?.querySelector(`[data-roam-ssid="${open}"]`)
+  }
   useEffect(() => {
-    if (res && open != null && !res.ssids.some((s) => s.wlan_id === open)) onOpen(null)
-  }, [res, open, onOpen])
+    if (vanished) {
+      setGoneNote((n) => n + 1)
+      onOpen(null)
+    } else if (open != null) {
+      setGoneNote(0)
+    }
+    panelShown.current = selected != null
+  }, [vanished, open, onOpen, selected])
+  useEffect(() => {
+    if (goneNote > 0 && focusGone.current) {
+      focusGone.current = false
+      goneRef.current?.focus()
+    }
+  }, [goneNote])
 
   return (
     <Group
@@ -2609,6 +2643,11 @@ function RoamingStatus({ site, open, onOpen }: { site: Site; open: number | null
       anchor="roaming-status"
       description="Desired is what the site settings ask for. Read back is the last configuration read from the access point. Runtime is what the running access point was observed doing; unknown means there was not enough evidence, not that it is off. Drift compares desired with read back."
     >
+      {goneNote > 0 && (
+        <p ref={goneRef} className="settings-note" role="status" tabIndex={-1}>
+          This SSID is no longer in the roaming report: the site has no such SSID now, or no access point carries it.
+        </p>
+      )}
       {res && res.ssids.length === 0 && !err ? (
         <p className="settings-note">{res.note}</p>
       ) : (
@@ -2621,6 +2660,7 @@ function RoamingStatus({ site, open, onOpen }: { site: Site; open: number | null
           note="Counts are of the radios listed for each SSID: one SSID on both bands of two access points is four. An access point that could not be compared is named in the SSID's panel and not counted."
           list={{ state: 'drift', facts: [roamingListFact] }}
           listWhenCramped
+          rowsWrap={roamingRowDrawn}
           status={{ loading: !res && !err, error: err || undefined, onRetry: () => void load(), loadedAt, staleAfter: 60 }}
           empty={res?.note}
           onRowClick={(s) => onOpen(s.wlan_id)}
@@ -2666,7 +2706,7 @@ function RoamingPanel({ s, onClose }: { s: RoamingSSID; onClose: () => void }) {
         <PanelSection
           key={`${a.device_id}:${a.section}`}
           className="roam-panel-section"
-          title={`${a.device_name} · ${a.band ? bandLabel(a.band) : a.radio}${a.pending_removal ? ' · pending removal' : ''}`}
+          title={`${a.device_name} · ${a.band ? bandLabel(a.band) : a.radio}${!a.pending_removal ? '' : a.drift === 'yes' ? ' · pending removal' : ' · removal not confirmed'}`}
         >
           <PropList>
             <PropRow label="Desired">

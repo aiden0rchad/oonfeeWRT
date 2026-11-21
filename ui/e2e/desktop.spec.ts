@@ -1298,6 +1298,245 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
   }
 }
 
+// A details popover opens beside the control that opened it (under it, or over it when there is no room under it),
+// inside the window, not at the window's top right corner, and on a phone too: no bottom sheet that covers its trigger.
+for (const width of [1440, 390, 320]) {
+  test(`${width}px a details popover opens beside its trigger`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width > 720 ? 900 : 700 })
+    const unexpectedRequests = await installControllerFixture(page)
+    const cases = [
+      { path: '/', trigger: 'Impact & consent', panel: 'Speed test impact & consent' },
+      { path: '/', trigger: 'How is this measured?', panel: 'How the internet figures are measured' },
+      { path: '/settings', trigger: 'Why? About the site identity', panel: 'Site identity' },
+    ]
+    for (const { path, trigger: name, panel: title } of cases) {
+      await page.goto(path)
+      const trigger = page.getByRole('button', { name, exact: true })
+      await trigger.scrollIntoViewIfNeeded()
+      await trigger.click()
+      const panel = page.getByRole('dialog', { name: title })
+      await expect(panel).toBeVisible()
+      const [t, p] = [(await trigger.boundingBox())!, (await panel.boundingBox())!]
+      const under = Math.abs(p.y - (t.y + t.height + 6)) <= 1
+      const over = Math.abs(p.y + p.height - (t.y - 6)) <= 1
+      expect(under || over, `${name}: panel ${JSON.stringify(p)} against trigger ${JSON.stringify(t)}`).toBe(true)
+      expect(p.x).toBeGreaterThanOrEqual(7.5)
+      expect(p.x + p.width).toBeLessThanOrEqual(width - 7.5)
+      expect(p.y).toBeGreaterThanOrEqual(7.5)
+      expect(p.y + p.height).toBeLessThanOrEqual(page.viewportSize()!.height - 7.5)
+      await page.keyboard.press('Escape')
+      await expect(panel).toBeHidden()
+    }
+    expect(unexpectedRequests).toEqual([])
+  })
+}
+
+// The fixture pages are about a window tall, too short to carry a trigger to either edge. A window's worth of space
+// before and after the page content gives room, in whatever box scrolls the trigger (the page itself when none does).
+async function roomToScroll(page: Page, name: string) {
+  await page.getByRole('button', { name, exact: true }).evaluate((button) => {
+    let box: HTMLElement | null = button.parentElement
+    while (box && box !== document.body && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement
+    const scroller = !box || box === document.body ? document.body : box
+    for (const where of ['afterbegin', 'beforeend'] as const) {
+      const spacer = document.createElement('div')
+      spacer.style.height = `${window.innerHeight * 1.5}px`
+      spacer.setAttribute('aria-hidden', 'true')
+      scroller.insertAdjacentElement(where, spacer)
+    }
+  })
+}
+
+// Scrolls whatever box scrolls the trigger.
+async function scrollTriggerBy(page: Page, name: string, dy: number) {
+  await page.getByRole('button', { name, exact: true }).evaluate((button, dy) => {
+    let box: HTMLElement | null = button.parentElement
+    while (box && box !== document.body && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement
+    const scroller = !box || box === document.body ? document.scrollingElement! : box
+    scroller.scrollTop += dy
+  }, dy)
+}
+
+// While its trigger is in sight the panel follows it and stays inside the window, Close included; once the trigger
+// scrolls out of sight the panel closes and gives focus back to the trigger without scrolling the page back.
+for (const width of [1440, 390]) {
+  test(`${width}px a details popover stays in the window while scrolled and closes when its trigger leaves`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 })
+    const unexpectedRequests = await installControllerFixture(page)
+    await page.goto('/')
+    const name = 'How is this measured?'
+    const title = 'How the internet figures are measured'
+    const trigger = page.getByRole('button', { name, exact: true })
+    await roomToScroll(page, name)
+    await trigger.evaluate((button) => button.scrollIntoView({ block: 'end' }))
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    const panel = page.getByRole('dialog', { name: title })
+    const close = panel.getByRole('button', { name: `Close ${title}` })
+    await expect(close).toBeFocused()
+    const height = page.viewportSize()!.height
+    // Where the trigger stops showing: the top of the box that scrolls it, or the foot of a bar drawn over that box
+    // (the phone's fixed top bar), whichever is lower.
+    const clipTop = await trigger.evaluate((button) => {
+      let box: HTMLElement | null = button.parentElement
+      while (box && box !== document.body && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement
+      const scrollTop = !box || box === document.body ? 0 : Math.max(0, box.getBoundingClientRect().top)
+      const bar = document.querySelector<HTMLElement>('.app-topbar')
+      const barFoot = bar && /fixed|sticky/.test(getComputedStyle(bar).position) ? bar.getBoundingClientRect().bottom : 0
+      return Math.max(scrollTop, barFoot)
+    })
+    let panelAbove = false
+    let steps = 0
+    while (steps++ < 80) {
+      // Hidden, the dialog is out of the accessibility tree and the locator matches nothing: stop there.
+      const p = await panel.boundingBox({ timeout: 500 }).catch(() => null)
+      const c = p && await close.boundingBox({ timeout: 500 }).catch(() => null)
+      if (!p || !c) break
+      panelAbove ||= (await panel.getAttribute('data-placement', { timeout: 500 }).catch(() => null)) === 'above'
+      expect(p.y, `step ${steps}: panel ${JSON.stringify(p)}`).toBeGreaterThanOrEqual(7.5)
+      expect(p.y + p.height, `step ${steps}: panel ${JSON.stringify(p)}`).toBeLessThanOrEqual(height - 7.5)
+      expect(c.y).toBeGreaterThanOrEqual(7.5)
+      await scrollTriggerBy(page, name, 40)
+    }
+    // It started over the trigger, near the window's foot, and followed it up under it.
+    expect(panelAbove).toBe(true)
+    await expect(panel).toBeHidden()
+    await expect(trigger).toBeFocused()
+    // It closed only once the trigger had gone, and focus did not scroll it back.
+    const t = (await trigger.boundingBox())!
+    expect(t.y + t.height, `trigger ${JSON.stringify(t)} against a clip at ${clipTop}`).toBeLessThanOrEqual(clipTop + 0.5)
+    expect(t.y + t.height).toBeGreaterThan(clipTop - 41)
+    expect(unexpectedRequests).toEqual([])
+  })
+}
+
+// A sticky header (or any bar drawn on top) can cover a trigger whose box still lies inside its scroll box. Half
+// covered, the trigger still shows and the panel stays; wholly covered, the panel closes and focus goes back to it.
+test('1440px a details popover closes when something drawn on top covers its trigger', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const unexpectedRequests = await installControllerFixture(page)
+  await page.goto('/')
+  const title = 'How the internet figures are measured'
+  const trigger = page.getByRole('button', { name: 'How is this measured?', exact: true })
+  await trigger.evaluate((button) => button.scrollIntoView({ block: 'center' }))
+  await trigger.focus()
+  await page.keyboard.press('Enter')
+  const panel = page.getByRole('dialog', { name: title })
+  await expect(panel.getByRole('button', { name: `Close ${title}` })).toBeFocused()
+  // A bar over the trigger's top half, or all of it, then a scroll event as a moving header would give.
+  const cover = (fraction: number) => trigger.evaluate((button, f) => {
+    const r = button.getBoundingClientRect()
+    const bar = document.querySelector<HTMLDivElement>('#cover-bar') ?? document.body.appendChild(Object.assign(document.createElement('div'), { id: 'cover-bar' }))
+    Object.assign(bar.style, { position: 'fixed', zIndex: '30', left: '0', right: '0', top: `${r.top - 4}px`, height: `${4 + r.height * f}px`, background: 'gray' })
+    window.dispatchEvent(new Event('scroll'))
+  }, fraction)
+  await cover(0.5)
+  await page.waitForTimeout(100)
+  await expect(panel).toBeVisible()
+  await cover(1.2)
+  await expect(panel).toBeHidden()
+  await expect(trigger).toBeFocused()
+  expect(unexpectedRequests).toEqual([])
+})
+
+// A mouse-opened panel waits for the pointer to cross the gap between trigger and panel, slowly, whichever side the
+// panel opened on; leaving for good closes it.
+test('1440px a mouse-opened popover survives a slow crossing to its panel', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const unexpectedRequests = await installControllerFixture(page)
+  for (const [path, name, title, edge] of [
+    ['/', 'How is this measured?', 'How the internet figures are measured', 'top'],
+    ['/', 'How is this measured?', 'How the internet figures are measured', 'bottom'],
+    ['/settings', 'Why? About the site identity', 'Site identity', 'top'],
+  ] as const) {
+    await page.goto(path)
+    const trigger = page.getByRole('button', { name, exact: true })
+    await roomToScroll(page, name)
+    // Near the window's top the panel opens under the trigger; near its bottom, over it.
+    await trigger.evaluate((button, edge) => button.scrollIntoView({ block: edge === 'top' ? 'start' : 'end' }), edge)
+    const t = (await trigger.boundingBox())!
+    await page.mouse.move(t.x + t.width / 2, t.y + t.height / 2)
+    await page.mouse.down()
+    await page.mouse.up()
+    const panel = page.getByRole('dialog', { name: title })
+    await expect(panel).toBeVisible()
+    const placement = await panel.getAttribute('data-placement')
+    expect(placement, `${name} near the ${edge}`).toBe(edge === 'top' ? 'below' : 'above')
+    const p = (await panel.boundingBox())!
+    const into = placement === 'below' ? p.y + 12 : p.y + p.height - 12
+    // 30 steps over the 6 px gap and the panel edge: each step lands about a frame apart.
+    await page.mouse.move(t.x + t.width / 2, into, { steps: 30 })
+    await page.waitForTimeout(500)
+    await expect(panel, `${name} near the ${edge}`).toBeVisible()
+    await page.mouse.move(4, 4)
+    await expect(panel).toBeHidden()
+  }
+  expect(unexpectedRequests).toEqual([])
+})
+
+test.describe('details popover on a coarse pointer', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  // Both the control that opens the panel and its close button take a finger: a 44 px square around each one's
+  // centre lands on it (the trigger's text line stays as it is).
+  test('the trigger and the close button are 44 px targets', async ({ page }) => {
+    await installControllerFixture(page)
+    // What sits at each corner of the 44 px square (just inside its rounded corners, as the other target checks
+    // probe): the button, or the element that covers it there.
+    const whole44 = (button: import('@playwright/test').Locator) => button.evaluate((el) => {
+      const rect = el.getBoundingClientRect()
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+      const hit = (dx: number, dy: number) => {
+        const at = document.elementFromPoint(x + dx, y + dy)
+        return at?.closest('button') === el || `${at?.tagName}.${at?.className}`
+      }
+      return [hit(-20, -20), hit(20, -20), hit(-20, 20), hit(20, 20)]
+    })
+    for (const [path, name, title] of [
+      ['/', 'How is this measured?', 'How the internet figures are measured'],
+      ['/settings', 'Why? About the site identity', 'Site identity'],
+    ]) {
+      await page.goto(path)
+      expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
+      const trigger = page.getByRole('button', { name, exact: true })
+      await trigger.scrollIntoViewIfNeeded()
+      expect(await whole44(trigger), `${name} target`).toEqual([true, true, true, true])
+      await trigger.tap()
+      const close = page.getByRole('dialog', { name: title }).getByRole('button', { name: `Close ${title}` })
+      const box = (await close.boundingBox())!
+      expect(box.width).toBeGreaterThanOrEqual(44)
+      expect(box.height).toBeGreaterThanOrEqual(44)
+      expect(await whole44(close), `Close ${title} target`).toEqual([true, true, true, true])
+    }
+  })
+})
+
+// Line heights follow the text the browser draws: with every text size doubled (as text-only zoom does), no line of
+// Settings text (group descriptions, row help, read-only notices) or of the speed-test card is set tighter than its
+// own text, so lines never overlap. A close button's lone "×" is a glyph centred in a fixed box, not a line of text,
+// and is left out.
+for (const width of [1440, 390]) {
+  test(`${width}px Settings text and the speed-test card keep their leading at doubled text`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await installControllerFixture(page)
+    for (const [path, selector] of [['/settings', '.settings-group'], ['/', '.dash-speed']]) {
+      await page.goto(path)
+      await expect(page.locator(selector).first()).toBeVisible()
+      await doubleTextSizes(page)
+      const tight = await page.evaluate((selector) => [...document.querySelectorAll<HTMLElement>(selector)]
+        .flatMap((root) => [root, ...root.querySelectorAll<HTMLElement>('*')])
+        .filter((element) => !element.matches('button[aria-label^="Close"]')
+          && [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent!.trim()))
+        .map((element) => {
+          const style = getComputedStyle(element)
+          return { text: element.textContent!.trim().slice(0, 40), size: parseFloat(style.fontSize), leading: style.lineHeight }
+        })
+        .filter(({ size, leading }) => leading !== 'normal' && parseFloat(leading) < size * 1.15), selector)
+      expect(tight, `${path} ${selector}`).toEqual([])
+    }
+  })
+}
+
 test('Dashboard keeps keyboard focus on a moved section when the width crosses 1024 px', async ({ page }) => {
   const unexpectedRequests = await installControllerFixture(page)
   const section = (name: string) => page.getByRole('region', { name, exact: true })
@@ -3388,6 +3627,64 @@ for (const width of [320, 390]) {
   })
 }
 
+// On a phone the radio's own channel label is a badge wider than its slot: centred on its tick, unless that would
+// put it past an edge of the plot, where it is held inside. Sparse lists make few, wide slots and long gaps, so the
+// radio's channel can sit near an edge without being in the first or last few percent; doubled text widens the badge.
+for (const width of [320, 390]) {
+  test(`${width}px the radio's channel badge stays inside the plot and on its tick with a sparse channel list`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await installControllerFixture(page, topology, { statistics: true })
+    const cases: Array<{ band: string; channels: number[]; current: number }> = [
+      { band: '5g', channels: [36, 165], current: 165 },
+      { band: '5g', channels: [36, 40, 165], current: 40 },
+      { band: '5g', channels: [149], current: 149 },
+      { band: '5g', channels: [100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165], current: 104 },
+      { band: '5g', channels: [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165], current: 161 },
+      { band: '2g', channels: [1, 6, 11], current: 11 },
+      { band: '2g', channels: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], current: 2 },
+    ]
+    const mhzOf = (band: string, channel: number) => band === '2g' ? 2407 + channel * 5 : 5000 + channel * 5
+    for (const { band, channels, current } of cases) {
+      const fixture = analysedRadios()
+      const radio = fixture.devices[0].radios[0] as unknown as Record<string, unknown> & { analysis: { channels: unknown[] } }
+      Object.assign(radio, { band, current_channel: current, current_mhz: mhzOf(band, current), htmode: band === '2g' ? 'HT20' : 'VHT20',
+        latest_observations: [], suggested: null })
+      radio.channels = channels.map((channel) => ({ band, channel, mhz: mhzOf(band, channel), state: channel === current ? 'in-use' : 'enabled',
+        availability: 'enabled', in_use: channel === current, restricted: false, dfs: null, excluded: null, flags: [] }))
+      radio.analysis.channels = channels.map((channel) => ({ band, channel, mhz: mhzOf(band, channel), availability: 'enabled',
+        networks: 0, overlapping: 0, unknown_signal: 0, widths: [], unknown_width: 0, congestion: 0 }))
+      await page.unroute('**/api/v1/radios')
+      await page.route('**/api/v1/radios', (route) => route.fulfill({ status: 200, json: fixture }))
+      for (const doubled of [false, true]) {
+        await page.goto('/radios')
+        const badge = page.locator('.radio-analysis-axis .radio-channel[data-state="in-use"] .radio-channel-label')
+        await expect(badge).toHaveText(String(current))
+        if (doubled) await doubleTextSizes(page)
+        const what = `${band} ${channels.join(',')} on ${current}${doubled ? ', text doubled' : ''}`
+        await expect.poll(() => badge.evaluate((label) => {
+          // The drawn plot: on a sparse list it is capped well short of the scroller's width.
+          const plot = label.closest('.radio-analysis-axis')!.getBoundingClientRect()
+          const slot = label.closest('.radio-channel')!.getBoundingClientRect()
+          const box = label.getBoundingClientRect()
+          const scroller = label.closest('.radio-analysis-scroll')!.getBoundingClientRect()
+          const tick = slot.left + slot.width / 2
+          const centredOnTick = Math.abs(box.left + box.width / 2 - tick) <= 1
+          // Wider than the whole plot (one channel, doubled text): from the plot's left edge, and inside the scroller.
+          if (box.width >= plot.width) {
+            return { inside: box.left >= scroller.left - 0.5 && box.right <= scroller.right + 0.5, placed: Math.abs(box.left - plot.left) <= 1 }
+          }
+          const fitsCentred = tick - box.width / 2 >= plot.left - 0.5 && tick + box.width / 2 <= plot.right + 0.5
+          const inside = box.left >= plot.left - 0.5 && box.right <= plot.right + 0.5
+          // Held at an edge only when centring would cross it; otherwise centred on the tick.
+          const placed = fitsCentred ? centredOnTick
+            : Math.abs(box.left - plot.left) <= 1 || Math.abs(box.right - plot.right) <= 1
+          return { inside, placed }
+        }), { message: what }).toEqual({ inside: true, placed: true })
+      }
+    }
+  })
+}
+
 for (const width of [720, 768, 900]) {
   test(`${width}px a long device name leaves the Suggestion button inside its cell and nothing scrolls sideways`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
@@ -3416,6 +3713,42 @@ for (const width of [720, 768, 900]) {
     expect(overflow.main).toBeLessThanOrEqual(1)
   })
 }
+
+// A phone list row is 56 px and has room for one finger target beside the band: a radio with a suggestion and readings
+// that gave way gets one Details control holding both, and its 44 px target lands on it.
+test.describe('radio list rows on a coarse pointer', () => {
+  test.use({ hasTouch: true, isMobile: true })
+  for (const width of [320, 390]) {
+    test(`${width}px a radio's suggestion and readings sit behind one 44 px control`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 })
+      await installControllerFixture(page, topology, { statistics: true })
+      const both = structuredClone(radios)
+      Object.assign(both.devices[0].radios[0], {
+        suggested: { channel: 44, mhz: 5220, score: 91.2, basis: 'scan-v1 spectral overlap', scan_id: 2, observed_at: 1_788_000_000_000 },
+      })
+      await page.route('**/api/v1/radios', (route) => route.fulfill({ status: 200, json: both }))
+      await page.goto('/radios')
+      expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
+      const name = `${both.devices[0].name} ${both.devices[0].radios[0].radio_key}`
+      const details = page.getByRole('button', { name: `Details for ${name}`, exact: true })
+      await expect(details).toBeVisible()
+      const cell = details.locator('xpath=ancestor::td[1]')
+      await expect(cell.getByRole('button')).toHaveCount(1)
+      expect(await details.evaluate((button) => {
+        const rect = button.getBoundingClientRect()
+        const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+        const hit = (dx: number, dy: number) => document.elementFromPoint(x + dx, y + dy)?.closest('button') === button
+        return [hit(-20, -20), hit(20, -20), hit(-20, 20), hit(20, 20)]
+      })).toEqual([true, true, true, true])
+      await details.tap()
+      const panel = page.getByRole('dialog', { name: `Details · ${name}` })
+      await expect(panel).toContainText('Channel 44, score 91.2')
+      await expect(panel.locator('.radios-readings li').first()).toBeVisible()
+      await expect(page.getByText("open Details beside the radio's band")).toBeVisible()
+      expect((await readOverflow(page)).document).toBeLessThanOrEqual(1)
+    })
+  }
+})
 
 // A paused device is drawn with its own mark, and pausing and resuming from Manage by keyboard keeps focus on the
 // control: a button that went disabled while the request ran would drop focus to the page.
@@ -3659,4 +3992,164 @@ test.describe('Clients by band and Clients per radio with wide content', () => {
       })).toEqual([true, true, true, true])
     })
   })
+})
+
+// Roaming rows wrap (whole flag pairs stay together), so they differ in height. Over the windowing limit the grid must
+// size and place its window from every row's own height, from the first paint: without a warm-up pass, the scroll
+// height is the same wherever the grid is scrolled (the thumb does not jump), the drawn rows cover the box, and the
+// last SSID ends where the scroll does; and the same after a refresh that rewraps rows nobody has scrolled to, and
+// after a resize. A page key moves by a box of measured rows, and a link to an SSID far down the list shows its row.
+test('the windowed roaming table measures its wrapping rows', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  // The real clock keeps running; only the report's 30 s refresh is brought forward.
+  await page.clock.install()
+  await installControllerFixture(page)
+  const flags = (f: 'on' | 'unknown') => ({ r: f, k: f, v: f })
+  const split = { r: 1, k: 1, v: 1, of: 2 }
+  const whole = { r: 1, k: 1, v: 1, of: 1 }
+  const ssids = Array.from({ length: 200 }, (_, i) => ({
+    wlan_id: i + 1, ssid: `SSID ${String(i).padStart(3, '0')}`,
+    // "on 1/2" pairs take a line each in Desired; plain "on" pairs share lines. Tall rows first and short ones
+    // after, so a height taken from the first drawn row is wrong for the end of the list.
+    desired: flags('on'), desired_tally: i < 100 ? split : whole,
+    read_back: flags('on'), read_back_tally: whole, runtime: flags('unknown'), runtime_tally: whole,
+    drift: 'no', drift_count: 0, aps: [],
+  }))
+  let served = ssids
+  await page.route('**/api/v1/site/roaming-status', (route) => route.fulfill({ json: { ssids: served, skipped: [] } }))
+  await page.goto('/settings?section=wireless')
+  const grid = page.locator('.dg:has([data-roam-ssid])')
+  await expect(grid).toHaveAttribute('data-virtual', 'true')
+  const scroller = grid.locator('.dg-scroll')
+  const settle = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  const read = () => scroller.evaluate((el) => {
+    const box = el.getBoundingClientRect()
+    const header = el.querySelector('thead')?.getBoundingClientRect().height ?? 0
+    const drawn = [...el.querySelectorAll<HTMLElement>('tr[data-row]')]
+    const first = drawn[0].getBoundingClientRect()
+    const last = drawn[drawn.length - 1].getBoundingClientRect()
+    return {
+      height: el.scrollHeight,
+      covered: first.top <= box.top + header + 1 && last.bottom >= box.bottom - 1,
+      lastIndex: Number(drawn[drawn.length - 1].dataset.index),
+      lastBottom: Math.round(last.bottom - box.bottom),
+    }
+  })
+  const steady = async (label: string) => {
+    await scroller.evaluate((el) => { el.scrollTop = 0 })
+    await settle()
+    const atTop = await read()
+    for (const fraction of [0.5, 1]) {
+      await scroller.evaluate((el, f) => { el.scrollTop = (el.scrollHeight - el.clientHeight) * f }, fraction)
+      await settle()
+      const at = await read()
+      expect(Math.abs(at.height - atTop.height), `${label}: scroll height at ${fraction} vs top`).toBeLessThanOrEqual(1)
+      expect(at.covered, `${label}: rows cover the box at ${fraction}`).toBe(true)
+      if (fraction === 1) {
+        expect(at.lastIndex).toBe(ssids.length - 1)
+        expect(Math.abs(at.lastBottom), `${label}: the last row ends where the scroll does`).toBeLessThanOrEqual(1)
+      }
+    }
+  }
+  // The first pass, straight after load: no row has been scrolled into view yet.
+  await steady('first pass')
+  const rowHeight = (index: number) => scroller.locator(`tr[data-index="${index}"]`)
+    .evaluate((tr) => Math.round(tr.getBoundingClientRect().height))
+  expect(await rowHeight(199)).toBeLessThan(await scroller.evaluate((el) => { el.scrollTop = 0 }).then(settle).then(() => rowHeight(0)))
+
+  // A page key from the last row moves the focus by about a box of the short rows, not by a count taken from a tall
+  // one, and back. The move is in body offsets: the row's place in the box and the grid's own scroll together.
+  await scroller.locator('tr[data-row]').first().focus()
+  await page.keyboard.press('End')
+  await settle()
+  const box = await scroller.evaluate((el) => el.clientHeight - (el.querySelector('thead')?.getBoundingClientRect().height ?? 0))
+  const offset = () => page.locator('tr[data-row]:focus').evaluate((tr) =>
+    tr.getBoundingClientRect().top + tr.closest('.dg-scroll')!.scrollTop)
+  for (const key of ['PageUp', 'PageDown']) {
+    const before = await offset()
+    const index = Number(await page.locator('tr[data-row]:focus').getAttribute('data-index'))
+    await page.keyboard.press(key)
+    await settle()
+    const focused = page.locator('tr[data-row]:focus')
+    const moved = Math.abs(await offset() - before)
+    const now = Number(await focused.getAttribute('data-index'))
+    expect(key === 'PageUp' ? now < index : now > index, `${key} moved the focus from ${index} to ${now}`).toBe(true)
+    // The span is the box less one row; measured, the move falls between that less a few rows and the box itself.
+    const rowNow = await focused.evaluate((tr) => tr.getBoundingClientRect().height)
+    expect(moved, `${key} moved ${moved} px in a ${box} px box`).toBeGreaterThan(box - 3 * rowNow)
+    expect(moved).toBeLessThanOrEqual(box)
+  }
+
+  // A refresh hands over the same SSIDs with the last fifty now split, so taller, while none of them is on screen:
+  // the grid measures them again before it paints rather than keep the heights it had for them.
+  served = ssids.map((s, i) => (i >= 150 ? { ...s, desired_tally: split } : s))
+  await scroller.evaluate((el) => { el.scrollTop = 0 })
+  await settle()
+  const heightBefore = await scroller.evaluate((el) => el.scrollHeight)
+  await page.clock.fastForward(30_000)
+  await expect.poll(() => scroller.evaluate((el) => el.scrollHeight)).toBeGreaterThan(heightBefore)
+  await steady('after a refresh')
+
+  // A narrower window rewraps the rows: the grid measures them again before it paints.
+  await page.setViewportSize({ width: 1080, height: 900 })
+  await expect(grid).toHaveAttribute('data-virtual', 'true')
+  await settle()
+  await steady('after a resize')
+
+  // A link to an SSID far down the list scrolls its row into the box.
+  await page.goto('/settings?section=wireless&roam=180')
+  const target = scroller.locator('tr[data-index="179"]')
+  await expect(target).toHaveAttribute('aria-current', 'true')
+  await expect(target).toBeVisible()
+  expect(await target.evaluate((tr) => {
+    const box = tr.closest('.dg-scroll')!.getBoundingClientRect()
+    const row = tr.getBoundingClientRect()
+    return row.top >= box.top - 1 && row.bottom <= box.bottom + 1
+  })).toBe(true)
+})
+
+// The roaming table turns into a list only when its default column widths do not fit. A column widened past the room
+// left, by dragging its handle or by Alt+Right, keeps the table and scrolls it sideways: the handle being dragged and
+// the header being widened stay, so the column can be narrowed again.
+test('1080px widening a roaming column past the room keeps the table and its resize handle', async ({ page }) => {
+  await page.setViewportSize({ width: 1080, height: 900 })
+  await installControllerFixture(page)
+  const whole = { r: 1, k: 1, v: 1, of: 1 }
+  const on = { r: 'on', k: 'on', v: 'on' }
+  const ssids = Array.from({ length: 3 }, (_, i) => ({
+    wlan_id: i + 1, ssid: `SSID ${i}`, desired: on, desired_tally: whole, read_back: on, read_back_tally: whole,
+    runtime: on, runtime_tally: whole, drift: 'no', drift_count: 0, aps: [],
+  }))
+  await page.route('**/api/v1/site/roaming-status', (route) => route.fulfill({ json: { ssids, skipped: [] } }))
+  await page.goto('/settings?section=wireless')
+  const grid = page.locator('.dg:has([data-roam-ssid])')
+  await expect(grid).toHaveAttribute('data-mode', 'table')
+  const header = grid.getByRole('columnheader').nth(1)
+  const width = async () => (await header.boundingBox())!.width
+  const start = await width()
+  const handle = header.locator('.dg-resize')
+  const h = (await handle.boundingBox())!
+  await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2)
+  await page.mouse.down()
+  for (let dx = 100; dx <= 900; dx += 100) {
+    await page.mouse.move(h.x + h.width / 2 + dx, h.y + h.height / 2)
+    await expect(grid).toHaveAttribute('data-mode', 'table')
+    await expect(handle).toBeAttached()
+  }
+  await page.mouse.up()
+  const dragged = await width()
+  expect(dragged).toBeGreaterThan(start + 400)
+  await expect(grid).toHaveAttribute('data-mode', 'table')
+  expect(await grid.locator('.dg-scroll').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(100)
+  // The keyboard: wider still, then back, with focus kept on the header throughout.
+  const target = header.locator('[data-th]')
+  await target.focus()
+  for (let i = 0; i < 10; i++) await page.keyboard.press('Alt+ArrowRight')
+  await expect.poll(width).toBeCloseTo(dragged + 160, 0)
+  await expect(grid).toHaveAttribute('data-mode', 'table')
+  await expect(target).toBeFocused()
+  for (let i = 0; i < 10; i++) await page.keyboard.press('Alt+ArrowLeft')
+  await expect.poll(width).toBeCloseTo(dragged, 0)
+  await expect(target).toBeFocused()
+  expect((await readOverflow(page)).document).toBeLessThanOrEqual(1)
 })

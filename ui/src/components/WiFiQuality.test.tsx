@@ -39,8 +39,8 @@ describe('Wi-Fi quality on the device panel', () => {
     expect(within(radios[0]).getByText('5 GHz (radio0)')).toBeTruthy()
     expect(within(radios[0]).getByText('82')).toBeTruthy()
     const missing = within(radios[1])
-    // Its reason is printed below, so the dash is text, not a tooltip repeating it.
-    expect(missing.getByRole('img', { name: 'Unknown: no retry rate' })).toBeTruthy()
+    // Its reason is printed below, so the dash is text that names no reason: the paragraph says it once.
+    expect(missing.getByRole('img', { name: 'Unknown score' })).toBeTruthy()
     expect(missing.queryByRole('button', { name: /^Unknown/ })).toBeNull()
     expect(missing.getByText('Retries').nextSibling?.textContent).toBe('not recorded')
     expect(missing.getByText('Utilisation').nextSibling?.textContent).toBe('55%')
@@ -120,6 +120,14 @@ describe('Wi-Fi quality on the device panel', () => {
       expect(within(alert).getByText(/^The reading could not be refreshed \(HTTP 503\)/)).toBeTruthy()
       expect(within(alert).getByRole('button', { name: 'Retry' })).toBeTruthy()
       expect(screen.getByText('5 GHz (radio0)')).toBeTruthy()
+
+      // The user has reached Retry, and the scheduled refresh recovers first: the button goes, and the focus moves
+      // to the reading rather than drop to the page.
+      within(alert).getByRole('button', { name: 'Retry' }).focus()
+      respond(reading())
+      await vi.advanceTimersByTimeAsync(60_000)
+      await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+      expect(document.activeElement).toBe(document.querySelector('.wifi-quality-panel'))
     } finally {
       vi.useRealTimers()
     }

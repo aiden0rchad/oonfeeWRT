@@ -77,9 +77,13 @@
 .radios-muted { color: var(--text-muted); }
 .radios-scan { display: inline-flex; align-items: center; gap: var(--space-3); min-width: 0; }
 
-/* Below 720 px: the band, and the details of a suggestion beside it. */
-.radios-list-state { display: inline-flex; flex-direction: column; align-items: flex-end; min-width: 0; }
+/* Below 720 px: the band, and one control beside it for a suggestion and any readings that gave way. The row is 56 px
+ * and the cell 36 px of it: the cell lets the control's 44 px touch target reach into the row's padding. */
+.radios-list-state { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; white-space: nowrap; }
 .radios-list-details .details-popover-trigger { min-height: 28px; font-size: var(--text-xs); }
+.radios-page .dg[data-mode='list'] td[data-slot='state']:has(.radios-list-details),
+.radios-page .dg[data-mode='list'] td[data-slot='state']:has(.radios-list-details) > .dg-cell { overflow: visible; }
+.radios-why-panel .radios-why-head { margin-bottom: var(--space-1); color: var(--text-primary); font-weight: var(--weight-semibold); }
 
 .radios-suggested { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; white-space: nowrap; }
 .radios-subject-details, .radios-cell-details { display: inline-flex; }
@@ -208,14 +212,14 @@
   .radio-heat-value[data-face='number'] { display: none; }
   .radio-channel[data-minor='true'] { font-size: 0; }
   /* The radio's own channel is wider than its slot here: its label carries its own backing, sized to the number,
-   * centred on its tick and held inside the plot at either end, so it never sits over the next channel. */
+   * centred on its tick and held inside the plot at either end (placed from its measured width, --radio-badge-left),
+   * so it never sits over the next channel. */
   .radio-analysis-axis .radio-channel[data-state='in-use'] { z-index: 1; background: none; }
   .radio-analysis-axis .radio-channel[data-state='in-use'] .radio-channel-label {
-    position: absolute; left: 50%; transform: translateX(-50%);
+    position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap;
     padding: 2px 3px; border-radius: var(--radius-1); background: var(--control-accent); color: #fff;
   }
-  .radio-analysis-axis .radio-channel[data-state='in-use'][data-align='start'] .radio-channel-label { left: 0; transform: none; }
-  .radio-analysis-axis .radio-channel[data-state='in-use'][data-align='end'] .radio-channel-label { right: 0; left: auto; transform: none; }
+  .radio-analysis-axis .radio-channel[data-badge-placed='true'] .radio-channel-label { left: var(--radio-badge-left); transform: none; }
   .radio-analysis-picker { display: flex; align-items: center; gap: var(--space-2); color: var(--text-secondary); font-size: var(--text-sm); }
   .radio-analysis-picker select {
     box-sizing: border-box; min-width: 0; max-width: 100%; height: 44px; padding: 0 var(--space-3);
@@ -225,6 +229,8 @@
 }
 @media (pointer: coarse) {
   .radios-why .details-popover-trigger { min-height: 44px; }
+  /* In a list row the box stays 28 px and its centred 44 px target (tokens.css) reaches into the row's padding. */
+  .radios-list-details .details-popover-trigger { min-height: 28px; }
 }
 @media (forced-colors: active) {
   .radio-block, .radio-channel[data-state='in-use'], .radio-channel[data-covered='true'], .radio-legend-sample[data-state='in-use'] {

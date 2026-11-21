@@ -13,6 +13,7 @@ import { age, dateTimeMs, dbm, decimal } from '../lib/format'
 import { NARROW_QUERY, useMedia } from '../lib/media'
 import { OpenPanelContext, focusPageHeading } from '../lib/pageHeading'
 import { DeviceDetailPanel, deviceFunctions, deviceGlyph, functionNames } from './Devices'
+import type { UnreachableSince } from './Devices'
 import {
   MAP_MARGIN, NODE_H, NODE_W, buildTopologyMap, constrainTopologyPosition, discardLegacyTopologyLayout, pathToRoot,
   readTopologyPositions, topologyLayoutKey, topologyLinkRoute, weakestConfidence,
@@ -246,6 +247,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
   const [{ open, view: viewParam }, setQuery] = useUrlFilters({ open: '', view: '' })
   const narrow = useMedia(NARROW_QUERY)
   const panelMode = usePanelMode()
+  const unreachableSince = useRef<UnreachableSince>(new Map()).current
   const view: 'map' | 'table' = viewParam === 'map' || viewParam === 'table' ? viewParam : narrow ? 'table' : 'map'
 
   const storageKey = topologyLayoutKey(userKey, controllerKey, mode)
@@ -1200,6 +1202,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
     if (openNode.device_id != null) {
       return (
         <DeviceDetailPanel
+          unreachableSince={unreachableSince}
           key={open}
           id={openNode.device_id}
           listed={deviceByID.get(openNode.device_id)}

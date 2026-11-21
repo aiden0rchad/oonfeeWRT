@@ -72,6 +72,13 @@ const (
 	// Associated stations per radio, from the baseline hostapd reads on every
 	// poll. All or nothing per device: see collector.Snapshot.RadioClients.
 	KindRadioClients Kind = "radio_clients"
+	// One point per full poll, key empty: 1 when the poll produced a complete
+	// per-radio split (radio_clients was recorded for it), 0 when it did not.
+	// A bucket's count is its number of polls and its minimum says whether
+	// every one of them split. No other series can say so: each is recorded
+	// only by the polls that read its own source, so two polls that each
+	// recorded a different series would pass as one poll that recorded both.
+	KindPollRadioSplit Kind = "poll_radio_split"
 
 	// Site-wide WAN health. Key is empty; the selected gateway is provenance in
 	// the sample/query response rather than an interface-name identity.

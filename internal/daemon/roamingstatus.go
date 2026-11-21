@@ -83,9 +83,10 @@ type roamingFacts struct {
 	sections map[string]string
 	radios   map[string]string
 	bss      map[string]bssRoaming
-	// bootAt is when the device last booted by the last poll's uptime; zero
-	// when no poll has reported one.
+	// bootAt is when the device last booted by the last poll's uptime, and
+	// uptime that reading; zero when the last successful poll reported none.
 	bootAt time.Time
+	uptime int64
 }
 
 type roamingStore struct {
@@ -96,6 +97,12 @@ type roamingStore struct {
 // rebootSlack absorbs the poll's own duration and clock jitter when two
 // uptime readings are turned into boot times.
 const rebootSlack = 30 * time.Second
+
+// uptimeSlop covers what the latest possible boot time does not see in a
+// poll's own timing: uptime is whole seconds (Linux rounds it up), and the
+// batch carrying system.info leaves a moment after the poll's At. Larger only
+// ends more runs.
+const uptimeSlop = 2 * time.Second
 
 func (m *roamingStore) put(s collector.Snapshot) {
 	m.mu.Lock()
@@ -130,12 +137,31 @@ func (m *roamingStore) put(s collector.Snapshot) {
 		f.sections, f.radios = sections, s.IfaceRadios
 	}
 	// A reboot restarts every counter, and one that climbs back past its old
-	// value would read as a rise: every run ends at a boot the uptime shows.
-	rebooted := false
-	if s.OK() && !s.UptimeUnknown {
-		bootAt := s.At.Add(-time.Duration(s.Uptime) * time.Second)
-		rebooted = !f.bootAt.IsZero() && bootAt.Sub(f.bootAt) > rebootSlack
-		f.bootAt = bootAt
+	// value would read as a rise: a run is kept only while the uptime proves
+	// the device booted before the last poll began, which is before that
+	// poll's counters were read. system.info answered within this poll's
+	// batch, so no later than At+Duration; the latest boot its uptime allows
+	// is that less the uptime (plus the slop). A reboot just after the last
+	// sample cannot pass this however high the new uptime has climbed. The
+	// boot time must also match the last one (within the slack), with the
+	// uptime not lower than before. A successful poll without uptime cannot
+	// rule a reboot out: it ends every run and keeps nothing as a baseline,
+	// so the next poll with uptime starts again.
+	rebooted, unproven := false, false
+	if s.OK() {
+		if s.UptimeUnknown {
+			rebooted, unproven = true, true
+			f.bootAt, f.uptime = time.Time{}, 0
+		} else {
+			up := time.Duration(s.Uptime) * time.Second
+			bootAt := s.At.Add(-up)
+			if !f.bootAt.IsZero() {
+				lastPoll := f.bootAt.Add(time.Duration(f.uptime) * time.Second)
+				latestBoot := s.At.Add(s.Duration + uptimeSlop - up)
+				rebooted = !latestBoot.Before(lastPoll) || bootAt.Sub(f.bootAt) > rebootSlack || s.Uptime < f.uptime
+			}
+			f.bootAt, f.uptime = bootAt, s.Uptime
+		}
 	}
 	bss := map[string]bssRoaming{}
 	if s.OK() && !rebooted {
@@ -191,6 +217,9 @@ func (m *roamingStore) put(s collector.Snapshot) {
 				delete(bss, iface)
 			}
 		}
+	}
+	if unproven {
+		bss = nil
 	}
 	f.bss = bss
 	m.byID[s.DeviceID] = f
@@ -414,7 +443,7 @@ func pendingRemovalRow(name string, cfg collector.RoamingConfig, f roamingFacts,
 	row := roamingRow(render.Section{Config: "wireless", Type: "wifi-iface", Name: name,
 		Values: map[string]string{"device": cfg.Radio, "ssid": cfg.SSID}}, f, now)
 	row.PendingRemoval = true
-	if cfg.Owned == collector.FlagOn {
+	if cfg.Owned {
 		row.Drift = driftYes
 		row.DriftReason = "The site settings no longer put this SSID on this radio, but the device still has the " +
 			"section, with the controller's ownership marker. An apply removes it."

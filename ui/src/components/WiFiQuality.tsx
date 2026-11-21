@@ -61,7 +61,8 @@ export function WiFiQualityRadios({ quality }: { quality: WiFiQuality }) {
               <span className="wifi-quality-radio-score">
                 {radio.score != null ? <Quantity text={qualityScore(radio.score)} />
                   : leftOut ?? (radio.state === 'unavailable' && radio.reason
-                    ? <PlainDash label={`Unknown: ${radioUnknownWhy(radio)}`} />
+                    // The paragraph under the radio gives the reason; the dash only says there is no score.
+                    ? <PlainDash label="Unknown score" />
                     : <Unknown why={radioUnknownWhy(radio)} />)}
               </span>
             </div>
@@ -118,8 +119,10 @@ export function WiFiQualityPanel({ deviceID }: { deviceID: number }) {
   const [busy, setBusy] = useState(false)
   const controller = useRef<AbortController | null>(null)
   const panel = useRef<HTMLDivElement>(null)
-  // A Retry the user pressed and that succeeded removes the focused button; focus then moves to the reading.
+  // A read that succeeds removes the failure and its Retry button. If the keyboard focus was there (a Retry the user
+  // pressed, or one they had reached when the scheduled refresh recovered first), it moves to the reading.
   const refocus = useRef(false)
+  const failure = useRef<HTMLDivElement>(null)
   const read = useCallback(() => {
     controller.current?.abort()
     const current = new AbortController()
@@ -130,6 +133,7 @@ export function WiFiQualityPanel({ deviceID }: { deviceID: number }) {
       .then((response) => {
         if (signal.aborted) return
         setQuality(response.access_points.find((point) => point.device_id === deviceID) ?? null)
+        if (failure.current?.contains(document.activeElement)) refocus.current = true
         setError('')
       })
       .catch((reason: unknown) => {
@@ -172,7 +176,7 @@ export function WiFiQualityPanel({ deviceID }: { deviceID: number }) {
   )
   if (error && !quality) {
     return (
-      <div className="wifi-quality-failure" role="alert">
+      <div className="wifi-quality-failure" role="alert" ref={failure}>
         <p className="wifi-quality-note">The reading could not be loaded: {error}</p>
         {retry}
       </div>
@@ -199,7 +203,7 @@ export function WiFiQualityPanel({ deviceID }: { deviceID: number }) {
     <div className="wifi-quality-panel" ref={panel} tabIndex={-1} aria-label="Wi-Fi quality reading">
       <WiFiQualitySummary quality={quality} />
       {error && (
-        <div className="wifi-quality-failure" role="alert">
+        <div className="wifi-quality-failure" role="alert" ref={failure}>
           <p className="wifi-quality-note">
             The reading could not be refreshed ({error}). The one shown was loaded before.
           </p>

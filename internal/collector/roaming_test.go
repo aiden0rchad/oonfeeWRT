@@ -33,6 +33,20 @@ func TestParseConfigFlag(t *testing.T) {
 	}
 }
 
+// The ownership marker counts only as the renderer writes it and an apply's
+// prune tests it: the string "1". Every other spelling a UCI boolean allows
+// would promise a removal the prune does not make.
+func TestOwnershipMarkedOnlyAsThePruneReadsIt(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`"1"`: true, `"on"`: false, `"yes"`: false, `"true"`: false, `true`: false, `1`: false, `"0"`: false,
+		`" 1"`: false, `null`: false, ``: false,
+	} {
+		if got := ownershipMarked(json.RawMessage(raw)); got != want {
+			t.Errorf("ownershipMarked(%s) = %v, want %v", raw, got, want)
+		}
+	}
+}
+
 // The counters come from an OpenWrt patch. A build without them, or with a
 // table that lost a field or carries one of another type, reports "not
 // reported", never zero, and keeps the rest of the reply.

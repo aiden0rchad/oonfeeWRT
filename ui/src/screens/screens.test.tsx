@@ -2413,7 +2413,7 @@ describe('Devices — re-probe panel', () => {
       api.overhead.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve }))
     }
     api.overhead.mockResolvedValueOnce(report(2, 'second-device-package'))
-    const props = { onClose: vi.fn(), onChanged: vi.fn(), onRemoved: vi.fn() }
+    const props = { onClose: vi.fn(), onChanged: vi.fn(), onRemoved: vi.fn(), unreachableSince: new Map<number, number>() }
     const { rerender } = render(<DeviceDetailPanel id={1} {...props} />)
     await waitFor(() => expect(api.overhead).toHaveBeenCalledWith(1))
     fireEvent.click(screen.getByRole('tab', { name: 'Manage' }))
@@ -4470,6 +4470,15 @@ describe('Devices — BSS provenance', () => {
     })
     expect(within(vitals()).queryByText('5')).toBeNull()
     expect(within(vitals()).getByRole('button', { name: 'Unknown: the poll could not count associated stations' })).toBeTruthy()
+    expect(within(bands()).queryByText(/4 clients/)).toBeNull()
+
+    // Closed and opened again before the list has a newer poll: the list's counts stay withdrawn.
+    fireEvent.click(screen.getByRole('button', { name: /^Close/ }))
+    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Overview' })).toBeNull())
+    fireEvent.click(screen.getByText('ap-1'))
+    await screen.findByRole('tab', { name: 'Overview' })
+    await waitFor(() => expect(bands()).toBeTruthy())
+    expect(within(vitals()).queryByText('4')).toBeNull()
     expect(within(bands()).queryByText(/4 clients/)).toBeNull()
   })
 

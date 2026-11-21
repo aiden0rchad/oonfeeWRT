@@ -1,4 +1,4 @@
-import { Children, isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Children, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, MouseEventHandler, ReactNode, Ref, RefObject } from 'react'
 
 /** Copies an element's text: the clipboard API, else the selection fallback. Returns what to tell the reader. */
@@ -240,9 +240,140 @@ export function Unknown({ why, inline = false, label }: { why: string; inline?: 
 
 export type NoticeTone = 'warning' | 'critical' | 'accent'
 
+/** Places an open fixed-position panel beside the control that opened it: below it, or above it when there is no
+ *  room below, else on the side with more room, its height capped to that room; started at the trigger's left and
+ *  held 8 px inside the window. Follows the trigger when anything scrolls or resizes, and stays inside the window
+ *  while it does. When the trigger scrolls out of sight (out of the window, or out of a scrolling box that clips it)
+ *  `onAway` runs, so the panel closes rather than float over content it no longer explains. Writes `--anchor-top`,
+ *  `--anchor-left` and `--anchor-max-height` and `data-placement` on the panel. Call after the effect that shows the
+ *  panel. */
+export function useAnchoredPanel(open: boolean, trigger: RefObject<HTMLElement | null>, panel: RefObject<HTMLElement | null>,
+  onAway: () => void) {
+  const away = useRef(onAway)
+  away.current = onAway
+  useLayoutEffect(() => {
+    const el = panel.current
+    if (!open || !el) return
+    const GAP = ANCHOR_GAP
+    const MARGIN = 8
+    const place = () => {
+      const button = trigger.current
+      const anchor = button?.getBoundingClientRect()
+      if (!button || !anchor || el.offsetWidth === 0) return
+      const vw = document.documentElement.clientWidth
+      const vh = window.innerHeight
+      if (!inSight(button, el, anchor, vw, vh)) {
+        away.current()
+        return
+      }
+      const style = getComputedStyle(el)
+      const height = el.scrollHeight + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)
+      const roomBelow = vh - MARGIN - (anchor.bottom + GAP)
+      const roomAbove = anchor.top - GAP - MARGIN
+      const below = height <= roomBelow || (height > roomAbove && roomBelow >= roomAbove)
+      // A trigger partly out of the window leaves less than the panel's own minimum: the panel then keeps to the
+      // window edge instead of following the trigger off it.
+      const room = Math.max(Math.min(height, MIN_ANCHOR_ROOM), below ? roomBelow : roomAbove)
+      const shown = Math.min(height, room, vh - 2 * MARGIN)
+      const wanted = below ? anchor.bottom + GAP : anchor.top - GAP - shown
+      const top = Math.max(MARGIN, Math.min(vh - MARGIN - shown, wanted))
+      const left = Math.max(MARGIN, Math.min(vw - MARGIN - el.offsetWidth, anchor.left))
+      el.style.setProperty('--anchor-top', `${Math.round(top)}px`)
+      el.style.setProperty('--anchor-left', `${Math.round(left)}px`)
+      el.style.setProperty('--anchor-max-height', `${Math.floor(Math.min(room, vh - 2 * MARGIN))}px`)
+      el.dataset.placement = below ? 'below' : 'above'
+    }
+    place()
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place)
+    observer?.observe(el)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+      observer?.disconnect()
+    }
+  }, [open, panel, trigger])
+}
+
+/** The space between a trigger and its panel. */
+const ANCHOR_GAP = 6
+/** The least height a panel is given when the trigger is near a window edge: room for its heading and Close. */
+const MIN_ANCHOR_ROOM = 120
+/** How long a mouse-opened panel waits, after the pointer leaves, for it to come back (crossing the gap). */
+export const HOVER_DISMISS_GRACE_MS = 300
+
+/** Whether any part of the trigger can be seen: inside the window and inside every scrolling box that clips it, up to
+ *  and including a fixed ancestor (a sheet, a docked panel), whose own overflow clips too; nothing above a fixed box
+ *  scrolls it. And not wholly covered there: a table's sticky header (or the page's own bar) can sit over a trigger
+ *  whose box still meets the scroll box, so a few points of the part left are probed for what is drawn on top. Only
+ *  the trigger itself, or the panel it opened, counts as the trigger showing. */
+function inSight(button: HTMLElement, panel: HTMLElement, anchor: DOMRect, vw: number, vh: number) {
+  let { top, bottom, left, right } = anchor
+  top = Math.max(top, 0)
+  left = Math.max(left, 0)
+  bottom = Math.min(bottom, vh)
+  right = Math.min(right, vw)
+  for (let box = button.parentElement; box && box !== document.body; box = box.parentElement) {
+    const style = getComputedStyle(box)
+    if (style.overflowX !== 'visible' || style.overflowY !== 'visible') {
+      const clip = box.getBoundingClientRect()
+      top = Math.max(top, clip.top)
+      left = Math.max(left, clip.left)
+      bottom = Math.min(bottom, clip.bottom)
+      right = Math.min(right, clip.right)
+    }
+    if (style.position === 'fixed') break
+  }
+  if (bottom <= top || right <= left) return false
+  // No layout to probe (a test DOM): the boxes above are all there is to go on.
+  if (typeof document.elementFromPoint !== 'function') return true
+  for (const fy of [0.15, 0.5, 0.85]) {
+    for (const fx of [0.15, 0.5, 0.85]) {
+      const hit = document.elementFromPoint(left + (right - left) * fx, top + (bottom - top) * fy)
+      if (!hit || button.contains(hit) || panel.contains(hit)) return true
+    }
+  }
+  return false
+}
+
+/** Dismisses a mouse-opened panel when the pointer leaves its region, after a short grace so the pointer can cross
+ *  the gap between the trigger and the panel. Coming back within the grace keeps it open. */
+export function useHoverDismiss(open: boolean, mouseOpened: () => boolean, close: () => void) {
+  const timer = useRef<number | undefined>(undefined)
+  const cancel = useCallback(() => {
+    window.clearTimeout(timer.current)
+    timer.current = undefined
+  }, [])
+  useEffect(() => {
+    if (!open) cancel()
+    return cancel
+  }, [cancel, open])
+  return {
+    onPointerEnter: cancel,
+    onPointerLeave: (event: { pointerType: string }) => {
+      if (event.pointerType !== 'mouse' || !mouseOpened()) return
+      cancel()
+      timer.current = window.setTimeout(() => {
+        timer.current = undefined
+        if (mouseOpened()) close()
+      }, HOVER_DISMISS_GRACE_MS)
+    },
+  }
+}
+
+/** Closes a panel whose trigger scrolled out of sight. Focus inside the panel goes back to the trigger without
+ *  scrolling it into view, which would undo the scroll the reader just made. */
+export function closeOutOfSight(panel: RefObject<HTMLElement | null>, trigger: RefObject<HTMLElement | null>, close: () => void) {
+  const hadFocus = !!panel.current?.contains(document.activeElement)
+  close()
+  if (hadFocus) trigger.current?.focus({ preventScroll: true })
+}
+
 /** Nonmodal details that stay out of the document flow. A mouse-opened panel
- *  dismisses when the pointer leaves; keyboard and touch activation persist
- *  until an explicit close, Escape, or an outside press. */
+ *  dismisses when the pointer leaves (after a grace for crossing the gap);
+ *  keyboard and touch activation persist until an explicit close, Escape, an
+ *  outside press, or the trigger scrolling out of sight. */
 export function DetailsPopover({
   triggerLabel,
   openTriggerLabel = triggerLabel,
@@ -283,7 +414,8 @@ export function DetailsPopover({
     if (restoreFocus) window.requestAnimationFrame(() => triggerRef.current?.focus())
   }, [])
 
-  useEffect(() => {
+  // A layout effect, so the panel is shown, then placed beside its trigger, before it is painted.
+  useLayoutEffect(() => {
     try {
       if (open) panelRef.current?.showPopover?.()
       else panelRef.current?.hidePopover?.()
@@ -295,6 +427,8 @@ export function DetailsPopover({
       window.requestAnimationFrame(() => closeRef.current?.focus())
     }
   }, [open])
+  useAnchoredPanel(open, triggerRef, panelRef, () => closeOutOfSight(panelRef, triggerRef, close))
+  const hover = useHoverDismiss(open, () => openMode.current === 'mouse', close)
 
   useEffect(() => {
     if (!open) return
@@ -319,9 +453,8 @@ export function DetailsPopover({
     <div
       ref={regionRef}
       className={`details-popover ${className}`.trim()}
-      onPointerLeave={(event) => {
-        if (event.pointerType === 'mouse' && openMode.current === 'mouse') close()
-      }}
+      onPointerEnter={hover.onPointerEnter}
+      onPointerLeave={hover.onPointerLeave}
     >
       <button
         ref={triggerRef}
