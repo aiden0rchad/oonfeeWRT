@@ -1,4 +1,12 @@
-import { defineConfig } from '@playwright/test'
+import { defineConfig, devices } from '@playwright/test'
+
+// Every spec runs in Chromium. The shell spec, and the desktop tests tagged
+// @webkit (the popovers, the Dashboard, the property panel and the phone
+// Radios rows), also run in WebKit: layout differs there in ways only a real
+// engine shows (a `position: relative` table row is not the containing block
+// of an absolute descendant, which once let one row's hit area cover the
+// whole Dashboard).
+const webkit = { browserName: 'webkit' as const, viewport: devices['Desktop Safari'].viewport }
 
 export default defineConfig({
   testDir: './e2e',
@@ -12,6 +20,11 @@ export default defineConfig({
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
   },
+  projects: [
+    { name: 'chromium', use: { browserName: 'chromium' } },
+    { name: 'webkit-shell', use: webkit, testMatch: 'shell.spec.ts' },
+    { name: 'webkit-desktop', use: webkit, testMatch: 'desktop.spec.ts', grep: /@webkit/ },
+  ],
   webServer: [
     {
       command: 'vite --config vite.e2e.config.ts --host 127.0.0.1 --port 4173 --strictPort',

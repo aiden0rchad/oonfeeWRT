@@ -328,6 +328,19 @@ func open(ctx context.Context, cfg Config, log *slog.Logger,
 		log.Info("condensed repeated IPv6 RA warnings at startup", "events", compactedEvents)
 	}
 	d.Store = db
+	// Every start draws its poll identities above every earlier start's, so a
+	// rollup window written before a restart or a clock step is merged with,
+	// not mistaken for, this run's (store.WriteRollups).
+	generation, err := db.NextPollGeneration(ctx)
+	if err == nil {
+		err = d.Samples.SetPollGeneration(generation)
+	}
+	if err != nil {
+		db.Close()
+		d.Keys.Close()
+		ln.Close()
+		return nil, fmt.Errorf("daemon: start poll generation: %w", err)
+	}
 	if err := d.recordAppliedRestore(ctx); err != nil {
 		db.Close()
 		d.Keys.Close()

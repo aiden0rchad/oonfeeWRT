@@ -540,6 +540,24 @@ acknowledgement and rollback boundary as controller-owned sections.
   it) and starts the sequence above both the highest id and the highest WLAN id
   the ownership ledger still names. A WLAN id past 2^53-1, which the browser
   cannot hold exactly, is refused at creation.
+- **Schema 29 rollup poll spans:** each `rollup_5m` row stores the lowest and
+  highest identity of the polls whose readings it aggregates (`poll_first`,
+  `poll_last`; NULL for rows written before v29, holding a reading from no
+  poll, or of a window that lost a reading to a full in-memory ring). An
+  identity is a durable generation (`poll_generation`, raised once per daemon
+  start) above a per-process sequence, and a flush drains a poll's readings
+  all at once, so a later flush's rows for one window come from later polls,
+  even across a restart or a clock step. `WriteRollups` merges a row whose
+  polls all follow the stored span (counts summed, averages weighted, extremes
+  widened, spans joined), leaves the stored row alone when the incoming span
+  lies inside it (a replay, even after later flushes were merged), and
+  otherwise replaces it with no span (an overlap, an earlier span, a malformed
+  or unknown one on either side). The Wi-Fi quality score reads only the rows
+  whose span lies inside the bucket's `poll_radio_split` record. A window whose
+  polls did not all reach the database (its write failed, or a full ring
+  dropped a reading) has that record written again with no span and no
+  reading, ahead of the next write: no span is ever given back, so no score
+  is read from it. Hourly rows carry none.
 - **Time series**: a dedicated rollup schema in the same SQLite file for v1
   (see §5). Graduate to VictoriaMetrics only if you exceed ~50 devices.
 - **Secrets**: Argon2id derives a key-encryption key from the operator

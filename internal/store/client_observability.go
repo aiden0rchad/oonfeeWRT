@@ -24,6 +24,11 @@ type ObservabilityRollup struct {
 	Min      float64
 	Max      float64
 	Cnt      int
+	// PollFirst and PollLast span the polls that wrote the row (see
+	// RollupRow); both 0 when it has no identity: written before schema 29,
+	// by readings from no poll, or read from the hourly table.
+	PollFirst int64
+	PollLast  int64
 }
 
 // ObservabilityRollupQuery selects durable rollups without exposing a general
@@ -87,7 +92,12 @@ func (db *DB) QueryObservabilityRollups(ctx context.Context, q ObservabilityRoll
 	fromBucket := fromBucketMS / 1000
 	toBucket := (q.To / bucketMS * bucketMS) / 1000
 
-	query := `SELECT s.device_id, s.kind, s.key, r.ts, r.avg, r.min, r.max, r.cnt
+	// Hourly rows fold several flushes together and carry no poll span.
+	polls := `COALESCE(r.poll_first, 0), COALESCE(r.poll_last, 0)`
+	if table == "rollup_1h" {
+		polls = `0, 0`
+	}
+	query := `SELECT s.device_id, s.kind, s.key, r.ts, r.avg, r.min, r.max, r.cnt, ` + polls + `
  FROM ` + table + ` r JOIN series s ON s.id=r.series_id
  WHERE r.ts >= ? AND r.ts < ? AND s.kind IN (` + placeholders(len(q.Kinds)) + `)`
 	args := make([]any, 0, 2+len(q.Kinds)+len(q.DeviceIDs)+1)
@@ -117,7 +127,7 @@ func (db *DB) QueryObservabilityRollups(ctx context.Context, q ObservabilityRoll
 		var row ObservabilityRollup
 		var tsSeconds int64
 		if err := dbRows.Scan(&row.DeviceID, &row.Kind, &row.Key, &tsSeconds,
-			&row.Avg, &row.Min, &row.Max, &row.Cnt); err != nil {
+			&row.Avg, &row.Min, &row.Max, &row.Cnt, &row.PollFirst, &row.PollLast); err != nil {
 			return nil, "", 0, err
 		}
 		row.TS = tsSeconds * 1000

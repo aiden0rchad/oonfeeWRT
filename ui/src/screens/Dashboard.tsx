@@ -1205,7 +1205,7 @@ function SpeedTestImpact({
       window.requestAnimationFrame(() => closeRef.current?.focus())
     }
   }, [open])
-  useAnchoredPanel(open, triggerRef, panelRef, () => closeOutOfSight(panelRef, triggerRef, close))
+  useAnchoredPanel(open, triggerRef, panelRef, (cover) => closeOutOfSight(panelRef, triggerRef, close, cover))
   const hover = useHoverDismiss(open, () => openMode.current !== 'persistent', close)
 
   useEffect(() => {

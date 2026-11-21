@@ -49,6 +49,11 @@ type Snapshot struct {
 	Tier     Tier
 	At       time.Time
 	Duration time.Duration
+	// AnsweredBy is the controller's clock when the poll's batch returned:
+	// every reading in it (system.info's uptime included) was taken no later.
+	// Unlike At+Duration it includes the time spent preparing the batch.
+	// Zero when the batch never returned.
+	AnsweredBy time.Time
 
 	// RouterUnixTime is the optional UTC epoch returned by luci.getUnixtime (or
 	// luci.getLocaltime on older OpenWrt). RouterClockAt is the controller-side

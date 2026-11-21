@@ -42,11 +42,69 @@
   line-height: calc(16 / 12);
 }
 
+/* The error state of design direction 4.10: a critical dot, what failed in
+ * primary text, the server's reason in secondary, Retry as a text button. */
 .wifi-quality-failure {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+}
+
+.wifi-quality-failed {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.wifi-quality-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--critical);
+  /* Centred on the first line's x-height rather than the line box. */
+  transform: translateY(-1px);
+}
+
+.wifi-quality-reason {
+  padding-left: calc(8px + var(--space-2));
+  overflow-wrap: anywhere;
+}
+
+.wifi-quality-retry {
+  /* Its text lines up with the reason's: the dot and gap, less its own padding. */
+  margin-left: 8px;
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-2);
+  background: transparent;
+  color: var(--accent-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.wifi-quality-retry:hover:not([data-busy]) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Busy: still focusable (the focus ring stays), but no longer drawn as a link. */
+.wifi-quality-retry[data-busy] {
+  color: var(--text-secondary);
+  cursor: progress;
+}
+
+@media (pointer: coarse) {
+  .wifi-quality-retry { min-height: 44px; }
+}
+
+@media (forced-colors: active) {
+  .wifi-quality-dot { forced-color-adjust: none; }
 }
 
 /* The first load, after 150 ms: static blocks where the reading will be

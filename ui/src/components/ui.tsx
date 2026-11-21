@@ -1,5 +1,6 @@
 import { Children, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, MouseEventHandler, ReactNode, Ref, RefObject } from 'react'
+import { flushSync } from 'react-dom'
 
 /** Copies an element's text: the clipboard API, else the selection fallback. Returns what to tell the reader. */
 export async function copyText(block: HTMLElement): Promise<string> {
@@ -248,7 +249,7 @@ export type NoticeTone = 'warning' | 'critical' | 'accent'
  *  `--anchor-left` and `--anchor-max-height` and `data-placement` on the panel. Call after the effect that shows the
  *  panel. */
 export function useAnchoredPanel(open: boolean, trigger: RefObject<HTMLElement | null>, panel: RefObject<HTMLElement | null>,
-  onAway: () => void) {
+  onAway: (cover: Element | null) => void) {
   const away = useRef(onAway)
   away.current = onAway
   useLayoutEffect(() => {
@@ -262,8 +263,9 @@ export function useAnchoredPanel(open: boolean, trigger: RefObject<HTMLElement |
       if (!button || !anchor || el.offsetWidth === 0) return
       const vw = document.documentElement.clientWidth
       const vh = window.innerHeight
-      if (!inSight(button, el, anchor, vw, vh)) {
-        away.current()
+      const sight = hiddenBy(button, el, anchor, vw, vh)
+      if (sight !== 'shown') {
+        away.current(sight === 'clipped' ? null : sight)
         return
       }
       const style = getComputedStyle(el)
@@ -306,15 +308,36 @@ export const HOVER_DISMISS_GRACE_MS = 300
 /** Whether any part of the trigger can be seen: inside the window and inside every scrolling box that clips it, up to
  *  and including a fixed ancestor (a sheet, a docked panel), whose own overflow clips too; nothing above a fixed box
  *  scrolls it. And not wholly covered there: a table's sticky header (or the page's own bar) can sit over a trigger
- *  whose box still meets the scroll box, so a few points of the part left are probed for what is drawn on top. Only
- *  the trigger itself, or the panel it opened, counts as the trigger showing. */
-function inSight(button: HTMLElement, panel: HTMLElement, anchor: DOMRect, vw: number, vh: number) {
-  let { top, bottom, left, right } = anchor
-  top = Math.max(top, 0)
-  left = Math.max(left, 0)
-  bottom = Math.min(bottom, vh)
-  right = Math.min(right, vw)
-  for (let box = button.parentElement; box && box !== document.body; box = box.parentElement) {
+ *  whose box still meets the scroll box, so points of the part left are probed for what is drawn on top, a pixel in
+ *  from each edge as well as the middle, so a thin strip left uncovered still counts. Only the trigger itself, or the
+ *  panel it opened, counts as the trigger showing. Returns 'shown', 'clipped' (scrolled out of a box or the window),
+ *  or the element drawn over it. */
+function hiddenBy(button: HTMLElement, panel: HTMLElement, anchor: DOMRect, vw: number, vh: number): 'shown' | 'clipped' | Element {
+  const { top, bottom, left, right } = visiblePart(button, anchor, vw, vh)
+  if (bottom <= top || right <= left) return 'clipped'
+  // No layout to probe (a test DOM): the boxes above are all there is to go on.
+  if (typeof document.elementFromPoint !== 'function') return 'shown'
+  const inset = (from: number, to: number) => to - from > 2 ? [from + 1, (from + to) / 2, to - 1] : [(from + to) / 2]
+  let cover: Element | null = null
+  for (const y of inset(top, bottom)) {
+    for (const x of inset(left, right)) {
+      const hit = document.elementFromPoint(x, y)
+      if (!hit || button.contains(hit) || panel.contains(hit)) return 'shown'
+      cover ??= hit
+    }
+  }
+  return cover ?? 'clipped'
+}
+
+/** The part of `rect` (the box of `el`, or of what it anchors) left inside the window and inside every box that clips
+ *  `el`, up to and including a fixed ancestor, whose own overflow clips too; nothing above a fixed box scrolls it.
+ *  Empty (bottom <= top or right <= left) when none is. */
+function visiblePart(el: HTMLElement, rect: DOMRect, vw: number, vh: number) {
+  let top = Math.max(rect.top, 0)
+  let left = Math.max(rect.left, 0)
+  let bottom = Math.min(rect.bottom, vh)
+  let right = Math.min(rect.right, vw)
+  for (let box = el.parentElement; box && box !== document.body; box = box.parentElement) {
     const style = getComputedStyle(box)
     if (style.overflowX !== 'visible' || style.overflowY !== 'visible') {
       const clip = box.getBoundingClientRect()
@@ -325,16 +348,7 @@ function inSight(button: HTMLElement, panel: HTMLElement, anchor: DOMRect, vw: n
     }
     if (style.position === 'fixed') break
   }
-  if (bottom <= top || right <= left) return false
-  // No layout to probe (a test DOM): the boxes above are all there is to go on.
-  if (typeof document.elementFromPoint !== 'function') return true
-  for (const fy of [0.15, 0.5, 0.85]) {
-    for (const fx of [0.15, 0.5, 0.85]) {
-      const hit = document.elementFromPoint(left + (right - left) * fx, top + (bottom - top) * fy)
-      if (!hit || button.contains(hit) || panel.contains(hit)) return true
-    }
-  }
-  return false
+  return { top, bottom, left, right }
 }
 
 /** Dismisses a mouse-opened panel when the pointer leaves its region, after a short grace so the pointer can cross
@@ -362,18 +376,112 @@ export function useHoverDismiss(open: boolean, mouseOpened: () => boolean, close
   }
 }
 
-/** Closes a panel whose trigger scrolled out of sight. Focus inside the panel goes back to the trigger without
- *  scrolling it into view, which would undo the scroll the reader just made. */
-export function closeOutOfSight(panel: RefObject<HTMLElement | null>, trigger: RefObject<HTMLElement | null>, close: () => void) {
-  const hadFocus = !!panel.current?.contains(document.activeElement)
-  close()
-  if (hadFocus) trigger.current?.focus({ preventScroll: true })
+/** Closes a panel whose trigger went out of sight. Focus inside the panel goes back to the trigger when it can be
+ *  seen. Drawn over (a sticky header), the trigger is first moved just clear of what covers it, so its focus ring
+ *  shows. Scrolled out of its box, it is not scrolled back, which would undo the scroll the reader just made: focus
+ *  goes instead to the nearest control in sight around it (the same row or section first), as it does when a bar
+ *  still covers the trigger after the move. Only with no control in sight does an unseen trigger take focus. */
+export function closeOutOfSight(panel: RefObject<HTMLElement | null>, trigger: RefObject<HTMLElement | null>,
+  close: () => void, cover: Element | null) {
+  const shown = panel.current
+  const hadFocus = !!shown?.contains(document.activeElement)
+  // Closed at once, so the panel, still placed for where the trigger was, is not what the checks below find drawn
+  // over the trigger once it has moved.
+  flushSync(close)
+  const button = trigger.current
+  if (!hadFocus || !button) return
+  if (cover) {
+    revealFrom(button, cover)
+    if (inSight(button)) {
+      button.focus({ preventScroll: true })
+      return
+    }
+  }
+  if (!focusNearestInSight(button, shown)) button.focus({ preventScroll: true })
+}
+
+function inSight(el: HTMLElement) {
+  return hiddenBy(el, el, el.getBoundingClientRect(), document.documentElement.clientWidth, window.innerHeight) === 'shown'
+}
+
+const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** Whether a control can be seen whole (`whole`) or at least at its middle: its box, or its middle point, inside the
+ *  window and every box that clips it, and its middle not drawn over. A sliver at a clip's edge is neither. */
+function seen(el: HTMLElement, whole: boolean) {
+  const r = el.getBoundingClientRect()
+  if (r.width <= 0 || r.height <= 0) return false
+  const v = visiblePart(el, r, document.documentElement.clientWidth, window.innerHeight)
+  const [x, y] = [(r.left + r.right) / 2, (r.top + r.bottom) / 2]
+  const fits = whole
+    ? v.top <= r.top + 0.5 && v.left <= r.left + 0.5 && v.bottom >= r.bottom - 0.5 && v.right >= r.right - 0.5
+    : x > v.left && x < v.right && y > v.top && y < v.bottom
+  if (!fits) return false
+  // No layout to probe (a test DOM): the boxes are all there is to go on.
+  if (typeof document.elementFromPoint !== 'function') return true
+  const hit = document.elementFromPoint(x, y)
+  return !hit || el.contains(hit)
+}
+
+/** Focuses the focusable control in sight closest to `from`, looked for in its innermost ancestor that holds one: its
+ *  row, then its section, out to the page. A control seen whole is preferred anywhere to one seen only in part, and
+ *  one of which only a sliver shows never takes focus, so the reader sees the control and its ring. Nothing in the
+ *  closed `panel` counts. False when no control took focus. */
+function focusNearestInSight(from: HTMLElement, panel: HTMLElement | null): boolean {
+  const origin = from.getBoundingClientRect()
+  const middle = (origin.top + origin.bottom) / 2
+  const scopes: HTMLElement[][] = []
+  for (let scope = from.parentElement; scope; scope = scope.parentElement) {
+    scopes.push(Array.from(scope.querySelectorAll<HTMLElement>(FOCUSABLE))
+      .filter((el) => el !== from && !panel?.contains(el) && !el.closest('[inert], [hidden]'))
+      .map((el) => {
+        const r = el.getBoundingClientRect()
+        return { el, distance: Math.abs((r.top + r.bottom) / 2 - middle) }
+      })
+      .sort((a, b) => a.distance - b.distance)
+      .map(({ el }) => el))
+    if (scope === document.body) break
+  }
+  for (const whole of [true, false]) {
+    for (const candidates of scopes) {
+      for (const el of candidates) {
+        if (!seen(el, whole)) continue
+        el.focus({ preventScroll: true })
+        if (document.activeElement === el) return true
+      }
+    }
+  }
+  return false
+}
+
+/** Scrolls the box that scrolls `button` by just enough to bring it out from under `cover`, or rather from under the
+ *  fixed or sticky bar `cover` belongs to. */
+function revealFrom(button: HTMLElement, cover: Element) {
+  let bar: Element = cover
+  for (let el: Element | null = cover; el && el !== document.body; el = el.parentElement) {
+    const position = getComputedStyle(el).position
+    if (position === 'fixed' || position === 'sticky') {
+      bar = el
+      break
+    }
+  }
+  const b = bar.getBoundingClientRect()
+  const t = button.getBoundingClientRect()
+  // A bar over the trigger's top: the content moves down below it; a bar over its bottom: up above it.
+  const dy = b.top <= t.top ? -(b.bottom - t.top + ANCHOR_GAP) : t.bottom - b.top + ANCHOR_GAP
+  let box: HTMLElement | null = button.parentElement
+  while (box && box !== document.body &&
+    !(/(auto|scroll)/.test(getComputedStyle(box).overflowY) && box.scrollHeight > box.clientHeight)) box = box.parentElement
+  const scroller = !box || box === document.body ? document.scrollingElement : box
+  scroller?.scrollBy({ top: dy })
 }
 
 /** Nonmodal details that stay out of the document flow. A mouse-opened panel
  *  dismisses when the pointer leaves (after a grace for crossing the gap);
  *  keyboard and touch activation persist until an explicit close, Escape, an
- *  outside press, or the trigger scrolling out of sight. */
+ *  outside press, or the trigger scrolling out of sight. `children` may be a
+ *  function given the panel's close, for an action in the panel that opens
+ *  something of its own (a confirmation) and must not leave the panel over it. */
 export function DetailsPopover({
   triggerLabel,
   openTriggerLabel = triggerLabel,
@@ -389,7 +497,7 @@ export function DetailsPopover({
   triggerAriaLabel?: string
   openTriggerAriaLabel?: string
   title: string
-  children: ReactNode
+  children: ReactNode | ((close: () => void) => ReactNode)
   className?: string
   panelClassName?: string
 }) {
@@ -427,7 +535,7 @@ export function DetailsPopover({
       window.requestAnimationFrame(() => closeRef.current?.focus())
     }
   }, [open])
-  useAnchoredPanel(open, triggerRef, panelRef, () => closeOutOfSight(panelRef, triggerRef, close))
+  useAnchoredPanel(open, triggerRef, panelRef, (cover) => closeOutOfSight(panelRef, triggerRef, close, cover))
   const hover = useHoverDismiss(open, () => openMode.current === 'mouse', close)
 
   useEffect(() => {
@@ -503,7 +611,7 @@ export function DetailsPopover({
             ×
           </button>
         </div>
-        <div className="details-popover-content">{children}</div>
+        <div className="details-popover-content">{typeof children === 'function' ? children(() => close()) : children}</div>
       </div>
     </div>
   )

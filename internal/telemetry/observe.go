@@ -25,6 +25,13 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Every reading of this poll carries its identity. The whole poll is
+	// recorded under one hold of the lock that Flush also takes, so a flush
+	// drains all of a poll's readings or none of them; and a full poll that
+	// records any Wi-Fi quality input also records poll_radio_split, so the
+	// marker's span covers every poll behind the inputs written with it.
+	s.beginPollLocked()
+	defer func() { s.poll = 0 }()
 
 	gauge := func(kind Kind, key string, v float64) {
 		s.appendLocked(SeriesKey{DeviceID: dev, Kind: kind, Key: key}, ts, v)
@@ -283,9 +290,11 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 		}
 	}
 	// A client listed more than once in one poll (a repeated assoclist row,
-	// or the same MAC on two interfaces) gets no experience sample from it:
-	// the scorer reads one sample per client per poll, and which row is the
-	// client's is not known.
+	// or the same MAC on two interfaces) has counters that cannot be told
+	// apart: which row continues the last poll's is not known. Neither row
+	// derives a rate, retry or experience sample, the client's baselines are
+	// dropped so the next clean poll starts again, and its radio's retry is
+	// left out for this poll as a partial denominator.
 	listed := make(map[string]int, len(snap.Stations))
 	for _, st := range snap.Stations {
 		listed[strings.ToLower(st.MAC)]++
@@ -317,11 +326,21 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 		if signalKnown {
 			gauge(KindStaRSSI, mac, float64(st.Signal))
 		}
-		if st.RX.BytesKnown || !st.PresenceKnown {
-			rate(KindStaRx, mac, uint64(st.RX.Bytes), false)
-		}
-		if st.TX.BytesKnown || !st.PresenceKnown {
-			rate(KindStaTx, mac, uint64(st.TX.Bytes), false)
+		ambiguous := listed[mac] > 1
+		if ambiguous {
+			// Whether or not either row carries a counter, none is this
+			// client's continuation: every baseline goes, so the next clean
+			// poll starts again.
+			delete(s.counters, SeriesKey{DeviceID: dev, Kind: KindStaRx, Key: mac})
+			delete(s.counters, SeriesKey{DeviceID: dev, Kind: KindStaTx, Key: mac})
+			delete(s.quality, stationQualityKey{deviceID: dev, mac: mac})
+		} else {
+			if st.RX.BytesKnown || !st.PresenceKnown {
+				rate(KindStaRx, mac, uint64(st.RX.Bytes), false)
+			}
+			if st.TX.BytesKnown || !st.PresenceKnown {
+				rate(KindStaTx, mac, uint64(st.TX.Bytes), false)
+			}
 		}
 		qualityKnown := st.TXQualityKnown || (!st.PresenceKnown &&
 			(st.TX.Packets != 0 || st.TX.Retries != 0 || st.TX.Failed != 0))
@@ -330,6 +349,9 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 		}
 		if aggregate != nil {
 			aggregate.quality++
+		}
+		if ambiguous {
+			continue
 		}
 		delta, ok := s.observeStationQualityCounters(dev, mac, stationQualityCounters{
 			Iface: st.Iface, ConnectedTime: st.ConnectedTime,
@@ -340,7 +362,7 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 			failed := float64(delta.PacketsFailed) * 100 / float64(delta.Packets+delta.PacketsFailed)
 			gauge(KindStaRetryDelta, mac, retry)
 			gauge(KindStaTXFailDelta, mac, failed)
-			if experience, valid := WiFiExperienceV1(st.Signal, &retry, &failed); signalKnown && valid && listed[mac] == 1 {
+			if experience, valid := WiFiExperienceV1(st.Signal, &retry, &failed); signalKnown && valid {
 				gauge(KindStaExperienceWiFiV1, mac, experience)
 			}
 			if aggregate != nil {

@@ -231,7 +231,7 @@ func roamingSnap(at time.Time, bssid string, nr *uint64) collector.Snapshot {
 	if nr != nil {
 		ap.RRM = &collector.RRMCounters{NeighborReportTx: *nr}
 	}
-	return collector.Snapshot{DeviceID: 1, At: at, APs: []collector.AP{ap}, Uptime: at.Unix()}
+	return collector.Snapshot{DeviceID: 1, At: at, AnsweredBy: at, APs: []collector.AP{ap}, Uptime: at.Unix()}
 }
 
 // A reboot between two answered polls ends every run: the counter restarted
@@ -301,21 +301,45 @@ func TestRoamingStoreEndsRunsAtAReboot(t *testing.T) {
 	m = roamingStore{}
 	m.put(poll(0, 1_000, 9))
 	slow := poll(time.Minute, 1_069, 10)
-	slow.Duration = 10 * time.Second
+	slow.Duration, slow.AnsweredBy = 10*time.Second, slow.At.Add(10*time.Second)
 	m.put(slow)
 	if m.get(1).bss["wlan0"].roseAt.IsZero() {
 		t.Error("a slow poll on the same boot ended the run")
 	}
 	// Rebooted a second after the last sample, and read late in a slow poll:
-	// 68 s, boot time moved 12 s. Only the poll's own duration shows the boot
-	// came after the last poll began.
+	// 68 s, boot time moved 12 s. Only the time the batch returned shows the
+	// boot came after the last poll began.
 	m = roamingStore{}
 	m.put(poll(0, 20, 9))
 	late := poll(time.Minute, 68, 15)
-	late.Duration = 10 * time.Second
+	late.Duration, late.AnsweredBy = 10*time.Second, late.At.Add(10*time.Second)
 	m.put(late)
 	if b := m.get(1).bss["wlan0"]; !b.roseAt.IsZero() {
 		t.Errorf("a rise survived a reboot read late in a slow poll: %+v", b)
+	}
+	// The same, with the delay before the batch was sent rather than inside
+	// it: booted 20 s before the last poll began, rebooted 3.2 s after it; the
+	// next poll begins at 60 s, waits 5 s, and its 200 ms batch reads an
+	// uptime of 64 s. The uptime rose and the boot time moved 16 s, inside
+	// the slack; only the batch's return time (latest boot +3.2 s, where
+	// At+Duration gives -1.8 s) shows the reboot.
+	m = roamingStore{}
+	m.put(poll(0, 20, 9))
+	delayed := poll(time.Minute, 64, 15)
+	delayed.Duration, delayed.AnsweredBy = 200*time.Millisecond, delayed.At.Add(5200*time.Millisecond)
+	m.put(delayed)
+	if b := m.get(1).bss["wlan0"]; !b.roseAt.IsZero() || b.rrm.NeighborReportTx != 15 {
+		t.Errorf("a rise survived a reboot read after a delay before the batch: %+v", b)
+	}
+	// A successful poll that does not say when its batch returned cannot
+	// bound the boot either.
+	m = roamingStore{}
+	m.put(poll(0, 5_000, 9))
+	unknown := poll(time.Minute, 5_060, 10)
+	unknown.AnsweredBy = time.Time{}
+	m.put(unknown)
+	if _, kept := m.get(1).bss["wlan0"]; kept {
+		t.Error("a poll without its answer time kept the run")
 	}
 
 	// A successful poll without uptime cannot show there was no reboot: it
@@ -345,7 +369,7 @@ func TestRoamingStoreEndsRunsAtAReboot(t *testing.T) {
 func TestRoamingStoreEndsARunWhenTheRadioChanges(t *testing.T) {
 	t0 := time.Unix(1_000, 0)
 	readBack := func(at time.Time, radio string) collector.Snapshot {
-		return collector.Snapshot{DeviceID: 1, At: at, Uptime: at.Unix(),
+		return collector.Snapshot{DeviceID: 1, At: at, AnsweredBy: at, Uptime: at.Unix(),
 			WirelessRoaming: map[string]collector.RoamingConfig{"s": {RRM: collector.FlagOn}},
 			IfaceSections:   map[string]string{"wlan0": "s"}, IfaceRadios: map[string]string{"wlan0": radio}}
 	}
@@ -370,7 +394,7 @@ func TestRoamingStoreCountsOnlyARiseWithinOneRun(t *testing.T) {
 	at := func(d time.Duration) time.Time { return t0.Add(d) }
 	renamed := roamingSnap(at(2*time.Minute), "b1", u64(11))
 	renamed.APs[0].SSID = "Other"
-	missed := collector.Snapshot{DeviceID: 1, At: at(2 * time.Minute), Uptime: at(2 * time.Minute).Unix(), APs: []collector.AP{{Iface: "wlan0"}}}
+	missed := collector.Snapshot{DeviceID: 1, At: at(2 * time.Minute), AnsweredBy: at(2 * time.Minute), Uptime: at(2 * time.Minute).Unix(), APs: []collector.AP{{Iface: "wlan0"}}}
 	cases := []struct {
 		name  string
 		polls []collector.Snapshot
@@ -412,7 +436,7 @@ func TestRoamingStoreCountsOnlyARiseWithinOneRun(t *testing.T) {
 		t.Errorf("rise bounded by %v..%v, want the two polls", b.roseFrom, b.roseAt)
 	}
 	// A poll that asked every BSS and did not hear from this one: it is gone.
-	m.put(collector.Snapshot{DeviceID: 1, At: at(2 * time.Minute), Uptime: at(2 * time.Minute).Unix(), APsFresh: true})
+	m.put(collector.Snapshot{DeviceID: 1, At: at(2 * time.Minute), AnsweredBy: at(2 * time.Minute), Uptime: at(2 * time.Minute).Unix(), APsFresh: true})
 	if _, ok := m.get(1).bss["wlan0"]; ok {
 		t.Error("a BSS missing from a complete poll was kept")
 	}
@@ -423,7 +447,7 @@ func TestRoamingStoreCountsOnlyARiseWithinOneRun(t *testing.T) {
 func TestRoamingStoreDropsARiseWhenKChanges(t *testing.T) {
 	t0 := time.Unix(1_000, 0)
 	readBack := func(at time.Time, k collector.ConfigFlag) collector.Snapshot {
-		return collector.Snapshot{DeviceID: 1, At: at, Uptime: at.Unix(),
+		return collector.Snapshot{DeviceID: 1, At: at, AnsweredBy: at, Uptime: at.Unix(),
 			WirelessRoaming: map[string]collector.RoamingConfig{"s": {RRM: k}},
 			IfaceSections:   map[string]string{"wlan0": "s"}, IfaceRadios: map[string]string{"wlan0": "radio0"}}
 	}
@@ -464,9 +488,9 @@ func TestRoamingStoreEndsRunsOnFailedPolls(t *testing.T) {
 	t0 := time.Unix(1_000, 0)
 	at := func(d time.Duration) time.Time { return t0.Add(d) }
 	failed := collector.Snapshot{DeviceID: 1, At: at(2 * time.Minute), Err: errors.New("unreachable")}
-	degraded := collector.Snapshot{DeviceID: 1, At: at(2 * time.Minute), Uptime: at(2 * time.Minute).Unix(),
+	degraded := collector.Snapshot{DeviceID: 1, At: at(2 * time.Minute), AnsweredBy: at(2 * time.Minute), Uptime: at(2 * time.Minute).Unix(),
 		Degraded: []collector.Degradation{{Object: "hostapd.wlan0", Method: "get_status"}}}
-	otherBSS := collector.Snapshot{DeviceID: 1, At: at(2 * time.Minute), Uptime: at(2 * time.Minute).Unix(),
+	otherBSS := collector.Snapshot{DeviceID: 1, At: at(2 * time.Minute), AnsweredBy: at(2 * time.Minute), Uptime: at(2 * time.Minute).Unix(),
 		Degraded: []collector.Degradation{{Object: "hostapd.wlan1", Method: "get_status"}}}
 	for _, c := range []struct {
 		name string

@@ -139,6 +139,8 @@ describe('Topology map', () => {
     expect(item(/^3 clients/).getAttribute('aria-expanded')).toBe('true')
     pressOn('ArrowRight')
     await waitFor(() => expect(document.activeElement).toBe(item(/^Laptop/)))
+    // Drawn under the group, but linked to the access point: the label names it, never an empty "linked to ,".
+    expect(item(/^Laptop/).getAttribute('aria-label')).toBe('Laptop, Client, linked to Hall AP, on phy0-ap0, measured')
     pressOn('ArrowLeft')
     await waitFor(() => expect(document.activeElement).toBe(item(/^3 clients/)))
     pressOn('ArrowLeft')

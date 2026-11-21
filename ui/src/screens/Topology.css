@@ -70,8 +70,9 @@
 }
 .topology-viewport { position: relative; flex: 1; min-width: 0; overflow: auto; cursor: grab; scrollbar-color: var(--border-strong) transparent; touch-action: none; }
 .topology-viewport[data-panning='true'] { cursor: grabbing; }
-/* A drawing smaller than the canvas sits in its middle; a larger one scrolls. */
-.topology-world { display: flex; justify-content: center; box-sizing: border-box; min-width: 100%; width: max-content; }
+/* A drawing smaller than the canvas sits in its middle; a larger one scrolls. The room at the bottom lets the last
+ * row of nodes scroll clear of the legend and zoom controls drawn over the canvas's foot. */
+.topology-world { display: flex; justify-content: center; box-sizing: border-box; min-width: 100%; width: max-content; padding-bottom: 48px; }
 /* Room under the closed "Not currently placed" handle, so it never covers the top of the drawing. */
 .topology-stage[data-unplaced='closed'] .topology-world { padding-top: 40px; }
 .topology-sizer { position: relative; flex: none; }
@@ -207,6 +208,8 @@
 
 @media (max-width: 719.98px) {
   .topology-legend { bottom: calc(var(--space-3) + 40px); max-width: calc(100% - 2 * var(--space-3)); }
+  /* Here the legend sits above the zoom controls and may wrap to two lines. */
+  .topology-world { padding-bottom: 104px; }
   .topology-skeleton-tree { grid-template-columns: 184px; }
   /* Too narrow for a column: open, the list lies over the canvas until it is closed. */
   .topology-unplaced, .topology-unplaced[data-open='true'] { position: absolute; top: var(--space-3); left: var(--space-3); margin: 0; width: min(240px, calc(100% - 2 * var(--space-3))); }

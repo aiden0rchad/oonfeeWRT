@@ -140,16 +140,18 @@ func (m *roamingStore) put(s collector.Snapshot) {
 	// value would read as a rise: a run is kept only while the uptime proves
 	// the device booted before the last poll began, which is before that
 	// poll's counters were read. system.info answered within this poll's
-	// batch, so no later than At+Duration; the latest boot its uptime allows
-	// is that less the uptime (plus the slop). A reboot just after the last
-	// sample cannot pass this however high the new uptime has climbed. The
-	// boot time must also match the last one (within the slack), with the
-	// uptime not lower than before. A successful poll without uptime cannot
+	// batch, so no later than AnsweredBy (the batch's return, which unlike
+	// At+Duration counts the time spent before the batch was sent); the
+	// latest boot its uptime allows is that less the uptime (plus the slop).
+	// A reboot just after the last sample cannot pass this however high the
+	// new uptime has climbed. The boot time must also match the last one
+	// (within the slack), with the uptime not lower than before. A successful
+	// poll without uptime, or without the time its batch returned, cannot
 	// rule a reboot out: it ends every run and keeps nothing as a baseline,
-	// so the next poll with uptime starts again.
+	// so the next poll with both starts again.
 	rebooted, unproven := false, false
 	if s.OK() {
-		if s.UptimeUnknown {
+		if s.UptimeUnknown || s.AnsweredBy.IsZero() {
 			rebooted, unproven = true, true
 			f.bootAt, f.uptime = time.Time{}, 0
 		} else {
@@ -157,7 +159,7 @@ func (m *roamingStore) put(s collector.Snapshot) {
 			bootAt := s.At.Add(-up)
 			if !f.bootAt.IsZero() {
 				lastPoll := f.bootAt.Add(time.Duration(f.uptime) * time.Second)
-				latestBoot := s.At.Add(s.Duration + uptimeSlop - up)
+				latestBoot := s.AnsweredBy.Add(uptimeSlop - up)
 				rebooted = !latestBoot.Before(lastPoll) || bootAt.Sub(f.bootAt) > rebootSlack || s.Uptime < f.uptime
 			}
 			f.bootAt, f.uptime = bootAt, s.Uptime

@@ -3,7 +3,7 @@ import { api } from '../lib/api'
 import type { WiFiQuality } from '../lib/api'
 import { apCoverage, coverageText, qualityScore, radioComponents, radioLabel, radioLeftOutText, radioUnknownWhy } from '../lib/wifiQuality'
 import { Age, Quantity } from './Quantity'
-import { Button, Unknown } from './ui'
+import { Unknown } from './ui'
 import './WiFiQuality.css'
 
 /** The panel asks again this often: a reading changes once per five-minute bucket. */
@@ -167,21 +167,23 @@ export function WiFiQualityPanel({ deviceID }: { deviceID: number }) {
     if (!active || active === document.body) panel.current?.focus()
   }, [quality, error])
 
+  // A text button, as the error state asks (design direction 4.10). While a
+  // retry runs it stays focusable, says so and looks busy rather than pressable.
   const retry = (
-    <Button aria-disabled={busy} onClick={() => {
+    <button type="button" className="wifi-quality-retry" aria-disabled={busy} data-busy={busy || undefined} onClick={() => {
       if (busy) return
       refocus.current = true
       read()
-    }}>{busy ? 'Retrying…' : 'Retry'}</Button>
+    }}>{busy ? 'Retrying…' : 'Retry'}</button>
   )
-  if (error && !quality) {
-    return (
-      <div className="wifi-quality-failure" role="alert" ref={failure}>
-        <p className="wifi-quality-note">The reading could not be loaded: {error}</p>
-        {retry}
-      </div>
-    )
-  }
+  const failed = (what: string) => (
+    <div className="wifi-quality-failure" role="alert" ref={failure}>
+      <p className="wifi-quality-failed"><span className="wifi-quality-dot" aria-hidden="true" />{what}</p>
+      <p className="wifi-quality-note wifi-quality-reason">{error}</p>
+      {retry}
+    </div>
+  )
+  if (error && !quality) return failed('The reading could not be loaded.')
   if (!quality) {
     if (loading === 'hidden') return null
     return (
@@ -202,14 +204,7 @@ export function WiFiQualityPanel({ deviceID }: { deviceID: number }) {
   return (
     <div className="wifi-quality-panel" ref={panel} tabIndex={-1} aria-label="Wi-Fi quality reading">
       <WiFiQualitySummary quality={quality} />
-      {error && (
-        <div className="wifi-quality-failure" role="alert" ref={failure}>
-          <p className="wifi-quality-note">
-            The reading could not be refreshed ({error}). The one shown was loaded before.
-          </p>
-          {retry}
-        </div>
-      )}
+      {error && failed('The reading could not be refreshed. The one shown was loaded before.')}
       {quality.radios.length > 0 && <WiFiQualityRadios quality={quality} />}
       <details className="wifi-quality-method">
         <summary>How Wi-Fi quality is calculated</summary>

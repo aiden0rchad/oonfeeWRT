@@ -232,9 +232,13 @@ CREATE TABLE IF NOT EXISTS series (
   key TEXT NOT NULL,
   UNIQUE (device_id, kind, key)
 );
+-- poll_first/poll_last (v29): the span of poll identities that wrote the row,
+-- NULL when unknown. A later flush with a disjoint span is merged into the row.
+-- See rollupPollMigration in schema_v29.go.
 CREATE TABLE IF NOT EXISTS rollup_5m (
   series_id INTEGER NOT NULL, ts INTEGER NOT NULL,
   avg REAL, min REAL, max REAL, cnt INTEGER NOT NULL,
+  poll_first INTEGER, poll_last INTEGER,
   PRIMARY KEY (series_id, ts)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS rollup_1h (
@@ -251,6 +255,12 @@ CREATE INDEX IF NOT EXISTS rollup_1h_ts ON rollup_1h(ts);
 -- knowing which device saw it. The UNIQUE constraint above leads with
 -- device_id, so that question cannot use it. (migration v6)
 CREATE INDEX IF NOT EXISTS series_kind_key ON series(kind, key);
+-- The generation each controller process draws its poll identities under,
+-- one per start (v29). Keep in step with pollGenerationTableSQL.
+CREATE TABLE IF NOT EXISTS poll_generation (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  generation INTEGER NOT NULL CHECK (generation > 0)
+);
 
 -- ===== events =====
 CREATE TABLE IF NOT EXISTS events (

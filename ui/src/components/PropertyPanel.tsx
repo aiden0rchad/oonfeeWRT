@@ -188,17 +188,24 @@ function PanelBody({
   }, [modal, setModal])
   useEffect(() => {
     heading.current?.focus({ preventScroll: true })
+    const panel = ref.current
     return () => {
       // The row of the subject shown last, which prev/next may have changed
       // since opening, else the opener. While the panel was modal the content
       // stays inert until the shell renders again, a frame or two later, and
       // nothing inert takes focus; so it is tried again each frame until it
-      // lands. Focus that landed meanwhile was put there by someone else (a
-      // note saying where the panel's subject went) and is left alone.
-      const landed = () => document.activeElement !== null && document.activeElement !== document.body
+      // lands. Focus that is already somewhere else, at the first try or a
+      // later one, was put there by someone else (the reader tabbed on from a
+      // docked panel, a note saying where the panel's subject went) and is
+      // left alone. A panel still in the document did not close (StrictMode's
+      // rehearsed unmount, a hot reload): the opener does not get focus, which
+      // would fire its focus handlers while the panel opens.
+      const landed = () => document.activeElement !== null && document.activeElement !== document.body &&
+        !panel?.contains(document.activeElement)
       const back = (frames: number) => {
+        if (panel?.isConnected || landed()) return
         if (!(toRow.current?.() && landed()) && opener?.isConnected) opener.focus({ preventScroll: true })
-        if (!landed() && frames > 0) requestAnimationFrame(() => { if (!landed()) back(frames - 1) })
+        if (!landed() && frames > 0) requestAnimationFrame(() => back(frames - 1))
       }
       back(10)
     }

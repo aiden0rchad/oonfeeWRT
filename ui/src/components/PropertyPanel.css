@@ -144,12 +144,15 @@
 /* The tabs are the page tabs, with the panel's 16 px gutter. */
 .property-panel .page-tabs { flex: 0 0 auto; padding: 0 var(--space-5); }
 
+/* The gutter is reserved so a classic scrollbar appearing never narrows the content after layout: WebKit then rewraps
+ * a property value onto another line without growing its grid row, and the value runs over the next section. */
 .property-panel-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-color: var(--border-strong) transparent;
+  scrollbar-gutter: stable;
 }
 
 .property-panel-content {

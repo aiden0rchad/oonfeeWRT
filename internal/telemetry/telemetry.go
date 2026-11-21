@@ -19,6 +19,8 @@
 package telemetry
 
 import (
+	"fmt"
+	"math"
 	"sort"
 	"sync"
 	"time"
@@ -108,10 +110,13 @@ type SeriesKey struct {
 
 // Sample is one raw reading. float32 halves the ring's memory for a precision
 // that no metric here comes close to needing — an RSSI of −52 dBm and a rate of
-// 118 MB/s both survive it exactly.
+// 118 MB/s both survive it exactly. Poll is the reading's poll, as an offset
+// from the store's poll base (0: not from a poll); it fills what would
+// otherwise be padding, so the sample stays 16 bytes.
 type Sample struct {
-	TS int64
-	V  float32
+	TS   int64
+	V    float32
+	Poll uint32
 }
 
 // Rollup is one aggregated window, ready for the database.
@@ -122,6 +127,15 @@ type Rollup struct {
 	Min float64
 	Max float64
 	Cnt int
+	// PollFirst and PollLast are the lowest and highest identity of the polls
+	// whose readings make up the window, or both 0 when any reading came from
+	// no poll. Poll identities only grow within a process, each process
+	// draws above every earlier one (SetPollGeneration), and a flush drains
+	// every reading of a poll at once, so two flushes' rows for one window
+	// never overlap, even across a restart or a clock step (see Store.Observe
+	// and store.WriteRollups, which merges them).
+	PollFirst int64
+	PollLast  int64
 }
 
 // Options tune the store.
@@ -176,6 +190,27 @@ type Store struct {
 	ratios   map[SeriesKey]*ratioState
 	quality  map[stationQualityKey]stationQualityState
 	reboots  map[int64]*rebootState
+
+	// Poll identities are pollBase plus a sequence number. The base is the
+	// process's poll generation shifted past the sequence's 32 bits, so
+	// identities from an earlier run (whose rows may still be in the database
+	// for the same window, after a restart or a clock step) all lie below this
+	// run's. poll is the identity offset of the Observe call in progress, 0
+	// outside one.
+	pollBase int64
+	pollSeq  uint32
+	poll     uint32
+
+	// Windows, per device, that lost a reading to a full ring. Their rollups
+	// carry no poll span: the polls left in a window no longer account for
+	// every reading in it, so the radio-split record could vouch for a poll
+	// whose failed split was the reading that was lost.
+	lossy map[lossyWindow]bool
+}
+
+type lossyWindow struct {
+	deviceID int64
+	start    int64
 }
 
 // New returns an empty Store.
@@ -187,6 +222,35 @@ func New(opts Options) *Store {
 		ratios:   map[SeriesKey]*ratioState{},
 		quality:  map[stationQualityKey]stationQualityState{},
 		reboots:  map[int64]*rebootState{},
+		lossy:    map[lossyWindow]bool{},
+	}
+}
+
+// SetPollGeneration draws this store's poll identities under a generation
+// from store.DB.NextPollGeneration, one per process start. It must be called
+// before anything is observed (samples already in the ring were drawn under
+// the old base); a store that never gets one (a test) uses generation 0.
+func (s *Store) SetPollGeneration(generation int64) error {
+	if generation <= 0 || generation >= 1<<31 {
+		return fmt.Errorf("telemetry: poll generation %d is outside 1..2^31-1", generation)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pollSeq != 0 {
+		return fmt.Errorf("telemetry: poll generation set after %d polls were observed", s.pollSeq)
+	}
+	s.pollBase = generation << 32
+	return nil
+}
+
+// beginPollLocked gives the Observe call in progress its poll identity. When
+// the sequence runs out (2^32-1 polls in one process) readings carry none,
+// so no row is bound to a poll rather than two polls sharing an identity.
+func (s *Store) beginPollLocked() {
+	s.poll = 0
+	if s.pollSeq < math.MaxUint32 {
+		s.pollSeq++
+		s.poll = s.pollSeq
 	}
 }
 
@@ -203,7 +267,10 @@ func (s *Store) appendLocked(k SeriesKey, ts int64, v float64) {
 		r = newRing(s.opts.Capacity)
 		s.series[k] = r
 	}
-	r.append(Sample{TS: ts, V: float32(v)})
+	if lost, ok := r.append(Sample{TS: ts, V: float32(v), Poll: s.poll}); ok {
+		window := int64(s.opts.Window.Seconds())
+		s.lossy[lossyWindow{k.DeviceID, lost.TS - lost.TS%window}] = true
+	}
 }
 
 // Window is the rollup period this store aggregates into. The maintainer reads
@@ -234,6 +301,11 @@ func (s *Store) ForgetDevice(deviceID int64) {
 	}
 	s.forgetCounters(deviceID)
 	delete(s.reboots, deviceID)
+	for w := range s.lossy {
+		if w.deviceID == deviceID {
+			delete(s.lossy, w)
+		}
+	}
 }
 
 // Flush drains every window that has completely elapsed and returns the
@@ -255,9 +327,12 @@ func (s *Store) Flush(now time.Time) []Rollup {
 
 	var out []Rollup
 	for k, r := range s.series {
-		rolled := r.drain(cutoff, int64(s.opts.Window.Seconds()))
+		rolled := r.drain(cutoff, int64(s.opts.Window.Seconds()), s.pollBase)
 		for _, w := range rolled {
 			w.SeriesKey = k
+			if s.lossy[lossyWindow{k.DeviceID, w.TS}] {
+				w.PollFirst, w.PollLast = 0, 0
+			}
 			out = append(out, w)
 		}
 		if len(rolled) > 0 {
@@ -273,6 +348,30 @@ func (s *Store) Flush(now time.Time) []Rollup {
 				delete(s.series, k)
 				delete(s.counters, k)
 			}
+		}
+	}
+	// Every reading of a window before the cutoff has now been drained. A
+	// window that lost a reading may have lost the one that mattered, a poll's
+	// failed split, with nothing else of that poll left to drain: its rows
+	// above carry no span, but a window none of whose rows were drained would
+	// leave the record an earlier flush stored vouching for polls it no longer
+	// counts. So the device's split record for every such window is written
+	// again without a span (and with no reading), which no later flush gives
+	// back: store.WriteRollups never restores a span to a row without one.
+	emitted := map[lossyWindow]bool{}
+	for _, w := range out {
+		if w.Kind == KindPollRadioSplit && w.Key == "" {
+			emitted[lossyWindow{w.DeviceID, w.TS}] = true
+		}
+	}
+	for w := range s.lossy {
+		if w.start >= cutoff {
+			continue
+		}
+		delete(s.lossy, w)
+		split := SeriesKey{DeviceID: w.deviceID, Kind: KindPollRadioSplit}
+		if _, polled := s.series[split]; polled && !emitted[w] {
+			out = append(out, Rollup{SeriesKey: split, TS: w.start})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -302,15 +401,18 @@ func newRing(capacity int) *ring { return &ring{buf: make([]Sample, capacity)} }
 
 func (r *ring) empty() bool { return r.n == 0 }
 
-func (r *ring) append(s Sample) {
-	r.buf[r.head] = s
-	r.head = (r.head + 1) % len(r.buf)
-	if r.n < len(r.buf) {
-		r.n++
-	}
+// append adds a sample, returning the one it overwrote when the ring was full.
+func (r *ring) append(s Sample) (Sample, bool) {
 	// At capacity the oldest sample is overwritten. That is the intended
 	// behaviour — a stalled flush must not grow memory without bound — and the
 	// capacity is chosen so it cannot happen during normal operation.
+	lost, full := r.buf[r.head], r.n == len(r.buf)
+	r.buf[r.head] = s
+	r.head = (r.head + 1) % len(r.buf)
+	if !full {
+		r.n++
+	}
+	return lost, full
 }
 
 // samples returns the live samples in chronological order.
@@ -324,8 +426,9 @@ func (r *ring) samples() []Sample {
 }
 
 // drain aggregates and removes every sample older than cutoff, grouped into
-// windows of windowSec seconds.
-func (r *ring) drain(cutoff, windowSec int64) []Rollup {
+// windows of windowSec seconds. A window's poll span is set only when every
+// reading in it came from a poll.
+func (r *ring) drain(cutoff, windowSec, pollBase int64) []Rollup {
 	if r.n == 0 || windowSec <= 0 {
 		return nil
 	}
@@ -355,6 +458,8 @@ func (r *ring) drain(cutoff, windowSec int64) []Rollup {
 		smps := byWindow[start]
 		w := Rollup{TS: start, Cnt: len(smps)}
 		sum := 0.0
+		var first, last uint32
+		polled := true
 		for i, smp := range smps {
 			v := float64(smp.V)
 			sum += v
@@ -364,8 +469,16 @@ func (r *ring) drain(cutoff, windowSec int64) []Rollup {
 			if i == 0 || v > w.Max {
 				w.Max = v
 			}
+			polled = polled && smp.Poll != 0
+			if i == 0 || smp.Poll < first {
+				first = smp.Poll
+			}
+			last = max(last, smp.Poll)
 		}
 		w.Avg = sum / float64(len(smps))
+		if polled {
+			w.PollFirst, w.PollLast = pollBase+int64(first), pollBase+int64(last)
+		}
 		out = append(out, w)
 	}
 

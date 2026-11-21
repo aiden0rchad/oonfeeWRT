@@ -1,4 +1,5 @@
 import { act, render } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { expect, it, vi } from 'vitest'
 import { PropertyPanel } from './PropertyPanel'
 
@@ -32,4 +33,39 @@ it('stops handing the focus back once something else has taken it', async () => 
   } finally {
     vi.useRealTimers()
   }
+})
+
+// A docked panel whose subject disappears while the reader has tabbed on to
+// another control of the page: the focus stays on that control, at the first
+// try as at later ones, rather than going back to the opener.
+it('leaves the focus on a control outside the panel when it closes', () => {
+  const opener = document.createElement('button')
+  opener.textContent = 'Home'
+  const other = document.createElement('button')
+  other.textContent = 'Add network'
+  document.body.append(opener, other)
+  opener.focus()
+  const view = render(<PropertyPanel name="Home" onClose={() => {}}><p>Body</p></PropertyPanel>)
+  other.focus()
+  view.unmount()
+  expect(document.activeElement).toBe(other)
+  opener.remove()
+  other.remove()
+})
+
+// Opening is not closing: an effect cleanup while the panel is still on the
+// page (StrictMode rehearses an unmount, as the dev build does on every open)
+// must not hand focus to the opener, whose focus handlers would then fire.
+it('does not give the opener focus while the panel opens', () => {
+  const opener = document.createElement('button')
+  opener.textContent = 'Home'
+  document.body.append(opener)
+  opener.focus()
+  let focused = 0
+  opener.addEventListener('focus', () => { focused++ })
+  render(<StrictMode><PropertyPanel name="Home" onClose={() => {}}><p>Body</p></PropertyPanel></StrictMode>)
+  expect(focused).toBe(0)
+  expect(document.activeElement?.textContent).toBe('Home')
+  expect(document.activeElement).not.toBe(opener)
+  opener.remove()
 })

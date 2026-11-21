@@ -6,7 +6,7 @@ import type { Column } from './DataGrid'
 import { useColumnPrefs, useUrlFilters } from './gridHooks'
 import type { GridFilters } from './gridParts'
 import type { ColumnPrefs } from '../lib/columns'
-import { Unknown } from './ui'
+import { DetailsPopover, Unknown } from './ui'
 
 /**
  * Component tests for the shared table.
@@ -58,6 +58,42 @@ function rowNames(): string[] {
 }
 
 afterEach(() => window.history.replaceState(null, '', '/'))
+
+// A popover in a cell (its trigger, and its panel, which is inside the cell in the document) is a control beside the
+// value: a cut-short value's tip prints the value alone, the same with the panel open or closed, and pointing at the
+// panel shows no tip over it.
+describe('DataGrid truncation tip with a popover in the cell', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  it('prints the value without the trigger or panel, and shows nothing for the panel itself', () => {
+    vi.useFakeTimers()
+    // The name is cut short: wider than its box. Nothing else is.
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('cut-name') ? 200 : 0
+    })
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('cut-name') ? 80 : 0
+    })
+    const withReadings: Column<Row>[] = [{
+      key: 'name', header: 'Name',
+      render: (r) => <span><span className="cut-name">{r.name} access point</span><span> · radio0</span>
+        <DetailsPopover triggerLabel="Readings" title={`Readings · ${r.name}`}>Signal −49 dBm</DetailsPopover></span>,
+    }]
+    const { container } = render(<DataGrid {...base} rows={rows.slice(0, 1)} columns={withReadings} />)
+    const tipOver = (el: Element) => {
+      fireEvent.mouseOver(el)
+      act(() => { vi.advanceTimersByTime(500) })
+      return container.querySelector('.dg-tip')?.textContent ?? null
+    }
+    expect(tipOver(container.querySelector('.cut-name')!)).toBe('alpha access point · radio0')
+    fireEvent.click(screen.getByRole('button', { name: 'Readings' }), { detail: 1 })
+    expect(tipOver(container.querySelector('.cut-name')!)).toBe('alpha access point · radio0')
+    expect(tipOver(screen.getByText('Signal −49 dBm'))).toBeNull()
+  })
+})
 
 describe('DataGrid', () => {
   it('renders every row while the grid is small', () => {
@@ -306,6 +342,50 @@ describe('DataGrid', () => {
       })
     } finally {
       vi.unstubAllGlobals()
+    }
+  })
+
+  // A windowed grid of wrapping rows draws every row it has no height for and measures it. A row that measures
+  // nothing (not laid out yet: a hidden tab, a panel still opening) must neither be taken as a height nor make
+  // the grid render again for nothing; the first commit after layout arrives measures it.
+  it('waits for a wrapping row that measures zero height and measures it once layout arrives', () => {
+    const many = Array.from({ length: 200 }, (_, i) => ({ id: `r${i}`, name: `row ${i}`, count: i }))
+    let rowHeight = 0
+    let renders = 0
+    const counted: Column<Row>[] = [
+      { key: 'name', header: 'Name', render: (r) => { if (r.id === 'r0') renders++; return r.name } },
+      ...columns.slice(1),
+    ]
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200)
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400)
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const h = this.matches('tr[data-row]') ? rowHeight : 0
+      return { x: 0, y: 0, top: 0, left: 0, right: 0, width: 0, bottom: h, height: h, toJSON: () => ({}) } as DOMRect
+    })
+    try {
+      const wrap = () => 'one line'
+      // A new element each time: rerendering the same one lets React skip the render.
+      const grid = () => <DataGrid {...base} columns={counted} rows={many} rowsWrap={wrap} />
+      const view = render(grid())
+      // Nothing measured: every row is drawn, unwindowed, and the grid has settled rather than looped.
+      expect(bodyRows()).toHaveLength(many.length)
+      const settled = renders
+      expect(settled).toBeLessThan(8)
+      view.rerender(grid())
+      expect(renders).toBe(settled + 1)
+      expect(bodyRows()).toHaveLength(many.length)
+
+      // Layout arrives: the next commit measures every row at 50 px and the window rests on those heights.
+      rowHeight = 50
+      view.rerender(grid())
+      const drawn = bodyRows().length
+      expect(drawn).toBeLessThan(many.length)
+      const spacer = view.container.querySelector<HTMLElement>('tr.dg-spacer')
+      expect(spacer?.style.height).toBe(`${(many.length - drawn) * 50}px`)
+    } finally {
+      width.mockRestore()
+      height.mockRestore()
+      rect.mockRestore()
     }
   })
 })

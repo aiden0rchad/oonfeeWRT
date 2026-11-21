@@ -424,40 +424,46 @@ func buildWiFiQuality(ap *wifiQualityAP, bucket int64, rows []store.Observabilit
 	keys := map[string]bool{}
 	// The bucket's polls and whether every one produced a complete per-radio
 	// split, from the one series every full poll records either way. Without
-	// it (a bucket from before it was recorded) coverage is unknown: counts
-	// of other series cannot stand in, because each is recorded only by the
-	// polls that read its own source.
+	// it, or without the span of polls that wrote it (a bucket from before
+	// either was recorded), coverage is unknown: counts of other series
+	// cannot stand in, because each is recorded only by the polls that read
+	// its own source.
 	polls, splitAll := 0, false
-	// Every poll that records the marker records it once, and each input
-	// series at most once, so an input counted by more polls than the marker
-	// was partly recorded by polls from before the marker existed: the marker
-	// then does not cover the rows it would vouch for.
-	inputPolls := 0
+	var pollFirst, pollLast int64
+	spanned := func(row store.ObservabilityRollup) bool {
+		return row.PollFirst > 0 && row.PollLast >= row.PollFirst
+	}
 	for _, row := range rows {
-		if row.TS != bucket {
+		if row.TS == bucket && row.Kind == string(telemetry.KindPollRadioSplit) && row.Key == "" && spanned(row) {
+			polls, splitAll = row.Cnt, row.Cnt > 0 && row.Min >= 1
+			pollFirst, pollLast = row.PollFirst, row.PollLast
+		}
+	}
+	// With a record, only the rows it vouches for are read: those whose poll
+	// span lies inside its own. A later flush for the bucket (a poll observed
+	// after the bucket was flushed, a clock stepped back, a restart) is merged
+	// into the stored rows it shares, record included, so the record and the
+	// inputs again count the same polls; a row whose polls are unknown (a
+	// replay over a row from before v29) carries no span and is not read.
+	// Every poll that wrote an input also wrote the record, so each row read
+	// was counted by polls the record counts.
+	vouched := func(row store.ObservabilityRollup) bool {
+		return polls == 0 || (spanned(row) && row.PollFirst >= pollFirst && row.PollLast <= pollLast)
+	}
+	for _, row := range rows {
+		if row.TS != bucket || !vouched(row) {
 			continue
 		}
 		switch row.Kind {
 		case string(telemetry.KindRadioUtilization):
 			utilization[row.Key], keys[row.Key] = row.Avg, true
-			inputPolls = max(inputPolls, row.Cnt)
 		case string(telemetry.KindRadioRetryDelta):
 			retry[row.Key], keys[row.Key] = row.Avg, true
-			inputPolls = max(inputPolls, row.Cnt)
 		case string(telemetry.KindRadioClients):
 			peak[row.Key], least[row.Key], peakPolls[row.Key], keys[row.Key] = int(math.Round(row.Max)), int(math.Round(row.Min)), row.Cnt, true
-			inputPolls = max(inputPolls, row.Cnt)
-		case string(telemetry.KindPollRadioSplit):
-			if row.Key == "" {
-				polls, splitAll = row.Cnt, row.Cnt > 0 && row.Min >= 1
-			}
 		case string(telemetry.KindStaExperienceWiFiV1):
 			experience[strings.ToLower(row.Key)] = row.Avg
-			inputPolls = max(inputPolls, row.Cnt)
 		}
-	}
-	if inputPolls > polls {
-		polls, splitAll = 0, false
 	}
 
 	// The interfaces of radios whose identity is not in doubt. A radio whose

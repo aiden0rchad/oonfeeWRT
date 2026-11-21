@@ -113,23 +113,61 @@ func TestObserveEmitsDeltaQualityAndFixedExperience(t *testing.T) {
 	}
 }
 
-// A client listed twice in one poll, with counters that both rose since the
-// last poll, would give two experience samples for one poll; the scorer reads
-// a bucket's count as its polls. Neither row gets one.
+// A client listed twice in one poll has two sets of counters, and which one
+// continues the last poll's is not known. Neither row gives an experience
+// sample (the scorer reads a bucket's count as its polls) or feeds the
+// radio's retry, and neither becomes the baseline: the next clean poll starts
+// again rather than measuring from whichever row came last.
 func TestObserveGivesARepeatedClientNoExperienceSample(t *testing.T) {
 	s := testStore()
 	row := func(packets, connected int64) collector.Station {
 		return collector.Station{Iface: "phy0-ap1", MAC: "aa:bb:cc:11:22:33", Signal: -70,
 			ConnectedTime: connected, TX: collector.Rate{Packets: packets, Retries: packets / 10, Failed: 2}}
 	}
-	first := snapshot(1, 10, 100)
-	first.Stations = []collector.Station{row(100, 10)}
-	second := snapshot(1, 20, 110)
-	second.Stations = []collector.Station{row(150, 20), row(180, 20)}
-	s.Observe(context.Background(), first)
-	s.Observe(context.Background(), second)
-	if experience, ok := findKind(s.Flush(at(120)), KindStaExperienceWiFiV1); ok {
-		t.Fatalf("a client listed twice in one poll got an experience sample: %+v", experience)
+	poll := func(ts int64, stations ...collector.Station) collector.Snapshot {
+		snap := snapshot(1, ts, 90+ts)
+		snap.RadiosKnown, snap.IfaceRadios = true, map[string]string{"phy0-ap1": "radio0"}
+		snap.Stations = stations
+		return snap
+	}
+	s.Observe(context.Background(), poll(10, row(100, 10)))
+	s.Observe(context.Background(), poll(20, row(200, 20), row(150, 20)))
+	s.Observe(context.Background(), poll(30, row(210, 30))) // no baseline: starts again
+	s.Observe(context.Background(), poll(40, row(260, 40)))
+	rows := s.Flush(at(120))
+	for _, kind := range []Kind{KindStaExperienceWiFiV1, KindRadioRetryDelta} {
+		if got, ok := findKind(rows, kind); !ok || got.Cnt != 1 {
+			t.Fatalf("%s = %+v (found %v), want one sample, from the last poll only", kind, got, ok)
+		}
+	}
+}
+
+// The same when neither duplicate row carries TX quality counters (presence
+// is reported, so the rows give no quality reading): the poll still breaks
+// the chain, and the next clean poll does not measure from the baseline
+// taken before it.
+func TestObserveDropsTheBaselineOfAClientListedTwiceWithoutCounters(t *testing.T) {
+	s := testStore()
+	row := func(packets, connected int64) collector.Station {
+		return collector.Station{Iface: "phy0-ap1", MAC: "aa:bb:cc:11:22:33", Signal: -70, SignalKnown: true, PresenceKnown: true,
+			TXQualityKnown: true, ConnectedTime: connected, TX: collector.Rate{Packets: packets, Retries: packets / 10, Failed: 2}}
+	}
+	bare := collector.Station{Iface: "phy0-ap1", MAC: "aa:bb:cc:11:22:33", Signal: -70, PresenceKnown: true, ConnectedTime: 20}
+	poll := func(ts int64, stations ...collector.Station) collector.Snapshot {
+		snap := snapshot(1, ts, 90+ts)
+		snap.RadiosKnown, snap.IfaceRadios = true, map[string]string{"phy0-ap1": "radio0"}
+		snap.Stations = stations
+		return snap
+	}
+	s.Observe(context.Background(), poll(10, row(100, 10)))
+	s.Observe(context.Background(), poll(20, bare, bare))
+	s.Observe(context.Background(), poll(30, row(210, 30))) // no baseline: starts again
+	s.Observe(context.Background(), poll(40, row(260, 40)))
+	rows := s.Flush(at(120))
+	for _, kind := range []Kind{KindStaExperienceWiFiV1, KindRadioRetryDelta} {
+		if got, ok := findKind(rows, kind); !ok || got.Cnt != 1 {
+			t.Fatalf("%s = %+v (found %v), want one sample, from the last poll only", kind, got, ok)
+		}
 	}
 }
 

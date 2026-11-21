@@ -53,7 +53,24 @@ type RollupRow struct {
 	Min      float64
 	Max      float64
 	Cnt      int
+	// PollFirst and PollLast span the identities of the polls that wrote the
+	// window (telemetry.Rollup); 0 is stored as NULL, no identity.
+	PollFirst int64
+	PollLast  int64
 }
+
+// Inside the rollup upsert: laterPolls is true when the incoming row and the
+// stored one both carry a well-formed poll span and every incoming poll came
+// after every stored one, as a later flush's always do (identities only grow,
+// and a flush drains every poll observed before it); replayedPolls is true
+// when the incoming span lies within the stored one, as a flush already
+// counted in the row does.
+const (
+	spannedPolls = `(poll_first IS NOT NULL AND poll_last IS NOT NULL AND poll_first > 0 AND poll_last >= poll_first AND
+  excluded.poll_first IS NOT NULL AND excluded.poll_last IS NOT NULL AND excluded.poll_first > 0 AND excluded.poll_last >= excluded.poll_first)`
+	laterPolls    = `(` + spannedPolls + ` AND excluded.poll_first > poll_last)`
+	replayedPolls = `(` + spannedPolls + ` AND excluded.poll_first >= poll_first AND excluded.poll_last <= poll_last)`
+)
 
 // WriteRollups persists a flush in ONE transaction.
 //
@@ -66,8 +83,23 @@ type RollupRow struct {
 // Rows are upserted rather than inserted. A flush that is retried after a crash
 // must not double-count a window, and the aggregate for a completed window is
 // idempotent by construction — the same samples produce the same average.
-// Callers must never pass an in-progress window: aggregates carry no durable
-// fragment identity, so a later process could only replace or double-count it.
+// Callers must never pass an in-progress window.
+//
+// A window can still be written by more than one flush: a poll observed after
+// its window was flushed, a clock stepped back, a restart inside a window.
+// Each such flush's readings come from later polls, and the poll spans say so:
+// identities only grow within a process, every process draws above the one
+// before (NextPollGeneration), and a flush drains every poll observed before
+// it. So a row whose span lies wholly after the stored one is merged into it
+// (counts summed, averages weighted by count, extremes widened, spans joined),
+// and the row is again the whole window, as read by every poll that read it.
+// A row whose span lies within the stored one is a flush already counted
+// there, replayed: the row is left as it is, so a replay can neither shrink a
+// merged row nor take back a reading a later flush added. Anything else (no
+// span or a malformed one on either side, or spans that overlap without one
+// containing the other, which no flush produces) cannot be told apart from a
+// replay: the incoming row replaces the stored one and the result carries no
+// span, so nothing reads it as the work of known polls.
 func (db *DB) WriteRollups(ctx context.Context, rows []RollupRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -92,9 +124,15 @@ func (db *DB) WriteRollups(ctx context.Context, rows []RollupRow) error {
 	}
 	defer addSeries.Close()
 	insert, err := tx.PrepareContext(ctx,
-		`INSERT INTO rollup_5m (series_id, ts, avg, min, max, cnt) VALUES (?,?,?,?,?,?)
+		`INSERT INTO rollup_5m (series_id, ts, avg, min, max, cnt, poll_first, poll_last) VALUES (?,?,?,?,?,?,?,?)
 		 ON CONFLICT(series_id, ts) DO UPDATE SET
-		   avg=excluded.avg, min=excluded.min, max=excluded.max, cnt=excluded.cnt`)
+		   avg = CASE WHEN `+laterPolls+` THEN (avg*cnt + excluded.avg*excluded.cnt) / (cnt + excluded.cnt)
+		     WHEN `+replayedPolls+` THEN avg ELSE excluded.avg END,
+		   min = CASE WHEN `+laterPolls+` THEN MIN(min, excluded.min) WHEN `+replayedPolls+` THEN min ELSE excluded.min END,
+		   max = CASE WHEN `+laterPolls+` THEN MAX(max, excluded.max) WHEN `+replayedPolls+` THEN max ELSE excluded.max END,
+		   cnt = CASE WHEN `+laterPolls+` THEN cnt + excluded.cnt WHEN `+replayedPolls+` THEN cnt ELSE excluded.cnt END,
+		   poll_first = CASE WHEN `+laterPolls+` OR `+replayedPolls+` THEN poll_first ELSE NULL END,
+		   poll_last = CASE WHEN `+laterPolls+` THEN excluded.poll_last WHEN `+replayedPolls+` THEN poll_last ELSE NULL END`)
 	if err != nil {
 		return err
 	}
@@ -127,7 +165,12 @@ func (db *DB) WriteRollups(ctx context.Context, rows []RollupRow) error {
 			}
 			ids[ck] = id
 		}
-		if _, err := insert.ExecContext(ctx, id, r.TS, r.Avg, r.Min, r.Max, r.Cnt); err != nil {
+		// A malformed span (one end missing, reversed, not positive) is no span.
+		var first, last any
+		if r.PollFirst > 0 && r.PollLast >= r.PollFirst {
+			first, last = r.PollFirst, r.PollLast
+		}
+		if _, err := insert.ExecContext(ctx, id, r.TS, r.Avg, r.Min, r.Max, r.Cnt, first, last); err != nil {
 			return fmt.Errorf("store: write rollup %s/%s: %w", r.Kind, r.Key, err)
 		}
 	}

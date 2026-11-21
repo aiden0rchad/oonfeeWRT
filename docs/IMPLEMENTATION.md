@@ -531,6 +531,7 @@ CREATE TABLE series (
 CREATE TABLE rollup_5m (
   series_id INTEGER NOT NULL, ts INTEGER NOT NULL,   -- slot start, unix
   avg REAL, min REAL, max REAL, cnt INTEGER NOT NULL,
+  poll_first INTEGER, poll_last INTEGER,              -- span of the polls that wrote it (v29); NULL unknown
   PRIMARY KEY (series_id, ts)
 ) WITHOUT ROWID;
 CREATE TABLE rollup_1h (
@@ -538,6 +539,10 @@ CREATE TABLE rollup_1h (
   avg REAL, min REAL, max REAL, cnt INTEGER NOT NULL,
   PRIMARY KEY (series_id, ts)
 ) WITHOUT ROWID;
+CREATE TABLE poll_generation (                       -- v29: raised once per daemon start;
+  id INTEGER PRIMARY KEY CHECK (id = 1),             -- poll identities are generation << 32 | sequence
+  generation INTEGER NOT NULL CHECK (generation > 0)
+);
 
 -- ===== events =====
 CREATE TABLE events (

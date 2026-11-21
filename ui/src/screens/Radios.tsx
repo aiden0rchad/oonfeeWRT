@@ -193,8 +193,10 @@ export function Radios() {
     setScanError('')
   }
 
-  const openScan = (row: Row) => {
-    returnFocusRef.current = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
+  // `returnTo`: where focus goes when the confirmation closes, when it is not the control pressed (a Scan… inside a
+  // Details panel, which closes as the confirmation opens).
+  const openScan = (row: Row, returnTo?: HTMLButtonElement | null) => {
+    returnFocusRef.current = returnTo ?? (document.activeElement instanceof HTMLButtonElement ? document.activeElement : null)
     setScanTarget({ deviceID: row.deviceID, name: row.deviceName, radio: row.radio })
     setAcknowledged(false)
     setScanError('')
@@ -363,6 +365,7 @@ export function Radios() {
         <ChannelAnalyser
           radios={rows.map((row) => ({ id: radioID(row.deviceID, row.radio.radio_key), deviceName: row.deviceName, radio: row.radio,
             canScan: canScan(row), utilization: metrics[radioID(row.deviceID, row.radio.radio_key)]?.radio_utilization_pct }))}
+          narrow={narrow}
           why={(
             <WhyPopover label="Why? About neighbouring networks" title="Neighbouring networks">
               <p>
@@ -525,9 +528,11 @@ const SUBJECT_WIDTH = 160
 const FIT_SLACK = 16
 /** Columns give way in this order as the page narrows. A dropped Suggested column's evidence moves beside the radio's name. */
 const FIT_ORDER = ['airtime', 'interference', 'retry', 'suggested', 'signal']
+/** The reading columns, in table order. */
+const METRIC_KEYS = ['utilization', 'interference', 'airtime', 'retry', 'signal']
 
 /** The table's columns, less every column that is unavailable on every row; `hiddenNote` says which and why. */
-function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, openScan: (row: Row) => void, pageWidth: number, narrow: boolean) {
+function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, openScan: (row: Row, returnTo?: HTMLButtonElement | null) => void, pageWidth: number, narrow: boolean) {
   const values = (row: Row) => metrics[radioID(row.deviceID, row.radio.radio_key)] ?? {}
   const reported = (kinds: MetricKind[]) => rows.some((row) => kinds.some((kind) => metricKnown(values(row)[kind])))
 
@@ -555,18 +560,41 @@ function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, o
       {readingsBody(row)}
     </DetailsPopover>
   )
-  // A list row's one control: the suggestion alone keeps its own name; readings, with or without a suggestion, are
-  // the radio's Details.
+  // The latest scan as one line of text, for a list row's Details.
+  const scanStatus = (row: Row) => {
+    const scan = row.radio.latest_scan
+    if (!scan) return 'No scan is stored.'
+    return `Latest scan ${scan.status}, ${when(scan.finished_at ?? scan.started_at)}: ${decimal(row.radio.latest_observations.length)} BSS.`
+  }
+  // A list row's one control: the suggestion alone keeps its own name; readings, a scan the radio can run, or both
+  // with a suggestion, are the radio's Details. The row itself has room for no second 44 px target, so Scan… is here.
   const listDetails = (row: Row) => {
     const readings = readingsBody(row)
-    if (!readings) return suggestionDetails(row, 'radios-list-details')
+    const scannable = canScan(row)
+    if (!readings && !scannable) return suggestionDetails(row, 'radios-list-details')
     const suggestion = suggestionBody(row)
+    const headed = [suggestion, readings, scannable].filter(Boolean).length > 1
     return (
       <DetailsPopover triggerLabel="Details" triggerAriaLabel={`Details for ${radioName(row)}`}
         openTriggerAriaLabel={`Details for ${radioName(row)}`} title={`Details · ${radioName(row)}`}
         className="radios-why radios-list-details" panelClassName="radios-why-panel">
-        {suggestion && <><p className="radios-why-head">Suggested channel</p>{suggestion}<p className="radios-why-head">Readings</p></>}
-        {readings}
+        {(close) => (
+          <>
+            {suggestion && <><p className="radios-why-head">Suggested channel</p>{suggestion}</>}
+            {readings && <>{headed && <p className="radios-why-head">Readings</p>}{readings}</>}
+            {scannable && (
+              <div className="radios-list-scan">
+                {headed && <p className="radios-why-head">RF scan</p>}
+                <p>{scanStatus(row)}</p>
+                <Button onClick={(event) => {
+                  const trigger = event.currentTarget.closest('.details-popover')?.querySelector<HTMLButtonElement>('.details-popover-trigger')
+                  close()
+                  openScan(row, trigger)
+                }}>Scan…</Button>
+              </div>
+            )}
+          </>
+        )}
       </DetailsPopover>
     )
   }
@@ -610,7 +638,8 @@ function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, o
       render: (row) => (
         <span className="radios-scan">
           {canScan(row)
-            ? <Button onClick={() => openScan(row)}>Scan…</Button>
+            // A list row's fact slot is one line: it shows the scan's state, and Scan… sits in the row's Details.
+            ? (narrow ? !row.radio.latest_scan && <span className="radios-muted">Not scanned</span> : <Button onClick={() => openScan(row)}>Scan…</Button>)
             : !row.radio.latest_scan && <Unknown why={`This radio cannot be scanned (capability: ${row.radio.scan_capability})`} />}
           {row.radio.latest_scan && (
             <span className="radios-muted"
@@ -639,6 +668,13 @@ function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, o
     }
   }
   const scanHidden = hidden.some((column) => column.key === 'scan')
+  // A list row (below 720 px) draws only the channel and one more fact, whatever the fit above kept: every other
+  // reported reading goes behind its Details.
+  if (narrow && rows.length > 0) {
+    const listed = scanHidden ? 'utilization' : 'scan'
+    droppedMetrics = candidates.filter(({ column, shown }) => shown && METRIC_KEYS.includes(column.key) && column.key !== listed)
+      .map(({ column }) => column)
+  }
   const suggestedHidden = hidden.some((column) => column.key === 'suggested')
   const metricsHidden = hidden.filter((column) => column.key !== 'scan' && column.key !== 'suggested').map((column) => column.header)
   const parts: string[] = []
@@ -659,7 +695,7 @@ function radioColumns(rows: Row[], metrics: Metrics, showingLastGood: boolean, o
     parts.push(`RF scan is hidden: ${cannot} be scanned.`)
   } else if (suggestedHidden) {
     parts.push(anyCanScan
-      ? 'Suggested channels appear after an RF scan: run a scan from the RF scan column.'
+      ? `Suggested channels appear after an RF scan: run a scan from ${narrow ? "the radio's Details" : 'the RF scan column'}.`
       : `Suggested channels appear after an RF scan, and ${cannot} be scanned now.`)
   }
   return { columns, hiddenNote: parts.length > 0 ? parts.join(' ') : undefined, scanColumn: !scanHidden && rows.length > 0, listDetails }

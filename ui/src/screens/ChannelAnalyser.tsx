@@ -48,7 +48,7 @@ const unscoredRestricted = (row: AnalyserRow) => row.availability === 'restricte
 
 /** "Neighbouring networks": one chart and heat strip per radio whose latest scan completed, and one line for each
  *  radio without one. Read-only; nothing here starts a scan or changes a channel. */
-export function ChannelAnalyser({ radios, why }: { radios: AnalyserRadio[]; why: ReactNode }) {
+export function ChannelAnalyser({ radios, why, narrow = false }: { radios: AnalyserRadio[]; why: ReactNode; narrow?: boolean }) {
   if (radios.length === 0 || !radios.some((item) => item.radio.latest_scan || item.canScan)) return null
   const analysed = radios.filter((item) => item.radio.analysis)
   const missing = radios.filter((item) => !item.radio.analysis)
@@ -66,7 +66,7 @@ export function ChannelAnalyser({ radios, why }: { radios: AnalyserRadio[]; why:
       {missing.length > 0 && (
         <ul className="radio-analysis-missing" aria-label="Radios without neighbour data">
           {missing.map((item) => (
-            <li key={item.id}><span className="radio-analysis-missing-name">{radioLabel(item)}</span> {missingText(item)}</li>
+            <li key={item.id}><span className="radio-analysis-missing-name">{radioLabel(item)}</span> {missingText(item, narrow)}</li>
           ))}
         </ul>
       )}
@@ -74,13 +74,14 @@ export function ChannelAnalyser({ radios, why }: { radios: AnalyserRadio[]; why:
   )
 }
 
-function missingText(item: AnalyserRadio) {
+/** Below 720 px (`narrow`) a radio's Scan… sits in its Details, not in an RF scan column. */
+function missingText(item: AnalyserRadio, narrow: boolean) {
   const scan = item.radio.latest_scan
   if (scan?.status === 'failed') return `Neighbours unknown: the latest scan failed (${dateTimeMs(scan.finished_at ?? scan.started_at)}).`
   if (scan && scan.status !== 'completed') return `Neighbours unknown: a scan started ${dateTimeMs(scan.started_at)} has not finished.`
   if (scan) return `Neighbours unknown: the latest scan (started ${dateTimeMs(scan.started_at)}) has no finish time, so it cannot be dated.`
   return item.canScan
-    ? 'Neighbours unknown: no scan is stored. Run one from the RF scan column; it can interrupt clients on this radio.'
+    ? `Neighbours unknown: no scan is stored. Run one from ${narrow ? "the radio's Details in the list" : 'the RF scan column'}; it can interrupt clients on this radio.`
     : `Neighbours unknown: no scan is stored, and this radio cannot be scanned (capability: ${item.radio.scan_capability}).`
 }
 

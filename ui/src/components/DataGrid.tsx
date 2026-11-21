@@ -570,6 +570,9 @@ export function DataGrid<T>({
     tipTimer.current = null
     setTip(null)
   }
+  // A popover panel opened from a cell lives inside it in the document but is not its value: it is neither what makes
+  // a value cut short nor part of the tip's text, and pointing at it shows no tip.
+  const POPOVER_PANEL = '.details-popover-panel'
   // A value is cut short when its cell, or anything inside it, is wider than its box. MAC and IP never are.
   const clipped = (td: HTMLElement) => {
     if (td.dataset.kind === 'mac' || td.dataset.kind === 'ip') return false
@@ -577,14 +580,15 @@ export function DataGrid<T>({
     if (!inner) return false
     // A visually hidden fact (the date in a grouped Logs time cell) is 1 px wide by design, not cut short.
     return [inner, ...Array.from(inner.querySelectorAll<HTMLElement>('*'))]
-      .some((el) => !el.classList.contains('dg-sr-only') && el.scrollWidth > el.clientWidth + 1)
+      .some((el) => !el.classList.contains('dg-sr-only') && !el.closest(POPOVER_PANEL) && el.scrollWidth > el.clientWidth + 1)
   }
   const headerOf = (key: string | undefined) => columns.find((c) => c.key === key)?.header ?? ''
   // What the tooltip prints for a cell: the text a screen reader hears, which drops decoration hidden from it and so
-  // never runs a hidden full form into the visible short one.
+  // never runs a hidden full form into the visible short one. A popover in the cell (its trigger's label, its panel)
+  // is a control beside the value, not the value, so it is left out too, whether the panel is open or not.
   const cellText = (td: HTMLElement) => {
     const copy = td.cloneNode(true) as HTMLElement
-    copy.querySelectorAll('[aria-hidden="true"]').forEach((el) => el.remove())
+    copy.querySelectorAll('[aria-hidden="true"], .details-popover').forEach((el) => el.remove())
     const text = copy.textContent?.trim() ?? ''
     return text !== '' ? text : (td.textContent ?? '')
   }
@@ -811,7 +815,8 @@ export function DataGrid<T>({
       }}
       onBlur={hideTip}
       onMouseOver={(event) => {
-        const td = (event.target as HTMLElement).closest<HTMLElement>('td[data-col]')
+        const target = event.target as HTMLElement
+        const td = target.closest(POPOVER_PANEL) ? null : target.closest<HTMLElement>('td[data-col]')
         if (tipTimer.current) clearTimeout(tipTimer.current)
         if (!td || !clipped(td)) { setTip(null); return }
         tipTimer.current = setTimeout(() => {

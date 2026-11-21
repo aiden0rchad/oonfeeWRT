@@ -308,11 +308,73 @@ describe('Radios', () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} }))
     try {
       render(<Radios />)
-      const trigger = await screen.findByRole('button', { name: 'Suggested channel for Gateway AP radio0' })
+      // Utilization is reported and the row's second fact is the RF scan, so the suggestion shares Details with it.
+      const trigger = await screen.findByRole('button', { name: 'Details for Gateway AP radio0' })
       fireEvent.click(trigger)
-      expect(screen.getByRole('dialog', { name: 'Suggested channel · Gateway AP radio0' })).toBeTruthy()
+      expect(screen.getByRole('dialog', { name: 'Details · Gateway AP radio0' })).toBeTruthy()
       const panel = screen.getByText(/Channel 44, score 91\.2\. Based on scan .*scan-v1 spectral overlap/).closest('div')!
       expect(within(panel).queryAllByRole('button', { name: /apply|use|set/i })).toHaveLength(0)
+      expect(api.scanRadio).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  // A list row draws the channel and one more fact (the RF scan where a radio can be scanned, else utilization), so
+  // Details carries every other reported reading, whether or not the table's fit at this width would have kept it.
+  it('puts every reading a list row does not draw behind its Details below 720 px', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} }))
+    const reading = (kinds: Record<string, number>) => api.stats.mockImplementation(async (kind: string) => ({
+      device_id: 7, kind, key: 'radio0', resolution: '5m',
+      points: kind in kinds ? [{ ts: Math.floor(Date.now() / 1000) - 60, avg: kinds[kind], min: kinds[kind], max: kinds[kind], cnt: 5 }] : [],
+    }))
+    const readings = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Details for Gateway AP radio0' }))
+      const dialog = screen.getByRole('dialog', { name: 'Details · Gateway AP radio0' })
+      return within(dialog).getAllByRole('listitem').map((item) => item.textContent)
+    }
+    try {
+      // The second fact is the RF scan: utilization is read in Details, with the signal.
+      reading({ radio_utilization_pct: 23.4, radio_signal_avg_dbm: -61 })
+      const view = render(<Radios />)
+      const scanned = await readings()
+      expect(scanned).toHaveLength(2)
+      expect(scanned[0]).toMatch(/^Utilization23/)
+      expect(scanned[1]).toMatch(/^Signal.*61/)
+      view.unmount()
+
+      // Only a signal, on a radio that cannot be scanned: the row shows utilization (unknown), Details the signal.
+      const unscanned = structuredClone(response)
+      unscanned.devices[0].radios[0].scan_capability = 'absent'
+      api.radios.mockResolvedValue(unscanned)
+      reading({ radio_signal_avg_dbm: -61 })
+      render(<Radios />)
+      const signalOnly = await readings()
+      expect(signalOnly).toHaveLength(1)
+      expect(signalOnly[0]).toMatch(/^Signal.*61/)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  // A list row's fact slot is one line and the row holds one 44 px target, so a radio that can be scanned shows the
+  // scan's state in the row and its Scan… in Details. Scan… there closes Details, opens the same confirmation, and
+  // focus comes back to Details when the confirmation is cancelled.
+  it('runs a scan from Details below 720 px, not from the row', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} }))
+    try {
+      render(<Radios />)
+      const details = await screen.findByRole('button', { name: 'Details for Gateway AP radio0' })
+      const list = details.closest('.dg')!
+      expect(within(list as HTMLElement).queryByRole('button', { name: 'Scan…' })).toBeNull()
+      fireEvent.click(details)
+      const panel = screen.getByRole('dialog', { name: 'Details · Gateway AP radio0' })
+      expect(within(panel).getByText(/^(No scan is stored\.|Latest scan )/)).toBeTruthy()
+      fireEvent.click(within(panel).getByRole('button', { name: 'Scan…' }))
+      expect(details.getAttribute('aria-expanded')).toBe('false')
+      expect(screen.getByRole('dialog', { name: /Scan Gateway AP · radio0/ })).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(document.activeElement).toBe(details))
       expect(api.scanRadio).not.toHaveBeenCalled()
     } finally {
       vi.unstubAllGlobals()

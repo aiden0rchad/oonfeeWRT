@@ -40,6 +40,9 @@ async function openPalette(page: Page) {
   return palette
 }
 
+/** Tab, as it reaches links and buttons. WebKit's plain Tab skips them, like Safari's default; Alt+Tab is its "every item" Tab. */
+const tabKey = (browserName: string, back = false) => `${back ? 'Shift+' : ''}${browserName === 'webkit' ? 'Alt+' : ''}Tab`
+
 // ---- measuring: WCAG 2.x relative luminance, computed here, not in the page ----
 
 type Rgb = [number, number, number]
@@ -338,7 +341,7 @@ function expectBackLinkOnScreen(geometry: BackLinkGeometry) {
 }
 
 for (const width of [320, 390]) {
-  test(`${width}px the back link is a whole 44 px target inside the 48 px bar, and its focus ring is all on screen`, async ({ page }) => {
+  test(`${width}px the back link is a whole 44 px target inside the 48 px bar, and its focus ring is all on screen`, async ({ page, browserName }) => {
     await page.setViewportSize({ width, height: 640 })
     for (const [path, title] of [['/settings?section=firmware', 'Firmware']] as const) {
       await page.goto(path)
@@ -346,7 +349,7 @@ for (const width of [320, 390]) {
       await page.waitForLoadState('networkidle')
       // Reached with the keyboard, so the ring is drawn: menu button, then the back link.
       await page.getByRole('button', { name: 'Open navigation', exact: true }).focus()
-      await page.keyboard.press('Tab')
+      await page.keyboard.press(tabKey(browserName))
       await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link')).toBeFocused()
       const geometry = await backLinkGeometry(page)
       expectBackLinkOnScreen(geometry)
@@ -707,7 +710,9 @@ test('the Adopt a device button opens the sheet, Escape closes it with its own h
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/devices?status=online')
   const open = page.locator('#main-content').getByRole('button', { name: 'Adopt a device' })
-  await open.click()
+  // By keyboard: a click does not focus a button in WebKit, so there would be no focus to return.
+  await open.focus()
+  await page.keyboard.press('Enter')
   await expect(page).toHaveURL(/\/adopt$/)
   const sheet = page.getByRole('dialog', { name: 'Adopt a device' })
   await expect(sheet).toBeVisible()
@@ -782,13 +787,13 @@ test.describe('the search field in the top bar', () => {
     await openPalette(page)
   })
 
-  test('reaching it with Tab opens the palette', async ({ page }) => {
+  test('reaching it with Tab opens the palette', async ({ page, browserName }) => {
     // Devices, not the dashboard: there the h1 is in the top bar, ahead of the search field in Tab order.
     await page.goto('/devices')
     const field = page.getByRole('button', { name: 'Search devices, clients and screens', exact: true })
     await expect(page.locator('.app-topbar h1')).toBeVisible()
     await page.locator('.app-topbar h1').focus()
-    for (let step = 0; step < 6 && !(await field.evaluate((node) => node === document.activeElement)); step++) await page.keyboard.press('Tab')
+    for (let step = 0; step < 6 && !(await field.evaluate((node) => node === document.activeElement)); step++) await page.keyboard.press(tabKey(browserName))
     await expect(page.locator('dialog.command-palette')).toBeVisible()
   })
 
@@ -1051,23 +1056,24 @@ test.describe('a top-bar disclosure opened over a device panel', () => {
     return panel
   }
 
-  test('the avatar menu takes Escape and Tab: Escape closes only the menu and returns focus to the avatar, a second Escape closes the panel', async ({ page }) => {
+  test('the avatar menu takes Escape and Tab: Escape closes only the menu and returns focus to the avatar, a second Escape closes the panel', async ({ page, browserName }) => {
     const panel = await openPanel(page, 1024)
     const avatar = page.getByRole('button', { name: /^Account menu:/ })
     const menu = page.getByRole('dialog', { name: 'Account', exact: true })
-    await avatar.click()
+    await avatar.focus()
+    await page.keyboard.press('Enter')
     await expect(menu).toBeVisible()
     await expect(avatar).toBeFocused()
 
     // Tab walks the menu's items; the panel's trap does not take focus or close the menu.
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(tabKey(browserName))
     await expect(menu.getByRole('link', { name: 'My account', exact: true })).toBeFocused()
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(tabKey(browserName))
     await expect(menu.getByRole('group', { name: 'Theme' }).getByRole('radio', { checked: true })).toBeFocused()
     await expect(menu).toBeVisible()
-    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press(tabKey(browserName, true))
     await expect(menu.getByRole('link', { name: 'My account', exact: true })).toBeFocused()
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(tabKey(browserName))
     await expect(menu.getByRole('group', { name: 'Theme' }).getByRole('radio', { checked: true })).toBeFocused()
 
     await page.keyboard.press('Escape')
@@ -1076,7 +1082,7 @@ test.describe('a top-bar disclosure opened over a device panel', () => {
     await expect(avatar).toBeFocused()
 
     // The menu is closed: the panel's trap is back and the next Tab goes into the panel.
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(tabKey(browserName))
     await expect(panel.locator(':focus')).toHaveCount(1)
     await page.keyboard.press('Escape')
     await expect(panel).toHaveCount(0)
@@ -1104,7 +1110,10 @@ test.describe('a top-bar disclosure opened over a device panel', () => {
       const panel = await openPanel(page, width)
       const field = page.getByRole('button', { name: 'Search devices, clients and screens', exact: true })
       const palette = page.locator('dialog.command-palette')
-      await field.click()
+      // By keyboard, so focus has somewhere to return (a click does not focus a button in WebKit).
+      // From 720 px focus alone opens the palette; below that Enter does.
+      await field.focus()
+      if (width < 720) await page.keyboard.press('Enter')
       await expect(palette).toBeVisible()
       await expect(page.getByRole('combobox', { name: 'Search screens, devices and clients' })).toBeFocused()
 

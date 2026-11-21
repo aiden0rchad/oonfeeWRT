@@ -500,7 +500,7 @@ test('mobile navigation traps focus, supports Escape, and reaches the new worksp
   expect(unexpected).toEqual([])
 })
 
-test('controller update modal traps focus, survives delayed dashboard data, snoozes on Escape, and deep-links in both themes', async ({ page }) => {
+test('controller update modal traps focus, survives delayed dashboard data, snoozes on Escape, and deep-links in both themes', { tag: '@webkit' }, async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 })
   // System preference: the shell follows it until a person chooses.
   await page.emulateMedia({ colorScheme: 'dark' })
@@ -1220,7 +1220,7 @@ async function contrastRatio(locator: Locator) {
 
 for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900 }]) {
   for (const theme of ['dark', 'light'] as const) {
-    test(`${viewport.width}x${viewport.height} ${theme} Dashboard fits and discloses by keyboard`, async ({ page }) => {
+    test(`${viewport.width}x${viewport.height} ${theme} Dashboard fits and discloses by keyboard`, { tag: '@webkit' }, async ({ page }) => {
       await page.setViewportSize(viewport)
       const unexpectedRequests = await installControllerFixture(page)
       await page.goto('/')
@@ -1301,12 +1301,13 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1440, height: 900
 // A details popover opens beside the control that opened it (under it, or over it when there is no room under it),
 // inside the window, not at the window's top right corner, and on a phone too: no bottom sheet that covers its trigger.
 for (const width of [1440, 390, 320]) {
-  test(`${width}px a details popover opens beside its trigger`, async ({ page }) => {
+  test(`${width}px a details popover opens beside its trigger`, { tag: '@webkit' }, async ({ page }) => {
     await page.setViewportSize({ width, height: width > 720 ? 900 : 700 })
     const unexpectedRequests = await installControllerFixture(page)
     const cases = [
       { path: '/', trigger: 'Impact & consent', panel: 'Speed test impact & consent' },
       { path: '/', trigger: 'How is this measured?', panel: 'How the internet figures are measured' },
+      { path: '/', trigger: 'How are these counted?', panel: 'How the access point figures are counted' },
       { path: '/settings', trigger: 'Why? About the site identity', panel: 'Site identity' },
     ]
     for (const { path, trigger: name, panel: title } of cases) {
@@ -1358,9 +1359,10 @@ async function scrollTriggerBy(page: Page, name: string, dy: number) {
 }
 
 // While its trigger is in sight the panel follows it and stays inside the window, Close included; once the trigger
-// scrolls out of sight the panel closes and gives focus back to the trigger without scrolling the page back.
+// scrolls out of sight the panel closes without scrolling the page back, and focus goes to a control in sight near
+// the trigger, not to the unseen trigger.
 for (const width of [1440, 390]) {
-  test(`${width}px a details popover stays in the window while scrolled and closes when its trigger leaves`, async ({ page }) => {
+  test(`${width}px a details popover stays in the window while scrolled and closes when its trigger leaves`, { tag: '@webkit' }, async ({ page }) => {
     await page.setViewportSize({ width, height: 700 })
     const unexpectedRequests = await installControllerFixture(page)
     await page.goto('/')
@@ -1401,8 +1403,20 @@ for (const width of [1440, 390]) {
     // It started over the trigger, near the window's foot, and followed it up under it.
     expect(panelAbove).toBe(true)
     await expect(panel).toBeHidden()
-    await expect(trigger).toBeFocused()
-    // It closed only once the trigger had gone, and focus did not scroll it back.
+    await expect(trigger).not.toBeFocused()
+    // Focus is on a control the reader can see, and its ring shows.
+    const focused = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null
+      if (!el || el === document.body) return null
+      const r = el.getBoundingClientRect()
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return { drawn: !!hit && el.contains(hit), top: r.top, bottom: r.bottom, ring: el.matches(':focus-visible') }
+    })
+    expect(focused, 'a focused control').not.toBeNull()
+    expect(focused!.drawn && focused!.ring, JSON.stringify(focused)).toBe(true)
+    expect(focused!.top).toBeGreaterThanOrEqual(clipTop - 0.5)
+    expect(focused!.bottom).toBeLessThanOrEqual(height + 0.5)
+    // It closed only once the trigger had gone, and closing did not scroll it back.
     const t = (await trigger.boundingBox())!
     expect(t.y + t.height, `trigger ${JSON.stringify(t)} against a clip at ${clipTop}`).toBeLessThanOrEqual(clipTop + 0.5)
     expect(t.y + t.height).toBeGreaterThan(clipTop - 41)
@@ -1411,37 +1425,48 @@ for (const width of [1440, 390]) {
 }
 
 // A sticky header (or any bar drawn on top) can cover a trigger whose box still lies inside its scroll box. Half
-// covered, the trigger still shows and the panel stays; wholly covered, the panel closes and focus goes back to it.
-test('1440px a details popover closes when something drawn on top covers its trigger', async ({ page }) => {
+// covered, or all but a thin strip, the trigger still shows and the panel stays; wholly covered, the panel closes and
+// focus goes back to the trigger, moved just clear of the bar so its focus ring can be seen.
+test('1440px a details popover closes when something drawn on top covers its trigger', { tag: '@webkit' }, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   const unexpectedRequests = await installControllerFixture(page)
   await page.goto('/')
   const title = 'How the internet figures are measured'
   const trigger = page.getByRole('button', { name: 'How is this measured?', exact: true })
+  // Room above the trigger, so the page can scroll it out from under the bar.
+  await roomToScroll(page, 'How is this measured?')
   await trigger.evaluate((button) => button.scrollIntoView({ block: 'center' }))
   await trigger.focus()
   await page.keyboard.press('Enter')
   const panel = page.getByRole('dialog', { name: title })
   await expect(panel.getByRole('button', { name: `Close ${title}` })).toBeFocused()
-  // A bar over the trigger's top half, or all of it, then a scroll event as a moving header would give.
+  // A bar over part of the trigger from its top, or all of it, then a scroll event as a moving header would give.
   const cover = (fraction: number) => trigger.evaluate((button, f) => {
     const r = button.getBoundingClientRect()
     const bar = document.querySelector<HTMLDivElement>('#cover-bar') ?? document.body.appendChild(Object.assign(document.createElement('div'), { id: 'cover-bar' }))
     Object.assign(bar.style, { position: 'fixed', zIndex: '30', left: '0', right: '0', top: `${r.top - 4}px`, height: `${4 + r.height * f}px`, background: 'gray' })
     window.dispatchEvent(new Event('scroll'))
   }, fraction)
-  await cover(0.5)
-  await page.waitForTimeout(100)
-  await expect(panel).toBeVisible()
+  for (const fraction of [0.5, 0.88]) {
+    await cover(fraction)
+    await page.waitForTimeout(100)
+    await expect(panel, `trigger ${fraction * 100}% covered`).toBeVisible()
+  }
   await cover(1.2)
   await expect(panel).toBeHidden()
   await expect(trigger).toBeFocused()
+  expect(await trigger.evaluate((button) => {
+    const r = button.getBoundingClientRect()
+    const bar = document.querySelector('#cover-bar')!.getBoundingClientRect()
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+    return { clear: r.top >= bar.bottom, drawn: !!hit && button.contains(hit), ring: button.matches(':focus-visible') }
+  })).toEqual({ clear: true, drawn: true, ring: true })
   expect(unexpectedRequests).toEqual([])
 })
 
 // A mouse-opened panel waits for the pointer to cross the gap between trigger and panel, slowly, whichever side the
 // panel opened on; leaving for good closes it.
-test('1440px a mouse-opened popover survives a slow crossing to its panel', async ({ page }) => {
+test('1440px a mouse-opened popover survives a slow crossing to its panel', { tag: '@webkit' }, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   const unexpectedRequests = await installControllerFixture(page)
   for (const [path, name, title, edge] of [
@@ -1474,7 +1499,40 @@ test('1440px a mouse-opened popover survives a slow crossing to its panel', asyn
   expect(unexpectedRequests).toEqual([])
 })
 
-test.describe('details popover on a coarse pointer', () => {
+// A long panel scrolls inside itself while its title and Close stay put; Close, reached after that scroll, closes it
+// and gives focus back to the trigger. Both anchored panels: the shared details popover and the speed-test one.
+test('320px Close in a popover scrolled inside itself stays in place and closes it', { tag: '@webkit' }, async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 480 })
+  const unexpectedRequests = await installControllerFixture(page)
+  for (const [name, title, closeName] of [
+    ['Impact & consent', 'Speed test impact & consent', 'Close speed test impact and consent'],
+    ['How is this measured?', 'How the internet figures are measured', 'Close How the internet figures are measured'],
+  ] as const) {
+    await page.goto('/')
+    const trigger = page.getByRole('button', { name, exact: true })
+    await trigger.scrollIntoViewIfNeeded()
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    const panel = page.getByRole('dialog', { name: title })
+    const close = panel.getByRole('button', { name: closeName })
+    await expect(close).toBeFocused()
+    const before = (await close.boundingBox())!
+    const scrolled = await panel.evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+      return el.scrollTop
+    })
+    expect(scrolled, `${title} is long enough to scroll at 320 x 480`).toBeGreaterThan(40)
+    const after = (await close.boundingBox())!
+    expect(Math.abs(after.y - before.y), `${title}: Close moved from ${before.y} to ${after.y}`).toBeLessThanOrEqual(1)
+    // A real pointer press: Close must be what is drawn at that point, not text scrolled over it.
+    await close.click()
+    await expect(panel).toBeHidden()
+    await expect(trigger).toBeFocused()
+  }
+  expect(unexpectedRequests).toEqual([])
+})
+
+test.describe('details popover on a coarse pointer', { tag: '@webkit' }, () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
   // Both the control that opens the panel and its close button take a finger: a 44 px square around each one's
@@ -1537,7 +1595,7 @@ for (const width of [1440, 390]) {
   })
 }
 
-test('Dashboard keeps keyboard focus on a moved section when the width crosses 1024 px', async ({ page }) => {
+test('Dashboard keeps keyboard focus on a moved section when the width crosses 1024 px', { tag: '@webkit' }, async ({ page }) => {
   const unexpectedRequests = await installControllerFixture(page)
   const section = (name: string) => page.getByRole('region', { name, exact: true })
   const controls = [
@@ -1548,6 +1606,8 @@ test('Dashboard keeps keyboard focus on a moved section when the width crosses 1
     for (const [from, to] of [[1024, 1023], [1023, 1024]]) {
       await page.setViewportSize({ width: from, height: 800 })
       await page.goto('/')
+      // On load the app moves focus to the headline in a timer; let it land first so it cannot take focus back.
+      await expect(page.locator('h1.dash-headline')).toBeFocused()
       await control().focus()
       await expect(control()).toBeFocused()
       await page.setViewportSize({ width: to, height: 800 })
@@ -1610,7 +1670,7 @@ test('Internet chart time labels thin out instead of overflowing when text is do
   expect(unexpectedRequests).toEqual([])
 })
 
-test('Dashboard text keeps clear of itself when text is doubled at 320 px', async ({ page }) => {
+test('Dashboard text keeps clear of itself when text is doubled at 320 px', { tag: '@webkit' }, async ({ page }) => {
   const unexpectedRequests = await installControllerFixture(page)
   // Rows long enough to wrap at this width, in both lists.
   const wrapping = 'fixture.warning that takes several lines to tell at this width'
@@ -1967,6 +2027,89 @@ test('Topology overlay panel closes with Escape and leaves the map clickable', a
   await expect(page.getByRole('list', { name: 'Not currently placed' }).getByText('Internet')).toBeVisible()
   await label.click()
   await expect(dialog).toBeVisible()
+  expect(unexpectedRequests).toEqual([])
+})
+
+// A group too big for the canvas: opening it keeps the group (and its focus ring) in view rather than scrolling to
+// its first client, and each client reached by the arrow keys is drawn clear of the legend and zoom controls that
+// lie over the canvas's foot.
+test('1280px a Topology client group too big for the canvas stays in sight by keyboard', { tag: '@webkit' }, async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  const clients = Array.from({ length: 24 }, (_, i) => ({ id: `client:${i + 1}`, kind: 'client', name: `Laptop ${i + 1}`, synthetic: false }))
+  const crowded = {
+    ...topology,
+    nodes: [...topology.nodes.filter((node) => node.kind !== 'client'), ...clients],
+    edges: [...topology.edges, ...clients.map((client, i) => ({
+      ...topology.edges[0], id: 100 + i, child_id: client.id, parent_id: 'device:2', parent_port: 'phy0-ap0', medium: 'wireless',
+    }))],
+  }
+  const unexpectedRequests = await installControllerFixture(page, crowded)
+  await page.goto('/topology')
+  const clear = () => page.evaluate(() => {
+    const item = document.activeElement!
+    const r = item.getBoundingClientRect()
+    const canvas = document.querySelector('.topology-viewport')!.getBoundingClientRect()
+    const foot = Math.min(...['.topology-legend', '.topology-zoom'].map((s) => document.querySelector(s)!.getBoundingClientRect().top))
+    const name = item.getAttribute('aria-label')!.split(',')[0]
+    return r.top >= canvas.top && r.left >= canvas.left && r.right <= canvas.right && r.bottom <= foot ? name : `${name} hidden`
+  })
+  const group = page.getByRole('treeitem', { name: /^24 clients/ })
+  await group.focus()
+  await page.keyboard.press('Enter')
+  await expect(group).toHaveAttribute('aria-expanded', 'true')
+  await expect.poll(clear).toBe('24 clients')
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(clear).toBe('Laptop 1')
+  for (let i = 2; i <= 24; i++) {
+    await page.keyboard.press('ArrowDown')
+    await expect.poll(clear).toBe(`Laptop ${i}`)
+  }
+  await page.keyboard.press('Home')
+  await expect.poll(clear).toBe('Laptop 1')
+  expect(unexpectedRequests).toEqual([])
+})
+
+// On a phone at the highest map zoom one node is wider than the canvas. Focus reached by the arrow keys still lands on
+// a node whose start (its name, the focus ring's leading edge) is in the canvas and which sits clear of the legend and
+// zoom controls: the axis the node fits is scrolled as usual, the other brings in its start.
+test('320px at 200% map zoom a focused Topology node wider than the canvas shows its start above the legend', { tag: '@webkit' }, async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 })
+  const clients = Array.from({ length: 6 }, (_, i) => ({ id: `client:${i + 1}`, kind: 'client', name: `Laptop ${i + 1}`, synthetic: false }))
+  const crowded = {
+    ...topology,
+    nodes: [...topology.nodes.filter((node) => node.kind !== 'client'), ...clients],
+    edges: [...topology.edges, ...clients.map((client, i) => ({
+      ...topology.edges[0], id: 100 + i, child_id: client.id, parent_id: 'device:2', parent_port: 'phy0-ap0', medium: 'wireless',
+    }))],
+  }
+  const unexpectedRequests = await installControllerFixture(page, crowded)
+  await page.goto('/topology')
+  // A phone opens the link list; the map is one press away.
+  await page.getByRole('button', { name: 'View as map' }).click()
+  const zoomIn = page.getByRole('button', { name: 'Zoom in' })
+  while (await zoomIn.isEnabled()) await zoomIn.click()
+  const shown = () => page.evaluate(() => {
+    const item = document.activeElement!
+    const r = item.getBoundingClientRect()
+    const canvas = document.querySelector('.topology-viewport')!.getBoundingClientRect()
+    const foot = Math.min(...['.topology-legend', '.topology-zoom'].map((s) => document.querySelector(s)!.getBoundingClientRect().top))
+    const name = item.getAttribute('aria-label')!.split(',')[0]
+    const wide = r.width > canvas.width
+    return wide && r.left >= canvas.left && r.left + 48 <= canvas.right && r.top >= canvas.top && r.bottom <= foot ? name : `${name} hidden`
+  })
+  const group = page.getByRole('treeitem', { name: /^6 clients/ })
+  await group.focus()
+  await page.keyboard.press('Enter')
+  await expect(group).toHaveAttribute('aria-expanded', 'true')
+  await expect.poll(shown).toBe('6 clients')
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(shown).toBe('Laptop 1')
+  for (let i = 2; i <= 6; i++) {
+    await page.keyboard.press('ArrowDown')
+    await expect.poll(shown).toBe(`Laptop ${i}`)
+  }
+  await page.keyboard.press('ArrowLeft')
+  await expect.poll(shown).toBe('6 clients')
   expect(unexpectedRequests).toEqual([])
 })
 
@@ -2443,7 +2586,7 @@ test('390x844 responsive routes keep controls and state in view', async ({ page 
   expect(unexpectedRequests).toEqual([])
 })
 
-test('320px narrow dashboard, Logs pager, and Channel Plan do not clip', async ({ page }) => {
+test('320px narrow dashboard, Logs pager, and Channel Plan do not clip', { tag: '@webkit' }, async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 })
   const unexpectedRequests = await installControllerFixture(page)
 
@@ -3402,7 +3545,7 @@ for (const width of [768, 1024, 1440]) {
   })
 }
 
-test('390px the Suggestion popover wraps its text inside the panel', async ({ page }) => {
+test('390px the Suggestion popover wraps its text inside the panel', { tag: '@webkit' }, async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await installControllerFixture(page)
   const withSuggestion = structuredClone(radios)
@@ -3415,6 +3558,37 @@ test('390px the Suggestion popover wraps its text inside the panel', async ({ pa
   const panel = page.getByRole('dialog', { name: 'Suggested channel · Fixture AP radio0' })
   await expect(panel).toBeVisible()
   expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+})
+
+// A list row's fact slot is one 16 px line and the row holds one 44 px target: a radio that can be scanned shows its
+// scan's state in the row, and Scan… (a whole button, inside the panel) in its Details, which opens the same
+// confirmation.
+test('390px a phone Radios row keeps Scan… in Details, whole and working', { tag: '@webkit' }, async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const unexpectedRequests = await installControllerFixture(page, topology, { statistics: true })
+  const scannable = structuredClone(radios)
+  Object.assign(scannable.devices[0].radios[0], {
+    interfaces: [{ name: 'phy0-ap0', mode: 'ap' }], scan_capability: 'present',
+    latest_scan: { id: 2, status: 'completed', started_at: 1_788_000_000_000, finished_at: 1_788_000_030_000 },
+  })
+  await page.route('**/api/v1/radios', (route) => route.fulfill({ status: 200, json: scannable }))
+  await page.goto('/radios')
+  const details = page.getByRole('button', { name: 'Details for Fixture AP radio0' })
+  await expect(details).toBeVisible()
+  await expect(page.locator('tr[data-row]').getByRole('button', { name: 'Scan…' })).toHaveCount(0)
+  await details.click()
+  const panel = page.getByRole('dialog', { name: 'Details · Fixture AP radio0' })
+  const scan = panel.getByRole('button', { name: 'Scan…' })
+  await expect(scan).toBeVisible()
+  const [p, s] = await Promise.all([panel.boundingBox(), scan.boundingBox()])
+  expect(s!.y >= p!.y && s!.y + s!.height <= p!.y + p!.height && s!.x >= p!.x && s!.x + s!.width <= p!.x + p!.width).toBe(true)
+  expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await scan.click()
+  await expect(panel).toBeHidden()
+  await expect(page.getByRole('dialog', { name: /Scan Fixture AP · radio0/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await expect(details).toBeFocused()
+  expect(unexpectedRequests).toEqual([])
 })
 
 /** The fixture radio with one stored scan rolled up, with the values the controller computes for it: a −50 dBm 20 MHz
@@ -3719,7 +3893,7 @@ for (const width of [720, 768, 900]) {
 test.describe('radio list rows on a coarse pointer', () => {
   test.use({ hasTouch: true, isMobile: true })
   for (const width of [320, 390]) {
-    test(`${width}px a radio's suggestion and readings sit behind one 44 px control`, async ({ page }) => {
+    test(`${width}px a radio's suggestion and readings sit behind one 44 px control`, { tag: '@webkit' }, async ({ page }) => {
       await page.setViewportSize({ width, height: 844 })
       await installControllerFixture(page, topology, { statistics: true })
       const both = structuredClone(radios)

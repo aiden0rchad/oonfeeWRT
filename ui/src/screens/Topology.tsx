@@ -578,7 +578,12 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
   const fitScale = () => {
     const viewport = viewportRef.current
     if (!viewport || viewport.clientWidth === 0) return 1
-    return Math.min(1, (viewport.clientWidth - 16) / layout.width, (viewport.clientHeight - 16) / layout.height)
+    // The world's padding keeps the drawing clear of the "Not currently placed" handle above and the legend and
+    // zoom controls below; a fitted drawing fits between them.
+    const world = viewport.querySelector<HTMLElement>('.topology-world')
+    const style = world ? getComputedStyle(world) : null
+    const pad = style ? parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) : 0
+    return Math.min(1, (viewport.clientWidth - 16) / layout.width, (viewport.clientHeight - 16 - pad) / layout.height)
   }
   const fit = () => setZoom(Math.max(ZOOM_MIN, Math.round(fitScale() * 100) / 100))
 
@@ -722,9 +727,12 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
     else show(`link:${link.edges[0].id}`)
   }
 
+  // A group just opened, whose clients are scrolled into view once they are drawn.
+  const reveal = useRef<string | null>(null)
   const toggleGroup = (group: MapNode) => {
     const parent = group.parent
     if (!parent) return
+    if (!expanded.has(parent)) reveal.current = group.id
     setExpanded((current) => {
       const next = new Set(current)
       if (next.has(parent)) next.delete(parent)
@@ -732,6 +740,51 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
       return next
     })
   }
+  // Scrolls the map by no more than it takes to show these nodes clear of the canvas's edges and of the legend and
+  // zoom controls drawn over its foot, at the zoom the reader chose. False, and nothing scrolled, when they cannot
+  // all be shown at once. With `eachAxis` (one node, focused) each axis is scrolled on its own: one the node does not
+  // fit (a wide node on a phone at a high zoom) brings in its start, so its name and the focus ring's leading edge show,
+  // and the other still clears the legend; true unless the node is not drawn.
+  const revealNodes = (ids: string[], eachAxis = false) => {
+    const viewport = viewportRef.current
+    if (!viewport) return false
+    let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity]
+    for (const id of ids) {
+      const position = layout.positions.get(id)
+      if (!position) continue
+      minX = Math.min(minX, position.x - NODE_W / 2)
+      maxX = Math.max(maxX, position.x + NODE_W / 2)
+      minY = Math.min(minY, position.y - NODE_H / 2)
+      maxY = Math.max(maxY, position.y + NODE_H / 2)
+    }
+    if (minX > maxX) return false
+    const sizer = viewport.querySelector<HTMLElement>('.topology-sizer')
+    const legend = viewport.parentElement?.querySelector<HTMLElement>('.topology-legend')
+    const under = legend ? Math.max(0, viewport.getBoundingClientRect().bottom - legend.getBoundingClientRect().top) : 0
+    const MARGIN = 16
+    const ox = sizer?.offsetLeft ?? 0
+    const oy = sizer?.offsetTop ?? 0
+    const [left, right] = [ox + minX * zoom - MARGIN, ox + maxX * zoom + MARGIN]
+    const [top, bottom] = [oy + minY * zoom - MARGIN, oy + maxY * zoom + MARGIN + under]
+    const fitsX = right - left <= viewport.clientWidth
+    const fitsY = bottom - top <= viewport.clientHeight
+    if (!eachAxis && (!fitsX || !fitsY)) return false
+    const into = (from: number, to: number, scroll: number, size: number, fits: boolean) =>
+      !fits ? Math.max(0, from) : from < scroll ? Math.max(0, from) : to > scroll + size ? to - size : scroll
+    viewport.scrollLeft = into(left, right, viewport.scrollLeft, viewport.clientWidth, fitsX)
+    viewport.scrollTop = into(top, bottom, viewport.scrollTop, viewport.clientHeight, fitsY)
+    return true
+  }
+  // The opened group and its clients are scrolled into view: a new branch drawn off the edge, or under the legend,
+  // would otherwise go unseen. A branch too big for the canvas brings the group itself into view, so the focus
+  // ring stays in sight; the reader arrows on from there. Focus stays where it is.
+  useLayoutEffect(() => {
+    const id = reveal.current
+    const group = id ? map.nodes.get(id) : undefined
+    if (!id || !group?.children.length) return
+    reveal.current = null
+    if (!revealNodes([id, ...group.children])) revealNodes([id], true)
+  }, [map, layout, zoom])
 
   // ---- the keyboard model of the tree (4.6) ----
 
@@ -740,12 +793,15 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
     const node = map.nodes.get(id)
     return node?.parent ? map.nodes.get(node.parent)!.children : map.roots
   }
+  // The node focused by the keyboard is brought clear of the legend too, not only inside the canvas.
   const focusItem = (id: string | undefined) => {
     if (!id) return
     setActiveID(id)
     requestAnimationFrame(() => {
       const item = Array.from(pageRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []).find((el) => el.dataset.mapId === id)
-      item?.focus()
+      if (!item) return
+      item.focus({ preventScroll: true })
+      if (!revealNodes([id], true)) item.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     })
   }
   const activate = (id: string) => {
@@ -818,7 +874,9 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
   const unplaced = data ? map.unplaced : []
 
   const linkLabelOf = (link: MapLink) => {
-    const parent = map.nodes.get(link.parent)
+    // An open group's clients hang from the group in the drawing, but their link is to the group's parent.
+    let parent = map.nodes.get(link.parent)
+    if (parent?.kind === 'clients' && parent.parent) parent = map.nodes.get(parent.parent)
     const name = parent?.node ? subjectOf(parent.node).name : ''
     return [`linked to ${name}`, link.port && `on ${link.port}`, confidenceWords[link.confidence].toLowerCase()].filter(Boolean).join(', ')
   }

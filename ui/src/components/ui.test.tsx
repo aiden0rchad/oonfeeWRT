@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
-import { Banner, Button, HOVER_DISMISS_GRACE_MS, Notice, Status, Unknown } from './ui'
+import { Banner, Button, DetailsPopover, HOVER_DISMISS_GRACE_MS, Notice, Status, Unknown } from './ui'
 import { axisLabels, widenTo } from './Chart'
 import { axisPercent } from '../lib/format'
 
@@ -304,6 +304,110 @@ describe('Unknown', () => {
     expect(screen.getByRole('tooltip').textContent).toBe('the source did not answer')
     fireEvent.blur(trigger)
     expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+})
+
+// A popover inside a fixed box (a sheet, a docked panel) is clipped by that box's own overflow, and by nothing above
+// it: no ancestor of a fixed box scrolls it. happy-dom has no layout, so each box's rectangle is given here and the
+// check rests on those boxes alone (there is nothing to probe for what is drawn on top). happy-dom also reports no
+// overflow value, so every box counts as clipping: a box not named here gets a rectangle that clips nothing.
+describe('DetailsPopover inside a fixed box', () => {
+  const rects = new Map<string, { top: number; bottom: number }>()
+  afterEach(() => {
+    vi.restoreAllMocks()
+    rects.clear()
+    delete (document.documentElement as { clientWidth?: unknown }).clientWidth
+  })
+
+  function mount() {
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1280 })
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(240)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const r = rects.get(this.dataset.box ?? (this.matches('.details-popover-trigger') ? 'trigger' : '')) ?? { top: -1e5, bottom: 1e5 }
+      return { x: 0, y: r.top, left: 0, right: 400, width: 400, top: r.top, bottom: r.bottom, height: r.bottom - r.top, toJSON: () => ({}) } as DOMRect
+    })
+    render(
+      <div data-box="page" style={{ overflow: 'hidden' }}>
+        <div data-box="sheet" style={{ position: 'fixed', overflow: 'auto' }}>
+          <DetailsPopover triggerLabel="Why?" title="Reason">The source did not answer.</DetailsPopover>
+          <button type="button" data-box="neighbour">Next row</button>
+          <button type="button" data-box="far">Earlier row</button>
+        </div>
+      </div>,
+    )
+    const trigger = screen.getByRole('button', { name: 'Why?' })
+    // By keyboard (no click detail), so focus goes into the panel and has somewhere to come back from.
+    fireEvent.click(trigger, { detail: 0 })
+    return trigger
+  }
+  const moveTrigger = (top: number) => {
+    rects.set('trigger', { top, bottom: top + 20 })
+    fireEvent.scroll(document.querySelector('[data-box="sheet"]')!)
+  }
+
+  it('closes when the trigger scrolls out of the fixed box itself, giving focus to a control still in it', async () => {
+    rects.set('page', { top: 0, bottom: 2000 })
+    rects.set('sheet', { top: 100, bottom: 300 })
+    rects.set('trigger', { top: 150, bottom: 170 })
+    rects.set('neighbour', { top: 260, bottom: 280 })
+    const trigger = mount()
+    const close = screen.getByRole('button', { name: 'Close Reason' })
+    await waitFor(() => expect(document.activeElement).toBe(close))
+    moveTrigger(200)
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    // Below the sheet's foot but well inside the window: the sheet's own overflow hides it. The reader's scroll is
+    // kept, so focus goes to the control in sight rather than to the unseen trigger.
+    moveTrigger(320)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Next row' }))
+  })
+
+  it('gives focus back to the unseen trigger only when no other control is in sight', async () => {
+    rects.set('page', { top: 0, bottom: 2000 })
+    rects.set('sheet', { top: 100, bottom: 300 })
+    rects.set('trigger', { top: 150, bottom: 170 })
+    rects.set('neighbour', { top: 340, bottom: 360 })
+    const trigger = mount()
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close Reason' })))
+    moveTrigger(320)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('gives focus to a control seen whole rather than a nearer one cut off by the box', async () => {
+    rects.set('page', { top: 0, bottom: 2000 })
+    rects.set('sheet', { top: 100, bottom: 300 })
+    rects.set('trigger', { top: 150, bottom: 170 })
+    // Nearer to where the trigger went, but its foot runs past the sheet's: only its top 30 px show.
+    rects.set('neighbour', { top: 270, bottom: 310 })
+    rects.set('far', { top: 200, bottom: 220 })
+    const trigger = mount()
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close Reason' })))
+    moveTrigger(320)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Earlier row' }))
+  })
+
+  it('takes a control seen at its middle when none is seen whole, but not one of which only a sliver shows', async () => {
+    rects.set('page', { top: 0, bottom: 2000 })
+    rects.set('sheet', { top: 100, bottom: 300 })
+    rects.set('trigger', { top: 150, bottom: 170 })
+    rects.set('neighbour', { top: 290, bottom: 310 }) // 10 px show: its middle is at the sheet's foot
+    rects.set('far', { top: 60, bottom: 160 }) // its lower 60 px show, middle included
+    const trigger = mount()
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close Reason' })))
+    moveTrigger(320)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Earlier row' }))
+  })
+
+  it('ignores the clip of a box above the fixed one, which does not scroll it', () => {
+    rects.set('page', { top: 0, bottom: 50 })
+    rects.set('sheet', { top: 100, bottom: 300 })
+    rects.set('trigger', { top: 150, bottom: 170 })
+    const trigger = mount()
+    moveTrigger(160)
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
   })
 })
 

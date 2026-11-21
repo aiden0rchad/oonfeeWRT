@@ -164,6 +164,9 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 	results, err := c.Batch(ctx, invs)
 	end := p.c.now()
 	snap.Duration = end.Sub(start)
+	if err == nil {
+		snap.AnsweredBy = end
+	}
 	if !end.Before(start) {
 		snap.RouterClockAt = start.Add(end.Sub(start) / 2)
 	}

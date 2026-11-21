@@ -20,16 +20,26 @@ import (
 const wqDevice = int64(7)
 const wqBucket = int64(1_787_000_100_000)
 
+// wqPoll is the identity of the bucket's first poll; its polls follow it.
+const wqPoll = int64(1_000_001)
+
+// wqRow is an input three of the bucket's polls recorded, in one flush.
 func wqRow(kind telemetry.Kind, key string, avg float64) store.ObservabilityRollup {
 	return store.ObservabilityRollup{DeviceID: wqDevice, Kind: string(kind), Key: key, TS: wqBucket,
-		Avg: avg, Min: avg, Max: avg, Cnt: 3}
+		Avg: avg, Min: avg, Max: avg, Cnt: 3, PollFirst: wqPoll, PollLast: wqPoll + 2}
 }
 
 // wqSplit is the bucket's record of its polls: cnt of them, every one with a
 // complete per-radio split when min is 1, at least one without when 0.
 func wqSplit(cnt int, min float64) store.ObservabilityRollup {
 	return store.ObservabilityRollup{DeviceID: wqDevice, Kind: string(telemetry.KindPollRadioSplit), TS: wqBucket,
-		Avg: min, Min: min, Max: 1, Cnt: cnt}
+		Avg: min, Min: min, Max: 1, Cnt: cnt, PollFirst: wqPoll, PollLast: wqPoll + int64(cnt) - 1}
+}
+
+// wqPolls sets the span of polls that wrote a row and how many there were.
+func wqPolls(row store.ObservabilityRollup, first, last int64) store.ObservabilityRollup {
+	row.PollFirst, row.PollLast, row.Cnt = first, last, int(last-first+1)
+	return row
 }
 
 // wqResplit replaces the bucket's poll record.
@@ -172,8 +182,9 @@ func TestWiFiQualityPlacesNoReadingOnARadioSomePollDidNotCount(t *testing.T) {
 // counts of other series cannot stand in for the bucket's polls: here one
 // poll split the clients per radio and read experience while another did
 // neither, and every radio series still counts 1. Only the bucket's own poll
-// record can say not every poll split; a bucket without it (recorded before
-// it existed) has unknown coverage and places nothing.
+// record can say not every poll split; a bucket without it, or with one that
+// does not say which polls wrote it (recorded before either existed), has
+// unknown coverage and places nothing.
 func TestWiFiQualityCoverageNeedsTheBucketsPollRecord(t *testing.T) {
 	sparse := func() ([]store.ObservabilityRollup, []model.TopologyEdge, wifiInventory) {
 		rows, edges, inventory := wqHealthy()
@@ -181,7 +192,7 @@ func TestWiFiQualityCoverageNeedsTheBucketsPollRecord(t *testing.T) {
 			return row.Key == "radio1" || row.Key == "02:00:00:00:00:02" || row.Kind == string(telemetry.KindPollRadioSplit)
 		})
 		for i := range rows {
-			rows[i].Cnt = 1
+			rows[i] = wqPolls(rows[i], wqPoll, wqPoll)
 		}
 		inventory.states = inventory.states[:1]
 		return rows, edges[:1], inventory
@@ -201,19 +212,104 @@ func TestWiFiQualityCoverageNeedsTheBucketsPollRecord(t *testing.T) {
 	if ap.Score != nil || ap.ClientsCovered != 0 || !strings.Contains(r.Reason, "holds no record") {
 		t.Fatalf("no poll record: score %v covered %d radio0 %+v", deref(ap.Score), ap.ClientsCovered, r)
 	}
-	// A bucket that mixes polls from before the record existed with one
-	// after: the old poll left an experience reading and nothing else, the new
-	// one split and counted the radio. The record says one poll, but the
-	// reading was counted by two, so the record does not cover it.
+	// Rows written before poll identities were stored: the counts agree, but
+	// nothing says the same polls wrote them.
 	rows, edges, inventory = sparse()
+	legacy := wqSplit(1, 1)
+	legacy.PollFirst, legacy.PollLast = 0, 0
 	for i := range rows {
-		if rows[i].Kind == string(telemetry.KindStaExperienceWiFiV1) {
-			rows[i].Cnt = 2
+		rows[i].PollFirst, rows[i].PollLast = 0, 0
+	}
+	ap = wqBuild(append(rows, legacy), edges, true, inventory)
+	if r := wqRadioOf(t, ap, "radio0"); ap.Score != nil || ap.ClientsCovered != 0 || !strings.Contains(r.Reason, "holds no record") {
+		t.Fatalf("record without poll identities: score %v covered %d radio0 %+v", deref(ap.Score), ap.ClientsCovered, r)
+	}
+}
+
+// The store merges later flushes of a bucket into it (TestWiFiQualityAPI
+// covers that path), but the guard does not rely on it: rows written by polls
+// the record does not count can still stand beside it (a series no later poll
+// touched, a database written by hand). Only the rows the record's own polls
+// wrote are read: matching counts from other polls give no reading, and a
+// larger count from other polls takes none away.
+func TestWiFiQualityReadsOnlyTheRowsTheRecordsPollsWrote(t *testing.T) {
+	// One poll, wqPoll, split the clients and counted radio0, with every input.
+	bucket := func() ([]store.ObservabilityRollup, []model.TopologyEdge, wifiInventory) {
+		rows, edges, inventory := wqHealthy()
+		rows = slices.DeleteFunc(rows, func(row store.ObservabilityRollup) bool {
+			return row.Key == "radio1" || row.Key == "02:00:00:00:00:02"
+		})
+		for i := range rows {
+			rows[i] = wqPolls(rows[i], wqPoll, wqPoll)
+		}
+		inventory.states = inventory.states[:1]
+		return rows, edges[:1], inventory
+	}
+	rows, edges, inventory := bucket()
+	if ap := wqBuild(rows, edges, true, inventory); ap.Score == nil || ap.ClientsCovered != 1 {
+		t.Fatalf("control: score %v covered %d (%s)", deref(ap.Score), ap.ClientsCovered, ap.Reason)
+	}
+	experienceFrom := func(rows []store.ObservabilityRollup, first, last int64) []store.ObservabilityRollup {
+		for i := range rows {
+			if rows[i].Kind == string(telemetry.KindStaExperienceWiFiV1) {
+				rows[i] = wqPolls(rows[i], first, last)
+			}
+		}
+		return rows
+	}
+	for name, rows := range map[string][]store.ObservabilityRollup{
+		// The clock stepped back into a bucket an earlier run had written:
+		// the new poll rewrote the record and the radio's count, but read no
+		// experience for the client, so the earlier poll's reading survived.
+		"a clock step back": experienceFrom(rows, wqPoll-40, wqPoll-40),
+		// A poll that began before the bucket ended was observed after the
+		// bucket was flushed; its flush rewrote the record and the count,
+		// and the reading is the earlier flush's, from another poll.
+		"a poll flushed after its bucket": func() []store.ObservabilityRollup {
+			rows, _, _ := bucket()
+			return experienceFrom(rows, wqPoll-1, wqPoll-1)
+		}(),
+	} {
+		ap := wqBuild(rows, edges, true, inventory)
+		if ap.Score != nil || ap.ClientsCovered != 0 || ap.ClientsUnattributed != 0 {
+			t.Fatalf("%s: score %v covered %d unattributed %d (%s)", name, deref(ap.Score), ap.ClientsCovered, ap.ClientsUnattributed, ap.Reason)
 		}
 	}
-	ap = wqBuild(append(rows, wqSplit(1, 1)), edges, true, inventory)
-	if ap.Score != nil || ap.ClientsCovered != 0 {
-		t.Fatalf("mixed old and new polls: score %v covered %d (%s)", deref(ap.Score), ap.ClientsCovered, ap.Reason)
+
+	// A wholly new bucket beside a reading three earlier polls left for a
+	// client that has since gone: the new polls' own rows still score.
+	rows, edges, inventory = bucket()
+	gone := wqPolls(wqRow(telemetry.KindStaExperienceWiFiV1, "02:00:00:00:00:09", 20), wqPoll-30, wqPoll-28)
+	ap := wqBuild(append(rows, gone), edges, true, inventory)
+	if ap.Score == nil || ap.ClientsCovered != 1 || ap.ClientsUnattributed != 0 {
+		t.Fatalf("retained larger series: score %v covered %d unattributed %d (%s)", deref(ap.Score), ap.ClientsCovered, ap.ClientsUnattributed, ap.Reason)
+	}
+	// Nor does a row that only partly overlaps the record's polls count.
+	rows, edges, inventory = bucket()
+	rows = append(wqResplit(rows, wqPolls(wqSplit(1, 1), wqPoll, wqPoll+1)), gone)
+	for i := range rows {
+		if rows[i].Kind == string(telemetry.KindRadioClients) {
+			rows[i] = wqPolls(rows[i], wqPoll, wqPoll+1)
+		}
+		if rows[i].Kind == string(telemetry.KindStaExperienceWiFiV1) && rows[i].Key != "02:00:00:00:00:09" {
+			rows[i] = wqPolls(rows[i], wqPoll+1, wqPoll+2)
+		}
+	}
+	if ap := wqBuild(rows, edges, true, inventory); ap.ClientsCovered != 0 {
+		t.Fatalf("partly overlapping reading: covered %d (%s)", ap.ClientsCovered, ap.Reason)
+	}
+	// A half-recorded span (one end lost, by hand) vouches for nothing,
+	// neither as the record nor as an input.
+	for _, kind := range []telemetry.Kind{telemetry.KindPollRadioSplit, telemetry.KindStaExperienceWiFiV1} {
+		rows, edges, inventory = bucket()
+		for i := range rows {
+			if rows[i].Kind == string(kind) {
+				rows[i].PollFirst, rows[i].PollLast = wqPoll, 0
+			}
+		}
+		if ap := wqBuild(rows, edges, true, inventory); ap.Score != nil || ap.ClientsCovered != 0 {
+			t.Fatalf("half-recorded %s span: score %v covered %d (%s)", kind, deref(ap.Score), ap.ClientsCovered, ap.Reason)
+		}
 	}
 }
 
@@ -542,20 +638,24 @@ func TestWiFiQualityAPI(t *testing.T) {
 	mac := "02:00:00:00:00:31"
 	older := newest.Add(-time.Hour)
 	var rows []store.RollupRow
-	for _, at := range []time.Time{older, newest} {
+	for i, at := range []time.Time{older, newest} {
 		util := 30.0
 		if at.Equal(older) {
 			util = 90 // an older reading must not be the one shown
 		}
+		// Four polls per bucket, one flush each.
+		first := int64(1_000 + 10*i)
+		last := first + 3
 		for kind, value := range map[telemetry.Kind]float64{
 			telemetry.KindRadioUtilization: util, telemetry.KindRadioRetryDelta: 8, telemetry.KindRadioClients: 1,
 		} {
 			rows = append(rows, store.RollupRow{DeviceID: ap.ID, Kind: string(kind), Key: "radio0", TS: at.Unix(),
-				Avg: value, Min: value, Max: value, Cnt: 4})
+				Avg: value, Min: value, Max: value, Cnt: 4, PollFirst: first, PollLast: last})
 		}
 		rows = append(rows, store.RollupRow{DeviceID: ap.ID, Kind: string(telemetry.KindStaExperienceWiFiV1), Key: mac,
-			TS: at.Unix(), Avg: 70, Min: 70, Max: 70, Cnt: 4},
-			store.RollupRow{DeviceID: ap.ID, Kind: string(telemetry.KindPollRadioSplit), TS: at.Unix(), Avg: 1, Min: 1, Max: 1, Cnt: 4})
+			TS: at.Unix(), Avg: 70, Min: 70, Max: 70, Cnt: 4, PollFirst: first, PollLast: last},
+			store.RollupRow{DeviceID: ap.ID, Kind: string(telemetry.KindPollRadioSplit), TS: at.Unix(), Avg: 1, Min: 1, Max: 1, Cnt: 4,
+				PollFirst: first, PollLast: last})
 	}
 	if err := h.db.WriteRollups(ctx, rows); err != nil {
 		t.Fatal(err)
@@ -589,6 +689,45 @@ func TestWiFiQualityAPI(t *testing.T) {
 	if len(dash.AccessPoints) != 1 || dash.AccessPoints[0].WiFiQuality.Score == nil ||
 		!near(*dash.AccessPoints[0].WiFiQuality.Score, 75.5) {
 		t.Fatalf("dashboard access points = %+v", dash.AccessPoints)
+	}
+
+	// Later flushes of the newest bucket, from polls that began before it
+	// ended, are merged into it rather than replacing it. One that counted the
+	// radio's clients but read no utilization, retry or experience keeps the
+	// reading the earlier polls made.
+	late := func(poll int64, split float64, kinds ...telemetry.Kind) []store.RollupRow {
+		out := []store.RollupRow{{DeviceID: ap.ID, Kind: string(telemetry.KindPollRadioSplit), TS: newest.Unix(),
+			Avg: split, Min: split, Max: split, Cnt: 1, PollFirst: poll, PollLast: poll}}
+		for _, kind := range kinds {
+			out = append(out, store.RollupRow{DeviceID: ap.ID, Kind: string(kind), Key: "radio0", TS: newest.Unix(),
+				Avg: 1, Min: 1, Max: 1, Cnt: 1, PollFirst: poll, PollLast: poll})
+		}
+		return out
+	}
+	score := func() *float64 {
+		t.Helper()
+		w := h.do(http.MethodGet, "/api/v1/wifi-quality?device_id="+strconv.FormatInt(ap.ID, 10), nil)
+		var got wifiQualityResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.AccessPoints) != 1 {
+			t.Fatalf("%d %s (%v)", w.Code, w.Body.String(), err)
+		}
+		return got.AccessPoints[0].Score
+	}
+	if err := h.db.WriteRollups(ctx, late(1_020, 1, telemetry.KindRadioClients)); err != nil {
+		t.Fatal(err)
+	}
+	if s := score(); s == nil || !near(*s, 75.5) {
+		t.Fatalf("after a late poll with the split and no inputs: score %v, want 75.5", deref(s))
+	}
+	// One whose split failed takes the score away, though every input row
+	// it wrote looks complete: not every poll of the bucket placed its
+	// clients on a radio.
+	if err := h.db.WriteRollups(ctx, late(1_021, 0, telemetry.KindRadioClients, telemetry.KindRadioUtilization,
+		telemetry.KindRadioRetryDelta)); err != nil {
+		t.Fatal(err)
+	}
+	if s := score(); s != nil {
+		t.Fatalf("after a late poll whose split failed: score %v, want none", *s)
 	}
 
 	// Six hours on, nothing newer: no reading at all, never the stale one relabelled.

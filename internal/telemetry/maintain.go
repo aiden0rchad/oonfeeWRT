@@ -37,6 +37,12 @@ type Maintainer struct {
 	// deletion and its in-memory purge. Without one lock around both halves, a
 	// drained row can cross an un-adoption boundary and meet a reused device ID.
 	Lifecycle sync.Locker
+
+	// unwritten holds, per device, the windows of split records a failed
+	// write dropped. The next write first stores each of them again without a
+	// span (flush), so a later flush whose polls come after the dropped ones
+	// cannot merge into the stored record as if no poll were missing between.
+	unwritten map[lossyWindow]bool
 }
 
 // NewMaintainer wires one up with the shipped retention policy.
@@ -131,15 +137,34 @@ func (m *Maintainer) flush(ctx context.Context, at time.Time) []Rollup {
 		defer m.Lifecycle.Unlock()
 	}
 	rows := m.Samples.Flush(at)
-	if len(rows) > 0 {
-		if err := m.Store.WriteRollups(ctx, toStoreRows(rows)); err != nil {
-			// Do not retry here. The samples are already drained from the ring,
-			// so a retry would have nothing to write; what matters is that the
-			// loss is visible rather than silent.
-			m.Log.Error("could not write telemetry rollups; this window is lost",
-				"rows", len(rows), "err", err)
-		}
+	// A write that fails drops its rows: they are already drained from the
+	// ring, and retrying them after a newer flush landed would read as a
+	// replay of it. The windows whose split record it dropped are written
+	// again first, with no span and no reading: a record without a span vouches
+	// for no poll (store.WriteRollups never gives one back), so no Wi-Fi
+	// quality is read from a window that lost a poll's failed split.
+	batch := make([]store.RollupRow, 0, len(m.unwritten)+len(rows))
+	for w := range m.unwritten {
+		batch = append(batch, store.RollupRow{DeviceID: w.deviceID, Kind: string(KindPollRadioSplit), TS: w.start})
 	}
+	batch = append(batch, toStoreRows(rows)...)
+	if len(batch) == 0 {
+		return rows
+	}
+	if err := m.Store.WriteRollups(ctx, batch); err != nil {
+		m.Log.Error("could not write telemetry rollups; this window is lost",
+			"rows", len(rows), "err", err)
+		if m.unwritten == nil {
+			m.unwritten = map[lossyWindow]bool{}
+		}
+		for _, r := range rows {
+			if r.Kind == KindPollRadioSplit && r.Key == "" {
+				m.unwritten[lossyWindow{r.DeviceID, r.TS}] = true
+			}
+		}
+		return rows
+	}
+	m.unwritten = nil
 	return rows
 }
 
@@ -169,6 +194,7 @@ func toStoreRows(rows []Rollup) []store.RollupRow {
 		out = append(out, store.RollupRow{
 			DeviceID: r.DeviceID, Kind: string(r.Kind), Key: r.Key,
 			TS: r.TS, Avg: r.Avg, Min: r.Min, Max: r.Max, Cnt: r.Cnt,
+			PollFirst: r.PollFirst, PollLast: r.PollLast,
 		})
 	}
 	return out
