@@ -286,6 +286,7 @@ interface ControllerFixtureOptions {
 const alertFixture = () => ({
   rules: [], incidents: [], counts: { open_incidents: 0 }, evaluated_at: Math.floor(Date.now() / 1000),
   delivery: { configured: false, enabled: false, host: '', last_attempt_at: null, last_success_at: null, last_error: '' },
+  channels: [], private_ntfy: { allowed: false, changed_at: null, changed_by: '' },
 })
 
 const firmwareFixture = {
@@ -430,7 +431,7 @@ test('viewer alerts preserve open incidents when current evidence is unknown and
   await expect(panel.getByRole('button', { name: 'Save rule' })).toHaveCount(0)
   await expect(panel.getByRole('button', { name: 'Delete' })).toHaveCount(0)
   await page.getByRole('tab', { name: 'Delivery', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Save delivery settings' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Save webhook settings' })).toHaveCount(0)
   expect(unexpected).toEqual([])
 })
 

@@ -147,6 +147,122 @@ func (s *Server) handleAlertDelivery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+// handleSaveAlertChannel creates (POST) or changes (PUT {id}) an ntfy or Telegram channel. Saving sends nothing.
+func (s *Server) handleSaveAlertChannel(w http.ResponseWriter, r *http.Request) {
+	var request alerts.ChannelRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	var id int64
+	if r.PathValue("id") != "" {
+		var ok bool
+		if id, ok = pathID(w, r, "id"); !ok {
+			return
+		}
+	}
+	channel, err := s.Alerts.SaveChannel(r.Context(), id, request)
+	if !writeAlertChannelErr(w, err) {
+		return
+	}
+	status := http.StatusOK
+	if id == 0 {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, channel)
+}
+
+func (s *Server) handleDeleteAlertChannel(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	channel, err := s.Alerts.DeleteChannel(r.Context(), id)
+	if writeAlertChannelErr(w, err) {
+		writeJSON(w, http.StatusOK, channel)
+	}
+}
+
+// alertChannelTestResult is the outcome of one explicit test send. A refused or failed send is still a 200: the
+// request was carried out, and Error says what the channel answered. It carries no channel snapshot: a test
+// changes nothing about the channel.
+type alertChannelTestResult struct {
+	Sent  bool   `json:"sent"`
+	Error string `json:"error"`
+}
+
+// handleTestAlertChannel sends one test notification to a channel, enabled or not. Nothing is queued or retried.
+// Only a DeliveryError (what the destination answered, or why nothing could be sent to it) is a 200; any other
+// error is the controller's own, such as an unreadable alert state.
+func (s *Server) handleTestAlertChannel(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	err := s.Alerts.TestChannel(r.Context(), id)
+	if errors.Is(err, alerts.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "alert channel not found")
+		return
+	}
+	result := alertChannelTestResult{Sent: err == nil}
+	if delivery, ok := errors.AsType[alerts.DeliveryError](err); ok {
+		result.Error = string(delivery)
+	} else if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not send the test: the alert state could not be read")
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// handleSetPrivateNtfy turns the owner's private-ntfy setting on or off (D24). The change and its audit record
+// commit together; a request that changes nothing writes nothing, and says so in changed, so the form never
+// claims an audit entry another session's change already made.
+func (s *Server) handleSetPrivateNtfy(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Allowed *bool `json:"allowed"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.Allowed == nil {
+		writeErr(w, http.StatusBadRequest, "allowed is required")
+		return
+	}
+	sess, ok := sessionFrom(r.Context())
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "not signed in")
+		return
+	}
+	view, changed, err := s.Alerts.SetPrivateNtfy(r.Context(), *body.Allowed, sess.adminID, sess.username)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not save the private ntfy setting")
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		alerts.PrivateNtfyView
+		Changed bool `json:"changed"`
+	}{view, changed})
+}
+
+// writeAlertChannelErr answers a failed channel write and reports whether err was nil. Only an InputError's text
+// is shown: it names the field and holds no secret.
+func writeAlertChannelErr(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, alerts.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "alert channel not found")
+	case errors.Is(err, alerts.ErrConflict):
+		writeErr(w, http.StatusConflict, err.Error())
+	default:
+		if input, ok := errors.AsType[alerts.InputError](err); ok {
+			writeErr(w, http.StatusBadRequest, input.Error())
+			return false
+		}
+		writeErr(w, http.StatusInternalServerError, "could not save the channel: check that the controller keyring is available")
+	}
+	return false
+}
+
 func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, now time.Time) (map[int64]alerts.Evidence, error) {
 	out := make(map[int64]alerts.Evidence, len(rules))
 	if len(rules) == 0 {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
 )
@@ -51,19 +52,59 @@ func (db *DB) LoadAlertState(ctx context.Context) (alerts.PersistentState, error
 }
 
 func (db *DB) SaveAlertState(ctx context.Context, state alerts.PersistentState) error {
-	if err := alerts.ValidatePersistentState(state); err != nil {
+	raw, err := encodeAlertState(state)
+	if err != nil {
 		return err
 	}
-	raw, err := alerts.EncodeState(&state)
-	if err != nil {
-		return fmt.Errorf("store: %w", err)
-	}
-	_, err = db.sql.ExecContext(ctx, `INSERT INTO controller_alert_state(id,state_json) VALUES(1,?)
- ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json`, raw)
-	if err != nil {
+	if _, err := db.sql.ExecContext(ctx, saveAlertStateSQL, raw); err != nil {
 		return fmt.Errorf("store: save alert state: %w", err)
 	}
 	return nil
+}
+
+// SaveAlertStateAudited saves the state and appends its audit record in one
+// transaction, so a setting never changes without its record, nor the
+// reverse.
+func (db *DB) SaveAlertStateAudited(ctx context.Context, state alerts.PersistentState, audit alerts.Audit) error {
+	raw, err := encodeAlertState(state)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	event, detail, err := normalizeEvent(Event{TS: now.Unix(), IngestedAt: now.UnixMilli(), Category: "audit",
+		Severity: audit.Severity, Event: audit.Event, Detail: audit.Detail})
+	if err != nil {
+		return err
+	}
+	tx, err := db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin alert state save: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, saveAlertStateSQL, raw); err != nil {
+		return fmt.Errorf("store: save alert state: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, appendEventSQL, eventInsertArgs(event, detail)...); err != nil {
+		return fmt.Errorf("store: audit alert state: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit alert state save: %w", err)
+	}
+	return nil
+}
+
+const saveAlertStateSQL = `INSERT INTO controller_alert_state(id,state_json) VALUES(1,?)
+ ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json`
+
+func encodeAlertState(state alerts.PersistentState) ([]byte, error) {
+	if err := alerts.ValidatePersistentState(state); err != nil {
+		return nil, err
+	}
+	raw, err := alerts.EncodeState(&state)
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	return raw, nil
 }
 
 // PausePortableRestoreAlertDelivery applies only to the disposable restored
@@ -128,20 +169,37 @@ func (db *DB) validateRecoveryAlerts(ctx context.Context, q siteReader) error {
 	paused := state
 	paused.Rules = append([]alerts.RuleRecord(nil), state.Rules...)
 	paused.Incidents = append([]alerts.Incident(nil), state.Incidents...)
+	for i := range paused.Incidents {
+		paused.Incidents[i].Channels = append([]alerts.ChannelOutcome(nil), state.Incidents[i].Channels...)
+	}
+	paused.Channels = append([]alerts.Channel(nil), state.Channels...)
 	alerts.PauseForRestore(&paused)
 	if _, err := alerts.EncodeRestoredState(&paused); err != nil {
 		return errors.New("stored alert state would exceed its bound once restored")
 	}
-	if len(state.DestinationCiphertext) == 0 {
-		return nil
+	if len(state.DestinationCiphertext) != 0 {
+		plain, err := db.protector.Unseal(state.DestinationCiphertext, []byte(alerts.DestinationContext))
+		if err != nil {
+			return errors.New("stored alert destination failed authentication")
+		}
+		err = alerts.ValidateDestination(plain, state.Delivery.Host)
+		clear(plain)
+		if err != nil {
+			return errors.New("stored alert destination failed validation")
+		}
 	}
-	plain, err := db.protector.Unseal(state.DestinationCiphertext, []byte(alerts.DestinationContext))
-	if err != nil {
-		return errors.New("stored alert destination failed authentication")
-	}
-	defer clear(plain)
-	if err := alerts.ValidateDestination(plain, state.Delivery.Host); err != nil {
-		return errors.New("stored alert destination failed validation")
+	// Each channel's destination is sealed under its own ID and kind, so a
+	// ciphertext moved to another channel fails authentication here.
+	for _, c := range state.Channels {
+		plain, err := db.protector.Unseal(c.Ciphertext, []byte(alerts.ChannelContext(c.ID, c.Kind)))
+		if err != nil {
+			return errors.New("stored alert channel failed authentication")
+		}
+		err = alerts.ValidateChannelSecret(plain, c.Kind, c.Status.Host)
+		clear(plain)
+		if err != nil {
+			return errors.New("stored alert channel failed validation")
+		}
 	}
 	return nil
 }

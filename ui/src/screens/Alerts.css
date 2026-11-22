@@ -23,6 +23,10 @@
 .alerts-empty { color: var(--text-primary); }
 .alerts-notice { color: var(--text-primary); }
 .alerts-reason { color: var(--text-secondary); }
+/* Warning and error lines on this page keep font-relative leading too, so a long channel error stays readable with
+ * enlarged text; the dot stays centred on the first line. */
+.alerts-page .insights-state { line-height: calc(20 / 13); }
+.alerts-page .insights-state > .insights-dot { margin-top: calc((1lh - 8px) / 2); }
 /* Longer evidence rules behind one quiet line, in the form's text size; 44 px to touch. */
 .alerts-details { min-width: 0; max-width: 72ch; }
 .alerts-details > summary { width: fit-content; min-height: 24px; color: var(--accent); font-size: var(--text-sm); line-height: calc(24 / 13); cursor: pointer; }
@@ -34,6 +38,13 @@
 /* Delivery: the facts as a property list, then the owner's form, at a reading width. */
 .alerts-delivery { max-width: 640px; gap: var(--space-4); }
 .alerts-delivery form, .alerts-panel-form { display: grid; gap: var(--space-4); min-width: 0; }
+/* One ntfy or Telegram channel: its facts, its disclosure and its actions, set off from the next by a rule. */
+.alerts-channel { display: grid; gap: var(--space-3); min-width: 0; padding-top: var(--space-4); border-top: 1px solid var(--border); }
+/* Editing a channel opens its form inside its card, under its actions, so the reader keeps their place. */
+.alerts-channel-form { display: grid; gap: var(--space-3); min-width: 0; margin-top: var(--space-3); }
+/* A field with a hint that stays under it (a placeholder disappears as you type). */
+.alerts-field { display: grid; gap: var(--space-2); min-width: 0; align-content: start; }
+.alerts-hint { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: calc(16 / 12); overflow-wrap: anywhere; }
 
 .alerts-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: var(--space-4); min-width: 0; margin: 0; padding: 0; border: 0; }
 .alerts-fields-panel { grid-template-columns: minmax(0, 1fr); }
@@ -60,7 +71,7 @@
  * 50 rules, under the DataGrid's 150-row threshold), so a row may grow: with enlarged text its lines keep
  * font-relative leading instead of overlapping, and the state word ("Firing, warning", "Awaiting evidence") wraps
  * under itself rather than being cut, so the urgency is always readable. */
-.alerts-page .dg[data-mode='list'] .dg-table tr[data-row] { grid-template-rows: auto auto; height: auto; min-height: 56px; }
+.alerts-page .dg[data-mode='list'] .dg-table tr[data-row] { grid-template-rows: auto auto auto; height: auto; min-height: 56px; }
 .alerts-page .dg[data-mode='list'] td > .dg-cell { height: auto; line-height: calc(20 / 13); }
 /* The name and the device-and-start line wrap rather than clip: on a phone with enlarged text the start time and
  * the end of a long rule name are what tell two incidents apart. The state cell already says "awaiting evidence",
@@ -74,6 +85,12 @@
 .alerts-page .dg[data-mode='list'] td[data-slot='state'] > .dg-cell { overflow: visible; }
 .alerts-page .dg[data-mode='list'] td[data-slot='state'] .ui-status { align-items: baseline; }
 .alerts-page .dg[data-mode='list'] td[data-slot='state'] .ui-status-dot { align-self: center; }
+/* A failed delivery takes a line of its own under the device and start, the whole row wide, so the failure count is
+ * never squeezed out by a long first fact (it was, at 390 px). */
+.alerts-page .dg[data-mode='list'] td[data-slot='fact']:has(.alerts-delivery-fact) { grid-row: 3; grid-column: 1 / -1; }
+.alerts-delivery-fact { display: inline-flex; flex-wrap: wrap; column-gap: var(--space-4); row-gap: var(--space-1); }
+/* The table cell: the channels' states, then the webhook's on a line of its own; both wrap within the column. */
+.alerts-delivery-cell { display: grid; row-gap: var(--space-1); min-width: 0; }
 
 /* Table rows (720 px and wider), for the same reason: every cell keeps font-relative leading and grows with enlarged
  * text rather than being cut at the bottom. The urgency and state words also wrap under themselves rather than being

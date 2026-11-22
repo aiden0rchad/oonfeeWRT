@@ -149,25 +149,78 @@ func ValidatePersistentState(s PersistentState) error {
 			return invalid
 		}
 	}
-	for _, q := range s.Queue {
+	if !validNotices(s.Queue, incidents) {
+		return invalid
+	}
+	// A grant of private ntfy servers is valid only with the change that made
+	// it recorded: an unattributed grant is never trusted, from a backup or
+	// anywhere else.
+	if len(s.Channels) > MaxChannels || s.NextChannelID < 0 || s.NextChannelID == math.MaxInt64 ||
+		s.PrivateNtfyChangedAt < 0 || len(s.PrivateNtfyChangedBy) > 256 ||
+		s.PrivateNtfyAllowed && (s.PrivateNtfyChangedAt == 0 || s.PrivateNtfyChangedBy == "") {
+		return invalid
+	}
+	channels := map[int64]bool{}
+	for _, c := range s.Channels {
+		if c.ID <= 0 || c.ID > s.NextChannelID || channels[c.ID] || (c.Kind != ChannelNtfy && c.Kind != ChannelTelegram) ||
+			validChannelName(c.Name) != nil || !c.Status.Configured || len(c.Ciphertext) == 0 || len(c.Ciphertext) > 16384 ||
+			c.Status.Host == "" || len(c.Status.Host) > 253 || len(c.Status.LastError) > 512 || len(c.Queue) > ChannelQueueLimit ||
+			(c.Kind == ChannelTelegram && c.Status.Host != TelegramHost) || !validNotices(c.Queue, incidents) {
+			return invalid
+		}
+		channels[c.ID] = true
+	}
+	// A rule's per-channel clocks name existing channels, once each.
+	for _, r := range s.Rules {
+		seen := map[int64]bool{}
+		for _, c := range r.Channels {
+			if !channels[c.Channel] || seen[c.Channel] || c.LastNotification < 0 || len(c.NotifiedSource) > 64 {
+				return invalid
+			}
+			seen[c.Channel] = true
+		}
+	}
+	for _, incident := range s.Incidents {
+		seen := map[int64]bool{}
+		for _, o := range incident.Channels {
+			if !channels[o.Channel] || seen[o.Channel] {
+				return invalid
+			}
+			seen[o.Channel] = true
+			switch o.State {
+			case "pending", "sent", "failed", "cancelled", "cooldown":
+			default:
+				return invalid
+			}
+		}
+	}
+	return nil
+}
+
+// validNotices checks one outbox's notices against the incidents they report.
+func validNotices(queue []QueuedDelivery, incidents map[int64]Incident) bool {
+	classified := func(incident Incident) bool {
+		return incident.Category != "" && incident.Category == CategoryOf(incident.Condition) && validUrgency(incident.Urgency)
+	}
+	for _, q := range queue {
 		n := q.Notification
 		incident, ok := incidents[n.Incident.ID]
 		if !ok || !classified(n.Incident) || n.Incident.Category != incident.Category || n.Incident.Urgency != incident.Urgency || (n.Event != "firing" && n.Event != "resolved") || q.Attempts < 0 || q.Attempts > 3 || q.NextAttempt < 0 || q.ExpiresAt < n.At || n.At <= 0 ||
-			len(q.Claim) > 64 || q.ClaimedAt < 0 || (q.Claim != "" && q.ClaimedAt == 0) {
-			return invalid
+			len(q.Claim) > 64 || q.ClaimedAt < 0 || (q.Claim != "" && q.ClaimedAt == 0) || len(n.Incident.Channels) != 0 {
+			return false
 		}
 		// A below-plan firing notice names the test it rests on, in its event
 		// ID and its provenance; every other notice has neither.
 		if n.Event == "firing" && n.Incident.Condition == SpeedBelowPlan {
 			if q.Speed == nil || q.Speed.JobID == "" || len(q.Speed.JobID) > 64 || q.Speed.Sequence <= 0 ||
 				q.Speed.ValidUntilMS <= 0 || n.EventID != speedEventID(n.Incident.ID, q.Speed.Sequence) {
-				return invalid
+				return false
 			}
 		} else if q.Speed != nil || n.EventID != fmt.Sprintf("oonfeewrt-alert-%d-%s", n.Incident.ID, n.Event) {
-			return invalid
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
 // ValidateDestination authenticates the contents after Keeper.Unseal without

@@ -11,18 +11,26 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/secrets"
 )
 
+// memoryRepository is the manager's store in these tests. It is safe for the
+// tick goroutines and the test to use at once; failSaves makes that many of
+// the next saves fail, then saves work again.
 type memoryRepository struct {
-	raw      []byte
-	failSave bool
+	mu        sync.Mutex
+	raw       []byte
+	failSaves int
+	audits    []Audit
 }
 
 func (r *memoryRepository) LoadAlertState(context.Context) (PersistentState, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	var state PersistentState
 	if len(r.raw) != 0 {
 		return state, json.Unmarshal(r.raw, &state)
@@ -30,12 +38,34 @@ func (r *memoryRepository) LoadAlertState(context.Context) (PersistentState, err
 	return state, nil
 }
 func (r *memoryRepository) SaveAlertState(_ context.Context, state PersistentState) error {
-	if r.failSave {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.saveLocked(state)
+}
+func (r *memoryRepository) saveLocked(state PersistentState) error {
+	if r.failSaves > 0 {
+		r.failSaves--
 		return errors.New("fixture persistence failure")
 	}
 	var err error
 	r.raw, err = json.Marshal(state)
 	return err
+}
+func (r *memoryRepository) SaveAlertStateAudited(_ context.Context, state PersistentState, audit Audit) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.saveLocked(state); err != nil {
+		return err
+	}
+	r.audits = append(r.audits, audit)
+	return nil
+}
+
+// failNextSaves makes the next n saves fail.
+func (r *memoryRepository) failNextSaves(n int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failSaves = n
 }
 
 func testManager(t *testing.T) (*Manager, *memoryRepository, *Evidence, *int64) {
@@ -62,7 +92,11 @@ func testManager(t *testing.T) (*Manager, *memoryRepository, *Evidence, *int64) 
 	}, func() Keeper { return keeper })
 	manager.Now = func() time.Time { return time.Unix(now, 0) }
 	manager.Send = func(context.Context, string, string, Notification) error {
-		t.Fatal("unexpected network delivery")
+		t.Error("unexpected network delivery")
+		return nil
+	}
+	manager.SendChannel = func(context.Context, ChannelTarget, Notification) error {
+		t.Error("unexpected channel delivery")
 		return nil
 	}
 	return manager, repository, &evidence, &now
@@ -221,11 +255,10 @@ func TestPersistenceFailurePreventsSendAndTransportFailureIsRedacted(t *testing.
 	mustTick(t, m)
 	*now += 60
 	e.ObservedAt = *now
-	repository.failSave = true
+	repository.failNextSaves(1)
 	if err := m.Tick(context.Background()); err == nil {
 		t.Fatal("persistence failure was ignored")
 	}
-	repository.failSave = false
 	sends := 0
 	m.Send = func(context.Context, string, string, Notification) error {
 		sends++
@@ -727,16 +760,16 @@ func TestEvidenceWriteWithdrawsTheBelowPlanNoticeInFlight(t *testing.T) {
 func TestLateResponseNeverSettlesTheNoticeThatReplacedIt(t *testing.T) {
 	m, repository, e, now := speedFixture(t)
 	ctx := context.Background()
-	if err := m.evaluateRules(ctx); err != nil {
+	if _, err := m.evaluateRules(ctx); err != nil {
 		t.Fatal(err)
 	}
-	claimed, ok, err := m.claimDelivery(ctx)
+	claimed, ok, err := m.claimDelivery(ctx, 0)
 	if err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
 	*now += 60
 	e.Value, e.ObservedAt, e.Source, e.Sequence = 50, *now, "test-b", 2
-	if err := m.evaluateRules(ctx); err != nil {
+	if _, err := m.evaluateRules(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if claimed.ctx.Err() == nil {
@@ -767,15 +800,15 @@ func TestClaimLeftByAStoppedControllerIsRetriedUncounted(t *testing.T) {
 	if _, err := m.SaveRule(ctx, 0, ruleConfig(), identityOf("fixture")); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.evaluateRules(ctx); err != nil {
+	if _, err := m.evaluateRules(ctx); err != nil {
 		t.Fatal(err)
 	}
 	*now += 60
 	e.ObservedAt = *now
-	if err := m.evaluateRules(ctx); err != nil {
+	if _, err := m.evaluateRules(ctx); err != nil {
 		t.Fatal(err)
 	}
-	stopped, ok, err := m.claimDelivery(ctx)
+	stopped, ok, err := m.claimDelivery(ctx, 0)
 	if err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}

@@ -251,9 +251,10 @@ func TestSpeedTestStartWaitsForTheBelowPlanEvaluation(t *testing.T) {
 }
 
 // Controller mode makes no router call, and that holds for the below-plan
-// alert too: with an adopted gateway present, a tick and the evidence read a
-// send re-checks before every attempt touch no Fleet state, cached or live.
-// The same spy counts a device rule's read, so a silent spy cannot pass this.
+// alert and its delivery: with an adopted gateway present, a tick, the send
+// through an ntfy channel's own outbox and the evidence read a send re-checks
+// before every attempt touch no Fleet state, cached or live. The same spy
+// counts a device rule's read, so a silent spy cannot pass this.
 func TestSpeedBelowPlanEvaluationNeverTouchesFleet(t *testing.T) {
 	h := newHarness(t)
 	h.setup()
@@ -287,6 +288,15 @@ func TestSpeedBelowPlanEvaluationNeverTouchesFleet(t *testing.T) {
 		"", now.Add(-time.Second).UnixMilli(), speedtest.MaxHistory); err != nil {
 		t.Fatal(err)
 	}
+	if res := h.do(http.MethodPost, "/api/v1/alerts/channels", map[string]any{"kind": "ntfy", "name": "Phone", "enabled": true,
+		"server_url": "https://ntfy.example.com", "topic": "alerts"}); res.Code != http.StatusCreated {
+		t.Fatalf("channel: %d %s", res.Code, res.Body.String())
+	}
+	var sent []string
+	h.srv.Alerts.SendChannel = func(_ context.Context, _ alerts.ChannelTarget, n alerts.Notification) error {
+		sent = append(sent, n.Event)
+		return nil
+	}
 	spy := &speedFleetSpy{}
 	h.srv.Fleet = spy
 	if err := h.srv.Alerts.Tick(ctx); err != nil {
@@ -295,6 +305,9 @@ func TestSpeedBelowPlanEvaluationNeverTouchesFleet(t *testing.T) {
 	list, err := h.srv.Alerts.List(ctx)
 	if err != nil || len(list.Rules) != 1 || list.Rules[0].State != "firing" || len(list.Incidents) != 1 {
 		t.Fatalf("below-plan rule did not fire: %+v err=%v", list, err)
+	}
+	if len(sent) != 1 || sent[0] != "firing" {
+		t.Fatalf("the channel's outbox sent %v, want the firing notice", sent)
 	}
 	rules := []alerts.RuleRecord{{Rule: list.Rules[0].Rule, TargetIdentity: alerts.ControllerHostIdentity}}
 	if evidence, err := h.srv.Alerts.Source(ctx, rules, now); err != nil || !evidence[rules[0].ID].Known {

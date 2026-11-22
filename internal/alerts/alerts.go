@@ -234,6 +234,75 @@ type RuleRecord struct {
 	EvidenceSource   string `json:"evidence_source,omitempty"`
 	EvidenceRevision int64  `json:"evidence_revision,omitempty"`
 	NotifiedSource   string `json:"notified_source,omitempty"`
+	// Channels holds each ntfy or Telegram channel's own cooldown clock and
+	// below-plan marker. LastNotification and NotifiedSource stay the
+	// webhook's alone, as they were before channels, so no channel's sends,
+	// requeues or failures move the webhook's or another channel's.
+	Channels []RuleChannel `json:"channels,omitempty"`
+}
+
+// RuleChannel is one channel's cooldown clock and below-plan marker for a
+// rule: the LastNotification and NotifiedSource of that channel alone.
+type RuleChannel struct {
+	Channel          int64  `json:"channel"`
+	LastNotification int64  `json:"last_notification,omitempty"`
+	NotifiedSource   string `json:"notified_source,omitempty"`
+}
+
+// channelClock is the rule's record for one channel, added when missing.
+func (r *RuleRecord) channelClock(channel int64) *RuleChannel {
+	for i := range r.Channels {
+		if r.Channels[i].Channel == channel {
+			return &r.Channels[i]
+		}
+	}
+	r.Channels = append(r.Channels, RuleChannel{Channel: channel})
+	return &r.Channels[len(r.Channels)-1]
+}
+
+// notified reports whether the outbox's last below-plan firing notice for
+// the open incident already rests on source.
+func (r *RuleRecord) notified(channel int64, source string) bool {
+	if channel == 0 {
+		return r.NotifiedSource == source
+	}
+	for _, c := range r.Channels {
+		if c.Channel == channel {
+			return c.NotifiedSource == source
+		}
+	}
+	return false
+}
+
+// setNotified records the test an outbox's firing notice now carries.
+func (r *RuleRecord) setNotified(channel int64, source string) {
+	if channel == 0 {
+		r.NotifiedSource = source
+	} else {
+		r.channelClock(channel).NotifiedSource = source
+	}
+}
+
+// lastNotification is the outbox's cooldown clock.
+func (r *RuleRecord) lastNotification(channel int64) int64 {
+	if channel == 0 {
+		return r.LastNotification
+	}
+	for _, c := range r.Channels {
+		if c.Channel == channel {
+			return c.LastNotification
+		}
+	}
+	return 0
+}
+
+// notifiedAt starts the outbox's cooldown clock.
+func (r *RuleRecord) notifiedAt(channel, now int64) {
+	if channel == 0 {
+		r.LastNotification = now
+	} else {
+		r.channelClock(channel).LastNotification = now
+	}
 }
 
 type Incident struct {
@@ -253,6 +322,11 @@ type Incident struct {
 	Value         *float64 `json:"value"`
 	DeliveryState string   `json:"delivery_state"`
 	DeliveryError string   `json:"delivery_error"`
+	// Channels is each ntfy or Telegram channel's state for the latest event
+	// queued; DeliveryState stays the webhook's. A channel that was off when
+	// the event was queued has no entry. Notices carry no copy of it, so the
+	// webhook payload is unchanged.
+	Channels []ChannelOutcome `json:"channels,omitempty"`
 }
 
 type Delivery struct {
@@ -300,7 +374,8 @@ type SpeedProvenance struct {
 }
 
 // PersistentState is bounded and committed atomically with its notification
-// outbox. Neither URLs nor bearer tokens are stored in plaintext.
+// outboxes: the webhook's (Queue) and one per channel. Neither URLs, tokens,
+// topics nor chat IDs are stored in plaintext.
 type PersistentState struct {
 	Rules                 []RuleRecord     `json:"rules"`
 	Incidents             []Incident       `json:"incidents"`
@@ -310,21 +385,33 @@ type PersistentState struct {
 	EvaluatedAt           *int64           `json:"evaluated_at"`
 	NextRuleID            int64            `json:"next_rule_id"`
 	NextIncidentID        int64            `json:"next_incident_id"`
+	Channels              []Channel        `json:"channels,omitempty"`
+	NextChannelID         int64            `json:"next_channel_id,omitempty"`
+	// The owner's private-ntfy setting (D24), off by default, and who last
+	// changed it. It opens private addresses to ntfy channels alone.
+	PrivateNtfyAllowed   bool   `json:"private_ntfy_allowed,omitempty"`
+	PrivateNtfyChangedAt int64  `json:"private_ntfy_changed_at,omitempty"`
+	PrivateNtfyChangedBy string `json:"private_ntfy_changed_by,omitempty"`
 }
 
 type Collection struct {
 	Counts struct {
 		OpenIncidents int `json:"open_incidents"`
 	} `json:"counts"`
-	Rules       []RuleView `json:"rules"`
-	Incidents   []Incident `json:"incidents"`
-	Delivery    Delivery   `json:"delivery"`
-	EvaluatedAt *int64     `json:"evaluated_at"`
+	Rules       []RuleView      `json:"rules"`
+	Incidents   []Incident      `json:"incidents"`
+	Delivery    Delivery        `json:"delivery"`
+	Channels    []ChannelView   `json:"channels"`
+	PrivateNtfy PrivateNtfyView `json:"private_ntfy"`
+	EvaluatedAt *int64          `json:"evaluated_at"`
 }
 
 type Repository interface {
 	LoadAlertState(context.Context) (PersistentState, error)
 	SaveAlertState(context.Context, PersistentState) error
+	// SaveAlertStateAudited saves the state and appends the audit record in
+	// one transaction: both commit or neither does.
+	SaveAlertStateAudited(context.Context, PersistentState, Audit) error
 }
 
 type Keeper interface {
@@ -365,36 +452,97 @@ type Manager struct {
 	Keys   func() Keeper
 	Source Source
 	Send   Sender
-	Now    func() time.Time
+	// SendChannel delivers to an ntfy or Telegram channel.
+	SendChannel ChannelSender
+	Now         func() time.Time
 	// inflight holds the sends in progress, by claim token, so a write that
 	// invalidates one can stop it before the write commits.
 	inflight map[string]*inflightSend
+	// withdrawing holds the sends the write in progress withdrew, so a write
+	// that fails to commit can mark them uncertain (save, settle).
+	withdrawing []*inflightSend
 }
 
-// inflightSend is a claimed notice whose webhook request is running outside
-// the lock. A write that makes it wrong to send withdraws it: its context is
-// cancelled before the write commits, so no request starts afterwards.
+// inflightSend is a claimed notice, or a test, whose request is running
+// outside the lock. A write that makes it wrong to send withdraws it: its
+// context is cancelled before the write commits, so no request starts
+// afterwards. channel is 0 for the webhook. attempted marks a withdrawal that
+// counts as a failed attempt (private ntfy servers were blocked while the
+// notice may already have reached its private server); uncertain marks one
+// whose write then failed, so the notice is still queued though the request
+// may have reached its receiver. Any other withdrawal is no attempt.
+//
+// An ntfy send passes the dispatch gate after resolving its server and before
+// connecting: gated and private record that it passed and whether its
+// addresses needed the private-ntfy setting. revoked marks a send that had
+// not passed the gate when the setting was turned off; the gate then refuses
+// it a private server.
 type inflightSend struct {
+	channel   int64
+	kind      string
 	ruleID    int64
 	speed     *SpeedProvenance
 	incident  int64
+	test      bool
 	cancel    context.CancelFunc
 	withdrawn bool
+	attempted bool
+	uncertain bool
+	gated     bool
+	private   bool
+	revoked   bool
 }
 
 func New(repository Repository, source Source, keys func() Keeper) *Manager {
-	return &Manager{Store: repository, Source: source, Keys: keys, Send: SendWebhook, Now: time.Now,
-		inflight: map[string]*inflightSend{}}
+	return &Manager{Store: repository, Source: source, Keys: keys, Send: SendWebhook,
+		SendChannel: DefaultChannelTransport().Send, Now: time.Now, inflight: map[string]*inflightSend{}}
 }
 
 // withdraw stops the sends in progress that match. The caller holds m.mu and
-// commits its write afterwards.
+// commits its write afterwards, through save or settle.
 func (m *Manager) withdraw(match func(*inflightSend) bool) {
 	for _, send := range m.inflight {
 		if !send.withdrawn && match(send) {
 			send.withdrawn = true
 			send.cancel()
+			m.withdrawing = append(m.withdrawing, send)
 		}
+	}
+}
+
+// save commits a write made under m.mu; see settle.
+func (m *Manager) save(ctx context.Context, s PersistentState) error {
+	return m.settle(m.Store.SaveAlertState(ctx, s))
+}
+
+// settle ends a write made under m.mu with its commit's result. When the
+// commit failed, every send the write withdrew is uncertain: its request may
+// already have reached the receiver while its notice, which the write meant
+// to change or remove, is still queued, so the notice keeps its lease rather
+// than being due again at once.
+func (m *Manager) settle(err error) error {
+	if err != nil {
+		for _, send := range m.withdrawing {
+			send.uncertain = true
+		}
+	}
+	m.withdrawing = nil
+	return err
+}
+
+// dispatch is the gate an ntfy send passes between resolving its server and
+// connecting. It refuses a withdrawn send, and a private server to a send the
+// private-ntfy setting was turned off under; otherwise it records whether the
+// send needed the setting, which decides whether turning it off withdraws it.
+func (m *Manager) dispatch(send *inflightSend) func(bool) bool {
+	return func(private bool) bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if send.withdrawn || private && send.revoked {
+			return false
+		}
+		send.gated, send.private = true, private
+		return true
 	}
 }
 
@@ -408,7 +556,7 @@ func (m *Manager) Exclusive(fn func() error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.withdraw(func(send *inflightSend) bool { return send.speed != nil })
-	return fn()
+	return m.settle(fn())
 }
 
 func (m *Manager) List(ctx context.Context) (Collection, error) {
@@ -418,7 +566,11 @@ func (m *Manager) List(ctx context.Context) (Collection, error) {
 	if err != nil {
 		return Collection{}, err
 	}
-	out := Collection{Rules: []RuleView{}, Incidents: []Incident{}, Delivery: s.Delivery, EvaluatedAt: s.EvaluatedAt}
+	out := Collection{Rules: []RuleView{}, Incidents: []Incident{}, Delivery: s.Delivery, Channels: []ChannelView{},
+		PrivateNtfy: privateNtfyView(s), EvaluatedAt: s.EvaluatedAt}
+	for _, c := range s.Channels {
+		out.Channels = append(out.Channels, channelView(c))
+	}
 	for _, incident := range s.Incidents {
 		if incident.State == "firing" {
 			out.Counts.OpenIncidents++
@@ -490,13 +642,13 @@ func (m *Manager) SaveRule(ctx context.Context, id int64, config Config, resolve
 			return RuleView{}, fmt.Errorf("%w: an active rule can be disabled, but its condition cannot be edited until recovery", ErrConflict)
 		}
 		m.setLockedEnabled(&s, index, config.Enabled)
-		if err := m.Store.SaveAlertState(ctx, s); err != nil {
+		if err := m.save(ctx, s); err != nil {
 			return RuleView{}, err
 		}
 		return viewOf(s.Rules[index]), nil
 	}
 	m.replaceRule(&s, index, id, config, identity)
-	if err := m.Store.SaveAlertState(ctx, s); err != nil {
+	if err := m.save(ctx, s); err != nil {
 		return RuleView{}, err
 	}
 	return viewOf(s.Rules[index]), nil
@@ -523,7 +675,7 @@ func (m *Manager) SetRuleEnabled(ctx context.Context, id int64, enabled bool) (R
 			config.Enabled = enabled
 			m.replaceRule(&s, index, id, config, s.Rules[index].TargetIdentity)
 		}
-		if err := m.Store.SaveAlertState(ctx, s); err != nil {
+		if err := m.save(ctx, s); err != nil {
 			return RuleView{}, err
 		}
 		return viewOf(s.Rules[index]), nil
@@ -555,7 +707,7 @@ func (m *Manager) setLockedEnabled(s *PersistentState, index int, enabled bool) 
 	if enabled {
 		rule.State, rule.Reason = "unknown", "Waiting for fresh evidence"
 	} else {
-		m.cancelQueuedDeliveries(s, rule.ID)
+		m.cancelRuleDeliveries(s, rule.ID)
 	}
 }
 
@@ -566,9 +718,16 @@ func (m *Manager) replaceRule(s *PersistentState, index int, id int64, config Co
 		state = "disabled"
 	}
 	rule := Rule{Config: config, Category: CategoryOf(config.Condition), ID: id, State: state, Reason: "Waiting for the next evaluation"}
-	s.Rules[index] = RuleRecord{Rule: rule, TargetIdentity: identity, LastNotification: s.Rules[index].LastNotification}
+	var clocks []RuleChannel
+	for _, c := range s.Rules[index].Channels {
+		if c.LastNotification != 0 {
+			clocks = append(clocks, RuleChannel{Channel: c.Channel, LastNotification: c.LastNotification})
+		}
+	}
+	s.Rules[index] = RuleRecord{Rule: rule, TargetIdentity: identity, LastNotification: s.Rules[index].LastNotification,
+		Channels: clocks}
 	if !config.Enabled {
-		m.cancelQueuedDeliveries(s, id)
+		m.cancelRuleDeliveries(s, id)
 	}
 }
 
@@ -585,8 +744,8 @@ func (m *Manager) DeleteRule(ctx context.Context, id int64) error {
 		}
 		s.Rules = append(s.Rules[:i], s.Rules[i+1:]...)
 		// Deletion stops evaluation and queued sends. It never invents recovery.
-		m.cancelQueuedDeliveries(&s, id)
-		return m.Store.SaveAlertState(ctx, s)
+		m.cancelRuleDeliveries(&s, id)
+		return m.save(ctx, s)
 	}
 	return ErrNotFound
 }
@@ -639,8 +798,8 @@ func (m *Manager) SetDelivery(ctx context.Context, request DeliveryRequest) (Del
 			s.DestinationCiphertext = nil
 			s.Delivery = Delivery{}
 		}
-		m.cancelQueuedDeliveries(&s, 0)
-		if err := m.Store.SaveAlertState(ctx, s); err != nil {
+		m.cancelQueued(&s, 0, 0)
+		if err := m.save(ctx, s); err != nil {
 			return Delivery{}, err
 		}
 		return s.Delivery, nil
@@ -680,27 +839,71 @@ func (m *Manager) SetDelivery(ctx context.Context, request DeliveryRequest) (Del
 		}
 	}
 	// Explicit config changes never replay old events to a new destination.
-	m.cancelQueuedDeliveries(&s, 0)
-	if err := m.Store.SaveAlertState(ctx, s); err != nil {
+	m.cancelQueued(&s, 0, 0)
+	if err := m.save(ctx, s); err != nil {
 		return Delivery{}, err
 	}
 	return s.Delivery, nil
 }
 
-// A zero rule ID cancels the entire outbox. Failed attempts that are still
-// queued are cancelled too; unrelated completed delivery history is preserved.
-// A matching send in progress is withdrawn before the caller commits.
-func (m *Manager) cancelQueuedDeliveries(s *PersistentState, ruleID int64) {
-	m.withdraw(func(send *inflightSend) bool { return ruleID == 0 || send.ruleID == ruleID })
-	keep := s.Queue[:0]
-	for _, queued := range s.Queue {
+// outbox is one notification outbox: the webhook's (channel 0) or an ntfy or
+// Telegram channel's. Each is claimed, sent and reconciled on its own, so a
+// dead or slow one never holds up another.
+type outbox struct {
+	channel int64
+	kind    string
+	queue   *[]QueuedDelivery
+	status  *Delivery
+}
+
+// outboxes lists the webhook's outbox first, then each channel's.
+func (s *PersistentState) outboxes() []outbox {
+	boxes := []outbox{{queue: &s.Queue, status: &s.Delivery}}
+	for i := range s.Channels {
+		c := &s.Channels[i]
+		boxes = append(boxes, outbox{channel: c.ID, kind: c.Kind, queue: &c.Queue, status: &c.Status})
+	}
+	return boxes
+}
+
+func (s *PersistentState) outbox(channel int64) (outbox, bool) {
+	if channel == 0 {
+		return outbox{queue: &s.Queue, status: &s.Delivery}, true
+	}
+	if c := s.channel(channel); c != nil {
+		return outbox{channel: c.ID, kind: c.Kind, queue: &c.Queue, status: &c.Status}, true
+	}
+	return outbox{}, false
+}
+
+// cancelQueued cancels the notices of one outbox: all of them for a zero rule
+// ID, otherwise that rule's. Failed attempts that are still queued are
+// cancelled too; unrelated completed delivery history is preserved. A
+// matching send in progress is withdrawn before the caller commits.
+func (m *Manager) cancelQueued(s *PersistentState, channel, ruleID int64) {
+	m.withdraw(func(send *inflightSend) bool {
+		return send.channel == channel && (ruleID == 0 || send.ruleID == ruleID)
+	})
+	box, ok := s.outbox(channel)
+	if !ok {
+		return
+	}
+	keep := (*box.queue)[:0]
+	for _, queued := range *box.queue {
 		if ruleID != 0 && queued.Notification.Incident.RuleID != ruleID {
 			keep = append(keep, queued)
 		} else {
-			finishDelivery(s, queued, "cancelled", "Pending delivery cancelled by a configuration change; no historical replay was sent")
+			finish(s, channel, queued, "cancelled", "Pending delivery cancelled by a configuration change; no historical replay was sent")
 		}
 	}
-	s.Queue = keep
+	*box.queue = keep
+}
+
+// cancelRuleDeliveries cancels a rule's notices in every outbox.
+func (m *Manager) cancelRuleDeliveries(s *PersistentState, ruleID int64) {
+	for _, box := range s.outboxes() {
+		m.cancelQueued(s, box.channel, ruleID)
+	}
 }
 
 func (m *Manager) Run(ctx context.Context) {
@@ -719,26 +922,69 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 }
 
+// Tick evaluates every rule, then drains each outbox concurrently: the
+// webhook's and every channel's run side by side, so a dead or slow channel
+// only ever delays its own notices. It waits for its drains only until ctx
+// ends, so a sender that ignores cancellation never stops a later tick; its
+// notice stays claimed and in flight, so no later drain sends it again or
+// gets past it.
 func (m *Manager) Tick(ctx context.Context) error {
-	if err := m.evaluateRules(ctx); err != nil {
+	channels, err := m.evaluateRules(ctx)
+	if err != nil {
 		return err
 	}
-	// Webhook I/O runs without the lock, so a rule, plan or delivery write
-	// never waits on a network call. Each attempt is claimed and recorded
-	// first, under the lock; a write that makes the notice wrong to send
-	// withdraws the claim, cancelling its request, before the write commits;
-	// and the outcome is reconciled only against the claim that produced it.
+	ids := append([]int64{0}, channels...)
+	results := make(chan error, len(ids))
+	for _, id := range ids {
+		go func() { results <- m.drain(ctx, id) }()
+	}
+	errs := make([]error, 0, len(ids))
+	for range ids {
+		select {
+		case err := <-results:
+			errs = append(errs, err)
+		case <-ctx.Done():
+			return errors.Join(append(errs, ctx.Err())...)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// drain sends up to two due notices from one outbox. I/O runs without the
+// lock, so a rule, plan or delivery write never waits on a network call.
+// Each attempt is claimed and recorded first, under the lock; a write that
+// makes the notice wrong to send withdraws the claim, cancelling its request,
+// before the write commits; and the outcome is reconciled only against the
+// claim that produced it. A channel's outcome is recorded under its own
+// bounded context even when the tick's has ended, so a send that finished
+// late, confirmed perhaps, is never left to be sent again once its lease
+// ends. The webhook records its outcome under the tick's context, exactly as
+// f876ba4 did, so its retry behaviour is unchanged.
+func (m *Manager) drain(ctx context.Context, channel int64) error {
 	for sent := 0; sent < 2; sent++ {
-		c, ok, err := m.claimDelivery(ctx)
+		c, ok, err := m.claimDelivery(ctx, channel)
 		if err != nil || !ok {
 			return err
 		}
 		sendErr := c.destinationErr
 		if sendErr == nil {
-			sendErr = m.Send(c.ctx, c.destination.URL, c.destination.Token, c.delivery.Notification)
+			if channel == 0 {
+				sendErr = m.Send(c.ctx, c.destination.URL, c.destination.Token, c.delivery.Notification)
+			} else {
+				sendErr = m.SendChannel(c.ctx, c.target, c.delivery.Notification)
+			}
 		}
 		c.cancel()
-		if err := m.reconcileDelivery(ctx, c, sendErr); err != nil {
+		record, cancel := ctx, context.CancelFunc(func() {})
+		if channel != 0 {
+			record, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		}
+		err = m.reconcileDelivery(record, c, sendErr)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 	}
@@ -746,28 +992,44 @@ func (m *Manager) Tick(ctx context.Context) error {
 }
 
 // evaluateRules reads the evidence and persists every rule's transition
-// before any notification it queued is sent.
-func (m *Manager) evaluateRules(ctx context.Context) error {
+// before any notification it queued is sent. It returns the channel IDs.
+func (m *Manager) evaluateRules(ctx context.Context) ([]int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, err := m.Store.LoadAlertState(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	at := m.Now()
 	now := at.Unix()
 	evidence, err := m.Source(ctx, s.Rules, at)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	// Each rule's channel clocks as found, so a channel notice refused for
+	// space gives back the clock and marker its queuing set, and the channel
+	// notices as found, so the ones this evaluation queued or refreshed in
+	// place (a refresh gives a notice a new event ID but keeps its time) are
+	// known by more than their time.
+	before := make(map[int64][]RuleChannel, len(s.Rules))
+	for _, r := range s.Rules {
+		before[r.ID] = append([]RuleChannel(nil), r.Channels...)
+	}
+	found := make(map[noticeKey]bool)
+	for _, c := range s.Channels {
+		for _, q := range c.Queue {
+			found[noticeKey{c.ID, q.Notification.EventID}] = true
+		}
 	}
 	for i := range s.Rules {
 		evaluate(&s, &s.Rules[i], evidence[s.Rules[i].ID], now)
 	}
 	s.EvaluatedAt = &now
 	prune(&s)
+	fitChannelNotices(&s, before, found)
 	// A below-plan notice being sent that this evaluation no longer backs
 	// (the rule recovered, went unknown or moved on to another test) is
-	// withdrawn before the transition commits.
+	// withdrawn before the transition commits, in every outbox.
 	m.withdraw(func(send *inflightSend) bool {
 		if send.speed == nil {
 			return false
@@ -780,51 +1042,82 @@ func (m *Manager) evaluateRules(ctx context.Context) error {
 		}
 		return true
 	})
-	return m.Store.SaveAlertState(ctx, s)
+	channels := make([]int64, 0, len(s.Channels))
+	for _, c := range s.Channels {
+		channels = append(channels, c.ID)
+	}
+	return channels, m.save(ctx, s)
 }
 
 type deliveryClaim struct {
+	channel        int64
+	kind           string
 	delivery       QueuedDelivery
 	destination    destination
+	target         ChannelTarget
 	destinationErr error
 	token          string
 	ctx            context.Context
 	cancel         context.CancelFunc
 }
 
-// claimDelivery takes the notice at the head of the queue when it is due,
+// claimDelivery takes the notice at the head of one outbox when it is due,
 // after dropping any that expired, were disabled or no longer rest on current
 // evidence, and records the claim before the network call. The stable
-// event_id and an unchanged payload let receivers deduplicate a resend. A
-// notice in flight in this process is never claimed twice; one left claimed
-// by a controller that stopped mid-send is claimed again once its lease
-// (NextAttempt) ends, without counting the unfinished attempt.
-func (m *Manager) claimDelivery(ctx context.Context) (deliveryClaim, bool, error) {
+// event_id and an unchanged payload let receivers deduplicate a resend. An
+// outbox with a send still running in this process claims nothing, whatever
+// is at its head now, so its sends never overlap; one left claimed by a
+// controller that stopped mid-send is claimed again once its lease
+// (NextAttempt) ends, without counting the unfinished attempt. Every outbox
+// follows the same rules: three attempts, 30 minutes, the same lease.
+func (m *Manager) claimDelivery(ctx context.Context, channel int64) (deliveryClaim, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for _, send := range m.inflight {
+		if !send.test && send.channel == channel {
+			return deliveryClaim{}, false, nil
+		}
+	}
 	s, err := m.Store.LoadAlertState(ctx)
 	if err != nil {
 		return deliveryClaim{}, false, err
 	}
+	box, ok := s.outbox(channel)
+	if !ok {
+		return deliveryClaim{}, false, nil
+	}
 	at := m.Now()
 	now := at.Unix()
-	for len(s.Queue) > 0 {
-		q := s.Queue[0]
-		if q.Claim != "" && m.inflight[q.Claim] != nil || q.NextAttempt > now {
+	// Notices dropped on the way to a due one are saved together, once, so
+	// clearing a backlog never holds the lock for one write per notice. They
+	// are saved before an evidence read error is returned too, under their own
+	// bounded context, so a tick whose deadline ended the read still commits
+	// them, as f876ba4 did by saving each drop at once.
+	dropped := false
+	idle := func() (deliveryClaim, bool, error) {
+		if !dropped {
 			return deliveryClaim{}, false, nil
 		}
+		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		return deliveryClaim{}, false, m.Store.SaveAlertState(flush, s)
+	}
+	for len(*box.queue) > 0 {
+		q := (*box.queue)[0]
+		if q.NextAttempt > now {
+			return idle()
+		}
 		q.Claim = ""
-		if !s.Delivery.Enabled || q.ExpiresAt < now || q.Attempts >= 3 {
-			finishDelivery(&s, q, "failed", "Delivery expired or was disabled; no historical replay was sent")
-			s.Queue = s.Queue[1:]
-			if err := m.Store.SaveAlertState(ctx, s); err != nil {
-				return deliveryClaim{}, false, err
-			}
+		if !box.status.Enabled || q.ExpiresAt < now || q.Attempts >= 3 {
+			finish(&s, channel, q, "failed", "Delivery expired or was disabled; no historical replay was sent")
+			*box.queue = (*box.queue)[1:]
+			dropped = true
 			continue
 		}
 		current, verified, err := m.speedNoticeCurrent(ctx, s, q, at)
 		if err != nil {
-			return deliveryClaim{}, false, err
+			_, _, saveErr := idle()
+			return deliveryClaim{}, false, errors.Join(err, saveErr)
 		}
 		// A notice never claimed has reached no receiver, so it carries the
 		// share just verified rather than one stored under an older
@@ -839,11 +1132,9 @@ func (m *Manager) claimDelivery(ctx context.Context) (deliveryClaim, bool, error
 			}
 		}
 		if !current {
-			finishDelivery(&s, q, "cancelled", "The speed test behind this incident is no longer current evidence; nothing was sent")
-			s.Queue = s.Queue[1:]
-			if err := m.Store.SaveAlertState(ctx, s); err != nil {
-				return deliveryClaim{}, false, err
-			}
+			finish(&s, channel, q, "cancelled", "The speed test behind this incident is no longer current evidence; nothing was sent")
+			*box.queue = (*box.queue)[1:]
+			dropped = true
 			continue
 		}
 		token, err := claimToken()
@@ -851,12 +1142,19 @@ func (m *Manager) claimDelivery(ctx context.Context) (deliveryClaim, bool, error
 			return deliveryClaim{}, false, err
 		}
 		q.Claim, q.ClaimedAt, q.NextAttempt = token, now, now+300
-		s.Queue[0] = q
-		s.Delivery.LastAttemptAt = &now
+		(*box.queue)[0] = q
+		box.status.LastAttemptAt = &now
 		if err := m.Store.SaveAlertState(ctx, s); err != nil {
 			return deliveryClaim{}, false, err
 		}
-		d, destinationErr := m.destination(s)
+		claim := deliveryClaim{channel: channel, kind: box.kind, delivery: q, token: token}
+		if channel == 0 {
+			claim.destination, claim.destinationErr = m.destination(s)
+		} else {
+			var d channelSecret
+			d, claim.destinationErr = m.channelSecret(*s.channel(channel))
+			claim.target = targetOf(box.kind, d, s.PrivateNtfyAllowed)
+		}
 		// A below-plan notice is never sent after its result turns stale. The
 		// clock is read again now, after the evidence check and the claim save,
 		// so the time they took is never handed to the transport. The result is
@@ -875,25 +1173,26 @@ func (m *Manager) claimDelivery(ctx context.Context) (deliveryClaim, bool, error
 			finished := q.Speed.ValidUntilMS - SpeedEvidenceMaxAge*1000
 			if nowMS > q.Speed.ValidUntilMS || nowMS < finished {
 				q.Claim = ""
-				finishDelivery(&s, q, "cancelled", "The speed test behind this incident is no longer current evidence; nothing was sent")
-				s.Queue = s.Queue[1:]
-				if err := m.Store.SaveAlertState(ctx, s); err != nil {
-					return deliveryClaim{}, false, err
-				}
+				finish(&s, channel, q, "cancelled", "The speed test behind this incident is no longer current evidence; nothing was sent")
+				*box.queue = (*box.queue)[1:]
+				dropped = true
 				continue
 			}
 			timeout = min(timeout, time.UnixMilli(q.Speed.ValidUntilMS+1).Sub(at))
 		}
-		sendCtx, cancel := context.WithTimeout(ctx, timeout)
+		claim.ctx, claim.cancel = context.WithTimeout(ctx, timeout)
 		if m.inflight == nil {
 			m.inflight = map[string]*inflightSend{}
 		}
-		m.inflight[token] = &inflightSend{ruleID: q.Notification.Incident.RuleID, speed: q.Speed,
-			incident: q.Notification.Incident.ID, cancel: cancel}
-		return deliveryClaim{delivery: q, destination: d, destinationErr: destinationErr,
-			token: token, ctx: sendCtx, cancel: cancel}, true, nil
+		send := &inflightSend{channel: channel, kind: box.kind, ruleID: q.Notification.Incident.RuleID,
+			speed: q.Speed, incident: q.Notification.Incident.ID, cancel: claim.cancel}
+		m.inflight[token] = send
+		if channel != 0 {
+			claim.target.Dispatch = m.dispatch(send)
+		}
+		return claim, true, nil
 	}
-	return deliveryClaim{}, false, nil
+	return idle()
 }
 
 func claimToken() (string, error) {
@@ -903,6 +1202,28 @@ func claimToken() (string, error) {
 	}
 	return hex.EncodeToString(b[:]), nil
 }
+
+// webhookFailure is the webhook's last error. Error text from its transport
+// is untrusted and often includes URLs, so none of it is kept.
+const webhookFailure = "Webhook delivery failed. Check the public HTTPS endpoint, TLS certificate, authentication and response status."
+
+// channelFailure is a channel's last error: the sender's own text when it is
+// a DeliveryError, which holds no secret, otherwise a fixed sentence. It is
+// cut to the 512 bytes a stored last error may hold, on a character
+// boundary, so no answer can make the outcome impossible to save.
+func channelFailure(kind string, err error) string {
+	if delivery, ok := errors.AsType[DeliveryError](err); ok {
+		return truncateUTF8(string(delivery), 512)
+	}
+	if kind == ChannelTelegram {
+		return "Telegram delivery failed. Check the bot token, the chat ID and the controller keyring."
+	}
+	return "ntfy delivery failed. Check the server URL, the topic, the access token and the controller keyring."
+}
+
+// restrictedFailure is the last error of an ntfy notice withdrawn because
+// private ntfy servers were blocked while it was being sent.
+const restrictedFailure = "The send was stopped because private ntfy servers were blocked while it was in progress. It counts as a failed attempt; the next attempt applies the new setting."
 
 // reconcileDelivery records a claimed attempt's outcome against the state as
 // it is now. It touches only the queue entry still holding the claim's token:
@@ -914,55 +1235,74 @@ func (m *Manager) reconcileDelivery(ctx context.Context, c deliveryClaim, sendEr
 	send := m.inflight[c.token]
 	delete(m.inflight, c.token)
 	withdrawn := send != nil && send.withdrawn
+	attempted := withdrawn && send.attempted
 	s, err := m.Store.LoadAlertState(ctx)
 	if err != nil {
 		return err
 	}
+	box, ok := s.outbox(c.channel)
+	if !ok {
+		// The channel was deleted during the send, with its notices.
+		return nil
+	}
 	now := m.Now().Unix()
 	index := -1
-	for i, q := range s.Queue {
+	for i, q := range *box.queue {
 		if q.Notification.EventID == c.delivery.Notification.EventID && q.Claim == c.token {
 			index = i
 			break
 		}
 	}
 	switch {
-	case sendErr != nil && withdrawn:
+	case sendErr != nil && withdrawn && !attempted:
 		// A write withdrew it before it was delivered: not an attempt. A
-		// notice the write left queued is checked again at the next claim.
+		// notice the write left queued is checked again at the next claim,
+		// at once. For a channel whose write failed to commit, the request
+		// may have reached the receiver, so the notice keeps its lease; the
+		// webhook's is due at once whatever the write did, as in f876ba4.
 		if index >= 0 {
-			s.Queue[index].Claim, s.Queue[index].NextAttempt = "", now
+			(*box.queue)[index].Claim = ""
+			if !send.uncertain || c.channel == 0 {
+				(*box.queue)[index].NextAttempt = now
+			}
 		}
 	case sendErr != nil:
-		// Error text from transports is untrusted and often includes URLs.
-		s.Delivery.LastError = "Webhook delivery failed. Check the public HTTPS endpoint, TLS certificate, authentication and response status."
+		// A failure, or a withdrawal that may have followed a delivery: it
+		// counts and keeps the claim's lease, so a server that took the
+		// notice is not sent it again at once.
+		box.status.LastError = webhookFailure
+		if attempted {
+			box.status.LastError = restrictedFailure
+		} else if c.channel != 0 {
+			box.status.LastError = channelFailure(c.kind, sendErr)
+		}
 		if index >= 0 {
-			q := &s.Queue[index]
+			q := &(*box.queue)[index]
 			q.Claim = ""
 			q.Attempts++
-			finishDelivery(&s, *q, "failed", s.Delivery.LastError)
+			finish(&s, c.channel, *q, "failed", box.status.LastError)
 			if q.Attempts >= 3 {
-				s.Queue = append(s.Queue[:index], s.Queue[index+1:]...)
+				*box.queue = append((*box.queue)[:index], (*box.queue)[index+1:]...)
 			}
 		}
 	default:
 		// The receiver accepted it, even when a write withdrew it as the
 		// response arrived. A newer notice queued for the same incident and
 		// event keeps its own state.
-		s.Delivery.LastSuccessAt = &now
-		s.Delivery.LastError = ""
+		box.status.LastSuccessAt = &now
+		box.status.LastError = ""
 		if index >= 0 {
-			s.Queue = append(s.Queue[:index], s.Queue[index+1:]...)
+			*box.queue = append((*box.queue)[:index], (*box.queue)[index+1:]...)
 		}
-		if !queuedFor(s, c.delivery.Notification) {
-			finishDelivery(&s, c.delivery, "sent", "")
+		if !queuedFor(*box.queue, c.delivery.Notification) {
+			finish(&s, c.channel, c.delivery, "sent", "")
 		}
 	}
 	return m.Store.SaveAlertState(ctx, s)
 }
 
-func queuedFor(s PersistentState, n Notification) bool {
-	for _, q := range s.Queue {
+func queuedFor(queue []QueuedDelivery, n Notification) bool {
+	for _, q := range queue {
 		if q.Notification.Incident.ID == n.Incident.ID && q.Notification.Event == n.Event {
 			return true
 		}
@@ -1038,6 +1378,9 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 				queue(s, &s.Incidents[i], "resolved", now)
 			}
 			r.IncidentID, r.NotifiedSource = 0, ""
+			for c := range r.Channels {
+				r.Channels[c].NotifiedSource = ""
+			}
 		}
 		return
 	}
@@ -1047,7 +1390,7 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 		if r.Condition == SpeedBelowPlan {
 			r.Reason = speedReason(e, r.Threshold, true)
 		}
-		if r.Condition == SpeedBelowPlan && e.Source != r.NotifiedSource {
+		if r.Condition == SpeedBelowPlan && !notifiedEverywhere(s, r, e.Source) {
 			refreshSpeedNotice(s, r, e, now)
 		}
 		return
@@ -1073,22 +1416,11 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	incident := Incident{ID: r.IncidentID, RuleID: r.ID, RuleName: r.Name, DeviceID: r.DeviceID,
 		DeviceName: e.DeviceName, Condition: r.Condition, Category: r.Category, Urgency: r.Urgency,
 		State: "firing", StartedAt: now, Value: &e.Value, DeliveryState: "not_configured"}
-	if r.LastNotification == 0 || now-r.LastNotification >= r.CooldownSeconds {
-		queued := false
-		if r.Condition == SpeedBelowPlan {
-			queued = queueSpeedFiring(s, &incident, e, now)
-		} else {
-			queue(s, &incident, "firing", now)
-			queued = incident.DeliveryState == "pending"
-		}
-		if queued {
-			r.LastNotification = now
-		}
-	} else {
-		incident.DeliveryState = "cooldown"
-	}
+	queueFiring(s, r, &incident, e, now)
 	if r.Condition == SpeedBelowPlan {
-		r.NotifiedSource = e.Source
+		for _, box := range s.outboxes() {
+			r.setNotified(box.channel, e.Source)
+		}
 	}
 	s.Incidents = append(s.Incidents, incident)
 }
@@ -1107,15 +1439,56 @@ func speedReason(e Evidence, threshold float64, below bool) string {
 	return fmt.Sprintf("The latest completed test measured %s of plan, at or above the %.0f%% threshold", share, threshold)
 }
 
-// queueSpeedFiring queues a below-plan firing notice resting on e. Its event
-// ID names the test, so a notice about another test is never deduplicated
-// against this one. It reports whether a notice was queued.
-func queueSpeedFiring(s *PersistentState, incident *Incident, e Evidence, now int64) bool {
-	queue(s, incident, "firing", now)
-	if incident.DeliveryState != "pending" {
+// queueFiring queues a new incident's firing notice in every outbox that
+// takes it. Each outbox has its own cooldown clock: the webhook's
+// (LastNotification) gates and starts on the webhook alone, exactly as before
+// channels existed, and each channel's on that channel alone. A clock starts
+// only when its outbox queued a notice. A below-plan notice's event ID names
+// the test, so a notice about another test is never deduplicated against
+// this one.
+func queueFiring(s *PersistentState, r *RuleRecord, incident *Incident, e Evidence, now int64) {
+	incident.Channels = nil
+	for _, box := range s.outboxes() {
+		if clock := r.lastNotification(box.channel); clock != 0 && now-clock < r.CooldownSeconds {
+			if box.channel == 0 {
+				incident.DeliveryState = "cooldown"
+			} else if box.status.Enabled {
+				setOutcome(incident, box.channel, "cooldown")
+			}
+			continue
+		}
+		queued := false
+		if r.Condition == SpeedBelowPlan {
+			queued = enqueueSpeed(s, box, incident, e, now)
+		} else {
+			enqueue(box, incident, "firing", now)
+			queued = outcomeOf(*incident, box.channel) == "pending"
+		}
+		if queued {
+			r.notifiedAt(box.channel, now)
+		}
+	}
+}
+
+// notifiedEverywhere reports whether every outbox's below-plan marker for the
+// open incident already names source, so no outbox has a confirming test
+// left to act on.
+func notifiedEverywhere(s *PersistentState, r *RuleRecord, source string) bool {
+	for _, box := range s.outboxes() {
+		if !r.notified(box.channel, source) {
+			return false
+		}
+	}
+	return true
+}
+
+// enqueueSpeed queues a below-plan firing notice resting on e in one outbox.
+func enqueueSpeed(s *PersistentState, box outbox, incident *Incident, e Evidence, now int64) bool {
+	enqueue(box, incident, "firing", now)
+	if outcomeOf(*incident, box.channel) != "pending" {
 		return false
 	}
-	q := &s.Queue[len(s.Queue)-1]
+	q := &(*box.queue)[len(*box.queue)-1]
 	q.Notification.EventID = speedEventID(incident.ID, e.Sequence)
 	q.Speed = speedProvenance(e)
 	return true
@@ -1130,40 +1503,52 @@ func speedProvenance(e Evidence) *SpeedProvenance {
 }
 
 // refreshSpeedNotice moves an open below-plan incident's undelivered firing
-// notice onto a newer test that confirms the breach. A queued notice never
-// claimed takes the new result, provenance and event ID. One already claimed
-// may have reached the receiver, so it is never changed: it is cancelled and
-// a new notice queued for the new test, as one that was cancelled or failed
-// is, once per confirming test. A notice already sent, or held back by
-// cooldown or by missing delivery configuration, is left alone.
+// notice onto a newer test that confirms the breach, in each outbox on its
+// own. A queued notice never claimed takes the new result, provenance and
+// event ID. One already claimed may have reached the receiver, so it is never
+// changed: it is cancelled and a new notice queued for the new test, as one
+// that was cancelled or failed is, once per confirming test. A notice already
+// sent, or held back by cooldown or by missing delivery configuration, is
+// left alone. Each outbox's marker records the test it acted on and only its
+// own, so an outbox that could not act yet (a full queue) acts on the same
+// test later, whatever the others did; the webhook's marker and clock move
+// exactly as they did before channels existed.
 func refreshSpeedNotice(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	for i := range s.Incidents {
 		incident := &s.Incidents[i]
 		if incident.ID != r.IncidentID {
 			continue
 		}
-		for j := range s.Queue {
-			q := &s.Queue[j]
-			if q.Notification.Incident.ID != incident.ID || q.Notification.Event != "firing" {
+		for _, box := range s.outboxes() {
+			if r.notified(box.channel, e.Source) {
 				continue
 			}
-			if q.ClaimedAt == 0 {
-				incident.Value, q.Notification.Incident.Value = &e.Value, &e.Value
-				q.Notification.EventID = speedEventID(incident.ID, e.Sequence)
-				q.Speed = speedProvenance(e)
-				r.NotifiedSource = e.Source
-				return
+			moved := false
+			for j := range *box.queue {
+				q := &(*box.queue)[j]
+				if q.Notification.Incident.ID != incident.ID || q.Notification.Event != "firing" {
+					continue
+				}
+				if q.ClaimedAt == 0 {
+					incident.Value, q.Notification.Incident.Value = &e.Value, &e.Value
+					q.Notification.EventID = speedEventID(incident.ID, e.Sequence)
+					q.Speed = speedProvenance(e)
+					r.setNotified(box.channel, e.Source)
+					moved = true
+					break
+				}
+				finish(s, box.channel, *q, "cancelled", "A newer speed test confirmed the incident; its result is notified instead")
+				*box.queue = append((*box.queue)[:j], (*box.queue)[j+1:]...)
+				break
 			}
-			finishDelivery(s, *q, "cancelled", "A newer speed test confirmed the incident; its result is notified instead")
-			s.Queue = append(s.Queue[:j], s.Queue[j+1:]...)
-			break
-		}
-		if incident.DeliveryState != "failed" && incident.DeliveryState != "cancelled" {
-			return
-		}
-		incident.Value = &e.Value
-		if queueSpeedFiring(s, incident, e, now) {
-			r.NotifiedSource, r.LastNotification = e.Source, now
+			if state := outcomeOf(*incident, box.channel); moved || state != "failed" && state != "cancelled" {
+				continue
+			}
+			incident.Value = &e.Value
+			if enqueueSpeed(s, box, incident, e, now) {
+				r.setNotified(box.channel, e.Source)
+				r.notifiedAt(box.channel, now)
+			}
 		}
 		return
 	}
@@ -1208,19 +1593,90 @@ func (m *Manager) speedNoticeCurrent(ctx context.Context, s PersistentState, q Q
 	return false, nil, nil
 }
 
+// queue queues a new event of incident in every outbox. The incident's
+// channel states start afresh: they describe its latest event, as its
+// webhook DeliveryState does.
 func queue(s *PersistentState, incident *Incident, event string, now int64) {
-	if !s.Delivery.Enabled || !s.Delivery.Configured {
-		incident.DeliveryState = "not_configured"
-		return
+	incident.Channels = nil
+	for _, box := range s.outboxes() {
+		enqueue(box, incident, event, now)
 	}
-	if len(s.Queue) >= 100 {
-		incident.DeliveryState, incident.DeliveryError = "failed", "Notification queue is full"
-		return
+}
+
+// enqueue queues one event in one outbox and records its state on incident.
+// The notice carries the incident without its channel states.
+func enqueue(box outbox, incident *Incident, event string, now int64) {
+	if box.channel == 0 {
+		if !box.status.Enabled || !box.status.Configured {
+			incident.DeliveryState = "not_configured"
+			return
+		}
+		if len(*box.queue) >= 100 {
+			incident.DeliveryState, incident.DeliveryError = "failed", "Notification queue is full"
+			return
+		}
+		incident.DeliveryState, incident.DeliveryError = "pending", ""
+	} else {
+		if !box.status.Enabled {
+			setOutcome(incident, box.channel, "")
+			return
+		}
+		if len(*box.queue) >= ChannelQueueLimit {
+			setOutcome(incident, box.channel, "failed")
+			return
+		}
+		setOutcome(incident, box.channel, "pending")
 	}
-	incident.DeliveryState, incident.DeliveryError = "pending", ""
-	s.Queue = append(s.Queue, QueuedDelivery{Notification: Notification{
-		EventID: fmt.Sprintf("oonfeewrt-alert-%d-%s", incident.ID, event), Event: event, At: now, Incident: *incident,
+	notice := *incident
+	notice.Channels = nil
+	*box.queue = append(*box.queue, QueuedDelivery{Notification: Notification{
+		EventID: fmt.Sprintf("oonfeewrt-alert-%d-%s", incident.ID, event), Event: event, At: now, Incident: notice,
 	}, NextAttempt: now, ExpiresAt: now + 1800})
+}
+
+// outcomeOf is the state of incident's latest event in one outbox, "" for a
+// channel that did not take it.
+func outcomeOf(incident Incident, channel int64) string {
+	if channel == 0 {
+		return incident.DeliveryState
+	}
+	for _, o := range incident.Channels {
+		if o.Channel == channel {
+			return o.State
+		}
+	}
+	return ""
+}
+
+// setOutcome records a channel's state on incident; "" removes it.
+func setOutcome(incident *Incident, channel int64, state string) {
+	for i, o := range incident.Channels {
+		if o.Channel == channel {
+			if state == "" {
+				incident.Channels = append(incident.Channels[:i], incident.Channels[i+1:]...)
+			} else {
+				incident.Channels[i].State = state
+			}
+			return
+		}
+	}
+	if state != "" {
+		incident.Channels = append(incident.Channels, ChannelOutcome{Channel: channel, State: state})
+	}
+}
+
+// finish records a notice's final state on the incident it reports, while
+// that incident is still in the event the notice was for.
+func finish(s *PersistentState, channel int64, q QueuedDelivery, state, detail string) {
+	if channel == 0 {
+		finishDelivery(s, q, state, detail)
+		return
+	}
+	for i := range s.Incidents {
+		if s.Incidents[i].ID == q.Notification.Incident.ID && s.Incidents[i].State == q.Notification.Event {
+			setOutcome(&s.Incidents[i], channel, state)
+		}
+	}
 }
 
 func finishDelivery(s *PersistentState, q QueuedDelivery, state, detail string) {
@@ -1251,13 +1707,146 @@ const RestoreReserveBytes = 8192
 // MaxSavedStateBytes is the bound EncodeState applies to ordinary saves.
 const MaxSavedStateBytes = MaxStateBytes - RestoreReserveBytes
 
+// channelStateFull is a channel's last error when its newest notices were
+// refused to keep the alert state within its save limit.
+const channelStateFull = "Alert storage is full, so the newest notices for this channel were not queued. The webhook and the incidents were kept."
+
+// ClaimReserve is the room each outbox keeps free after an evaluation, while
+// channels exist, for the claims and outcomes of the sends until the next:
+// a claim token with its times and lease, a last attempt and success, a last
+// error at its 512-byte cap with every byte escaped as JSON may escape it,
+// and the outcome a finished notice writes back onto each incident its queue
+// holds. Claims and outcomes replace earlier ones, so this does not add up
+// from tick to tick.
+const ClaimReserve = 512 + 6*512 + ChannelQueueLimit*48
+
+// fitChannelNotices keeps an evaluation's save, while channels exist, within
+// MaxSavedStateBytes less ClaimReserve for the webhook and for each channel,
+// so the claims and outcomes that follow still save. Channel material goes
+// first and alone, until the state fits or none is left: channel notices,
+// newest first from the longest channel queue (channelToShed), refused as a
+// full outbox refuses them, each one the evaluation
+// queued or refreshed (absent from found) taking back the cooldown clock and
+// below-plan marker its queuing set on its rule (before holds them as the
+// evaluation found them); then channel outcomes on incidents, oldest incident
+// first; then channel last errors, cut to channelStateFull and at last
+// cleared. The webhook's queue and state, the incidents and the rules' own
+// fields are never touched, so the channels can never take from a transition
+// or a webhook delivery more than they held before it: their configuration
+// and their rules' clocks.
+func fitChannelNotices(s *PersistentState, before map[int64][]RuleChannel, found map[noticeKey]bool) {
+	if len(s.Channels) == 0 {
+		return
+	}
+	limit := MaxSavedStateBytes - ClaimReserve*(len(s.Channels)+1)
+	for {
+		raw, err := json.Marshal(s)
+		if err != nil || len(raw) <= limit || !shedChannelBytes(s, before, found, len(raw)-limit) {
+			return
+		}
+	}
+}
+
+// noticeKey names a queued channel notice: its channel and event ID.
+type noticeKey struct {
+	channel int64
+	eventID string
+}
+
+// shedChannelBytes removes channel material, in fitChannelNotices's order,
+// until about over encoded bytes are gone. It reports false when there was
+// none left to remove.
+func shedChannelBytes(s *PersistentState, before map[int64][]RuleChannel, found map[noticeKey]bool, over int) bool {
+	shed := false
+	for over > 0 {
+		next := channelToShed(s)
+		if next < 0 {
+			break
+		}
+		c := &s.Channels[next]
+		q := c.Queue[len(c.Queue)-1]
+		encoded, _ := json.Marshal(q)
+		over -= len(encoded)
+		c.Queue = c.Queue[:len(c.Queue)-1]
+		finish(s, c.ID, q, "failed", "")
+		if !found[noticeKey{c.ID, q.Notification.EventID}] {
+			restoreRuleChannel(s, before, q.Notification.Incident.RuleID, c.ID)
+		}
+		c.Status.LastError = channelStateFull
+		shed = true
+	}
+	for i := 0; i < len(s.Incidents) && over > 0; i++ {
+		if outcomes := s.Incidents[i].Channels; len(outcomes) > 0 {
+			encoded, _ := json.Marshal(outcomes)
+			over -= len(encoded)
+			s.Incidents[i].Channels = nil
+			shed = true
+		}
+	}
+	for _, keep := range []string{channelStateFull, ""} {
+		for i := 0; i < len(s.Channels) && over > 0; i++ {
+			if c := &s.Channels[i]; len(c.Status.LastError) > len(keep) {
+				over -= len(c.Status.LastError) - len(keep)
+				c.Status.LastError = keep
+				shed = true
+			}
+		}
+	}
+	return shed
+}
+
+// restoreRuleChannel puts a rule's record for one channel back as before
+// holds it, removing it when it had none.
+func restoreRuleChannel(s *PersistentState, before map[int64][]RuleChannel, ruleID, channel int64) {
+	for i := range s.Rules {
+		r := &s.Rules[i]
+		if r.ID != ruleID {
+			continue
+		}
+		var kept []RuleChannel
+		for _, c := range r.Channels {
+			if c.Channel != channel {
+				kept = append(kept, c)
+			}
+		}
+		for _, c := range before[ruleID] {
+			if c.Channel == channel {
+				kept = append(kept, c)
+			}
+		}
+		r.Channels = kept
+	}
+}
+
+// channelToShed is the index of the channel to refuse a notice from next, or
+// -1 when no channel has one: the one holding the most waiting notices, so a
+// dead channel's backlog goes before a healthy channel's only notice whatever
+// order the channels were added in; among equals, the one whose last notice
+// is the newest. Its last notice is the one refused.
+func channelToShed(s *PersistentState) int {
+	next, most, at := -1, 0, int64(0)
+	for i, c := range s.Channels {
+		n := len(c.Queue)
+		if n == 0 {
+			continue
+		}
+		if last := c.Queue[n-1].Notification.At; next < 0 || n > most || n == most && last >= at {
+			next, most, at = i, n, last
+		}
+	}
+	return next
+}
+
 const restoreReason = "Waiting for fresh evaluation after controller restore; existing incidents remain open"
 
 // PauseForRestore is the rewrite a portable restore applies to the restored
-// state: delivery off, the queue cancelled without replay, and every rule
-// back to awaiting fresh evidence. Open incidents stay open.
+// state: the webhook and every channel off, every outbox cancelled without
+// replay, private ntfy servers blocked again (the owner of the restored
+// controller opts in afresh, with its own audit record), and every rule back
+// to awaiting fresh evidence. Open incidents stay open.
 func PauseForRestore(s *PersistentState) {
 	s.Delivery.Enabled, s.EvaluatedAt = false, nil
+	s.PrivateNtfyAllowed, s.PrivateNtfyChangedAt, s.PrivateNtfyChangedBy = false, 0, ""
 	for _, queued := range s.Queue {
 		for i := range s.Incidents {
 			if s.Incidents[i].ID == queued.Notification.Incident.ID {
@@ -1267,6 +1856,18 @@ func PauseForRestore(s *PersistentState) {
 		}
 	}
 	s.Queue = nil
+	for c := range s.Channels {
+		channel := &s.Channels[c]
+		channel.Status.Enabled = false
+		for _, queued := range channel.Queue {
+			for i := range s.Incidents {
+				if s.Incidents[i].ID == queued.Notification.Incident.ID {
+					setOutcome(&s.Incidents[i], channel.ID, "cancelled")
+				}
+			}
+		}
+		channel.Queue = nil
+	}
 	for i := range s.Rules {
 		rule := &s.Rules[i]
 		rule.PendingSince, rule.LastEvaluation = 0, 0
@@ -1288,8 +1889,10 @@ func activeIncidents(s PersistentState) map[int64]bool {
 			active[r.IncidentID] = true
 		}
 	}
-	for _, q := range s.Queue {
-		active[q.Notification.Incident.ID] = true
+	for _, box := range s.outboxes() {
+		for _, q := range *box.queue {
+			active[q.Notification.Incident.ID] = true
+		}
 	}
 	return active
 }

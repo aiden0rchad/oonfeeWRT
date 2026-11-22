@@ -1,9 +1,9 @@
 ---
-title: Alerts and webhook notifications
-description: Configure sustained offline, WAN latency, WAN loss, memory and speed-below-plan conditions with a category and an urgency, honest evidence states, and optional encrypted webhook delivery.
+title: Alerts and notifications
+description: Configure sustained offline, WAN latency, WAN loss, memory and speed-below-plan conditions with a category and an urgency, honest evidence states, and optional encrypted delivery to a webhook, ntfy or Telegram.
 ---
 
-# Alerts and webhook notifications
+# Alerts and notifications
 
 ::: info Added in v0.1.6
 Alerts was introduced in v0.1.6. The screenshots were captured on 12 September
@@ -20,7 +20,7 @@ condition state, incident history, cooldowns, and pending notifications in its
 own database. A missing observation is **unknown**, not a healthy measurement
 and not confirmation that an existing incident recovered.
 
-<div class="write-impact"><strong>Router write impact</strong><span>Alert rules are controller-local. Evaluation uses existing inventory and stored telemetry; it does not contact, reconfigure, restart, or install software on a router. Optional webhook delivery makes outbound HTTPS requests only after an Owner explicitly configures and enables it.</span></div>
+<div class="write-impact"><strong>Router write impact</strong><span>Alert rules are controller-local. Evaluation uses existing inventory and stored telemetry; it does not contact, reconfigure, restart, or install software on a router. Optional webhook, ntfy and Telegram delivery makes outbound HTTPS requests from the controller only after an Owner explicitly configures and enables it.</span></div>
 
 <DocScreenshot src="alerts-overview" :width="1600" :height="1000" alt="Alerts workspace with rule, incident, and notification-delivery sections" caption="Rules, incidents, and optional external delivery are separate. No rule was saved and no notification delivery was configured for this capture." />
 
@@ -238,7 +238,9 @@ elsewhere, configure a receiver that accepts a generic JSON webhook.
 1. Open the notification delivery configuration as an Owner.
 2. Enter the receiver's **public HTTPS** URL.
 3. If required by the receiver, enter its bearer token.
-4. Enable delivery and save. Saving does not send a test notification.
+4. Tick **Send automatic alerts to this webhook** and choose **Save webhook
+   settings**. Saving does not send a test notification. This switch is the
+   webhook's alone; each ntfy or Telegram channel has its own.
 5. When a new qualifying condition occurs, inspect delivery status in Alerts
    and confirm receipt in the receiving service.
 
@@ -248,8 +250,9 @@ destination is configured; they never return its URL path, query string, token,
 or ciphertext. Leaving a secret field omitted preserves its saved value;
 clearing the URL removes the destination when delivery is disabled.
 
-This is a **generic webhook**, not an implicit Telegram, Slack, or Discord API
-adapter. Services with a different required payload need an adapter you control.
+This is a **generic webhook**. For ntfy and Telegram, use their own channels
+([below](#send-to-ntfy-or-telegram)); other services with a different required
+payload need an adapter you control.
 
 ### Network and privacy boundary
 
@@ -317,16 +320,111 @@ evaluation cadence before processing; cooldowns and open incidents survive.
 
 ### Restoring a controller backup
 
-A portable restore pauses external webhook delivery and cancels queued
-notifications before the restored database can become active. It preserves
-rules, incident history, cooldown history, and the encrypted destination.
+A portable restore pauses external webhook, ntfy and Telegram delivery and
+cancels queued notifications before the restored database can become active.
+It preserves rules, incident history, cooldown history, and the encrypted
+destinations.
 Pending holds and the last evaluation are reset; existing open incidents are
 not marked recovered without newer evidence.
 
-After restoring, review the destination and the new controller environment in
-**Alerts → Notification delivery**, then explicitly enable external delivery
-when ready. Re-enabling does not replay cancelled historical notifications.
-In-app rule evaluation can resume independently of external delivery.
+After restoring, review the destinations and the new controller environment in
+**Alerts → Delivery**, then explicitly turn each one back on when ready.
+Re-enabling does not replay cancelled historical notifications. In-app rule
+evaluation can resume independently of external delivery.
+
+## Send to ntfy or Telegram
+
+Beside the webhook, an Owner can add up to four **channels** in
+**Alerts → Delivery**, each an [ntfy](https://ntfy.sh) topic or a Telegram chat.
+Every channel, and the webhook, has its **own queue**: a channel whose server is
+down or slow delays only its own notices, never the webhook's or another
+channel's. Each follows the webhook's rules — up to three attempts in total,
+five minutes apart, a 30-minute lifetime, a five-second request timeout. A
+channel holds at most 50 waiting notices; the webhook holds 100.
+
+When the alert state nears its storage limit, channel material gives way first
+and the webhook's queue and the incidents are kept: notices are refused from
+the channel holding the most waiting notices, newest first, so a dead channel's
+backlog goes before a healthy channel's notice. A channel that loses notices
+this way says "Alert storage is full" in its card, and the incident shows that
+channel as failed; a refused notice is not retried, but the next qualifying
+event is queued as usual once there is room. A new channel, or a changed
+destination, is refused while storage is that full, since a channel's own
+settings are never given up for space.
+
+1. Open **Alerts → Delivery** as an Owner and choose **Add a channel**.
+2. Pick **ntfy** and enter the server's HTTPS URL (for example
+   `https://ntfy.sh`; the topic goes in its own field), a topic of 1–64
+   letters, digits, `-` or `_`, and an access token if the topic needs one; or
+   pick **Telegram** and enter the bot token from BotFather and the chat ID (a
+   number such as `-1001234567890`, or `@channelname`). A bot can write to a
+   person only after that person has messaged it, and to a group only after it
+   is added.
+3. Leave **Send automatic alerts to this channel** ticked, or untick it to keep
+   the channel without sending, and save. **Saving sends nothing**; saving an
+   existing channel drops its waiting notices so no old event goes to a changed
+   destination. A refused save keeps what you typed, tokens included.
+4. Choose **Send test** to send one test notification now, even when the
+   channel's automatic alerts are off. It is never queued or retried, carries no
+   incident details, and its result is shown in that channel's card at once.
+   Another channel can be tested while one test is still waiting. Saving the
+   channel clears its test result, and so does a destination change made in
+   another session once the page shows it, so a result never stands beside a
+   destination it did not reach. If another session removes the channel you
+   are editing, the form closes and says so.
+5. **Remove** asks first and says what goes with the channel: its waiting
+   notices, and its delivery results on every incident.
+
+What each channel sends is said beside it and in its form, which names the
+server you are typing before you save: each incident's number, rule name,
+condition, urgency, category and start and recovery times, with the device
+name and measured value when the incident has them. The ntfy server's operator
+and anyone who can read the topic can read them; for Telegram, Telegram and
+everyone in the chat can. The server URL, topic, tokens and chat ID are
+encrypted with the controller keyring, sealed to that one channel, and never
+returned; the screen shows only the host. Changing an ntfy server keeps a stored
+access token unless you type a new one or remove it; the form warns whenever a
+replacement server URL is typed with the token kept, since another port or
+path on the same host can be another server.
+
+- **ntfy:** one JSON publish to the server root (below any base path) with the
+  topic, a title, the message, a tag, and a priority taken from the urgency:
+  critical 5 (urgent), warning 4 (high), info 3 (default); a recovery is 2 (low)
+  and a test 3. An access token is sent as `Authorization: Bearer`. A reply
+  that is not ntfy's publish acknowledgement for that topic (for example a web
+  page at a wrong base path) counts as a failure, not a delivery.
+- **Telegram:** one `sendMessage` call to `api.telegram.org` only, in HTML parse
+  mode with every `<`, `>` and `&` of rule and device names escaped, and link
+  previews off. Telegram's own refusal reason is shown with the token and chat
+  ID removed.
+
+Both use the webhook's network rules: HTTPS with a valid certificate, no
+redirects, no proxy, every DNS answer checked and the connection pinned to a
+checked address. An incident shows each channel's state for its latest event
+beside the webhook's: in the table, the channels' states first (for example
+"1 channel failed" or "1 channel sent"), then the webhook's, named as such
+("Webhook not configured").
+
+### Private ntfy servers
+
+By default every destination must be on the public internet. An Owner can turn
+on **Private ntfy servers** to let **ntfy channels alone** also use servers at
+private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, IPv6
+`fc00::/7`) and `.local` names, for a self-hosted ntfy on the LAN. That opens a
+path from the controller to devices on your own network: anyone who can change
+the server's name or DNS answers there could point alerts at another device.
+Loopback, link-local (including the cloud metadata address), shared and
+reserved addresses stay blocked, and the webhook and Telegram are not affected.
+
+Changing the setting either way needs your controller password and leaves an
+audit event naming the account, the new setting and the ntfy hosts at the time.
+If another session makes the same change while you are confirming, the
+confirmation closes without a write once the page refreshes, or, if your
+confirmation reaches the controller first, it says nothing was changed and no
+audit event is written for it.
+Turning it off again keeps saved channels, but each send applies the setting in
+force, so a channel with a private server shows a delivery error until it is
+changed.
 
 ## Troubleshoot without hiding useful evidence
 
@@ -337,6 +435,7 @@ In-app rule evaluation can resume independently of external delivery.
 | Hold takes longer than expected | WAN resolution is five minutes; a gap restarts the pending hold, and a retained point cannot advance it |
 | New incident has no notification | Check whether delivery is configured and enabled, whether the rule is in cooldown, and whether the pending queue is full |
 | Webhook delivery failed | Check public DNS, HTTPS/TLS validity, receiver authentication, and its required JSON format; confirm it returns `2xx` without redirecting |
+| ntfy or Telegram channel failed | Read the channel's own error under **Alerts → Delivery**: it names the HTTP status or refusal (for example a wrong token, a bot blocked in the chat, a private ntfy server with the setting off). Use **Send test** after a change |
 | Open incident becomes unknown | Observations stopped before recovery could be confirmed; restore coverage rather than treating missing data as success |
 | Rule editing is blocked | The incident is still active. Disable the rule to stop evaluation, or wait for proved recovery before changing its condition |
 

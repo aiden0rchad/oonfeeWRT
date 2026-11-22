@@ -1,14 +1,16 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Alerts } from './Alerts'
 import type { Device, SessionInfo } from '../lib/api'
-import type { AlertResponse, AlertRule } from '../lib/alerts'
+import type { AlertChannel, AlertResponse, AlertRule } from '../lib/alerts'
 
-const mocks = vi.hoisted(() => ({ alerts: vi.fn(), saveAlertRule: vi.fn(), setAlertRuleEnabled: vi.fn(), deleteAlertRule: vi.fn(), saveAlertDelivery: vi.fn() }))
+const mocks = vi.hoisted(() => ({ alerts: vi.fn(), saveAlertRule: vi.fn(), setAlertRuleEnabled: vi.fn(), deleteAlertRule: vi.fn(), saveAlertDelivery: vi.fn(),
+  saveAlertChannel: vi.fn(), deleteAlertChannel: vi.fn(), testAlertChannel: vi.fn(), setPrivateNtfy: vi.fn(), reauthenticate: vi.fn() }))
 vi.mock('../lib/api', () => ({ api: mocks }))
 const session = (role = 'owner') => ({ role } as SessionInfo)
 const devices = [{ id: 7, name: 'Gateway' }] as Device[]
-const response = (): AlertResponse => ({ rules: [], incidents: [], evaluated_at: null, delivery: { configured: false, enabled: false, host: '', last_attempt_at: null, last_success_at: null, last_error: '' } })
+const response = (): AlertResponse => ({ rules: [], incidents: [], evaluated_at: null, delivery: { configured: false, enabled: false, host: '', last_attempt_at: null, last_success_at: null, last_error: '' },
+  channels: [], private_ntfy: { allowed: false, changed_at: null, changed_by: '' } })
 const rule = (over: Partial<AlertRule>): AlertRule => ({
   id: 1, name: 'Rule', condition: 'device_offline', category: 'device', urgency: 'critical', device_id: 7, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600,
   enabled: true, state: 'clear', since: null, value: null, observed_at: null, reason: '', ...over,
@@ -48,7 +50,7 @@ describe('Alerts', () => {
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
     expect(screen.queryByLabelText('Rule name')).toBeNull()
     await openTab('Delivery')
-    expect(screen.queryByRole('button', { name: 'Save delivery settings' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save webhook settings' })).toBeNull()
   })
   it('creates disabled-by-default rules with explicit durations', async () => {
     render(<Alerts devices={devices} session={session()} />)
@@ -469,7 +471,7 @@ describe('Alerts', () => {
     mocks.alerts.mockResolvedValue({ ...response(), delivery: { ...response().delivery, configured: true, enabled: true, host: 'notify.example' } })
     render(<Alerts devices={devices} session={session()} />)
     await openTab('Delivery')
-    fireEvent.click(await screen.findByRole('button', { name: 'Save delivery settings' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Save webhook settings' }))
     await waitFor(() => expect(mocks.saveAlertDelivery).toHaveBeenCalledWith({ enabled: true }))
     await screen.findByText('Notification delivery saved.')
     fireEvent.click(screen.getByRole('button', { name: 'Remove webhook' }))
@@ -487,13 +489,13 @@ describe('Alerts', () => {
     mocks.alerts.mockResolvedValue({ ...response(), delivery: { ...response().delivery, configured: true, enabled: true, host: 'notify.example' } })
     render(<Alerts devices={devices} session={session()} />)
     await openTab('Delivery')
-    const enabled = await screen.findByRole('checkbox', { name: 'Enable external notification delivery' }) as HTMLInputElement
+    const enabled = await screen.findByRole('checkbox', { name: 'Send automatic alerts to this webhook' }) as HTMLInputElement
     expect(enabled.checked).toBe(true)
     fireEvent.click(enabled)
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(mocks.alerts).toHaveBeenCalledTimes(2))
     expect(enabled.checked).toBe(false)
-    fireEvent.click(screen.getByRole('button', { name: 'Save delivery settings' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save webhook settings' }))
     await waitFor(() => expect(mocks.saveAlertDelivery).toHaveBeenCalledWith({ enabled: false }))
   })
   it('retains unresolved incident counts when evidence is unavailable or evaluation stops', async () => {
@@ -509,20 +511,247 @@ describe('Alerts', () => {
     mocks.saveAlertDelivery.mockResolvedValue(operation === 'remove' ? response().delivery : { ...delivery, enabled: false })
     render(<Alerts devices={devices} session={session()} />)
     await openTab('Delivery')
-    const enabled = await screen.findByRole('checkbox', { name: 'Enable external notification delivery' }) as HTMLInputElement
+    const enabled = await screen.findByRole('checkbox', { name: 'Send automatic alerts to this webhook' }) as HTMLInputElement
     expect(enabled.checked).toBe(true)
     if (operation === 'remove') {
       fireEvent.click(screen.getByRole('button', { name: 'Remove webhook' }))
       fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }))
     } else {
       fireEvent.click(enabled)
-      fireEvent.click(screen.getByRole('button', { name: 'Save delivery settings' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Save webhook settings' }))
     }
     await screen.findByText(/Alerts could not refresh: refresh unavailable/)
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save delivery settings' }).hasAttribute('disabled')).toBe(false))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save webhook settings' }).hasAttribute('disabled')).toBe(false))
     expect(enabled.checked).toBe(false)
     if (operation === 'remove') expect(screen.queryByRole('button', { name: 'Remove webhook' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Save delivery settings' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save webhook settings' }))
     await waitFor(() => expect(mocks.saveAlertDelivery).toHaveBeenLastCalledWith({ enabled: false }))
+  })
+  const channel = (over: Partial<AlertChannel> = {}): AlertChannel => ({
+    id: 3, kind: 'ntfy', name: 'Phone', host: 'ntfy.example', revision: 'r1', enabled: true, queued: 0, last_attempt_at: null, last_success_at: null, last_error: '', ...over,
+  })
+  it('saves a new ntfy channel without sending, and only Send test reaches it', async () => {
+    mocks.saveAlertChannel.mockResolvedValue(channel())
+    mocks.alerts.mockResolvedValueOnce(response()).mockResolvedValue({ ...response(), channels: [channel()] })
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Delivery')
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a channel' }))
+    expect(screen.getByText(/to the ntfy server you set, under your topic/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Channel name'), { target: { value: 'Phone' } })
+    fireEvent.change(screen.getByLabelText('ntfy server URL'), { target: { value: 'https://ntfy.example' } })
+    fireEvent.change(screen.getByLabelText('Topic'), { target: { value: 'alerts' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save channel' }))
+    await waitFor(() => expect(mocks.saveAlertChannel).toHaveBeenCalledWith(null, { kind: 'ntfy', name: 'Phone', enabled: true, server_url: 'https://ntfy.example', topic: 'alerts' }))
+    await screen.findByText('Channel "Phone" saved. Nothing was sent; use Send test to check it.')
+    expect(mocks.testAlertChannel).not.toHaveBeenCalled()
+    mocks.testAlertChannel.mockResolvedValue({ sent: false, error: 'The ntfy server answered HTTP 403.' })
+    fireEvent.click(screen.getByRole('button', { name: 'Send test to Phone' }))
+    await screen.findByText('Test not sent to "Phone": The ntfy server answered HTTP 403.')
+    expect(mocks.testAlertChannel).toHaveBeenCalledWith(3)
+  })
+  it('keeps stored secrets unless replaced, and shows the disclosure with every channel', async () => {
+    const telegram = channel({ id: 4, kind: 'telegram', name: 'Team chat', host: 'api.telegram.org', enabled: false })
+    mocks.alerts.mockResolvedValue({ ...response(), channels: [channel(), telegram] })
+    mocks.saveAlertChannel.mockResolvedValue({ ...telegram, enabled: true })
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Delivery')
+    expect((await screen.findAllByText(/^When automatic alerts are on, this channel sends/)).length).toBe(2)
+    expect(screen.getByText(/to Telegram \(api\.telegram\.org\) for the chat you set/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Team chat' }))
+    // The form opens in the card it edits, and takes focus there.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Edit Team chat' })))
+    expect(screen.getByRole('article', { name: /Team chat/ }).contains(document.activeElement)).toBe(true)
+    expect(screen.queryByLabelText('Channel type')).toBeNull()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Send automatic alerts to this channel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save channel' }))
+    await waitFor(() => expect(mocks.saveAlertChannel).toHaveBeenCalledWith(4, { kind: 'telegram', name: 'Team chat', enabled: true }))
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit Team chat' })))
+  })
+  it('names the typed server in the disclosure, and keeps a typed token through a refused save', async () => {
+    mocks.alerts.mockResolvedValue({ ...response(), channels: [channel({ host: '10.7.43.46' })] })
+    mocks.saveAlertChannel.mockRejectedValueOnce(new Error('ntfy server URL: localhost, loopback, link-local, shared and reserved addresses are never allowed.'))
+      .mockResolvedValue(channel({ host: 'ntfy.example' }))
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Delivery')
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Phone' }))
+    const form = screen.getByRole('form', { name: 'Edit Phone' })
+    expect(within(form).getByText(/to the ntfy server at 10\.7\.43\.46/)).toBeTruthy()
+    fireEvent.change(within(form).getByLabelText('Replace server URL (optional)'), { target: { value: 'https://ntfy.example/' } })
+    expect(within(form).getByText(/to the ntfy server at ntfy\.example,/)).toBeTruthy()
+    expect(within(form).getByText(/A stored access token, if this channel has one, will be sent to the server at ntfy\.example\./)).toBeTruthy()
+    // Another port on the stored host is another server: the kept token still goes with it, so the warning stays.
+    fireEvent.change(within(form).getByLabelText('Replace server URL (optional)'), { target: { value: 'https://10.7.43.46:8443' } })
+    expect(within(form).getByText(/will be sent to the server at 10\.7\.43\.46\./)).toBeTruthy()
+    fireEvent.change(within(form).getByLabelText('Replace server URL (optional)'), { target: { value: 'https://127.0.0.1' } })
+    fireEvent.change(within(form).getByLabelText('Replace access token (optional)'), { target: { value: 'tk_new' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Save channel' }))
+    await within(form).findByText(/never allowed/)
+    expect((within(form).getByLabelText('Replace access token (optional)') as HTMLInputElement).value).toBe('tk_new')
+    fireEvent.change(within(form).getByLabelText('Replace server URL (optional)'), { target: { value: 'https://ntfy.example' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Save channel' }))
+    await waitFor(() => expect(mocks.saveAlertChannel).toHaveBeenLastCalledWith(3, { kind: 'ntfy', name: 'Phone', enabled: true, server_url: 'https://ntfy.example', token: 'tk_new' }))
+  })
+  it('lets one channel be tested while another channel\'s test is still waiting', async () => {
+    mocks.alerts.mockResolvedValue({ ...response(), channels: [channel(), channel({ id: 4, kind: 'telegram', name: 'Team chat', host: 'api.telegram.org' })] })
+    let finish: (value: { sent: boolean; error: string }) => void = () => {}
+    mocks.testAlertChannel.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve })).mockResolvedValue({ sent: true, error: '' })
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Delivery')
+    fireEvent.click(await screen.findByRole('button', { name: 'Send test to Phone' }))
+    await screen.findByText('Sending test to "Phone"…')
+    // A second press while it waits sends nothing more.
+    fireEvent.click(screen.getByRole('button', { name: 'Send test to Phone' }))
+    expect(mocks.testAlertChannel).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Send test to Team chat' }))
+    await screen.findByText('Test sent to "Team chat". Check that it arrived.')
+    expect(screen.getByText('Sending test to "Phone"…')).toBeTruthy()
+    finish({ sent: false, error: 'The ntfy server answered HTTP 503.' })
+    await screen.findByText('Test not sent to "Phone": The ntfy server answered HTTP 503.')
+  })
+  it('drops a test result once the channel is saved, even one that answers after the save', async () => {
+    mocks.alerts.mockResolvedValue({ ...response(), channels: [channel()] })
+    mocks.saveAlertChannel.mockResolvedValue(channel())
+    let finish: (value: { sent: boolean; error: string }) => void = () => {}
+    mocks.testAlertChannel.mockResolvedValueOnce({ sent: true, error: '' }).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Delivery')
+    fireEvent.click(await screen.findByRole('button', { name: 'Send test to Phone' }))
+    await screen.findByText('Test sent to "Phone". Check that it arrived.')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Phone' }))
+    fireEvent.change(screen.getByLabelText('Replace topic (optional)'), { target: { value: 'other' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save channel' }))
+    await screen.findByText(/Channel "Phone" saved/)
+    expect(screen.queryByText('Test sent to "Phone". Check that it arrived.')).toBeNull()
+    // A test started before the next save answers after it: its answer is about the old destination.
+    fireEvent.click(screen.getByRole('button', { name: 'Send test to Phone' }))
+    await screen.findByText('Sending test to "Phone"…')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Phone' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save channel' }))
+    await waitFor(() => expect(mocks.saveAlertChannel).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByText('Sending test to "Phone"…')).toBeNull())
+    await act(async () => finish({ sent: true, error: '' }))
+    expect(screen.queryByText(/Test sent to "Phone"/)).toBeNull()
+  })
+  it('drops a test result once a refresh shows another session changed the destination, on the same host', async () => {
+    mocks.alerts.mockResolvedValueOnce({ ...response(), channels: [channel()] })
+      .mockResolvedValue({ ...response(), channels: [channel({ revision: 'r2' })] })
+    mocks.testAlertChannel.mockResolvedValue({ sent: true, error: '' })
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Delivery')
+    fireEvent.click(await screen.findByRole('button', { name: 'Send test to Phone' }))
+    await screen.findByText('Test sent to "Phone". Check that it arrived.')
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(screen.queryByText('Test sent to "Phone". Check that it arrived.')).toBeNull())
+  })
+  it('closes the editor of a channel another session removed, and frees the other cards', async () => {
+    const team = channel({ id: 4, kind: 'telegram', name: 'Team chat', host: 'api.telegram.org' })
+    mocks.alerts.mockResolvedValueOnce({ ...response(), channels: [channel(), team] })
+      .mockResolvedValue({ ...response(), channels: [team] })
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Delivery')
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Phone' }))
+    expect((screen.getByRole('button', { name: 'Edit Team chat' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await screen.findByText('"Phone" was removed in another session. Nothing was saved.')
+    expect((screen.getByRole('button', { name: 'Edit Team chat' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getByRole('button', { name: 'Add a channel' })).toBeTruthy()
+    expect(mocks.saveAlertChannel).not.toHaveBeenCalled()
+  })
+  it('takes a removed channel off the loaded incidents even when the next refresh fails', async () => {
+    const incident = { id: 9, rule_id: 1, rule_name: 'Slow WAN', device_id: 7, device_name: 'Gateway', condition: 'wan_latency', category: 'internet', urgency: 'warning',
+      state: 'firing', started_at: Date.now() / 1000 - 600, resolved_at: null, value: 120, delivery_error: '', delivery_state: 'sent', channels: [{ channel: 3, state: 'failed' }] } as const
+    mocks.alerts.mockResolvedValueOnce({ ...response(), channels: [channel()], incidents: [incident] }).mockRejectedValue(new Error('refresh unavailable'))
+    mocks.deleteAlertChannel.mockResolvedValue(channel())
+    render(<Alerts devices={devices} session={session()} />)
+    const table = await screen.findByRole('table', { name: 'Open incidents' })
+    expect(within(table).getByText('1 channel failed')).toBeTruthy()
+    await openTab('Delivery')
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Phone' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }))
+    await screen.findByText('Channel "Phone" removed. Its queued notices were dropped.')
+    await openTab('Incidents')
+    const after = await screen.findByRole('table', { name: 'Open incidents' })
+    expect(within(after).queryByText(/channel/)).toBeNull()
+  })
+  it('says before removal that waiting notices and incident delivery results go with the channel', async () => {
+    mocks.alerts.mockResolvedValue({ ...response(), channels: [channel({ queued: 2 })] })
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Delivery')
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Phone' }))
+    expect(screen.getByRole('group', { name: 'Remove Phone? Its 2 waiting notices are dropped, and delivery results are removed from every incident.' })).toBeTruthy()
+    expect(mocks.deleteAlertChannel).not.toHaveBeenCalled()
+  })
+  it('changes the private ntfy setting only after the owner confirms their password', async () => {
+    mocks.reauthenticate.mockResolvedValue({ reauthenticated_until: 1 })
+    const allowed = { allowed: true, changed_at: 1_700_000_000, changed_by: 'owner' }
+    mocks.setPrivateNtfy.mockResolvedValue({ ...allowed, changed: true })
+    // The refresh after the write fails, so only the acknowledged setting can show it allowed.
+    mocks.alerts.mockResolvedValueOnce(response()).mockRejectedValue(new Error('refresh unavailable'))
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Delivery')
+    expect(await screen.findByText('Blocked (default)')).toBeTruthy()
+    expect(screen.getByText(/The webhook and Telegram stay public-only/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Allow private ntfy servers' }))
+    expect(mocks.setPrivateNtfy).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('Your controller password'), { target: { value: 'secret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm: allow private ntfy servers' }))
+    await screen.findByText('Private ntfy servers are allowed. The change was recorded in the audit log.')
+    expect(mocks.reauthenticate).toHaveBeenCalledWith('secret')
+    expect(mocks.reauthenticate.mock.invocationCallOrder[0]).toBeLessThan(mocks.setPrivateNtfy.mock.invocationCallOrder[0])
+    expect(mocks.setPrivateNtfy).toHaveBeenCalledWith(true)
+    expect(screen.getByText('Allowed')).toBeTruthy()
+  })
+  it('never turns an open confirmation into the opposite change when a refresh shows another session\'s', async () => {
+    const allowed = { allowed: true, changed_at: 1_700_000_000, changed_by: 'owner' }
+    mocks.alerts.mockResolvedValueOnce({ ...response(), private_ntfy: allowed })
+      .mockResolvedValue({ ...response(), private_ntfy: { allowed: false, changed_at: 1_700_000_100, changed_by: 'admin' } })
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Delivery')
+    fireEvent.click(await screen.findByRole('button', { name: 'Block private ntfy servers' }))
+    fireEvent.change(screen.getByLabelText('Your controller password'), { target: { value: 'secret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await screen.findByText('Private ntfy servers were already blocked from another session. Nothing was changed.')
+    expect(screen.queryByRole('button', { name: /^Confirm: / })).toBeNull()
+    expect(screen.queryByLabelText('Your controller password')).toBeNull()
+    expect(mocks.reauthenticate).not.toHaveBeenCalled()
+    expect(mocks.setPrivateNtfy).not.toHaveBeenCalled()
+  })
+  it('says nothing was changed when the confirmed write finds the setting already changed', async () => {
+    mocks.reauthenticate.mockResolvedValue({ reauthenticated_until: 1 })
+    // Another session allowed it while the password was being confirmed: the write records nothing.
+    mocks.setPrivateNtfy.mockResolvedValue({ allowed: true, changed_at: 1_700_000_000, changed_by: 'admin', changed: false })
+    mocks.alerts.mockResolvedValueOnce(response()).mockRejectedValue(new Error('refresh unavailable'))
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Delivery')
+    fireEvent.click(await screen.findByRole('button', { name: 'Allow private ntfy servers' }))
+    fireEvent.change(screen.getByLabelText('Your controller password'), { target: { value: 'secret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm: allow private ntfy servers' }))
+    await screen.findByText('Private ntfy servers were already allowed from another session. Nothing was changed.')
+    expect(screen.queryByText(/recorded in the audit log\.$/)).toBeNull()
+    expect(screen.getByText('Allowed')).toBeTruthy()
+  })
+  it('names each channel outcome on an incident, and shows a viewer no channel controls', async () => {
+    const incident = { rule_id: 1, rule_name: 'Slow WAN', device_id: 7, device_name: 'Gateway', condition: 'wan_latency', category: 'internet', urgency: 'warning', state: 'firing',
+      started_at: Date.now() / 1000 - 600, resolved_at: null, value: 120, delivery_error: '' } as const
+    mocks.alerts.mockResolvedValue({ ...response(), channels: [channel()],
+      incidents: [{ ...incident, id: 9, delivery_state: 'sent', channels: [{ channel: 3, state: 'failed' }] },
+        // A channel delivered while no webhook is set up: the cell never reads as if nothing was delivered.
+        { ...incident, id: 8, rule_name: 'Slow LAN', delivery_state: 'not_configured', channels: [{ channel: 3, state: 'sent' }] }] })
+    render(<Alerts devices={devices} session={session('viewer')} />)
+    const table = await screen.findByRole('table', { name: 'Open incidents' })
+    const row = (name: string) => within(table).getByText(name).closest('tr') as HTMLElement
+    expect(within(row('Slow WAN')).getByText('1 channel failed')).toBeTruthy()
+    expect(within(row('Slow WAN')).getByText('Webhook sent')).toBeTruthy()
+    expect(within(row('Slow LAN')).getByText('1 channel sent')).toBeTruthy()
+    expect(within(row('Slow LAN')).getByText('Webhook not configured')).toBeTruthy()
+    expect(within(row('Slow LAN')).queryByText('Not configured')).toBeNull()
+    fireEvent.click(within(table).getByText('Slow WAN'))
+    const panel = await screen.findByRole('heading', { name: 'What to check' })
+    expect(panel).toBeTruthy()
+    expect(screen.getByText('Phone (ntfy)')).toBeTruthy()
+    await openTab('Delivery')
+    expect(screen.queryByRole('button', { name: 'Add a channel' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Send test to Phone' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Allow private ntfy servers' })).toBeNull()
   })
 })

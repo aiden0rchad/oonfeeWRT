@@ -454,6 +454,10 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"PUT /api/v1/alerts/rules/{id}/enabled", store.RoleOwner, s.handleSetAlertRuleEnabled},
 		{"DELETE /api/v1/alerts/rules/{id}", store.RoleOwner, s.handleDeleteAlertRule},
 		{"POST /api/v1/alerts/delivery", store.RoleOwner, s.handleAlertDelivery},
+		{"POST /api/v1/alerts/channels", store.RoleOwner, s.handleSaveAlertChannel},
+		{"PUT /api/v1/alerts/channels/{id}", store.RoleOwner, s.handleSaveAlertChannel},
+		{"DELETE /api/v1/alerts/channels/{id}", store.RoleOwner, s.handleDeleteAlertChannel},
+		{"POST /api/v1/alerts/channels/{id}/test", store.RoleOwner, s.handleTestAlertChannel},
 		{"GET /api/v1/firmware", store.RoleViewer, s.handleFirmware},
 		{"GET /api/v1/updates", store.RoleViewer, s.handleUpdates},
 		{"POST /api/v1/updates/check", store.RoleAdmin, s.handleCheckUpdates},
@@ -500,6 +504,7 @@ func (s *Server) reauthenticatedRoutes() []protectedRoute {
 	return []protectedRoute{
 		{"POST /api/v1/integrations/adguard", store.RoleOwner, s.handleSaveAdGuard},
 		{"DELETE /api/v1/integrations/adguard", store.RoleOwner, s.handleDeleteAdGuard},
+		{"PUT /api/v1/alerts/private-ntfy", store.RoleOwner, s.handleSetPrivateNtfy},
 		{"POST /api/v1/accounts", store.RoleOwner, s.handleCreateAccount},
 		{"PATCH /api/v1/accounts/{id}/role", store.RoleOwner, s.handleSetAccountRole},
 		{"PATCH /api/v1/accounts/{id}/enabled", store.RoleOwner, s.handleSetAccountEnabled},

@@ -18,13 +18,30 @@ export interface AlertIncident {
   condition: AlertCondition; category: AlertCategory; urgency: AlertUrgency
   state: 'firing' | 'resolved'; started_at: number; resolved_at: number | null
   value: number | null; delivery_state: 'not_configured' | 'pending' | 'sent' | 'failed' | 'cooldown' | 'cancelled'; delivery_error: string
+  /** Each ntfy or Telegram channel's state for the latest event queued; `delivery_state` stays the webhook's. A channel that was off then has no entry. */
+  channels?: { channel: number; state: 'pending' | 'sent' | 'failed' | 'cancelled' }[]
 }
 export interface AlertDelivery {
   configured: boolean; host: string; enabled: boolean
   last_attempt_at: number | null; last_success_at: number | null; last_error: string
 }
+export type AlertChannelKind = 'ntfy' | 'telegram'
+/** An ntfy or Telegram destination beside the webhook, each with its own outbox. The API never returns its secrets.
+ * `revision` is opaque and changes exactly when the saved destination does, in any session. */
+export interface AlertChannel {
+  id: number; kind: AlertChannelKind; name: string; host: string; revision: string; enabled: boolean; queued: number
+  last_attempt_at: number | null; last_success_at: number | null; last_error: string
+}
+/** A create or change. An omitted secret keeps the stored value; an empty ntfy `token` removes the access token. */
+export interface AlertChannelInput {
+  kind: AlertChannelKind; name: string; enabled: boolean
+  server_url?: string; topic?: string; token?: string; chat_id?: string
+}
+/** Owner decision D24: off by default; opens private-address servers to ntfy channels alone. */
+export interface PrivateNtfy { allowed: boolean; changed_at: number | null; changed_by: string }
 export interface AlertResponse {
   rules: AlertRule[]; incidents: AlertIncident[]; delivery: AlertDelivery; evaluated_at: number | null
+  channels: AlertChannel[]; private_ntfy: PrivateNtfy
   counts?: { open_incidents: number }
 }
 

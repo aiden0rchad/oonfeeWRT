@@ -102,6 +102,7 @@ export function Button({
   'aria-pressed': ariaPressed,
   'aria-disabled': ariaDisabled,
   form,
+  'data-focus': dataFocus,
   ref,
 }: {
   children: ReactNode
@@ -117,6 +118,8 @@ export function Button({
   'aria-disabled'?: boolean
   /** The id of the form a submit button outside it belongs to (a panel or sheet footer). */
   form?: string
+  /** A key the caller finds the button by to move focus to it after a re-render. */
+  'data-focus'?: string
   /** React 19 passes `ref` as an ordinary prop; the caller moves focus to the button with it. */
   ref?: Ref<HTMLButtonElement>
 }) {
@@ -127,6 +130,7 @@ export function Button({
       data-kind={kind}
       type={type}
       form={form}
+      data-focus={dataFocus}
       aria-label={ariaLabel}
       aria-describedby={ariaDescribedBy}
       aria-pressed={ariaPressed}

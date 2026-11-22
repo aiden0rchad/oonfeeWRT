@@ -1467,6 +1467,30 @@ restored. Restore preview applies the same rewrite and refuses a backup whose
 rewritten state would not fit, so preview never accepts what preparation then
 rejects.
 
+Phase 7 adds up to four ntfy or Telegram channels beside the webhook, in the
+same `controller_alert_state` row (no schema change). Each channel and the
+webhook is its own outbox: its own queue (50 for a channel, 100 for the
+webhook), claim, cooldown clock and below-plan marker, drained side by side
+each tick, so a dead or slow one delays only itself. A channel's server URL,
+topic, tokens and chat ID are sealed by the controller keyring under a context
+bound to its ID and kind; the API returns only the host and an opaque revision
+that changes with the destination. The webhook's event IDs, its three attempts
+five minutes apart, its 30-minute expiry, and its reconciliation under the
+tick's context are unchanged; a channel's outcome is recorded under its own
+bounded context, and a channel send withdrawn by a write that then fails keeps
+its lease. Both kinds use the webhook's pinned, no-proxy, no-redirect
+transport and public-destination check; ntfy also refuses the IPv4-compatible
+and -translated IPv6 forms, site-local, 6bone, 3fff::/20, the 6to4 relay range
+and the AWS IPv6 metadata address. Owner decision D24: an Owner setting, off by
+default, step-up confirmed and audited both ways, opens RFC 1918, fc00::/7 and
+`.local` names to ntfy alone; it is checked again at the dispatch gate between
+resolution and connection, and turning it off withdraws a private send in
+flight. Near the save limit, channel notices (from the longest channel queue
+first), then channel outcomes, then channel errors are shed so each outbox
+keeps room for its claims; a new or changed channel is refused when that room
+is not free. Portable restore turns every channel off, cancels its queue and
+blocks private ntfy servers again.
+
 Schema 32 adds the association history of Phase 13 (owner decision D21):
 `association_events` keeps hostapd connect, disconnect and roam transitions
 (router log time, client, access point and interface, the access point left

@@ -10,7 +10,7 @@
 //    session and lets the app fall back to the sign-in screen rather than
 //    leaving a logged-out page showing stale data.
 
-import type { AlertDelivery, AlertResponse, AlertRule, AlertRuleInput } from './alerts'
+import type { AlertChannel, AlertChannelInput, AlertDelivery, AlertResponse, AlertRule, AlertRuleInput, PrivateNtfy } from './alerts'
 import type { FirmwareInventory, FirmwareResult } from './firmware'
 import type { AdGuardConfig, AdGuardResult, WireGuardResult } from './integrations'
 import { notifyInvalidated, notifyStaged } from './stagedChanges'
@@ -2382,6 +2382,17 @@ export const api = {
     request<AlertRule>(`/alerts/rules/${id}/enabled`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
   deleteAlertRule: (id: number) => del<{ deleted: boolean }>(`/alerts/rules/${id}`),
   saveAlertDelivery: (settings: { enabled: boolean; url?: string; bearer_token?: string }) => post<AlertDelivery>('/alerts/delivery', settings),
+  /** Saving sends nothing; only `testAlertChannel` reaches the destination. */
+  saveAlertChannel: (id: number | null, input: AlertChannelInput) => id == null
+    ? post<AlertChannel>('/alerts/channels', input)
+    : request<AlertChannel>(`/alerts/channels/${id}`, { method: 'PUT', body: JSON.stringify(input) }),
+  deleteAlertChannel: (id: number) => del<AlertChannel>(`/alerts/channels/${id}`),
+  /** One explicit test send, enabled or not; never queued or retried, and it changes nothing about the channel. A
+   *  refused or failed send resolves with `sent: false` and the destination's answer; a controller fault rejects. */
+  testAlertChannel: (id: number) => post<{ sent: boolean; error: string }>(`/alerts/channels/${id}/test`, {}),
+  /** Needs a recent `reauthenticate`; the change is audited. `changed` is false when the setting already had the
+   * requested value (another session set it), and then nothing was written or audited. */
+  setPrivateNtfy: (allowed: boolean) => request<PrivateNtfy & { changed: boolean }>('/alerts/private-ntfy', { method: 'PUT', body: JSON.stringify({ allowed }) }),
   setupState: () => get<{ needs_setup: boolean }>('/setup'),
   setup: (username: string, password: string) =>
     post<SessionInfo>('/setup', { username, password }),

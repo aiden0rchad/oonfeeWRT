@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -440,4 +444,334 @@ func TestAlertStateAtEachBoundPassesOrFailsRestoreTheSameWayInPreviewAndPreparat
 			t.Fatal("preparation stored a rewrite past the bound")
 		}
 	})
+}
+
+// Channel notices never push a state near its save limit past it, nor take
+// the room the webhook's claims need. With four channels beside a due webhook
+// notice, a new incident fires: the transition commits, the webhook sends
+// both notices, and only channel material is refused, each refusing channel
+// saying why: the newest channel notices when there is some room, every one
+// when the state has less than the claims' reserve to spare beside them. The
+// tight case sweeps headrooms that the webhook alone, without channels, can
+// take, so wherever the channels' leftovers would land against the limit,
+// a webhook claim still saves.
+func TestChannelNoticesNeverStopANearLimitTransitionOrTheWebhook(t *testing.T) {
+	t.Run("room for some channel notices", func(t *testing.T) {
+		nearLimitTransition(t, 60*1024, strings.Repeat("<", 1024), true)
+	})
+	for headroom := 1000; headroom <= 2400; headroom += 28 {
+		t.Run(fmt.Sprintf("%d bytes to spare", headroom), func(t *testing.T) {
+			nearLimitTransition(t, headroom, "Gateway", false)
+		})
+	}
+}
+
+func nearLimitTransition(t *testing.T, headroom int, device string, someSent bool) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "alerts.db")
+	keeper := testProtector(t, path)
+	db, err := Open(ctx, driver, path, keeper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := int64(10000)
+	manager := alerts.New(db, func(context.Context, []alerts.RuleRecord, time.Time) (map[int64]alerts.Evidence, error) {
+		return map[int64]alerts.Evidence{1: {Known: true, Value: 1, ObservedAt: now, MaxGap: 120, DeviceName: device}}, nil
+	}, func() alerts.Keeper { return keeper })
+	manager.Now = func() time.Time { return time.Unix(now, 0) }
+	var webhook []string
+	manager.Send = func(_ context.Context, _, _ string, n alerts.Notification) error {
+		webhook = append(webhook, n.EventID)
+		return nil
+	}
+	var channelSends atomic.Int32
+	manager.SendChannel = func(context.Context, alerts.ChannelTarget, alerts.Notification) error {
+		channelSends.Add(1)
+		return nil
+	}
+	url := "https://hooks.example.com/alerts"
+	if _, err := manager.SetDelivery(ctx, alerts.DeliveryRequest{Enabled: true, URL: &url}); err != nil {
+		t.Fatal(err)
+	}
+	server, topic := "https://ntfy.example.com", "alerts"
+	for i := range alerts.MaxChannels {
+		if _, err := manager.SaveChannel(ctx, 0, alerts.ChannelRequest{Kind: alerts.ChannelNtfy, Name: fmt.Sprintf("Channel %d", i+1),
+			Enabled: true, ServerURL: &server, Topic: &topic}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := manager.SaveRule(ctx, 0, alerts.Config{Name: "Gateway", Condition: "device_offline", DeviceID: 1, HoldSeconds: 60,
+		CooldownSeconds: 60, Urgency: alerts.UrgencyCritical, Enabled: true}, func(int64) (string, error) { return "fixture-identity", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Resolved history up to headroom below the save limit, the newest with
+	// a webhook notice due now.
+	state, err := db.LoadAlertState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved := now - 10
+	for id := int64(1); id <= 400; id++ {
+		state.Incidents = append(state.Incidents, alerts.Incident{ID: id, RuleID: 1, RuleName: "Gateway", DeviceID: 1, Condition: "device_offline",
+			Category: alerts.CategoryDevice, Urgency: alerts.UrgencyCritical, State: "resolved", StartedAt: now - 100, ResolvedAt: &resolved, DeliveryState: "sent"})
+	}
+	state.NextIncidentID = 400
+	state.Incidents[399].DeliveryState = "pending"
+	state.Queue = []alerts.QueuedDelivery{{Notification: alerts.Notification{EventID: "oonfeewrt-alert-400-resolved", Event: "resolved", At: now,
+		Incident: state.Incidents[399]}, NextAttempt: now, ExpiresAt: now + 1800}}
+	base, _ := json.Marshal(state)
+	extra := alerts.MaxSavedStateBytes - headroom - len(base)
+	for i := range state.Incidents[:399] {
+		n := min(extra/6, 1024)
+		state.Incidents[i].DeviceName = strings.Repeat("<", n)
+		extra -= 6 * n
+		if n < 1024 {
+			// The rest, under six bytes, as plain characters on the next.
+			state.Incidents[i+1].DeviceName = strings.Repeat("a", extra)
+			break
+		}
+	}
+	if raw, _ := json.Marshal(state); len(raw) != alerts.MaxSavedStateBytes-headroom {
+		t.Fatalf("fixture is %d bytes, want %d", len(raw), alerts.MaxSavedStateBytes-headroom)
+	}
+	if err := db.SaveAlertState(ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	now += 60
+	if err := manager.Tick(ctx); err != nil {
+		t.Fatalf("the transition or a webhook claim did not commit: %v", err)
+	}
+	if len(webhook) != 2 || webhook[0] != "oonfeewrt-alert-400-resolved" || webhook[1] != "oonfeewrt-alert-401-firing" {
+		t.Fatalf("webhook sends %v", webhook)
+	}
+	state, err = db.LoadAlertState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fired := state.Incidents[len(state.Incidents)-1]
+	if fired.ID != 401 || fired.State != "firing" || fired.DeliveryState != "sent" {
+		t.Fatalf("the new incident: %+v", fired)
+	}
+	refused, sent := 0, 0
+	for _, c := range state.Channels {
+		var got string
+		for _, o := range fired.Channels {
+			if o.Channel == c.ID {
+				got = o.State
+			}
+		}
+		full := strings.HasPrefix(c.Status.LastError, "Alert storage is full") || !someSent && c.Status.LastError == ""
+		switch {
+		case (got == "failed" || got == "" && !someSent) && full:
+			refused++
+		case got == "sent":
+			sent++
+		default:
+			t.Fatalf("channel %d: outcome %q, last error %q", c.ID, got, c.Status.LastError)
+		}
+	}
+	if refused == 0 || int32(sent) != channelSends.Load() || someSent != (sent > 0) {
+		t.Fatalf("%d channels refused, %d sent, %d channel sends", refused, sent, channelSends.Load())
+	}
+}
+
+// A channel send that ends after its tick's deadline is still recorded, so a
+// receiver's confirmation is never followed by a resend once the lease ends.
+func TestALateChannelConfirmationIsRecordedAfterTheTickDeadline(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "alerts.db")
+	keeper := testProtector(t, path)
+	db, err := Open(ctx, driver, path, keeper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var mu sync.Mutex
+	now, value := int64(10000), 1.0
+	manager := alerts.New(db, func(context.Context, []alerts.RuleRecord, time.Time) (map[int64]alerts.Evidence, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return map[int64]alerts.Evidence{1: {Known: true, Value: value, ObservedAt: now, MaxGap: 120, DeviceName: "Gateway"}}, nil
+	}, func() alerts.Keeper { return keeper })
+	manager.Now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return time.Unix(now, 0)
+	}
+	release := make(chan struct{})
+	sends := 0
+	manager.SendChannel = func(context.Context, alerts.ChannelTarget, alerts.Notification) error {
+		mu.Lock()
+		sends++
+		mu.Unlock()
+		<-release // ignores cancellation, then confirms
+		return nil
+	}
+	server, topic := "https://ntfy.example.com", "alerts"
+	if _, err := manager.SaveChannel(ctx, 0, alerts.ChannelRequest{Kind: alerts.ChannelNtfy, Name: "Phone", Enabled: true,
+		ServerURL: &server, Topic: &topic}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.SaveRule(ctx, 0, alerts.Config{Name: "Gateway", Condition: "device_offline", DeviceID: 1, HoldSeconds: 60,
+		CooldownSeconds: 60, Urgency: alerts.UrgencyCritical, Enabled: true}, func(int64) (string, error) { return "fixture-identity", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	now += 60
+	mu.Unlock()
+	tickCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	err = manager.Tick(tickCtx)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("tick: %v", err)
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		state, err := db.LoadAlertState(ctx)
+		if err == nil && len(state.Channels[0].Queue) == 0 {
+			if state.Incidents[0].Channels[0].State != "sent" {
+				t.Fatalf("recorded outcome %+v", state.Incidents[0].Channels)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the late confirmation was never recorded: %+v %v", state.Channels, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	now += 600
+	mu.Unlock()
+	if err := manager.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if sends != 1 {
+		t.Fatalf("a confirmed notice was sent again: %d sends", sends)
+	}
+}
+
+// The webhook records its outcome under the tick's context, as f876ba4 did:
+// with no channel configured, a confirmation that arrives after the tick's
+// deadline is not recorded, so the claim stays and the notice is sent again,
+// under the same event ID, once its lease ends.
+func TestALateWebhookConfirmationKeepsF876ba4sRetry(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "alerts.db")
+	keeper := testProtector(t, path)
+	db, err := Open(ctx, driver, path, keeper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var now atomic.Int64
+	now.Store(10000)
+	manager := alerts.New(db, func(context.Context, []alerts.RuleRecord, time.Time) (map[int64]alerts.Evidence, error) {
+		return map[int64]alerts.Evidence{1: {Known: true, Value: 1, ObservedAt: now.Load(), MaxGap: 120, DeviceName: "Gateway"}}, nil
+	}, func() alerts.Keeper { return keeper })
+	manager.Now = func() time.Time { return time.Unix(now.Load(), 0) }
+	var mu sync.Mutex
+	var sent []string
+	manager.Send = func(sendCtx context.Context, _, _ string, n alerts.Notification) error {
+		mu.Lock()
+		sent = append(sent, n.EventID)
+		first := len(sent) == 1
+		mu.Unlock()
+		if first {
+			<-sendCtx.Done() // the receiver confirms only after the deadline
+		}
+		return nil
+	}
+	url := "https://hooks.example.com/alerts"
+	if _, err := manager.SetDelivery(ctx, alerts.DeliveryRequest{Enabled: true, URL: &url}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.SaveRule(ctx, 0, alerts.Config{Name: "Gateway", Condition: "device_offline", DeviceID: 1, HoldSeconds: 60,
+		CooldownSeconds: 60, Urgency: alerts.UrgencyCritical, Enabled: true}, func(int64) (string, error) { return "fixture-identity", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now.Add(60)
+	tickCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	err = manager.Tick(tickCtx)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("tick: %v", err)
+	}
+	// Within the lease nothing is sent again; after it, the same event is.
+	now.Add(299)
+	if err := manager.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now.Add(1)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if err := manager.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		got := append([]string(nil), sent...)
+		mu.Unlock()
+		if len(got) == 2 {
+			if got[0] != got[1] {
+				t.Fatalf("the retry changed the event ID: %v", got)
+			}
+			break
+		}
+		if len(got) > 2 || time.Now().After(deadline) {
+			t.Fatalf("webhook sends %v", got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	state, err := db.LoadAlertState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Queue) != 0 || state.Incidents[0].DeliveryState != "sent" {
+		t.Fatalf("after the retry: queue %+v, state %q", state.Queue, state.Incidents[0].DeliveryState)
+	}
+}
+
+// A private-ntfy grant without the change that made it is refused by restore
+// preview and preparation alike; an attributed one passes, and the restored
+// controller starts with private ntfy servers blocked.
+func TestRestoreRefusesAnUnattributedPrivateNtfyGrantAndBlocksAnyGrant(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		at   int64
+		by   string
+		ok   bool
+	}{{"unattributed", 0, "", false}, {"no actor", 100, "", false}, {"no time", 0, "owner", false}, {"attributed", 100, "owner", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := open(t)
+			raw, _ := json.Marshal(alerts.PersistentState{PrivateNtfyAllowed: true, PrivateNtfyChangedAt: tc.at, PrivateNtfyChangedBy: tc.by})
+			if _, err := db.SQL().Exec(`INSERT INTO controller_alert_state(id,state_json) VALUES(1,?)`, raw); err != nil {
+				t.Fatal(err)
+			}
+			preview := db.validateRecoveryAlerts(ctx, db.SQL())
+			preparation := db.PausePortableRestoreAlertDelivery(ctx)
+			if (preview == nil) != tc.ok || (preparation == nil) != tc.ok {
+				t.Fatalf("preview %v, preparation %v", preview, preparation)
+			}
+			if !tc.ok {
+				return
+			}
+			state, err := db.LoadAlertState(ctx)
+			if err != nil || state.PrivateNtfyAllowed || state.PrivateNtfyChangedAt != 0 || state.PrivateNtfyChangedBy != "" {
+				t.Fatalf("restored setting: %+v %v", state, err)
+			}
+		})
+	}
 }

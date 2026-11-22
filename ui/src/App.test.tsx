@@ -60,7 +60,7 @@ vi.mock('./screens/Alerts', async () => {
       <div>
         <p>Alerts screen</p>
         <button onClick={() => onAlerts?.({ rules: [], incidents: [], evaluated_at: null, counts: { open_incidents: 0 },
-          delivery: { configured: false, enabled: false, host: '', last_attempt_at: null, last_success_at: null, last_error: '' } }, nextAlertsRequest())}>
+          delivery: { configured: false, enabled: false, host: '', last_attempt_at: null, last_success_at: null, last_error: '' }, channels: [], private_ntfy: { allowed: false, changed_at: null, changed_by: '' } }, nextAlertsRequest())}>
           Screen load reports recovery
         </button>
       </div>
@@ -645,7 +645,7 @@ describe('App session boundaries', () => {
     try {
       signedIn()
       const alerts = (open: number) => ({ rules: [], incidents: [], evaluated_at: null, counts: { open_incidents: open },
-        delivery: { configured: false, enabled: false, host: '', last_attempt_at: null, last_success_at: null, last_error: '' } })
+        delivery: { configured: false, enabled: false, host: '', last_attempt_at: null, last_success_at: null, last_error: '' }, channels: [], private_ntfy: { allowed: false, changed_at: null, changed_by: '' } })
       mocks.api.alerts.mockResolvedValueOnce(alerts(2)).mockRejectedValueOnce(new Error('alerts offline')).mockResolvedValue(alerts(0))
       render(<App />)
       const insights = await screen.findByRole('button', { name: 'Insights' })
@@ -689,7 +689,7 @@ describe('App session boundaries', () => {
       // The screen's newer load reports recovery; then the shell's older poll arrives saying one is open.
       fireEvent.click(await screen.findByRole('button', { name: 'Screen load reports recovery' }))
       await act(async () => releaseShellPoll({ rules: [], incidents: [], evaluated_at: null, counts: { open_incidents: 1 },
-        delivery: { configured: false, enabled: false, host: '', last_attempt_at: null, last_success_at: null, last_error: '' } }))
+        delivery: { configured: false, enabled: false, host: '', last_attempt_at: null, last_success_at: null, last_error: '' }, channels: [], private_ntfy: { allowed: false, changed_at: null, changed_by: '' } }))
       await settle()
       expect(insights.querySelector('.app-nav-alert-dot')).toBeNull()
 

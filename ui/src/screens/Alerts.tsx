@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react'
 import { api } from '../lib/api'
 import type { Device, SessionInfo } from '../lib/api'
 import { CATEGORIES, CATEGORY_OF, categoryLabel, DEFAULT_URGENCY, nextAlertsRequest, openIncidentCount, URGENCIES, urgencyOf, urgencyRank } from '../lib/alerts'
-import type { AlertCondition, AlertIncident, AlertResponse, AlertRule, AlertRuleInput, AlertUrgency } from '../lib/alerts'
+import type { AlertChannel, AlertCondition, AlertIncident, AlertResponse, AlertRule, AlertRuleInput, AlertUrgency } from '../lib/alerts'
 import { Button, Field, Status, Unknown } from '../components/ui'
 import type { StatusTone } from '../components/ui'
 import { DataGrid } from '../components/DataGrid'
@@ -15,6 +15,7 @@ import { dateTime, decimal, duration, latency, measure, NBSP, percent } from '..
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { planPercent, SPEED_VANTAGE } from '../lib/speedtest'
 import { StateLine } from './InsightsState'
+import { AlertChannels, KIND_WORD } from './AlertChannels'
 import './Alerts.css'
 
 const CONDITIONS: Record<AlertCondition, { label: string; unit: string; remedy: string }> = {
@@ -38,6 +39,16 @@ const RULE_STATE: Record<AlertRule['state'], { word: string; tone: StatusTone }>
 const DELIVERY: Record<AlertIncident['delivery_state'], string> = {
   not_configured: 'Not configured', pending: 'Pending', sent: 'Sent', failed: 'Failed', cooldown: 'In cooldown', cancelled: 'Cancelled',
 }
+const CHANNEL_STATE: Record<NonNullable<AlertIncident['channels']>[number]['state'], string> = {
+  pending: 'Pending', sent: 'Sent', failed: 'Failed', cancelled: 'Cancelled',
+}
+/** How many ntfy or Telegram channels failed this incident's latest event. The webhook's state is `delivery_state`. */
+const failedChannels = (incident: Pick<AlertIncident, 'channels'>) => incident.channels?.filter((outcome) => outcome.state === 'failed').length ?? 0
+const channelsWord = (count: number, state: string) => `${decimal(count)} ${count === 1 ? 'channel' : 'channels'} ${state}`
+/** The channels that took part in the latest event, other than failed ones, by state: "1 channel sent · 1 channel pending". */
+const otherChannels = (incident: Pick<AlertIncident, 'channels'>) => (['pending', 'sent', 'cancelled'] as const)
+  .map((state) => [state, incident.channels?.filter((outcome) => outcome.state === state).length ?? 0] as const)
+  .filter(([, count]) => count > 0).map(([state, count]) => channelsWord(count, CHANNEL_STATE[state].toLocaleLowerCase())).join(' · ')
 
 /** The tab, the open rule and the open incident, with their value on a bare URL (`/alerts`). `rule` is an id, or `new`.
  *  `category` and `urgency` filter the rule list and the open incidents. */
@@ -129,6 +140,36 @@ function DeliveryState({ incident }: { incident: Pick<AlertIncident, 'delivery_s
   return incident.delivery_state === 'failed'
     ? <Status value="failed" word="Failed" tone="warning" />
     : <>{DELIVERY[incident.delivery_state] ?? incident.delivery_state}</>
+}
+
+/** An incident's delivery in a table cell. With no channel in the latest event it is the webhook's state alone. When
+ *  channels took part, their states come first, failed ones as a warning since they need you whatever the webhook
+ *  did, and the webhook's own state follows on a line of its own, named as the webhook's, so "Not configured" never
+ *  reads as a verdict on all delivery. The cell wraps (a state cell, Alerts.css), so nothing is cut off. */
+function DeliveryCell({ incident }: { incident: AlertIncident }) {
+  const error = incident.delivery_state === 'failed' && incident.delivery_error && <span className="alerts-reason"> {incident.delivery_error}</span>
+  if (!incident.channels?.length) return <><DeliveryState incident={incident} />{error}</>
+  const failed = failedChannels(incident)
+  const others = otherChannels(incident)
+  return <span className="alerts-delivery-cell">
+    <span>{failed > 0 && <Status value="failed" word={channelsWord(failed, 'failed')} tone="warning" />}{failed > 0 && others && ' · '}{others}</span>
+    <span>{incident.delivery_state === 'failed'
+      ? <Status value="failed" word="Webhook failed" tone="warning" />
+      : <span className="alerts-reason">Webhook {(DELIVERY[incident.delivery_state] ?? incident.delivery_state).toLocaleLowerCase()}</span>}{error}</span>
+  </span>
+}
+
+/** An incident's delivery on a list row, only when something failed: the failed channels and a failed webhook, each
+ *  said and the webhook named as such. The row gives it a line of its own (Alerts.css) so neither is cut off on a
+ *  phone or with enlarged text. */
+function DeliveryFact({ incident }: { incident: AlertIncident }) {
+  const failed = failedChannels(incident)
+  const webhook = incident.delivery_state === 'failed'
+  if (failed === 0 && !webhook) return null
+  return <span className="alerts-delivery-fact">
+    {failed > 0 && <Status value="failed" word={channelsWord(failed, 'failed')} tone="warning" />}
+    {webhook && <Status value="failed" word="Webhook failed" tone="warning" />}
+  </span>
 }
 
 function RuleState({ rule }: { rule: Pick<AlertRule, 'state'> }) {
@@ -231,6 +272,13 @@ export function Alerts({ devices, session, onAlerts }: {
     generation.current++
     request.current?.abort()
     setData((current) => current ? { ...current, rules: change(current.rules) } : current)
+  }
+  /** A channel write the controller acknowledged stands even if the reload that follows fails. */
+  function acknowledge(change: (current: AlertResponse) => AlertResponse) {
+    generation.current++
+    request.current?.abort()
+    setData((current) => current ? change(current) : current)
+    void refresh()
   }
 
   const rules = data?.rules ?? []
@@ -375,6 +423,8 @@ export function Alerts({ devices, session, onAlerts }: {
     // problem never reads as a current one.
     { key: 'urgency', header: 'Urgency', kind: 'state', width: 120,
       render: (incident) => resolved ? urgencyOf(incident.urgency).word : <Urgency urgency={incident.urgency} />, sortBy: (incident) => urgencyRank(incident.urgency) },
+    // Next to the urgency, so a failed delivery is never pushed past the table's edge; a state cell, so it wraps.
+    { key: 'delivery', header: 'Delivery', kind: 'state', width: 200, render: (incident) => <DeliveryCell incident={incident} /> },
     { key: 'category', header: 'Category', width: 112, priority: 3, render: (incident) => categoryLabel(incident.category), sortBy: (incident) => categoryRank(incident.category) },
     { key: 'device', header: 'Device', kind: 'name', width: 168, render: incidentSource, sortBy: incidentSource },
     // The rule's name usually says the condition; it goes first when the table is narrower than 1024 px.
@@ -382,10 +432,6 @@ export function Alerts({ devices, session, onAlerts }: {
     { key: 'value', header: 'Value', kind: 'number', width: speedIncidents ? 336 : 96, render: incidentValue },
     { key: 'started', header: 'Started', width: 128, render: (incident) => dateTime(incident.started_at), sortBy: (incident) => incident.started_at },
     ...(resolved ? [{ key: 'resolved', header: 'Recovered', width: 128, render: (incident: AlertIncident) => when(incident.resolved_at), sortBy: (incident: AlertIncident) => incident.resolved_at ?? 0 }] : []),
-    {
-      key: 'delivery', header: 'Delivery', width: 160,
-      render: (incident) => <><DeliveryState incident={incident} />{incident.delivery_state === 'failed' && incident.delivery_error && <span className="alerts-reason"> {incident.delivery_error}</span>}</>,
-    },
   ]
   // Below 720 px: the state word, then the device with its time, and a failed delivery (the one delivery state that
   // needs you; the row opens every fact, the error included).
@@ -395,7 +441,7 @@ export function Alerts({ devices, session, onAlerts }: {
       // A recovered row has no coloured state, so its urgency is said here, in words.
       { header: resolved ? 'Urgency, device and recovery' : 'Device and start', render: (incident: AlertIncident) =>
         `${resolved ? `${urgencyOf(incident.urgency).word} · ` : ''}${incidentTarget(incident)} · ${resolved ? `Recovered ${when(incident.resolved_at)}` : `Started ${dateTime(incident.started_at)}`}` },
-      { header: 'Delivery', render: (incident: AlertIncident) => incident.delivery_state === 'failed' ? <DeliveryState incident={incident} /> : null },
+      { header: 'Delivery', render: (incident: AlertIncident) => <DeliveryFact incident={incident} /> },
     ],
   })
 
@@ -504,15 +550,23 @@ export function Alerts({ devices, session, onAlerts }: {
   </>
 
   const delivery = data?.delivery
-  const deliveryTab = delivery && <section className="alerts-section alerts-delivery" aria-label="Notification delivery">
+  const enabledChannels = data?.channels.filter((channel) => channel.enabled).length ?? 0
+  const outlets = [delivery?.enabled && delivery.configured ? 'webhook' : '', enabledChannels > 0 ? `${decimal(enabledChannels)} ${enabledChannels === 1 ? 'channel' : 'channels'}` : ''].filter(Boolean)
+  const deliveryTab = data && delivery && <>
+  <section className="alerts-section alerts-delivery" aria-labelledby="alerts-webhook-heading">
+    <p className="alerts-text">Rules work in app without an external service. Each place below sends on its own: one that is down or slow never holds up another. No automatic test notification is sent when you save.</p>
+    <PropList>
+      <PropRow label="Delivery">{outlets.length === 0 ? 'In app only' : `In app, ${outlets.join(' and ')}`}</PropRow>
+    </PropList>
+    <h2 id="alerts-webhook-heading" className="alerts-heading">Webhook</h2>
     <PropList>
       <PropRow label="Destination">{delivery.configured ? delivery.host : 'Not configured'}</PropRow>
-      <PropRow label="Delivery">{delivery.enabled && delivery.configured ? 'Webhook and in app' : 'In app only'}</PropRow>
+      <PropRow label="Sending">{delivery.enabled && delivery.configured ? 'On' : 'Off'}</PropRow>
       <PropRow label="Last attempt">{when(delivery.last_attempt_at)}</PropRow>
       <PropRow label="Last successful delivery">{when(delivery.last_success_at)}</PropRow>
     </PropList>
     {delivery.last_error && <StateLine tone="warning">Delivery needs attention: {delivery.last_error}</StateLine>}
-    <p className="alerts-text">Rules work in app without an external service. An enabled webhook sends incident details, including device and rule names, to the destination you configure. No automatic test notification is sent when you save.</p>
+    <p className="alerts-text">An enabled webhook sends incident details, including device and rule names, to the destination you configure.</p>
     {!owner && <p className="alerts-note">{OWNER_ONLY}</p>}
     {owner && <form onSubmit={async (event) => {
       event.preventDefault()
@@ -526,8 +580,8 @@ export function Alerts({ devices, session, onAlerts }: {
       </fieldset>
       <p className="alerts-text">HTTPS public destinations only. Redirects and private-network targets are blocked. Existing URL and token stay unchanged when their fields are blank.</p>
       <label className="alerts-checkbox"><input type="checkbox" checked={clearToken} disabled={busy} onChange={(event) => { setClearToken(event.target.checked); setToken('') }} />Remove the stored bearer token</label>
-      <label className="alerts-checkbox"><input type="checkbox" checked={deliveryEnabled} disabled={busy} onChange={(event) => setDeliveryEnabled(event.target.checked)} />Enable external notification delivery</label>
-      <div className="alerts-actions"><button type="submit" className="ui-button" data-kind="primary" data-focus="save-delivery" disabled={busy}>Save delivery settings</button>
+      <label className="alerts-checkbox"><input type="checkbox" checked={deliveryEnabled} disabled={busy} onChange={(event) => setDeliveryEnabled(event.target.checked)} />Send automatic alerts to this webhook</label>
+      <div className="alerts-actions"><button type="submit" className="ui-button" data-kind="primary" data-focus="save-delivery" disabled={busy}>Save webhook settings</button>
         {delivery.configured && (confirmClear ? <span className="alerts-confirm" role="group" aria-labelledby="alerts-removal-question"><span id="alerts-removal-question">Remove this destination?</span>
           <button type="button" className="ui-button" data-kind="default" data-focus="confirm-removal" disabled={busy} onClick={async () => {
             if (await run(() => saveDelivery({ enabled: false, url: '', bearer_token: '' }), 'Webhook removed.')) {
@@ -539,6 +593,21 @@ export function Alerts({ devices, session, onAlerts }: {
       </div>
     </form>}
   </section>
+  <AlertChannels
+    channels={data.channels}
+    privateNtfy={data.private_ntfy}
+    owner={owner}
+    onChannel={(channel) => acknowledge((current) => ({ ...current,
+      channels: current.channels.some((item) => item.id === channel.id)
+        ? current.channels.map((item) => item.id === channel.id ? channel : item) : [...current.channels, channel] }))}
+    // A removed channel's outcomes leave the loaded incidents with its card, so a failed refresh never leaves it
+    // counted, or named by number, on an incident.
+    onRemoved={(id) => acknowledge((current) => ({ ...current, channels: current.channels.filter((item) => item.id !== id),
+      incidents: current.incidents.map((incident) => incident.channels?.some((outcome) => outcome.channel === id)
+        ? { ...incident, channels: incident.channels.filter((outcome) => outcome.channel !== id) } : incident) }))}
+    onPrivateNtfy={(setting) => acknowledge((current) => ({ ...current, private_ntfy: setting }))}
+  />
+  </>
 
   // A failed refresh and an old evaluation are said on the page, and again in a modal panel (below 1280 px), which
   // covers the page and makes it inert. A docked panel leaves the page's line in view, and a second copy would be
@@ -599,6 +668,7 @@ export function Alerts({ devices, session, onAlerts }: {
       id={openIncidentID}
       incident={openIncident ?? null}
       rule={openIncident ? rules.find((rule) => rule.id === openIncident.rule_id) ?? null : null}
+      channels={data.channels}
       target={incidentTarget}
       onOpenRule={(id) => { openPanel(String(id)); setFocusRequest((n) => n + 1) }}
       onPrevious={incidentStep(-1)}
@@ -880,13 +950,15 @@ function RulePanel({
  * delivery and its error included, what to check, and its rule.
  */
 function IncidentPanel({
-  id, incident, rule, target, onOpenRule, onPrevious, onNext, onClose, focusRow, focusRequest, freshness,
+  id, incident, rule, channels, target, onOpenRule, onPrevious, onNext, onClose, focusRow, focusRequest, freshness,
 }: {
   id: string
   /** Null when the newest 100 retained incidents no longer include it. */
   incident: AlertIncident | null
   /** The incident's rule, if the controller still holds it. */
   rule: AlertRule | null
+  /** The channels the controller holds now, to name an incident's per-channel outcomes. */
+  channels: AlertChannel[]
   /** Where the incident was observed: its device, or the controller host for a below-plan rule. */
   target: (incident: AlertIncident) => string
   onOpenRule: (id: number) => void
@@ -930,8 +1002,14 @@ function IncidentPanel({
         </PropRow>}
         <PropRow label="Started">{dateTime(incident.started_at)}</PropRow>
         {incident.state === 'resolved' && <PropRow label="Recovered">{when(incident.resolved_at)}</PropRow>}
-        <PropRow label="Delivery"><DeliveryState incident={incident} /></PropRow>
-        {incident.delivery_error && <PropRow label="Delivery error">{incident.delivery_error}</PropRow>}
+        <PropRow label="Webhook delivery"><DeliveryState incident={incident} /></PropRow>
+        {incident.delivery_error && <PropRow label="Webhook error">{incident.delivery_error}</PropRow>}
+        {incident.channels?.map((outcome) => {
+          const channel = channels.find((item) => item.id === outcome.channel)
+          return <PropRow key={outcome.channel} label={channel ? `${channel.name} (${KIND_WORD[channel.kind] ?? channel.kind})` : `Channel ${outcome.channel}`}>
+            {outcome.state === 'failed' ? <Status value="failed" word="Failed" tone="warning" /> : CHANNEL_STATE[outcome.state] ?? outcome.state}
+          </PropRow>
+        })}
       </PropList>
     </PanelSection>}
     {incident && <PanelSection title="What to check">

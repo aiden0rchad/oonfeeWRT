@@ -79,7 +79,7 @@ async function install(page: Page, options: Options = {}) {
       case path === '/site/roaming-status': return json(route, { ssids: [], skipped: [], note: 'No access point carries a WLAN yet.' })
       case path === '/roaming/neighbours': return json(route, { ran: false })
       case path === '/updates': return json(route, { state: 'unknown', current_version: 'dev', update_available: false, message: 'Development build.' })
-      case path === '/alerts': return json(route, { evaluated_at: 1, rules: [], incidents: [], delivery: { configured: false, host: '', enabled: false, last_attempt_at: null, last_success_at: null, last_error: '' } })
+      case path === '/alerts': return json(route, { evaluated_at: 1, rules: [], incidents: [], delivery: { configured: false, host: '', enabled: false, last_attempt_at: null, last_success_at: null, last_error: '' }, channels: [], private_ntfy: { allowed: false, changed_at: null, changed_by: '' } })
       case path === '/clients': return json(route, { clients: [], total: 0, limit: 500, offset: 0, facets: { presence: [], connection: [], scope: [] } })
       case path === '/dashboard': return json(route, {})
       case path === '/site/preview':
