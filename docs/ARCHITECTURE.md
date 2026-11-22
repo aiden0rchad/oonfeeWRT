@@ -1431,17 +1431,23 @@ and what the alert ages the result from. Open and restore fail closed unless
 every test has exactly one attempt row with a unique sequence. An operator's
 cancellation, once stored, wins over a runner that finishes meanwhile: the
 attempt ends failed as cancelled and is never a completed result. The
-below-plan alert reads the newest attempt in one query, and every write that
+below-plan alert reads the latest completed attempt in one query (a failed,
+cancelled or running attempt after it is skipped, not taken as its
+replacement), compares it as a whole percentage of the plan it ran under
+(`speedtest.PlanPercent`, bounded at 1,000 %), and every write that
 evidence depends on (a test created or finished, a plan saved) runs under the
 alert manager's `Exclusive`, so it never commits between a tick's read and the
-transition it saves. Each firing webhook carries the test ID, sequence, plan
-revision and freshness deadline it rests on; it is re-checked against the
-evidence immediately before every attempt, the request is cancelled at the
-result's last fresh millisecond, and an in-flight send is withdrawn when such a
+transition it saves. The persisted queue entry of each firing notice records
+the test ID, sequence, plan revision and freshness deadline it rests on (the
+webhook body itself carries only the notification); the notice is re-checked
+against the evidence immediately before every attempt, the clock is read again
+after the claim is saved, and the request's timeout runs from that exact
+reading to the result's first stale millisecond; an in-flight send is withdrawn when such a
 write or a rule change commits. A response is reconciled only against the
 queue entry still holding that attempt's claim token, and a notice once claimed
-is never changed (a newer confirming test queues a new one). Webhook I/O runs
-outside the alert lock, so rule, plan and delivery writes never wait on a
+is never changed (a newer confirming test queues a new one); a notice never
+claimed, and its open incident, take the share verified at the send. Webhook
+I/O runs outside the alert lock, so rule, plan and delivery writes never wait on a
 network call. It rejects redirects and has no Fleet/router dependency. Loaded
 latency/jitter
 remain null because the single-stream method does not probe them under load.

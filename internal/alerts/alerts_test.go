@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -370,11 +371,53 @@ func TestBelowPlanRetryIsDroppedOnceItsTestIsStale(t *testing.T) {
 	}
 }
 
+// The time a below-plan send may take runs to the result's first stale
+// millisecond, read after the evidence check and the claim save: when the
+// result turns stale while they run, nothing is sent and the notice is
+// cancelled, rather than the transport getting the time left before them.
+func TestBelowPlanNoticeIsNotSentWhenItsResultTurnsStaleDuringTheClaim(t *testing.T) {
+	m, repository, e, now := testManager(t)
+	ctx := context.Background()
+	url := "https://hooks.example.com/alerts"
+	if _, err := m.SetDelivery(ctx, DeliveryRequest{Enabled: true, URL: &url}); err != nil {
+		t.Fatal(err)
+	}
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Urgency: UrgencyWarning, Enabled: true}
+	if _, err := m.SaveRule(ctx, 0, config, identityOf(ControllerHostIdentity)); err != nil {
+		t.Fatal(err)
+	}
+	sends := 0
+	m.Send = func(context.Context, string, string, Notification) error {
+		sends++
+		return nil
+	}
+	// One second of freshness left when the tick starts.
+	*now += SpeedEvidenceMaxAge
+	e.Value, e.MaxGap, e.ObservedAt, e.Sequence, e.Source = 60, SpeedEvidenceMaxAge, *now-SpeedEvidenceMaxAge+1, 1, "test-a"
+	source := m.Source
+	calls := 0
+	m.Source = func(ctx context.Context, rules []RuleRecord, at time.Time) (map[int64]Evidence, error) {
+		calls++
+		evidence, err := source(ctx, rules, at)
+		if calls == 2 {
+			// The send-time check accepts the result; the clock then passes its last fresh millisecond.
+			*now += 2
+		}
+		return evidence, err
+	}
+	mustTick(t, m)
+	state, _ := repository.LoadAlertState(ctx)
+	if calls != 2 || sends != 0 || len(state.Queue) != 0 || state.Incidents[0].State != "firing" ||
+		state.Incidents[0].DeliveryState != "cancelled" {
+		t.Fatalf("sent past expiry: calls=%d sends=%d state=%+v", calls, sends, state)
+	}
+}
+
 // A below-plan firing notice always carries a test that is current evidence
 // at the moment it is sent. A retry moves onto a newer test that confirms the
-// breach; a notice whose test is superseded between the evaluation and the
-// send (here by a newer attempt that failed) is cancelled unsent; and once a
-// later test confirms the breach again, that test's result is notified.
+// breach; a notice whose evidence lapses between the evaluation and the send
+// (here the plan changes) is cancelled unsent; and once a later test confirms
+// the breach again, that test's result is notified.
 func TestBelowPlanNoticeCarriesTheTestCurrentWhenSent(t *testing.T) {
 	m, repository, e, now := testManager(t)
 	ctx := context.Background()
@@ -411,8 +454,8 @@ func TestBelowPlanNoticeCarriesTheTestCurrentWhenSent(t *testing.T) {
 		t.Fatalf("retry after a newer test: sent=%+v state=%+v", sent, state)
 	}
 
-	// A second incident: test C opens it, and a newer attempt fails between
-	// the evaluation and the send, so the send-time read no longer sees C.
+	// A second incident: test C opens it, and the plan changes between the
+	// evaluation and the send, so the send-time read no longer accepts C.
 	*now += 300
 	e.Value, e.ObservedAt, e.Source, e.Sequence = 90, *now, "test-recovered", 3
 	mustTick(t, m)
@@ -423,7 +466,7 @@ func TestBelowPlanNoticeCarriesTheTestCurrentWhenSent(t *testing.T) {
 	m.Source = func(ctx context.Context, rules []RuleRecord, at time.Time) (map[int64]Evidence, error) {
 		calls++
 		if calls == 2 {
-			return map[int64]Evidence{rules[0].ID: {Reason: "The latest speed test did not complete"}}, nil
+			return map[int64]Evidence{rules[0].ID: {Reason: "The contracted plan changed after the latest completed test"}}, nil
 		}
 		return source(ctx, rules, at)
 	}
@@ -477,6 +520,49 @@ func TestBelowPlanTransitionsWithinOneSecond(t *testing.T) {
 		}
 		if state.Rules[0].State != step.state || len(state.Incidents) != step.incidents || firing != step.openFiring {
 			t.Fatalf("step %d: rule=%+v incidents=%+v", i, state.Rules[0], state.Incidents)
+		}
+	}
+}
+
+// The below-plan threshold is a whole percentage of the plan from 1 to 100,
+// and the share it is compared with is whole too: at each bound, a share
+// equal to the threshold is not below it, and one percent less is.
+func TestBelowPlanThresholdIsABoundedWholePercent(t *testing.T) {
+	speed := Config{Name: "Below plan", Condition: SpeedBelowPlan, CooldownSeconds: 600, Urgency: UrgencyWarning, Enabled: true}
+	for _, threshold := range []float64{1, 80, 100} {
+		c := speed
+		c.Threshold = threshold
+		if err := c.Validate(); err != nil {
+			t.Fatalf("%v rejected: %v", threshold, err)
+		}
+	}
+	for _, threshold := range []float64{0, 0.5, 0.999, 1.5, 80.5, 99.999, 100.001, 101, -80, math.NaN(), math.Inf(1)} {
+		c := speed
+		c.Threshold = threshold
+		if err := c.Validate(); err == nil {
+			t.Fatalf("%v accepted", threshold)
+		}
+	}
+	for _, threshold := range []float64{1, 80, 100} {
+		m, repository, e, now := testManager(t)
+		ctx := context.Background()
+		c := speed
+		c.Threshold = threshold
+		if _, err := m.SaveRule(ctx, 0, c, identityOf(ControllerHostIdentity)); err != nil {
+			t.Fatal(err)
+		}
+		e.MaxGap = SpeedEvidenceMaxAge
+		for i, step := range []struct {
+			value float64
+			state string
+		}{{threshold, "clear"}, {threshold - 1, "firing"}, {threshold, "clear"}} {
+			*now += 60
+			e.Value, e.ObservedAt, e.Sequence, e.Source = step.value, *now, int64(i+1), fmt.Sprintf("test-%d", i+1)
+			mustTick(t, m)
+			state, _ := repository.LoadAlertState(ctx)
+			if state.Rules[0].State != step.state {
+				t.Fatalf("threshold %v, share %v: rule=%+v", threshold, step.value, state.Rules[0])
+			}
 		}
 	}
 }
@@ -715,23 +801,120 @@ func TestClaimLeftByAStoppedControllerIsRetriedUncounted(t *testing.T) {
 	}
 }
 
-// A below-plan notice's request is cancelled at the last millisecond its
-// result is fresh, not at the five-second send timeout.
-func TestBelowPlanSendEndsWhenItsResultTurnsStale(t *testing.T) {
-	m, _, e, now := speedFixture(t)
-	e.ObservedAt, e.ValidUntilMS = *now, *now*1000+1500
-	var left time.Duration
-	m.Send = func(ctx context.Context, _, _ string, _ Notification) error {
-		deadline, ok := ctx.Deadline()
-		if !ok {
-			t.Fatal("no send deadline")
-		}
-		left = time.Until(deadline)
-		return nil
+// A below-plan notice is sent through its result's last fresh millisecond
+// (inclusive, as the evidence check accepts it) and never after: the request
+// ends at the first stale millisecond, measured from the exact clock reading
+// (a reading 0.9 ms into the last fresh millisecond leaves 0.1 ms), one
+// millisecond later the notice is cancelled unsent, and so is it when the
+// clock steps back before the test's finish between the evidence check and
+// the send.
+func TestBelowPlanSendStopsAtTheLastFreshMillisecond(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		validFor int64         // ms of freshness left at the tick
+		into     time.Duration // how far into its millisecond the clock reads
+		stepBack bool
+		sent     bool
+		maxLeft  time.Duration
+	}{
+		{name: "1.5 s left", validFor: 1500, sent: true, maxLeft: 1501 * time.Millisecond},
+		{name: "exactly 24 h old", validFor: 0, sent: true, maxLeft: time.Millisecond},
+		{name: "0.9 ms into the last fresh millisecond", validFor: 0, into: 900 * time.Microsecond, sent: true, maxLeft: 100 * time.Microsecond},
+		{name: "1 ms past", validFor: -1},
+		{name: "clock stepped back during the claim", validFor: 1500, stepBack: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, repository, e, now := speedFixture(t)
+			clock := *now * 1000
+			m.Now = func() time.Time { return time.UnixMilli(clock).Add(tc.into) }
+			e.ObservedAt, e.ValidUntilMS = *now, clock+tc.validFor
+			source, calls := m.Source, 0
+			m.Source = func(ctx context.Context, rules []RuleRecord, at time.Time) (map[int64]Evidence, error) {
+				out, err := source(ctx, rules, at)
+				// The second read is the send-time check; step back past the finish after it.
+				if calls++; calls == 2 && tc.stepBack {
+					clock = e.ValidUntilMS - SpeedEvidenceMaxAge*1000 - 1
+				}
+				return out, err
+			}
+			var left time.Duration
+			sent := 0
+			m.Send = func(ctx context.Context, _, _ string, _ Notification) error {
+				deadline, ok := ctx.Deadline()
+				if !ok {
+					t.Fatal("no send deadline")
+				}
+				left, sent = time.Until(deadline), sent+1
+				return nil
+			}
+			mustTick(t, m)
+			state, _ := repository.LoadAlertState(context.Background())
+			if tc.sent {
+				if sent != 1 || left > tc.maxLeft || tc.validFor > 0 && left <= time.Second {
+					t.Fatalf("sent=%d deadline in %v, want one send ending within %v", sent, left, tc.maxLeft)
+				}
+				return
+			}
+			if sent != 0 || len(state.Queue) != 0 || state.Incidents[0].DeliveryState != "cancelled" {
+				t.Fatalf("sent=%d queue=%+v incident=%+v, want cancelled unsent", sent, state.Queue, state.Incidents[0])
+			}
+		})
 	}
+}
+
+// A notice never claimed carries the share verified at the send, not one
+// stored before: a legacy fractional value is replaced by the whole share the
+// rule compares.
+func TestUnclaimedBelowPlanNoticeCarriesTheVerifiedShare(t *testing.T) {
+	m, repository, e, now := speedFixture(t)
+	e.ObservedAt, e.ValidUntilMS = *now, (*now+SpeedEvidenceMaxAge)*1000
+	var sent []Notification
+	m.Send = func(_ context.Context, _, _ string, n Notification) error { sent = append(sent, n); return nil }
 	mustTick(t, m)
-	if left <= time.Second || left > 1500*time.Millisecond {
-		t.Fatalf("send deadline in %v, want the result's 1.5 s of freshness", left)
+	ctx := context.Background()
+	state, _ := repository.LoadAlertState(ctx)
+	if len(sent) != 1 || len(state.Queue) != 0 {
+		t.Fatalf("first send=%+v queue=%+v", sent, state.Queue)
+	}
+	legacy := sent[0]
+	stored := 59.999999999
+	legacy.Incident.Value, legacy.EventID = &stored, speedEventID(legacy.Incident.ID, e.Sequence)
+	state.Queue = append(state.Queue, QueuedDelivery{Notification: legacy, NextAttempt: *now, ExpiresAt: *now + 1800,
+		Speed: speedProvenance(*e)})
+	state.Incidents[0].Value = &stored
+	if err := repository.SaveAlertState(ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	sent = nil
+	mustTick(t, m)
+	if len(sent) != 1 || sent[0].Incident.Value == nil || *sent[0].Incident.Value != 60 {
+		t.Fatalf("resent=%+v, want the verified 60", sent)
+	}
+	// The open incident shows the same share the notice carried.
+	if after, _ := repository.LoadAlertState(ctx); after.Incidents[0].Value == nil || *after.Incidents[0].Value != 60 {
+		t.Fatalf("incident=%+v, want the verified 60", after.Incidents[0])
+	}
+}
+
+// A below-plan rule decides on the latest test even when it judged that test
+// before: a test once clear that is below the threshold now (another share
+// calculation after an upgrade) opens one incident, and never a second.
+func TestBelowPlanRuleDecidesAgainOnTheSameTest(t *testing.T) {
+	m, repository, e, now := testManager(t)
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Urgency: UrgencyWarning, Enabled: true}
+	if _, err := m.SaveRule(context.Background(), 0, config, identityOf(ControllerHostIdentity)); err != nil {
+		t.Fatal(err)
+	}
+	e.Value, e.MaxGap, e.Source, e.Sequence, e.PlanRevision, e.ObservedAt = 80, SpeedEvidenceMaxAge, "test-a", 1, 7, *now
+	mustTick(t, m)
+	e.Value = 79
+	for range 2 {
+		*now += 60
+		mustTick(t, m)
+		state, _ := repository.LoadAlertState(context.Background())
+		if state.Rules[0].State != "firing" || len(state.Incidents) != 1 {
+			t.Fatalf("rule=%+v incidents=%+v, want one firing incident", state.Rules[0], state.Incidents)
+		}
 	}
 }
 
@@ -1178,6 +1361,96 @@ func TestUpgradeTakesEachRecordsOwnClassAndValidationKeepsThemLinked(t *testing.
 	c.Incidents[1].State, c.Incidents[1].ResolvedAt = "resolved", ptr(int64(400))
 	if err := ValidatePersistentState(c); err != nil {
 		t.Fatalf("recovered snapshot rejected: %v", err)
+	}
+}
+
+// A below-plan threshold saved before thresholds had to be whole is rounded
+// up when the state is read: 80.5 becomes 81, so every share the old rule
+// warned on still warns. Whole thresholds and other conditions are left
+// alone; without the upgrade the fraction fails validation, so it can never
+// be evaluated as stored.
+func TestUpgradeRoundsAFractionalBelowPlanThresholdUp(t *testing.T) {
+	s := PersistentState{NextRuleID: 3, Rules: []RuleRecord{
+		{Rule: Rule{Config: Config{Name: "Slow line", Condition: SpeedBelowPlan, Threshold: 80.5, CooldownSeconds: 600, Enabled: true},
+			ID: 1, State: "unknown"}, TargetIdentity: ControllerHostIdentity},
+		{Rule: Rule{Config: Config{Name: "Line", Condition: SpeedBelowPlan, Threshold: 70, CooldownSeconds: 600, Enabled: true},
+			ID: 2, State: "unknown"}, TargetIdentity: ControllerHostIdentity},
+		{Rule: Rule{Config: Config{Name: "Gateway", Condition: "wan_latency", DeviceID: 1, Threshold: 80.5, HoldSeconds: 300, CooldownSeconds: 600, Enabled: true},
+			ID: 3, State: "unknown"}, TargetIdentity: "fixture"},
+	}}
+	raw := s
+	raw.Rules = append([]RuleRecord(nil), s.Rules...)
+	for i := range raw.Rules {
+		raw.Rules[i].Category, raw.Rules[i].Urgency = CategoryOf(raw.Rules[i].Condition), DefaultUrgency(raw.Rules[i].Condition)
+	}
+	if ValidatePersistentState(raw) == nil {
+		t.Fatal("a fractional below-plan threshold passed validation without the upgrade")
+	}
+	UpgradeState(&s)
+	if err := ValidatePersistentState(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := []float64{s.Rules[0].Threshold, s.Rules[1].Threshold, s.Rules[2].Threshold}; got[0] != 81 || got[1] != 70 || got[2] != 80.5 {
+		t.Fatalf("thresholds after upgrade: %v", got)
+	}
+	// A threshold that was never valid (Phase 4 required 1 to 100) is not
+	// rounded into validity: a damaged backup is still refused.
+	for _, threshold := range []float64{0.5, 100.5, -3.2} {
+		bad := raw
+		bad.Rules = append([]RuleRecord(nil), raw.Rules...)
+		bad.Rules[0].Threshold = threshold
+		UpgradeState(&bad)
+		if ValidatePersistentState(bad) == nil {
+			t.Fatalf("threshold %v became valid by upgrade: %v", threshold, bad.Rules[0].Threshold)
+		}
+	}
+}
+
+// A rule that decided on a test before the upgrade moved its threshold
+// decides on that test once more: clear at 80.7 % under 80.5, the same test
+// is 80 % under 81 and fires, rather than staying pending until another test.
+// A never-claimed queued notice takes a whole value; a claimed one keeps its
+// exact payload, which a resend must repeat.
+func TestUpgradeRedecidesTheLatestTestAndRoundsUnclaimedNotices(t *testing.T) {
+	m, repository, e, now := testManager(t)
+	ctx := context.Background()
+	value, claimedValue := 79.6, 85.3
+	s := PersistentState{NextRuleID: 1, NextIncidentID: 2,
+		Rules: []RuleRecord{{Rule: Rule{Config: Config{Name: "Slow line", Condition: SpeedBelowPlan, Threshold: 80.5, CooldownSeconds: 600, Enabled: true},
+			ID: 1, State: "clear"}, TargetIdentity: ControllerHostIdentity, LastEvidence: *now - 60, LastSequence: 5}},
+		Incidents: []Incident{
+			{ID: 1, RuleID: 1, RuleName: "Slow line", Condition: SpeedBelowPlan, State: "resolved", StartedAt: 100, ResolvedAt: ptr(int64(200)), Value: &claimedValue},
+			{ID: 2, RuleID: 1, RuleName: "Slow line", Condition: SpeedBelowPlan, State: "resolved", StartedAt: 300, ResolvedAt: ptr(int64(400)), Value: &value},
+		},
+		Queue: []QueuedDelivery{
+			{Notification: Notification{EventID: "oonfeewrt-alert-1-resolved", Event: "resolved", At: 200,
+				Incident: Incident{ID: 1, RuleID: 1, RuleName: "Slow line", Condition: SpeedBelowPlan, State: "resolved", StartedAt: 100, ResolvedAt: ptr(int64(200)), Value: &claimedValue}},
+				ExpiresAt: *now + 3600, Claim: "stopped-mid-send", ClaimedAt: *now - 10, NextAttempt: *now + 3600},
+			{Notification: Notification{EventID: "oonfeewrt-alert-2-resolved", Event: "resolved", At: 400,
+				Incident: Incident{ID: 2, RuleID: 1, RuleName: "Slow line", Condition: SpeedBelowPlan, State: "resolved", StartedAt: 300, ResolvedAt: ptr(int64(400)), Value: &value}},
+				ExpiresAt: *now + 3600},
+		},
+	}
+	UpgradeState(&s)
+	if err := ValidatePersistentState(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Queue[0].Notification.Incident.Value; *got != 85.3 {
+		t.Fatalf("claimed notice changed: %v", *got)
+	}
+	if got := s.Queue[1].Notification.Incident.Value; *got != 79 {
+		t.Fatalf("unclaimed notice: %v", *got)
+	}
+	s.Queue = nil // no delivery is configured in this fixture
+	if err := repository.SaveAlertState(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	// The same test as before the upgrade, its share now a whole 80.
+	e.MaxGap, e.Value, e.ObservedAt, e.Sequence, e.Source = SpeedEvidenceMaxAge, 80, *now-60, 5, "test-5"
+	mustTick(t, m)
+	state, _ := repository.LoadAlertState(ctx)
+	if state.Rules[0].State != "firing" || len(state.Incidents) != 3 || state.Incidents[2].State != "firing" {
+		t.Fatalf("latest test not decided again: rule=%+v incidents=%+v", state.Rules[0], state.Incidents)
 	}
 }
 

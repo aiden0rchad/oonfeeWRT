@@ -238,8 +238,34 @@ func TestSpeedTestOrderSurvivesClockStepBack(t *testing.T) {
 		jobs[0].CreatedAt != 1000 || jobs[1].CreatedAt != 1000 {
 		t.Fatalf("history=%+v err=%v", jobs, err)
 	}
-	if latest, err := db.LatestSpeedTest(ctx); err != nil || latest == nil || latest.ID != "same-ms" {
-		t.Fatalf("latest=%+v err=%v", latest, err)
+	// The one completed attempt was the oldest, so pruning removed it; a
+	// later failure is never taken in its place.
+	if latest, err := db.LatestCompletedSpeedTest(ctx); err != nil || latest != nil {
+		t.Fatalf("latest completed=%+v err=%v", latest, err)
+	}
+}
+
+// Among retained completed tests, the later attempt is the latest even when
+// the clock stepped back or two finished in the same millisecond, so the alert
+// never takes an earlier result for the newest.
+func TestLatestCompletedSpeedTestFollowsAttemptOrder(t *testing.T) {
+	db := open(t)
+	ctx := context.Background()
+	for _, step := range []struct {
+		id       string
+		created  int64
+		finished int64
+	}{{"first", 5000, 6000}, {"stepped-back", 1000, 2000}, {"same-ms", 1000, 2000}} {
+		if _, err := db.CreateSpeedTest(ctx, speedJob(step.id, step.created), 10); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.FinishSpeedTest(ctx, step.id, "completed", speedtest.Measurement{}, "", step.finished, 10); err != nil {
+			t.Fatal(err)
+		}
+		latest, err := db.LatestCompletedSpeedTest(ctx)
+		if err != nil || latest == nil || latest.ID != step.id {
+			t.Fatalf("after %s: latest completed=%+v err=%v", step.id, latest, err)
+		}
 	}
 }
 

@@ -204,8 +204,10 @@
 /* The removal action sits apart at the bottom of Manage: 32 px above its hairline. */
 .panel-section.panel-section-apart { margin-top: calc(var(--space-7) - var(--space-4)); }
 
-/* The property list: label 128 px in 12 px secondary, value 13 px primary, rows of at least 28 px (24 px compact). */
-.prop-list { display: grid; margin: 0; }
+/* The property list: label 128 px in 12 px secondary, value 13 px primary, rows of at least 28 px (24 px compact).
+ * When the list is narrower than about 22 of its own ems (a phone panel, sooner with enlarged text) each label sits
+ * above its value, so a value, its source and its time stay readable together (4.11). */
+.prop-list { display: grid; margin: 0; container: prop-list / inline-size; }
 .prop-row {
   display: grid;
   grid-template-columns: 128px minmax(0, 1fr);
@@ -216,6 +218,9 @@
 }
 .prop-row dt { color: var(--text-secondary); font-size: var(--text-xs); line-height: 1.3333334; }
 .prop-row dd { min-width: 0; margin: 0; color: var(--text-primary); font-size: var(--text-sm); overflow-wrap: anywhere; }
+@container prop-list (max-width: 22em) {
+  .prop-row { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-1); }
+}
 
 .prop-copy { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); max-width: 100%; }
 .prop-mono { font-family: var(--font-mono); font-size: var(--text-xs); }

@@ -457,7 +457,7 @@ describe('Alerts', () => {
         started_at: Date.now() / 1000 - 600, resolved_at: null, value: 42, delivery_state: 'sent', delivery_error: '' }] })
     render(<Alerts devices={devices} session={session('viewer')} />)
     const table = await screen.findByRole('table', { name: 'Open incidents' })
-    expect(within(table).getByText(/42\.0% of plan, measured from the controller host/)).toBeTruthy()
+    expect(within(table).getByText(/42% of plan, measured from the controller host/)).toBeTruthy()
     fireEvent.click(within(table).getByText('Slow line'))
     await screen.findByRole('heading', { name: 'What to check' })
     const panel = document.querySelector('.property-panel') as HTMLElement

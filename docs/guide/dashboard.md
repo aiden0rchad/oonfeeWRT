@@ -216,8 +216,8 @@ the table stacks each attempt, time and source first, then its labelled values.
 **Speed test history** opens every retained result in
 [Statistics](./statistics.md#read-the-speed-test-history), at that section.
 
-An open below-plan incident whose rule has no current evidence (its test went
-stale, a newer one failed, or the plan was changed or cleared) is listed under
+An open below-plan incident whose rule has no current evidence (its latest
+completed test went stale, or the plan was changed or cleared) is listed under
 **Needs attention** and named in the headline as "awaiting evidence", not as a
 current finding about the line. The list row adds the rule's next step: a new
 speed test, or, while no plan is set, "Set one in Settings → Site, then run a
@@ -236,7 +236,28 @@ Apply. Each change is written to the audit log with the previous and new rates.
 Every test records the plan in force when it started. Changing the plan later
 does not rewrite the comparison shown for older tests, and a test from before a
 change is never evidence for the below-plan alert, even if the plan is changed
-back to the same rates.
+back to the same rates. Directly under the figures, one sentence says what the
+alert does with that result: it uses the plan in force at the test's time
+rather than the current one, or no plan was set then (and, when none is set
+now, to set one in Settings → Site), or the plan has been cleared, or, after an
+attempt that did not complete, "The 03:12 result qualifies for below-plan
+alerts. The 05:02 attempt did not finish." That says the result is usable
+evidence, not that a below-plan rule is set up. Whether the test counts
+(fresh, with a usable finish, under the plan in force) is the controller's
+decision by its own clock, sent with the history and naming the test it
+judged; the card never judges it by the browser's clock, shows the decision
+only beside the test it names, and when the controller does not count it shows
+the controller's reason instead. While idle the card is read again every 30
+seconds with the rest of the Dashboard, so a plan changed in another session
+or a test run elsewhere does not leave it describing old evidence; a failed
+read keeps the figures but drops the sentence. When no completed test appears
+in the recent attempts, the card says the alert uses only completed tests,
+without claiming an older one exists.
+
+Shares of the plan are whole percentages rounded down, the same number the
+below-plan alert compares, so a result never reads as meeting a threshold it
+missed. Nothing runs speed tests on a schedule; the alert only reflects the
+tests people run.
 
 ### Verify the result
 

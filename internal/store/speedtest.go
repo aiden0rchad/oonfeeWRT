@@ -102,11 +102,12 @@ WHERE s.state IN ('completed','failed')`+newestFirst+` LIMIT ?`, limit)
 	return jobs, rows.Err()
 }
 
-// LatestSpeedTest returns the newest attempt in any state, read in one query,
-// so a test that finishes or starts meanwhile can never be skipped between a
-// history read and an active read. Nil when no test exists.
-func (db *DB) LatestSpeedTest(ctx context.Context) (*speedtest.Job, error) {
-	job, err := scanSpeedTest(db.sql.QueryRowContext(ctx, speedTestSelect+newestFirst+` LIMIT 1`))
+// LatestCompletedSpeedTest returns the newest completed attempt by attempt
+// order, read in one query; nil when none has completed. A failed, cancelled
+// or running attempt after it is skipped, never taken as its replacement.
+func (db *DB) LatestCompletedSpeedTest(ctx context.Context) (*speedtest.Job, error) {
+	job, err := scanSpeedTest(db.sql.QueryRowContext(ctx, speedTestSelect+`
+WHERE s.state='completed'`+newestFirst+` LIMIT 1`))
 	if errors.Is(err, speedtest.ErrNotFound) {
 		return nil, nil
 	}

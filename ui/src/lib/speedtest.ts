@@ -35,18 +35,43 @@ export function mbps(value: number): string {
   return rate(value * 1_000_000)
 }
 
+/** The largest share of the plan the controller records (speedtest.MaxPlanPercent); a larger result reads "or more". */
+export const MAX_PLAN_PERCENT = 1000
+
 /**
- * The measured rate as a percentage of the plan that was in force when the
- * test ran (not the plan in force now), or null when either side is missing.
+ * The measured rate as a whole percentage of the plan that was in force when
+ * the test ran (not the plan in force now), or null when either side is
+ * missing. Rounded down and capped at MAX_PLAN_PERCENT exactly as the
+ * controller's below-plan rule (speedtest.PlanPercent) does: each rate is
+ * taken as the shortest decimal naming it and divided exactly, so 0.29 of 1
+ * is 29%, 79.6% is "79%" (below an 80% threshold, never "80%"), and a hair
+ * under a threshold never prints as it.
  */
 export function planShare(measured: number | null | undefined, contracted: number | null | undefined): number | null {
-  return validRate(measured) && planRate(contracted) ? (measured / contracted) * 100 : null
+  if (!validRate(measured) || !planRate(contracted)) return null
+  const [m, mExp] = decimal(measured)
+  const [c, cExp] = decimal(contracted)
+  const shift = mExp - cExp
+  const whole = shift >= 0 ? (m * 100n * 10n ** BigInt(shift)) / c : (m * 100n) / (c * 10n ** BigInt(-shift))
+  return whole >= BigInt(MAX_PLAN_PERCENT) ? MAX_PLAN_PERCENT : Number(whole)
+}
+
+/** A finite, non-negative number as digits × 10^exponent, from the shortest decimal that names it. */
+function decimal(value: number): [bigint, number] {
+  const [mantissa, exponent] = value.toExponential().split('e')
+  const [int, frac = ''] = mantissa.split('.')
+  return [BigInt(int + frac), Number(exponent) - frac.length]
+}
+
+/** A share from planShare, or a stored below-plan value: "79%", or "1,000% or more" at the cap. */
+export function planPercent(share: number): string {
+  return share >= MAX_PLAN_PERCENT ? `${percent(MAX_PLAN_PERCENT)} or more` : percent(Math.floor(share))
 }
 
 /** "82% of the 500 Mbps plan", or null when the test cannot be compared. */
 export function planComparison(measured: number | null | undefined, contracted: number | null | undefined): string | null {
   const share = planShare(measured, contracted)
-  return share == null ? null : `${percent(share)} of the ${mbps(contracted as number)} plan`
+  return share == null ? null : `${planPercent(share)} of the ${mbps(contracted as number)} plan`
 }
 
 /** The plan rates a job ran under, for one direction. */

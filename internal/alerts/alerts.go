@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/aiden0rchad/oonfeewrt/internal/speedtest"
 )
 
 const MaxRules = 50
@@ -168,8 +170,11 @@ func (c Config) Validate() error {
 			return errors.New("memory threshold must be greater than zero and below 100 percent")
 		}
 	case SpeedBelowPlan:
-		if c.Threshold < 1 || c.Threshold > 100 {
-			return errors.New("below-plan threshold must be between 1 and 100 percent of the plan")
+		// A whole percentage, as the measured share is (speedtest.PlanPercent
+		// rounds it down), so the threshold and the value it is compared with
+		// are read the same way: "79 % of plan" is below 80, "80 %" is not.
+		if c.Threshold < 1 || c.Threshold > 100 || c.Threshold != math.Trunc(c.Threshold) {
+			return errors.New("below-plan threshold must be a whole percentage from 1 to 100 of the plan")
 		}
 	case RoamRate:
 		// A count fires above the threshold, so a fraction would round up.
@@ -817,9 +822,21 @@ func (m *Manager) claimDelivery(ctx context.Context) (deliveryClaim, bool, error
 			}
 			continue
 		}
-		current, err := m.speedNoticeCurrent(ctx, s, q, at)
+		current, verified, err := m.speedNoticeCurrent(ctx, s, q, at)
 		if err != nil {
 			return deliveryClaim{}, false, err
+		}
+		// A notice never claimed has reached no receiver, so it carries the
+		// share just verified rather than one stored under an older
+		// calculation, and so does its open incident, so the screen and the
+		// notice agree.
+		if current && verified != nil && q.ClaimedAt == 0 {
+			q.Notification.Incident.Value = verified
+			for i := range s.Incidents {
+				if s.Incidents[i].ID == q.Notification.Incident.ID && s.Incidents[i].State == "firing" {
+					s.Incidents[i].Value = verified
+				}
+			}
 		}
 		if !current {
 			finishDelivery(&s, q, "cancelled", "The speed test behind this incident is no longer current evidence; nothing was sent")
@@ -840,11 +857,32 @@ func (m *Manager) claimDelivery(ctx context.Context) (deliveryClaim, bool, error
 			return deliveryClaim{}, false, err
 		}
 		d, destinationErr := m.destination(s)
-		// A below-plan notice is never sent after its result turns stale: the
-		// request is cancelled at the result's last fresh millisecond.
+		// A below-plan notice is never sent after its result turns stale. The
+		// clock is read again now, after the evidence check and the claim save,
+		// so the time they took is never handed to the transport. The result is
+		// fresh through its last fresh millisecond (ValidUntilMS, inclusive, as
+		// the evidence check accepts it); with that passed, or with the clock
+		// stepped back before the test's finish, the notice is cancelled unsent.
+		// The bound is measured from that exact reading to the first stale
+		// millisecond, never from a whole-millisecond rounding of it, so a
+		// reading part-way through the last fresh millisecond gets only the
+		// part left. It is a duration on the manager's clock, made into the
+		// context's timeout with nothing in between.
 		timeout := 5 * time.Second
 		if q.Speed != nil {
-			timeout = min(timeout, time.Duration(q.Speed.ValidUntilMS-at.UnixMilli())*time.Millisecond)
+			at := m.Now()
+			nowMS := at.UnixMilli()
+			finished := q.Speed.ValidUntilMS - SpeedEvidenceMaxAge*1000
+			if nowMS > q.Speed.ValidUntilMS || nowMS < finished {
+				q.Claim = ""
+				finishDelivery(&s, q, "cancelled", "The speed test behind this incident is no longer current evidence; nothing was sent")
+				s.Queue = s.Queue[1:]
+				if err := m.Store.SaveAlertState(ctx, s); err != nil {
+					return deliveryClaim{}, false, err
+				}
+				continue
+			}
+			timeout = min(timeout, time.UnixMilli(q.Speed.ValidUntilMS+1).Sub(at))
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, timeout)
 		if m.inflight == nil {
@@ -985,6 +1023,9 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 		}
 		r.PendingSince, r.LastEvidence, r.LastSequence = 0, e.ObservedAt, e.Sequence
 		r.State, r.Reason, r.Since = "clear", "Latest observation is within the rule threshold", nil
+		if r.Condition == SpeedBelowPlan {
+			r.Reason = speedReason(e, r.Threshold, false)
+		}
 		if r.IncidentID != 0 {
 			for i := range s.Incidents {
 				if s.Incidents[i].ID != r.IncidentID {
@@ -1003,6 +1044,9 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	if r.IncidentID != 0 {
 		r.LastEvidence, r.LastSequence = max(r.LastEvidence, e.ObservedAt), max(r.LastSequence, e.Sequence)
 		r.State, r.Reason = "firing", "Condition remains past the threshold"
+		if r.Condition == SpeedBelowPlan {
+			r.Reason = speedReason(e, r.Threshold, true)
+		}
 		if r.Condition == SpeedBelowPlan && e.Source != r.NotifiedSource {
 			refreshSpeedNotice(s, r, e, now)
 		}
@@ -1013,10 +1057,17 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	}
 	r.LastEvidence, r.LastSequence = e.ObservedAt, e.Sequence
 	r.State, r.Reason, r.Since = "pending", "Waiting for sustained, fresh evidence", &r.PendingSince
-	if !newer || e.ObservedAt-r.PendingSince < r.HoldSeconds {
+	// A below-plan rule has no hold, so it decides on the latest test even when
+	// it judged that test before: a test it found clear under another threshold
+	// or an older share calculation still opens an incident now. It never fires
+	// twice on one test, because only a newer clear test resolves an incident.
+	if (!newer && r.Condition != SpeedBelowPlan) || e.ObservedAt-r.PendingSince < r.HoldSeconds {
 		return
 	}
 	r.State, r.Reason = "firing", "Condition persisted for the configured duration"
+	if r.Condition == SpeedBelowPlan {
+		r.Reason = speedReason(e, r.Threshold, true)
+	}
 	s.NextIncidentID++
 	r.IncidentID = s.NextIncidentID
 	incident := Incident{ID: r.IncidentID, RuleID: r.ID, RuleName: r.Name, DeviceID: r.DeviceID,
@@ -1040,6 +1091,20 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 		r.NotifiedSource = e.Source
 	}
 	s.Incidents = append(s.Incidents, incident)
+}
+
+// speedReason states what one test measured against the threshold. A test is
+// a single measurement, so the reason never claims the line stayed below the
+// plan between tests.
+func speedReason(e Evidence, threshold float64, below bool) string {
+	share := fmt.Sprintf("%.0f%%", e.Value)
+	if e.Value >= speedtest.MaxPlanPercent {
+		share = "1,000% or more"
+	}
+	if below {
+		return fmt.Sprintf("The latest completed test measured %s of plan, below the %.0f%% threshold", share, threshold)
+	}
+	return fmt.Sprintf("The latest completed test measured %s of plan, at or above the %.0f%% threshold", share, threshold)
 }
 
 // queueSpeedFiring queues a below-plan firing notice resting on e. Its event
@@ -1107,37 +1172,40 @@ func refreshSpeedNotice(s *PersistentState, r *RuleRecord, e Evidence, now int64
 // speedNoticeCurrent reports whether a queued below-plan firing notice still
 // rests on current evidence, reading the evidence again at the moment of the
 // attempt: the rule still fires on the same incident, the clock is within the
-// result's freshness, and the newest test is the same test, compared with the
-// same plan revision, still below the threshold. A retry after the result
-// turned stale, a newer attempt failed or the plan changed is dropped instead
-// of being sent late. Other events and conditions pass.
-func (m *Manager) speedNoticeCurrent(ctx context.Context, s PersistentState, q QueuedDelivery, at time.Time) (bool, error) {
+// result's freshness, and the latest completed test is the same test, compared
+// with the same plan revision, still below the threshold. A retry after the
+// result turned stale or the plan changed is dropped instead of being sent
+// late. Other events and conditions pass. For a current below-plan notice it
+// also returns the share it verified, the value the notice should carry.
+func (m *Manager) speedNoticeCurrent(ctx context.Context, s PersistentState, q QueuedDelivery, at time.Time) (bool, *float64, error) {
 	n := q.Notification
 	if n.Event != "firing" || n.Incident.Condition != SpeedBelowPlan {
-		return true, nil
+		return true, nil, nil
 	}
 	if q.Speed == nil {
-		return false, nil
+		return false, nil, nil
 	}
 	for _, r := range s.Rules {
 		if r.ID != n.Incident.RuleID {
 			continue
 		}
 		if !r.Enabled || r.State != "firing" || r.IncidentID != n.Incident.ID {
-			return false, nil
+			return false, nil, nil
 		}
 		if at.UnixMilli() > q.Speed.ValidUntilMS {
-			return false, nil
+			return false, nil, nil
 		}
 		evidence, err := m.Source(ctx, []RuleRecord{r}, at)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		e := evidence[r.ID]
-		return e.Known && e.Source == q.Speed.JobID && e.PlanRevision == q.Speed.PlanRevision &&
-			e.Value < r.Threshold, nil
+		if !e.Known || e.Source != q.Speed.JobID || e.PlanRevision != q.Speed.PlanRevision || e.Value >= r.Threshold {
+			return false, nil, nil
+		}
+		return true, &e.Value, nil
 	}
-	return false, nil
+	return false, nil, nil
 }
 
 func queue(s *PersistentState, incident *Incident, event string, now int64) {

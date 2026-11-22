@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"math/big"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -116,8 +118,9 @@ type Job struct {
 	ContractedUploadMbps   *float64 `json:"contracted_upload_mbps"`
 	// ContractedPlanRevision is the plan's UpdatedAt at creation; zero where no
 	// rate was set. Evidence for the below-plan alert requires it to equal the
-	// plan in force, so a plan changed and changed back never revives a result.
-	ContractedPlanRevision int64 `json:"-"`
+	// plan in force, so a plan changed and changed back never revives a result;
+	// the Dashboard compares it with the plan's UpdatedAt to say so.
+	ContractedPlanRevision int64 `json:"contracted_plan_revision"`
 	// Sequence orders attempts by creation, unaffected by the clock; the
 	// below-plan alert uses it to tell one test's evidence from another's.
 	Sequence int64 `json:"-"`
@@ -157,9 +160,23 @@ func SameRates(aDown, aUp, bDown, bUp *float64) bool {
 	return same(aDown, bDown) && same(aUp, bUp)
 }
 
-// Share is a measured rate as a percentage of a contracted one. It is false
-// when either is missing or not a usable number.
-func Share(measured, contracted *float64) (float64, bool) {
+// MaxPlanPercent bounds a measured share of the plan. A result ten times the
+// plan says only that the plan is set wrong; the bound keeps a tiny plan rate
+// (any rate above zero is accepted) from producing an infinite share, which
+// the below-plan rule could never compare.
+const MaxPlanPercent = 1000
+
+// PlanPercent is a measured rate as a whole percentage of a contracted one,
+// rounded down and bounded to [0, MaxPlanPercent]. Rounded down, a share
+// short of a whole percent never reads as it, so for a whole-number threshold
+// T the rounded share is below T exactly when the measured share is: 79.99 %
+// is 79 and below 80, 80.0 % is 80 and not. Each rate is taken as the
+// shortest decimal that names its float64, the number the API received and
+// the UI prints, and the quotient is computed exactly in rationals: binary
+// rounding never costs a percent (0.29 of 1 is 29, not 28.999…), and no
+// tolerance lifts a genuine near-miss onto the threshold (79.9999999995 of
+// 100 is 79). False when either rate is missing or not a usable number.
+func PlanPercent(measured, contracted *float64) (int, bool) {
 	if measured == nil || contracted == nil {
 		return 0, false
 	}
@@ -167,7 +184,18 @@ func Share(measured, contracted *float64) (float64, bool) {
 	if math.IsNaN(m) || math.IsInf(m, 0) || m < 0 || math.IsNaN(c) || math.IsInf(c, 0) || c <= 0 {
 		return 0, false
 	}
-	return m / c * 100, true
+	share := new(big.Rat).Quo(new(big.Rat).Mul(decimalRat(m), big.NewRat(100, 1)), decimalRat(c))
+	whole := new(big.Int).Quo(share.Num(), share.Denom())
+	if whole.Cmp(big.NewInt(MaxPlanPercent)) >= 0 {
+		return MaxPlanPercent, true
+	}
+	return int(whole.Int64()), true
+}
+
+// decimalRat is v as the shortest decimal that round-trips to it.
+func decimalRat(v float64) *big.Rat {
+	r, _ := new(big.Rat).SetString(strconv.FormatFloat(v, 'e', -1, 64))
+	return r
 }
 
 type Repository interface {
@@ -176,7 +204,9 @@ type Repository interface {
 	CreateSpeedTest(context.Context, Job, int) (Job, error)
 	SpeedTest(context.Context, string) (*Job, error)
 	SpeedTests(context.Context, int) ([]Job, error)
-	LatestSpeedTest(context.Context) (*Job, error)
+	// LatestCompletedSpeedTest is the newest completed attempt by attempt
+	// order, nil when none has completed.
+	LatestCompletedSpeedTest(context.Context) (*Job, error)
 	ActiveSpeedTest(context.Context) (*Job, error)
 	StartSpeedTest(context.Context, string, int64) error
 	UpdateSpeedTestProgress(context.Context, string, Progress) error
@@ -197,11 +227,11 @@ type Manager struct {
 	audit  AuditFunc
 	log    *slog.Logger
 	now    func() time.Time
-	// Serialize, when set, runs each write that changes which attempt is
-	// newest or how it ended: creating a test and recording its outcome. The
-	// API sets it to the alert manager's Exclusive, so neither can commit
-	// between a below-plan evaluation reading the newest attempt and saving
-	// what it decided. Set it before the first Start.
+	// Serialize, when set, runs each write that changes the attempt order or
+	// which attempt is the latest completed: creating a test and recording
+	// its outcome. The API sets it to the alert manager's Exclusive, so
+	// neither can commit between a below-plan evaluation reading its evidence
+	// and saving what it decided. Set it before the first Start.
 	Serialize func(func() error) error
 
 	mu            sync.Mutex
@@ -422,10 +452,12 @@ func (m *Manager) List(ctx context.Context, limit int) ([]Job, *Job, error) {
 	return jobs, active, err
 }
 
-// Latest returns the newest attempt in any state, read at once; nil when no
-// test exists. The below-plan alert uses it so no attempt is skipped.
-func (m *Manager) Latest(ctx context.Context) (*Job, error) {
-	return m.repo.LatestSpeedTest(ctx)
+// LatestCompleted returns the newest completed attempt, nil when none has
+// completed. The below-plan alert takes its evidence from it: a failed,
+// cancelled or running attempt is never a result, so it neither replaces
+// nor counts as one.
+func (m *Manager) LatestCompleted(ctx context.Context) (*Job, error) {
+	return m.repo.LatestCompletedSpeedTest(ctx)
 }
 
 // Close cancels all active work and waits up to timeout. A false result means

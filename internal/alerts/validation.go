@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
+
+	"github.com/aiden0rchad/oonfeewrt/internal/speedtest"
 )
 
 // UpgradeState fills in what state stored before categories and urgency
@@ -13,10 +15,28 @@ import (
 // rule and incident takes its own condition's category and default urgency:
 // a recovered incident keeps the class of the condition it recorded even
 // when its rule has since moved to another one. A queued notice takes the
-// class of the incident it reports. It never changes a value already set, so
-// it is a no-op on current state. Stores call it after decoding and before
-// ValidatePersistentState, which then requires both on every record and
-// that they agree.
+// class of the incident it reports.
+//
+// It also rounds a below-plan threshold stored before thresholds had to be
+// whole up to the next whole percentage: the measured share is now a whole
+// percentage rounded down, so below 80.5 becomes below 81, which warns on
+// every share the old threshold warned on plus those from 80.5 up to 81;
+// rounding down would drop some. Only a threshold that was valid before (1
+// to 100) is rounded; anything else is left for ValidatePersistentState to
+// refuse, so a damaged backup never becomes valid by rounding. A rule whose
+// threshold moved and that has no open incident forgets which test it last
+// decided on, so the latest test is decided once more against the new
+// threshold rather than left pending until another test runs. A below-plan
+// notice never claimed takes its value as a whole share, rounded down and
+// bounded at speedtest.MaxPlanPercent as the share is now (a firing notice is
+// given the freshly verified share again before it is sent); one already
+// claimed may have reached its receiver, so it keeps the exact payload a
+// resend must repeat.
+//
+// Otherwise it never changes a value already set, so it is a no-op on
+// current state. Stores call it after decoding and before
+// ValidatePersistentState, which then requires both classes on every record
+// and that they agree, and a whole below-plan threshold.
 func UpgradeState(s *PersistentState) {
 	for i := range s.Rules {
 		r := &s.Rules[i]
@@ -25,6 +45,12 @@ func UpgradeState(s *PersistentState) {
 		}
 		if r.Urgency == "" {
 			r.Urgency = DefaultUrgency(r.Condition)
+		}
+		if r.Condition == SpeedBelowPlan && r.Threshold >= 1 && r.Threshold <= 100 && r.Threshold != math.Trunc(r.Threshold) {
+			r.Threshold = math.Ceil(r.Threshold)
+			if r.IncidentID == 0 {
+				r.LastEvidence, r.LastSequence, r.PendingSince = 0, 0, 0
+			}
 		}
 	}
 	classes := make(map[int64]*Incident, len(s.Incidents))
@@ -39,7 +65,8 @@ func UpgradeState(s *PersistentState) {
 		classes[incident.ID] = incident
 	}
 	for i := range s.Queue {
-		notice := &s.Queue[i].Notification.Incident
+		q := &s.Queue[i]
+		notice := &q.Notification.Incident
 		category, urgency := CategoryOf(notice.Condition), DefaultUrgency(notice.Condition)
 		if source := classes[notice.ID]; source != nil {
 			category, urgency = source.Category, source.Urgency
@@ -49,6 +76,11 @@ func UpgradeState(s *PersistentState) {
 		}
 		if notice.Urgency == "" {
 			notice.Urgency = urgency
+		}
+		if notice.Condition == SpeedBelowPlan && q.Claim == "" && q.ClaimedAt == 0 && notice.Value != nil &&
+			!math.IsNaN(*notice.Value) && !math.IsInf(*notice.Value, 0) && *notice.Value >= 0 {
+			whole := min(math.Floor(*notice.Value), speedtest.MaxPlanPercent)
+			notice.Value = &whole
 		}
 	}
 }

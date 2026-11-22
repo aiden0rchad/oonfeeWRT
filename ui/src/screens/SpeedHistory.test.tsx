@@ -30,6 +30,7 @@ function collection(jobs: SpeedTestJob[], plan: Partial<SpeedTestCollection['con
       download_endpoint: '', upload_endpoint: '', estimated_bytes: 0, max_duration_seconds: 30 },
     disclosure: { vantage_point: 'controller-host', router_management_calls: false, router_changes: false, saturation_warning: '', privacy: '' },
     contracted_plan: { download_mbps: 1000, upload_mbps: 100, updated_at: now, updated_by: 'owner', ...plan },
+    below_plan_evidence: { usable: false, job_id: null, reason: '' },
   }
 }
 

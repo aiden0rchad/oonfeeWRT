@@ -32,7 +32,8 @@ and not confirmation that an existing incident recovered.
    device. **Speed below plan** has no device: it is measured from the
    controller host.
 3. Give the rule a short, recognizable name.
-4. Set its threshold, sustained duration, notification cooldown, and urgency.
+4. Set its threshold, sustained duration (not asked for **Speed below plan**,
+   which reads the latest completed test), notification cooldown, and urgency.
 5. Enable and save the rule. Allow the next one-minute evaluation to run.
 
 <DocScreenshot src="alerts-rule" :width="1600" :height="1000" alt="Unsaved alert rule form with device, condition, sustained-duration, and cooldown controls" caption="Review the target, condition, sustained duration, and cooldown before saving. This form was left unsaved; it did not create a rule or send a notification." />
@@ -48,7 +49,7 @@ retain the controller's normal session and CSRF protections.
 | WAN loss | Internet | Warning | Greater than the configured percentage | Fresh, consecutive five-minute ICMP loss rollups from the currently observed managed gateway |
 | Memory use | System | Warning | Greater than the configured percentage of the device's memory | Fresh, consecutive, complete five-minute memory-share rollups (`sys_mem_pct`) from the selected device |
 | Frequent roaming | Wi-Fi | Warning | More than the configured whole number of roams to or from the access point in an hour | The last hour of every Wi-Fi router's log, read without a break and freshly, with no association history removed by retention inside it, from an access point that logs Wi-Fi associations |
-| Speed below plan | Internet | Warning | Below the configured percentage of the [internet plan](./dashboard.md#set-the-internet-plan) | The newest finished speed test, which must have completed, finished within the last 24 hours, and run under the plan still in force |
+| Speed below plan | Internet | Warning | Below the configured whole percentage of the [internet plan](./dashboard.md#set-the-internet-plan) | The latest completed speed test someone ran by hand, which must have finished within the last 24 hours and run under the plan still in force. Nothing runs tests on a schedule |
 
 ### Category and urgency
 
@@ -94,28 +95,48 @@ availability of every Internet service, DNS resolution, or complete ISP uptime.
 A monitor-only router or a device without proved current managed-gateway
 placement cannot provide these WAN rule inputs.
 
-**Speed below plan** is evaluated only on speed tests someone started and
-acknowledged; the controller never runs a test on its own. Its value is the
-lower of the download and upload shares of the plan; a rate the plan leaves
-empty is ignored. A failed or cancelled test, a test older than 24 hours, or a
-test that ran under a different plan is not evidence: the rule shows why and
-no incident is opened or resolved from it. Because each test is one
-measurement, the sustained duration is fixed at zero and an incident opens on
-the first qualifying result. The rule, its incidents, and the notification say
-**Measured from the controller host**; the result reflects the plan only when
-the controller uses the network's internet connection. While a newer test is
-running the rule waits for its result, and tests are ordered by when they were
-started, so two finishing in the same second still count in order. A firing
-notice is checked against the newest test immediately before every send: if
-its test stopped being evidence (it turned 24 hours old, a newer test failed,
-or the plan changed, even back to the same rates) it is cancelled rather than
-sent late, and the incident stays open until a fresh test confirms recovery.
-If a newer test confirms the breach before the notice is delivered, the notice
-carries that newer result instead. An open incident whose rule is waiting for
-evidence names the rule's next step in its panel: a new test, or, when the plan
-was cleared, "Set one in Settings → Site, then run a new speed test". Freshness
-is counted from the test's measured finish, so a clock stepped back during a
-test cannot make it look newer than it is.
+**Nothing runs speed tests on a schedule.** The owner declined scheduled tests
+and any standing consent, so **Speed below plan** is evaluated only on tests
+someone starts with **Run speed test** on the Dashboard, each acknowledged by
+hand at the time. It says nothing about the line between tests: after a quiet
+day the rule awaits evidence rather than reporting the line as fine.
+
+Its evidence is the **latest completed test**, compared with the plan that
+test ran under. Its value is the lower of the download and upload shares of
+that plan, each a whole percentage rounded down: 79.6% is 79%, below an 80%
+threshold, and a share of ten times the plan or more is shown as **1,000% or more**. A
+rate the plan leaves empty is ignored. A failed or cancelled test, or one still
+running, is not a result: it is skipped, never replaces the latest completed
+test, and never opens or resolves an incident. The latest completed test is
+not evidence when it finished more than 24 hours ago, ran while no plan was
+set, or ran under a plan that has since changed (even back to the same rates):
+the rule then awaits evidence, shows why, and opens or resolves nothing until
+someone runs a new test. A changed plan is never applied to an older result.
+
+Because each test is one measurement, the rule has no sustained duration: the
+form shows **Evaluated: latest completed test, read about once a minute**
+instead. At each one-minute evaluation the rule reads only the latest
+completed test, so if a test below the threshold is followed within the same
+minute by a completed test above it, only the later one is judged. An incident
+opens at the first evaluation that finds a fresh qualifying result, and a
+newer completed test is needed to resolve it. Its reason names that test's whole share
+and the threshold, never a condition that lasted. The rule, its incidents,
+and the notification say **Measured from the controller host**; the result
+reflects the plan only when the controller uses the network's internet
+connection. Tests are ordered by when they were started, so two finishing in
+the same second still count in order. A firing notice is checked against the
+latest completed test immediately before every send: if that test stopped
+being evidence (it turned 24 hours old, or the plan changed) the notice is
+cancelled rather than sent late, and the incident stays open until a fresh
+test confirms recovery. If a newer test confirms the breach before the notice
+is delivered, the notice carries that newer result instead, and the open
+incident shows the same share. While a rule awaits evidence its panel leaves
+out **Since** (the time its earlier state began would read as the time it began
+waiting); the incident keeps its own start time. An open incident
+whose rule is waiting for evidence names the rule's next step in its panel: a
+new test, or, when the plan was cleared, "Set one in Settings → Site, then run
+a new speed test". Freshness is counted from the test's measured finish, so a
+clock stepped back during a test cannot make it look newer than it is.
 
 ### Sustained duration and cooldown are different
 
@@ -139,7 +160,9 @@ interruption resets a pending hold rather than inventing continuity.
 Maximums: 50 rules; 80 characters in a rule name; latency threshold above zero
 and at most 60,000 ms; loss threshold above zero and at most 100%; memory
 threshold above zero and below 100% (a share never exceeds 100%, so 100 could
-never fire); speed-below-plan threshold from 1% to 100% of the plan.
+never fire); speed-below-plan threshold a whole percentage from 1% to 100% of
+the plan, compared with a whole share (a threshold an earlier version saved as
+a fraction is rounded up, so it still warns on every result it warned on before).
 
 **Memory use** reads the device's average memory share over five minutes, as
 the controller already stores it; no new router read is added. Only the newest
@@ -175,7 +198,7 @@ measurement taken now.
 | Disabled | Evaluation is switched off for this rule | Enable it when monitoring is wanted |
 | Unknown | Fresh usable evidence is unavailable | Check device reachability, polling state, gateway selection, and telemetry coverage |
 | Pending | The condition is observed, but the sustained duration is not yet proved | Allow fresh observations to continue; inspect the source rather than assuming an alarm |
-| Firing | A sustained condition opened an incident | Investigate the router or WAN path named in the incident |
+| Firing | A sustained condition opened an incident; for **Speed below plan**, the latest completed test measured below the threshold | Investigate the router or WAN path named in the incident, or run another speed test |
 | Clear | The latest usable observation is within the rule threshold | No action is required for that observation |
 
 An incident remains open through unknown coverage. It resolves only after a

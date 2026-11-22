@@ -48,6 +48,18 @@ type speedTestsResponse struct {
 	Disclosure speedTestDisclosure `json:"disclosure"`
 	// The contracted plan in force now. Each job carries the plan it ran under.
 	ContractedPlan speedtest.ContractedPlan `json:"contracted_plan"`
+	// What the below-plan alert would decide now, from the controller's own
+	// clock and rules, so the Dashboard never re-derives eligibility.
+	BelowPlanEvidence belowPlanEvidence `json:"below_plan_evidence"`
+}
+
+// belowPlanEvidence is the below-plan alert's evidence decision: whether a
+// test is usable, the completed test it judged (usable or not; null when
+// there is none), and otherwise why none is usable.
+type belowPlanEvidence struct {
+	Usable bool    `json:"usable"`
+	JobID  *string `json:"job_id"`
+	Reason string  `json:"reason"`
 }
 
 type internetPlanRequest struct {
@@ -76,9 +88,18 @@ func (s *Server) handleSpeedTests(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not read the contracted plan")
 		return
 	}
+	evidence, judged, err := s.speedBelowPlanEvidence(r.Context(), s.now())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not read the below-plan evidence")
+		return
+	}
+	below := belowPlanEvidence{Usable: evidence.Known, Reason: evidence.Reason}
+	if judged != "" {
+		below.JobID = &judged
+	}
 	d := s.SpeedTests.Descriptor()
 	writeJSON(w, http.StatusOK, speedTestsResponse{
-		Jobs: jobs, Active: active, ContractedPlan: plan,
+		Jobs: jobs, Active: active, ContractedPlan: plan, BelowPlanEvidence: below,
 		Test: speedTestDescriptor{Provider: d.Provider, Method: d.Method,
 			PlanID:     d.PlanID(),
 			Provenance: d.Provenance, Endpoint: d.Endpoint, EstimatedBytes: d.EstimatedBytes,

@@ -304,7 +304,7 @@ func New(db *store.DB, fleet Fleet, enroll Enroller, log *slog.Logger) *Server {
 			}})
 	}, log)
 	// A test created or finished never lands between a below-plan evaluation
-	// reading the newest attempt and saving what it decided.
+	// reading the latest completed test and saving what it decided.
 	srv.SpeedTests.Serialize = srv.Alerts.Exclusive
 	// One derivation at startup, with the shipped parameters, so that verifying
 	// an unknown username costs exactly what verifying a known one costs.

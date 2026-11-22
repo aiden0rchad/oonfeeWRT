@@ -37,7 +37,7 @@ import { axisCeiling, reachCells, seriesPaths, slotTimes, slotValues } from '../
 import { evidenceStale, REFRESH_MS } from '../lib/dashboardEvidence'
 import './Dashboard.css'
 import {
-  contractedFor, jobTime, measuredFor, planComparison, SPEED_CAVEAT, SPEED_HISTORY_ANCHOR, vantageOf,
+  contractedFor, jobTime, measuredFor, planComparison, planRate, SPEED_CAVEAT, SPEED_HISTORY_ANCHOR, vantageOf,
 } from '../lib/speedtest'
 
 /** The screens the dashboard can send the reader to. */
@@ -1334,14 +1334,42 @@ function SpeedTestImpact({
  * The newest attempt in one line: when, what it measured against the plan it
  * ran under, and from where. The vantage point sits in the same sentence as
  * every comparison: where the controller does not share the network's
- * internet connection, it is the only warning a reader gets.
+ * internet connection, it is the only warning a reader gets. When the plan
+ * has changed since, or was set only after the test, it says so: the test is
+ * never compared with the new plan, here or by the below-plan alert. When the
+ * newest attempt did not complete, the latest completed one follows it, since
+ * that is the result the below-plan alert reads.
  */
-function LastSpeedTest({ job }: { job: SpeedTestJob }) {
-  const at = dateTimeMs(jobTime(job))
-  const from = `${vantageOf(job.provenance)}.`
+function LastSpeedTest({ job, completed, planNow, alert }: {
+  job: SpeedTestJob
+  /** The latest completed attempt among those fetched, when the newest did not complete; the below-plan alert reads it. */
+  completed: SpeedTestJob | undefined
+  planNow: SpeedTestCollection['contracted_plan'] | undefined
+  alert: SpeedTestCollection['below_plan_evidence'] | undefined
+}) {
   if (job.state !== 'completed') {
-    return <p className="dash-speed-result">Last test {at} did not complete{job.error ? `: ${job.error}` : ''}. {from}</p>
+    return (
+      <>
+        <p className="dash-speed-result">
+          Last test {dateTimeMs(jobTime(job))} did not complete{job.error ? `: ${job.error}` : ''}. {vantageOf(job.provenance)}.
+        </p>
+        {completed
+          ? <CompletedSpeedTest job={completed} planNow={planNow} alert={alert} lead="Latest completed test" skipped={job} />
+          : <p className="dash-note">No completed test appears in these recent attempts. The below-plan alert uses only completed tests; Speed test history lists every retained attempt.</p>}
+      </>
+    )
   }
+  return <CompletedSpeedTest job={job} planNow={planNow} alert={alert} lead="Last test" />
+}
+
+function CompletedSpeedTest({ job, planNow, alert, lead, skipped }: {
+  job: SpeedTestJob
+  planNow: SpeedTestCollection['contracted_plan'] | undefined
+  alert: SpeedTestCollection['below_plan_evidence'] | undefined
+  lead: string
+  /** A newer attempt that did not complete, which the alert skipped. */
+  skipped?: SpeedTestJob
+}) {
   const comparisons = (['download', 'upload'] as const).map((direction) => {
     const value = measuredFor(job, direction)
     return validTestValue(value) ? planComparison(value, contractedFor(job, direction)) : null
@@ -1351,12 +1379,32 @@ function LastSpeedTest({ job }: { job: SpeedTestJob }) {
     if (!validTestValue(value)) return <Unknown why={`the test recorded no ${direction} result`} />
     return <><Quantity text={formatTestRate(value)} />{comparison && ` (${comparison})`}</>
   }
+  const at = dateTimeMs(jobTime(job))
+  // One sentence on what the below-plan alert does with this test. The plan
+  // cases explain the shares printed above, from the plan each test recorded;
+  // whether the test counts (fresh, a usable finish, a rate the plan sets) is
+  // the controller's own decision by its clock, never re-derived here.
+  const ranUnder = job.contracted_plan_revision
+  const ranWithPlan = planRate(job.contracted_download_mbps) || planRate(job.contracted_upload_mbps)
+  const setNow = planNow != null && (planRate(planNow.download_mbps) || planRate(planNow.upload_mbps))
+  const evidence = ranUnder == null ? null
+    : !setNow ? (ranWithPlan
+      ? 'The plan has been cleared since this test; its shares are of the plan it ran under. Set a plan and run a new test to check the below-plan alert.'
+      : 'No internet plan is set. Set one in Settings → Site, then run a test to check the below-plan alert.')
+    : ranUnder === 0 ? 'No plan was set when this test ran. Run a test under the current plan to check the below-plan alert.'
+    : ranUnder !== planNow.updated_at ? `These shares use the plan in force at ${at}, not the current one. Run a test under the current plan to check the below-plan alert.`
+    : alert?.job_id === job.id
+      ? (alert.usable
+        ? (skipped ? `The ${at} result qualifies for below-plan alerts. The ${dateTimeMs(jobTime(skipped))} attempt did not finish.` : null)
+        : alert.reason ? `${alert.reason}.` : null)
+    : null
   return (
     <>
       <p className="dash-speed-result">
-        Last test {at}: {figure('download', comparisons[0])} down, {figure('upload', comparisons[1])} up.{' '}
-        {from}
+        {lead} {at}: {figure('download', comparisons[0])} down, {figure('upload', comparisons[1])} up.{' '}
+        {vantageOf(job.provenance)}.
       </p>
+      {evidence && <p className="dash-note">{evidence}</p>}
       {comparisons.some(Boolean) && <p className="dash-note dash-speed-caveat">{SPEED_CAVEAT}</p>}
     </>
   )
@@ -1384,7 +1432,12 @@ function SpeedTest({ onNavigate }: { onNavigate: (target: DashboardTarget) => vo
       }
       return next
     }).catch((cause) => {
-      if (generation === refreshGeneration.current) setError(errorText(cause))
+      if (generation === refreshGeneration.current) {
+        setError(errorText(cause))
+        // A failed read leaves the figures, but never an evidence decision
+        // that may since have changed (a plan edit, a result turning stale).
+        setCollection((held) => held && { ...held, below_plan_evidence: { usable: false, job_id: null, reason: '' } })
+      }
       return null
     }).finally(() => {
       if (refreshInFlight.current === request) refreshInFlight.current = null
@@ -1401,9 +1454,10 @@ function SpeedTest({ onNavigate }: { onNavigate: (target: DashboardTarget) => vo
     }
   }, [refresh])
 
+  // Idle, the card is read again with the rest of the dashboard, so a plan
+  // changed or a test run elsewhere never leaves it describing old evidence.
   useEffect(() => {
-    if (!collection?.active) return
-    const timer = window.setInterval(refresh, 1_000)
+    const timer = window.setInterval(refresh, collection?.active ? 1_000 : REFRESH_MS)
     return () => window.clearInterval(timer)
   }, [collection?.active?.id, refresh])
 
@@ -1507,7 +1561,7 @@ function SpeedTest({ onNavigate }: { onNavigate: (target: DashboardTarget) => vo
         </p>
       )}
       {!loading && !active && (history.length > 0
-        ? <LastSpeedTest job={history[0]} />
+        ? <LastSpeedTest job={history[0]} completed={history.find((job) => job.state === 'completed')} planNow={collection?.contracted_plan} alert={collection?.below_plan_evidence} />
         : collection && <p className="dash-speed-result">No speed test has been run yet.</p>)}
 
       {active ? (

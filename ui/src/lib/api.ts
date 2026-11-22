@@ -1216,6 +1216,9 @@ export interface SpeedTestJob {
   /** The contracted plan in force when this test was created; null where no rate was set. */
   contracted_download_mbps?: number | null
   contracted_upload_mbps?: number | null
+  /** The plan's updated_at when this test was created, 0 where no rate was set. A different updated_at on the plan
+   *  in force means the plan changed since, even back to the same rates; the below-plan alert then waits for a new test. */
+  contracted_plan_revision?: number
 }
 
 /** The owner's internet plan in Mbit/s. Controller data only; never sent to a router. */
@@ -1253,6 +1256,16 @@ export interface SpeedTestCollection {
   }
   /** The plan in force now. Each job carries the plan it ran under. */
   contracted_plan: ContractedPlan
+  /** What the below-plan alert decides now, by the controller's clock and rules: whether the latest completed test is usable, and why not. */
+  below_plan_evidence: BelowPlanEvidence
+}
+
+export interface BelowPlanEvidence {
+  usable: boolean
+  /** The completed test the decision is about, usable or not; null when there is none. */
+  job_id: string | null
+  /** Why no test is usable; empty when one is. */
+  reason: string
 }
 
 /** What a device is for. A closed vocabulary — the API refuses anything else

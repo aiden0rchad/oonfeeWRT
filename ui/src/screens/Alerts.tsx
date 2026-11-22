@@ -13,7 +13,7 @@ import { PanelSection, PropertyPanel, PropList, PropRow, usePanelMode } from '..
 import { useUrlFilters } from '../components/gridHooks'
 import { dateTime, decimal, duration, latency, measure, NBSP, percent } from '../lib/format'
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
-import { SPEED_VANTAGE } from '../lib/speedtest'
+import { planPercent, SPEED_VANTAGE } from '../lib/speedtest'
 import { StateLine } from './InsightsState'
 import './Alerts.css'
 
@@ -82,10 +82,13 @@ const threshold = (rule: Pick<AlertRule, 'condition' | 'threshold'>) =>
     : `>${NBSP}${measure(rule.threshold, CONDITIONS[rule.condition]?.unit ?? '')}`
 /** A whole count of roams; the controller accepts only whole thresholds and counts whole roams. */
 const roams = (n: number) => `${decimal(n, 0)}${NBSP}${n === 1 ? 'roam' : 'roams'}`
-/** How long a condition must hold; a below-plan rule decides on each acknowledged test. */
+/** How long a condition must hold. A below-plan rule has no hold: about once a minute it reads the latest completed test someone ran, since none runs on a schedule. */
 const sustained = (rule: Pick<AlertRule, 'condition' | 'hold_seconds'>) =>
-  rule.condition === 'speed_below_plan' ? 'Per completed test' : duration(rule.hold_seconds)
+  rule.condition === 'speed_below_plan' ? 'Latest completed test, read about once a minute' : duration(rule.hold_seconds)
 const sustainedLabel = (condition: AlertCondition) => condition === 'speed_below_plan' ? 'Evaluated' : 'Sustained for'
+/** The Rules grid's Evaluation column: a hold for recurring evidence, or the latest completed test for the below-plan rule. */
+const evaluation = (rule: Pick<AlertRule, 'condition' | 'hold_seconds'>) =>
+  rule.condition === 'speed_below_plan' ? 'Latest completed test' : `Over ${duration(rule.hold_seconds)}`
 /** The source beside a below-plan value or threshold, so the panel names it where it matters and nowhere else. */
 const fromHost = (condition: AlertCondition) => condition === 'speed_below_plan' ? `, ${SPEED_VANTAGE.charAt(0).toLowerCase()}${SPEED_VANTAGE.slice(1)}` : ''
 /** A measured value by 4.9: latency with one decimal below 100 ms, loss and memory with one decimal. A missing
@@ -96,7 +99,7 @@ const observed = (condition: AlertCondition, value: number | null, missing: stri
     : value == null ? <Unknown why={missing} />
     : condition === 'wan_latency' ? latency(value) : condition === 'wan_loss' || condition === 'memory_use' ? percent(value, 1)
     : condition === 'roam_rate' ? (long ? `${roams(value)} in an hour` : `${roams(value)}/h`)
-    : condition === 'speed_below_plan' ? `${percent(value, 1)} of plan` : ''
+    : condition === 'speed_below_plan' ? `${planPercent(value)} of plan` : ''
 /** The same value in a panel row, where a missing one is said inline rather than behind a small popover target (4.12). */
 const observedInline = (condition: AlertCondition, value: number | null, missing: string): ReactNode =>
   condition !== 'device_offline' && value == null ? missing : observed(condition, value, missing, true)
@@ -357,7 +360,7 @@ export function Alerts({ devices, session, onAlerts }: {
     { key: 'device', header: 'Device or source', kind: 'name', width: 168, render: ruleSource, sortBy: ruleSource },
     { key: 'condition', header: 'Condition', width: 152, render: (rule) => conditionLabel(rule.condition), sortBy: (rule) => conditionLabel(rule.condition) },
     { key: 'threshold', header: 'Threshold', kind: 'number', width: 136, render: threshold },
-    { key: 'hold', header: 'Sustained', kind: 'number', width: 104, render: sustained, sortBy: (rule) => rule.hold_seconds },
+    { key: 'hold', header: 'Evaluation', kind: 'number', width: 112, render: evaluation, sortBy: (rule) => rule.hold_seconds },
     { key: 'state', header: 'State', kind: 'state', width: 168, render: (rule) => <RuleState rule={rule} />, sortBy: (rule) => RULE_STATE[rule.state]?.word ?? rule.state },
     { key: 'enabled', header: 'Enabled', width: 88, render: (rule) => rule.enabled ? 'Yes' : 'No', sortBy: (rule) => rule.enabled ? 0 : 1 },
   ]
@@ -685,6 +688,10 @@ function RulePanel({
       setError('The roam threshold must be a whole number of roams from 1 to 100,000.')
       return
     }
+    if (!locked && draft.condition === 'speed_below_plan' && !(Number.isInteger(draft.threshold) && draft.threshold >= 1 && draft.threshold <= 100)) {
+      setError('The below-plan threshold must be a whole percentage of the plan from 1 to 100.')
+      return
+    }
     if (!locked && draft.condition !== 'device_offline' && draft.condition !== 'speed_below_plan' && draft.condition !== 'roam_rate' && (!(draft.threshold > 0) ||
       (draft.condition === 'memory_use' && draft.threshold >= 100) || (draft.condition === 'wan_loss' && draft.threshold > 100))) {
       setError(draft.condition === 'memory_use' ? 'The memory threshold must be greater than zero and below 100%.'
@@ -707,9 +714,15 @@ function RulePanel({
 
   const enabledBox = <label className="alerts-checkbox"><input type="checkbox" checked={draft.enabled} disabled={busy} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />Enable this rule</label>
   // What the condition reads and when it awaits evidence, beside the threshold it qualifies.
-  const evidenceHelp = <p className="alerts-text">{speed
-    ? 'Each completed speed test is compared once with the contracted plan it ran under. Either direction the plan sets can trigger the rule, and the lower share decides; a plan with only one rate set is evaluated on that rate alone. A failed test, a test older than 24 hours, or a test from before the plan changed leaves the rule awaiting evidence. Tests run only when someone selects Run speed test.'
-    : draft.condition === 'memory_use'
+  const evidenceHelp = speed
+    ? <>
+      <p className="alerts-text">The latest completed test is compared with the plan it ran under, as a whole percentage rounded down: 79.6% is 79%, below an 80% threshold. The lower of download and upload decides; a direction the plan leaves empty is ignored.</p>
+      <details className="alerts-details">
+        <summary>Which tests count?</summary>
+        <p className="alerts-text">At each evaluation, about once a minute, the rule uses the latest completed test someone ran, so it says nothing about the line between tests. A failed or cancelled test is skipped and never opens or recovers an incident. 24 hours after the latest completed test the rule awaits evidence until someone runs another. After the plan changes, an earlier test is not compared with the new plan: the rule says so and waits for a new test.</p>
+      </details>
+    </>
+    : <p className="alerts-text">{draft.condition === 'memory_use'
       ? 'The device’s stored memory share, averaged over five minutes. Only the newest complete reading from the last ten minutes counts; a missing, old or invalid reading leaves the rule awaiting evidence.'
       : roaming
         ? 'Roams to or from this access point in the last hour, counted from the retained association history. A roam is logged by the access point the client joins, so every Wi-Fi router’s log must have been read without a break for that hour, and this access point must log Wi-Fi associations (hostapd), or the rule awaits evidence. A wired router therefore never fires, and a gap, a stale read, a router removed within the hour or history removed by retention never opens or recovers an incident.'
@@ -745,12 +758,15 @@ function RulePanel({
       }}>{Object.entries(CONDITIONS).map(([value, info]) => <option key={value} value={value}>{info.label}</option>)}</select></label>
       <p className="alerts-text">Category: {categoryLabel(CATEGORY_OF[draft.condition] ?? draft.condition)}, set by the condition.</p>
       {speed
-        ? <p className="alerts-text">{SPEED_VANTAGE}, not from a router.</p>
+        ? <>
+          <p className="alerts-text"><strong>Nothing runs speed tests on a schedule.</strong> Each test is started and confirmed by hand on the Dashboard, and this rule only reflects those tests.</p>
+          <p className="alerts-text">{SPEED_VANTAGE}, not from a router.</p>
+        </>
         : <label>{roaming ? 'Access point' : 'Device'}<select value={draft.device_id || ''} required onChange={(event) => setDraft({ ...draft, device_id: Number(event.target.value) })}>
           <option value="" disabled>Select a device</option>{devices.map((device) => <option key={device.id} value={device.id}>{device.name || device.host}</option>)}
         </select></label>}
       {speed
-        ? <Field label="Below (% of plan)" type="number" required min="1" max="100" step="any"
+        ? <Field label="Below (whole % of plan)" type="number" required min="1" max="100" step="1"
           value={draft.threshold} onChange={(event) => setDraft({ ...draft, threshold: Number(event.target.value) })} />
         : roaming
           ? <Field label="Above (roams in an hour)" type="number" required min="1" max="100000" step="1"
@@ -834,7 +850,9 @@ function RulePanel({
           : <PropRow label="Last value">{observedInline(rule.condition, rule.value, 'No measurement is recorded for this rule')}{rule.value != null && fromHost(rule.condition)}</PropRow>)}
         {/* "Not yet" is for a rule that has never had evidence; an awaiting rule may have had some before. */}
         <PropRow label="Last evidence">{rule.observed_at == null && rule.state === 'unknown' ? 'None current' : when(rule.observed_at)}</PropRow>
-        {rule.since != null && <PropRow label="Since">{dateTime(rule.since)}</PropRow>}
+        {/* Since dates the state shown. An awaiting rule keeps the time its earlier state began, which would read as
+          * the time it began waiting, so the row is left out; an open incident's own start is on the incident. */}
+        {rule.since != null && rule.state !== 'unknown' && <PropRow label="Since">{dateTime(rule.since)}</PropRow>}
       </PropList>
     </PanelSection>}
     {/* On create the fields come first: there is nothing to check yet, only what the condition will ask of you. Locked,

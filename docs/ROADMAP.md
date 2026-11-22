@@ -579,10 +579,11 @@ available from the keyboard/touch-accessible impact popover.
   makes zero router management/API/SSH calls and zero router writes/installs.
   Its test traffic still follows the controller host's normal route and may
   saturate the gateway/WAN.
-- The optional **speed below plan** alert rule is evaluated only on the newest
-  manually acknowledged test. A failed or cancelled test, a test older than 24
-  hours, or one that ran under a plan no longer in force is not evidence and
-  never opens or resolves an incident.
+- The optional **speed below plan** alert rule is evaluated only on the latest
+  completed, manually acknowledged test, as a whole percentage of the plan it
+  ran under. A failed, cancelled or running test is skipped; a latest completed
+  test older than 24 hours, run with no plan set, or run under a plan no longer
+  in force is not evidence. Neither ever opens or resolves an incident.
 - Treat a future **gateway-run test** as a separate, default-off capability,
   never as part of adoption or the Dashboard button. Only official OpenWrt-feed
   packages are eligible. Package-index refresh, exact plan, installation, test

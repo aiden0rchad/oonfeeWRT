@@ -160,15 +160,24 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 	for _, device := range devices {
 		byID[device.ID] = device
 	}
-	_, gateway := s.dashboardGatewayTopology(ctx, devices, now)
-	wan := s.dashboardWANTelemetry(ctx, gateway, now)
+	// The gateway and its WAN telemetry serve only WAN rules. A tick or send
+	// check with none, such as a below-plan rule alone, never builds the
+	// topology and so never reads the Fleet's cached router state.
+	var gateway *dashboardWANGateway
+	var wan dashboardWAN
+	if slices.ContainsFunc(rules, func(rule alerts.RuleRecord) bool {
+		return rule.Condition == "wan_latency" || rule.Condition == "wan_loss"
+	}) {
+		_, gateway = s.dashboardGatewayTopology(ctx, devices, now)
+		wan = s.dashboardWANTelemetry(ctx, gateway, now)
+	}
 	memory, memoryErr := s.memoryReadings(ctx, rules, now)
 	roams, roamErr := s.roamRates(ctx, rules)
 	var speed *alerts.Evidence
 	for _, rule := range rules {
 		if rule.Condition == alerts.SpeedBelowPlan {
 			if speed == nil {
-				e, err := s.speedBelowPlanEvidence(ctx, now)
+				e, _, err := s.speedBelowPlanEvidence(ctx, now)
 				if err != nil {
 					return nil, err
 				}
@@ -370,90 +379,90 @@ func (s *Server) memoryReadings(ctx context.Context, rules []alerts.RuleRecord, 
 	return out, nil
 }
 
-// speedBelowPlanEvidence reads the newest speed-test attempt against the
-// contracted plan it ran under. Only a completed, recent test whose plan is
-// still the plan in force is evidence; anything else leaves the rule unknown,
-// which never opens an incident and never resolves one. Its value is the
-// lower of the download and upload shares of the plan, in percent.
-func (s *Server) speedBelowPlanEvidence(ctx context.Context, now time.Time) (alerts.Evidence, error) {
+// speedBelowPlanEvidence reads the newest completed speed test against the
+// contracted plan it ran under. Tests run only when someone starts and
+// acknowledges one; nothing runs them on a schedule. A failed, cancelled or
+// running attempt is not a result, so it is skipped: it neither replaces the
+// last completed test nor counts as one, and so never opens or resolves an
+// incident. Only a completed test that is recent and ran under the plan
+// still in force is evidence; anything else leaves the rule unknown, which
+// never opens an incident and never resolves one, and its reason says why.
+// Its value is the lower of the download and upload shares of the plan, each
+// a whole percentage rounded down (speedtest.PlanPercent). It also returns
+// the ID of the completed test it judged, usable or not, so a reader showing
+// that decision beside a test can tell whether it is about the same test.
+func (s *Server) speedBelowPlanEvidence(ctx context.Context, now time.Time) (alerts.Evidence, string, error) {
 	// The incident's target names the vantage point, so the Alerts screen and
 	// a webhook notification both say where the comparison was measured.
 	e := alerts.Evidence{DeviceName: "Measured from the controller host"}
 	if s.SpeedTests == nil {
 		e.Reason = "Speed tests are unavailable on this controller"
-		return e, nil
+		return e, "", nil
 	}
-	// One read of the newest attempt in any state: a test that starts or
-	// finishes meanwhile can never slip between a history and an active read.
-	job, err := s.SpeedTests.Latest(ctx)
+	job, err := s.SpeedTests.LatestCompleted(ctx)
 	if err != nil {
-		return e, err
+		return e, "", err
 	}
 	plan, err := s.Store.InternetPlan(ctx)
 	if err != nil {
-		return e, err
+		return e, "", err
 	}
 	// Without a plan in force no test can be compared, so a new test alone is
 	// not the next step.
 	if plan.DownloadMbps == nil && plan.UploadMbps == nil {
 		e.Reason = speedNoPlanReason
-		return e, nil
+		if job != nil {
+			return e, job.ID, nil
+		}
+		return e, "", nil
 	}
 	if job == nil {
-		e.Reason = "No speed test has finished yet; run one to compare with the plan"
-		return e, nil
-	}
-	// A newer attempt is under way: the last result is no longer the latest
-	// word on the line, and this one has not given its own yet.
-	if job.State != "completed" && job.State != "failed" {
-		e.Reason = "A speed test is running; the rule waits for its result"
-		return e, nil
-	}
-	if job.State != "completed" {
-		e.Reason = "The latest speed test did not complete; a failed test is never evidence, and no incident is opened or resolved from it. Run a new test"
-		return e, nil
+		e.Reason = "No completed speed test is in the retained history; nothing runs tests on a schedule, so run one to compare with the plan"
+		return e, "", nil
 	}
 	// Milliseconds, and the measured finish, never the finished_at lifted to
 	// the creation time after a clock step: a finish later than now is in the
-	// future, and a result one millisecond past 24 hours is stale.
+	// future, and a result one millisecond past 24 hours is stale. A finish
+	// before the first whole second of the epoch has no observation time the
+	// rule accepts, so it is no more usable here than there.
 	nowMS := now.UnixMilli()
 	finished := job.MeasuredFinishedAt
-	if finished == nil || *finished > nowMS {
-		e.Reason = "The latest speed test has no usable finish time; check the controller clock"
-		return e, nil
+	if finished == nil || *finished > nowMS || *finished < 1000 {
+		e.Reason = "The latest completed speed test has no usable finish time; check the controller clock"
+		return e, job.ID, nil
 	}
 	if nowMS-*finished > alerts.SpeedEvidenceMaxAge*1000 {
-		e.Reason = "The latest speed test is more than 24 hours old; a stale test is never evidence. Run a new test"
-		return e, nil
+		e.Reason = "The latest completed speed test is more than 24 hours old; a stale test is never evidence, and nothing runs tests on a schedule. Run a new test"
+		return e, job.ID, nil
 	}
 	if job.ContractedDownloadMbps == nil && job.ContractedUploadMbps == nil {
-		e.Reason = "No contracted plan was set when the latest test ran; run a new test to compare with the plan in force"
-		return e, nil
+		e.Reason = "No contracted plan was set when the latest completed test ran, so it is not compared with the plan set since; run a new test"
+		return e, job.ID, nil
 	}
 	// The revision, not only the rates: a plan changed and changed back is a
 	// new plan, and a result from before the change does not speak for it.
 	if job.ContractedPlanRevision != plan.UpdatedAt ||
 		!speedtest.SameRates(job.ContractedDownloadMbps, job.ContractedUploadMbps, plan.DownloadMbps, plan.UploadMbps) {
-		e.Reason = "The contracted plan changed after the latest test; run a new test to compare with the plan in force"
-		return e, nil
+		e.Reason = "The contracted plan changed after the latest completed test, so that result is not compared with the new plan; run a new test"
+		return e, job.ID, nil
 	}
-	down, downOK := speedtest.Share(job.DownloadMbps, job.ContractedDownloadMbps)
-	up, upOK := speedtest.Share(job.UploadMbps, job.ContractedUploadMbps)
+	down, downOK := speedtest.PlanPercent(job.DownloadMbps, job.ContractedDownloadMbps)
+	up, upOK := speedtest.PlanPercent(job.UploadMbps, job.ContractedUploadMbps)
 	switch {
 	case downOK && upOK:
-		e.Value = min(down, up)
+		e.Value = float64(min(down, up))
 	case downOK:
-		e.Value = down
+		e.Value = float64(down)
 	case upOK:
-		e.Value = up
+		e.Value = float64(up)
 	default:
-		e.Reason = "The latest test measured no rate the plan sets. Run a new test"
-		return e, nil
+		e.Reason = "The latest completed test measured no rate the plan sets. Run a new test"
+		return e, job.ID, nil
 	}
 	e.Known, e.ObservedAt, e.MaxGap = true, *finished/1000, alerts.SpeedEvidenceMaxAge
 	e.ValidUntilMS = *finished + alerts.SpeedEvidenceMaxAge*1000
 	e.Source, e.Sequence, e.PlanRevision = job.ID, job.Sequence, job.ContractedPlanRevision
-	return e, nil
+	return e, job.ID, nil
 }
 
 // speedNoPlanReason is the below-plan rule's reason while no contracted plan

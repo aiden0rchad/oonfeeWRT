@@ -1003,4 +1003,83 @@ describe('dashboard speed test', () => {
     expect(await speed.findByText('No speed test has been run yet.')).toBeTruthy()
     expect(speed.queryByRole('alert')).toBeNull()
   })
+
+  const usable = (id: string) => ({ usable: true, job_id: id as string | null, reason: '' })
+  const unusable = (reason: string, id: string | null = null) => ({ usable: false, job_id: id, reason })
+
+  it('compares the last test with the plan it ran under, as a whole share, and says what the alert does with it', async () => {
+    const completed = running({
+      id: '4'.repeat(32), state: 'completed', phase: 'complete', progress_percent: 100, finished_at: 3, measured_finished_at: 3,
+      download_mbps: 399.95, upload_mbps: 50, contracted_download_mbps: 500, contracted_upload_mbps: 50, contracted_plan_revision: 7000,
+    })
+    const ranUnder = { download_mbps: 500, upload_mbps: 50, updated_at: 7000, updated_by: 'owner' }
+    const cleared = { download_mbps: null, upload_mbps: null, updated_at: 9500, updated_by: 'owner' }
+    const showWith = async (job: ReturnType<typeof running>, plan: typeof ranUnder | typeof cleared, evidence: ReturnType<typeof unusable>, share = /79% of the 500.Mbps plan/) => {
+      mocks.speedTests.mockResolvedValueOnce({ jobs: [job], active: null, limits: { max_history: 3 }, contracted_plan: plan, below_plan_evidence: evidence })
+      const view = show()
+      expect((await screen.findByText(/^Last test/)).textContent).toMatch(share)
+      return view
+    }
+    // The alert uses it and nothing was skipped: nothing to add.
+    let view = await showWith(completed, ranUnder, usable(completed.id))
+    expect(screen.queryByText(/below-plan alert/)).toBeNull()
+    view.unmount()
+    // The plan changed since: the shares are of the old plan, and the next step is a new test.
+    view = await showWith(completed, { ...ranUnder, updated_at: 9000 }, unusable('The contracted plan changed after the latest completed test'))
+    expect(screen.getByText(/These shares use the plan in force at .*not the current one\. Run a test under the current plan/)).toBeTruthy()
+    view.unmount()
+    // The plan cleared since.
+    view = await showWith(completed, cleared, unusable('No internet plan is set'))
+    expect(screen.getByText(/The plan has been cleared since this test.*Set a plan and run a new test/)).toBeTruthy()
+    view.unmount()
+    // No plan when it ran and none now: the next step is setting one.
+    view = await showWith(running({ ...completed, contracted_download_mbps: null, contracted_upload_mbps: null, contracted_plan_revision: 0 }), cleared, unusable('No internet plan is set'), /400.Mbps down/)
+    expect(screen.getByText(/No internet plan is set\. Set one in Settings → Site/)).toBeTruthy()
+    view.unmount()
+    // Under the plan in force, the controller decides freshness by its own clock and says why it waits.
+    view = await showWith(completed, ranUnder, unusable('The latest completed speed test is more than 24 hours old; a stale test is never evidence', completed.id))
+    expect(screen.getByText('The latest completed speed test is more than 24 hours old; a stale test is never evidence.')).toBeTruthy()
+    view.unmount()
+    // A decision about another test (one completed after this history was read) is never shown beside this one.
+    await showWith(completed, ranUnder, unusable('The latest completed test measured no rate the plan sets', 'f'.repeat(32)))
+    expect(screen.queryByText(/measured no rate/)).toBeNull()
+  })
+
+  it('follows a newest attempt that did not complete with the latest completed result the alert reads', async () => {
+    const completed = running({
+      id: '5'.repeat(32), state: 'completed', phase: 'complete', progress_percent: 100, finished_at: 3, measured_finished_at: 3,
+      download_mbps: 180, upload_mbps: 45, contracted_download_mbps: 300, contracted_upload_mbps: 50, contracted_plan_revision: 7000,
+    })
+    const failed = running({ id: '6'.repeat(32), state: 'failed', phase: 'failed', finished_at: 4, error: 'upload timed out' })
+    const plan = { download_mbps: 300, upload_mbps: 50, updated_at: 7000, updated_by: 'owner' }
+    const showWith = (jobs: ReturnType<typeof running>[], evidence: ReturnType<typeof unusable>, contracted = plan) => {
+      mocks.speedTests.mockResolvedValueOnce({ jobs, active: null, limits: { max_history: 3 }, contracted_plan: contracted, below_plan_evidence: evidence })
+      return show()
+    }
+    let view = showWith([failed, completed], usable(completed.id))
+    expect((await screen.findByText(/^Last test/)).textContent).toMatch(/did not complete: upload timed out/)
+    expect(screen.getByText(/^Latest completed test/).textContent).toMatch(/60% of the 300.Mbps plan/)
+    expect(screen.getByText(/The .* result qualifies for below-plan alerts\. The .* attempt did not finish\./)).toBeTruthy()
+    view.unmount()
+
+    // The controller does not count it (here, a finish later than its clock): the card never says it qualifies.
+    view = showWith([failed, completed], unusable('The latest completed speed test has no usable finish time; check the controller clock', completed.id))
+    await screen.findByText(/^Latest completed test/)
+    expect(screen.queryByText(/qualifies for/)).toBeNull()
+    expect(screen.getByText(/no usable finish time; check the controller clock\./)).toBeTruthy()
+    view.unmount()
+
+    // A completed test from before a plan change is not what the alert uses, even after a failed attempt.
+    view = showWith([failed, completed], unusable('The contracted plan changed', completed.id), { ...plan, updated_at: 9000 })
+    await screen.findByText(/^Latest completed test/)
+    expect(screen.queryByText(/qualifies for/)).toBeNull()
+    expect(screen.getByText(/Run a test under the current plan/)).toBeTruthy()
+    view.unmount()
+
+    // None of the fetched attempts completed: the card does not imply an older completion exists.
+    showWith([failed], unusable('No completed speed test is in the retained history'))
+    await screen.findByText(/^Last test/)
+    expect(screen.queryByText(/^Latest completed test/)).toBeNull()
+    expect(screen.getByText(/No completed test appears in these recent attempts\. The below-plan alert uses only completed tests/)).toBeTruthy()
+  })
 })

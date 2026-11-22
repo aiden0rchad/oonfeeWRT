@@ -2,6 +2,7 @@ package speedtest
 
 import (
 	"context"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -39,7 +40,7 @@ func (r *memoryRepo) ActiveSpeedTest(context.Context) (*Job, error) {
 	return r.SpeedTest(context.Background(), "")
 }
 
-func (r *memoryRepo) LatestSpeedTest(context.Context) (*Job, error) {
+func (r *memoryRepo) LatestCompletedSpeedTest(context.Context) (*Job, error) {
 	return r.SpeedTest(context.Background(), "")
 }
 
@@ -77,6 +78,58 @@ func TestManagerCloseWithZeroTimeoutReportsIdle(t *testing.T) {
 	manager := New(nil, nil, nil, nil)
 	if !manager.Close(0) {
 		t.Fatal("idle manager reported undrained with a zero timeout")
+	}
+}
+
+// The share of the plan is a whole percentage rounded down, bounded to
+// [0, MaxPlanPercent], never a percent short through binary rounding and
+// never lifted onto a threshold it missed by a hair.
+// ui/src/lib/speedtest.test.ts pins the same cases for planShare, so every
+// screen prints the number the below-plan rule compares.
+func TestPlanPercentIsABoundedWholePercentage(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	for _, c := range []struct {
+		measured, contracted float64
+		want                 int
+	}{
+		{0, 500, 0},
+		{399.95, 500, 79}, // 79.99 % is below 80
+		{400, 500, 80},
+		{500, 500, 100},
+		{0.29, 1, 29}, // 0.29 × 100 is 28.999… in binary
+		{0.57, 1, 57}, // 56.999…
+		{4999.95, 500, 999},
+		{5000, 500, MaxPlanPercent},
+		{1e9, 0.001, MaxPlanPercent},
+		{79.9999999995, 100, 79}, // a genuine near-miss stays below 80
+		{0.7999999999995, 1, 79},
+		{1.1, 1.1, 100},
+		{0.3, 0.1, 300},
+		{333.3, 1000, 33},
+	} {
+		if got, ok := PlanPercent(f(c.measured), f(c.contracted)); !ok || got != c.want {
+			t.Errorf("%v of %v: %d %v, want %d", c.measured, c.contracted, got, ok, c.want)
+		}
+	}
+	// At every legal threshold T, a share exactly T is T and a hair under it is below T.
+	for threshold := 1; threshold <= 100; threshold++ {
+		at := float64(threshold)
+		under := math.Nextafter(at, 0)
+		if got, _ := PlanPercent(f(at), f(100)); got != threshold {
+			t.Errorf("%v of 100: %d", at, got)
+		}
+		if got, _ := PlanPercent(f(under), f(100)); got != threshold-1 {
+			t.Errorf("%v of 100: %d, want %d", under, got, threshold-1)
+		}
+	}
+	for _, c := range []struct{ measured, contracted *float64 }{
+		{nil, f(500)}, {f(400), nil},
+		{f(math.NaN()), f(500)}, {f(math.Inf(1)), f(500)}, {f(-1), f(500)},
+		{f(400), f(0)}, {f(400), f(-500)}, {f(400), f(math.NaN())}, {f(400), f(math.Inf(1))},
+	} {
+		if got, ok := PlanPercent(c.measured, c.contracted); ok {
+			t.Errorf("%v of %v compared: %d", c.measured, c.contracted, got)
+		}
 	}
 }
 
