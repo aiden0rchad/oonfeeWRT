@@ -187,6 +187,10 @@ func (f fleetAdapter) LivePresence(deviceID int64) (collector.ClientPresenceStat
 	return f.d.livePresence(deviceID)
 }
 
+func (f fleetAdapter) ClientSightings(deviceID int64, mac string) ([]collector.ClientSighting, bool) {
+	return f.d.clientSightings(deviceID, mac)
+}
+
 func (f fleetAdapter) Degraded(deviceID int64) ([]collector.Degradation, bool) {
 	c := f.d.collectorRef()
 	if c == nil {

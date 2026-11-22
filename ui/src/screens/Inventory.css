@@ -13,8 +13,11 @@
 .device-face-flag { flex: none; color: var(--critical); font-size: var(--text-xs); font-weight: var(--weight-medium); white-space: nowrap; }
 /* The state word follows the name while the device is not online (the dot beside the glyph is
  * decoration). The list row has its own state slot at the right of line one: the word and the dot
- * there are the state, so the face drops its own. */
-.device-face-state { flex: none; font-size: var(--text-xs); font-weight: var(--weight-regular); }
+ * there are the state, so the face drops its own. Rows have one fixed height, so when the cell
+ * cannot hold both (a docked list at 200 % text) the state gives way first, to an ellipsis, and
+ * the name keeps what is left: the name says which row it is, the panel repeats the state. */
+.device-face-state { flex: 0 1000 auto; min-width: 0; overflow: hidden; font-size: var(--text-xs); font-weight: var(--weight-regular); }
+.device-face-state .ui-status-word { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dg[data-mode='list'] .device-face-dot,
 .dg[data-mode='list'] .device-face-state { display: none; }
 .device-face-mode { flex: none; color: var(--text-secondary); font-size: var(--text-xs); white-space: nowrap; }

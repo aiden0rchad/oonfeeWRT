@@ -344,7 +344,8 @@ var categoryWords = map[string]string{CategoryDevice: "Device", CategoryInternet
 
 // The condition names the Alerts screen uses.
 var conditionWords = map[string]string{"device_offline": "Device offline", "wan_latency": "High WAN latency",
-	"wan_loss": "WAN packet loss", MemoryUse: "High memory use", RoamRate: "Frequent roaming", SpeedBelowPlan: "Speed below plan"}
+	"wan_loss": "WAN packet loss", MemoryUse: "High memory use", RoamRate: "Frequent roaming", SpeedBelowPlan: "Speed below plan",
+	ClientOffline: "Client offline"}
 
 func wordOr(words map[string]string, key string) string {
 	if word, ok := words[key]; ok {
@@ -359,7 +360,7 @@ func utcTime(at int64) string {
 
 // noticeValue is the measured value as the Alerts screen states it, or "".
 func noticeValue(incident Incident) string {
-	if incident.Condition == "device_offline" {
+	if incident.Condition == "device_offline" || incident.Condition == ClientOffline {
 		return ""
 	}
 	if incident.Value == nil {
@@ -399,11 +400,11 @@ func noticeText(n Notification) (string, []string) {
 	}
 	incident := n.Incident
 	subject := wordOr(conditionWords, incident.Condition)
+	device := incident.DeviceName
+	if device == "" {
+		device = fmt.Sprintf("device %d", incident.DeviceID)
+	}
 	if incident.Condition != SpeedBelowPlan {
-		device := incident.DeviceName
-		if device == "" {
-			device = fmt.Sprintf("device %d", incident.DeviceID)
-		}
 		subject += " on " + device
 	}
 	value := noticeValue(incident)
@@ -414,6 +415,14 @@ func noticeText(n Notification) (string, []string) {
 		subject += " has recovered"
 		if incident.ResolvedAt != nil {
 			times += ", recovered " + utcTime(*incident.ResolvedAt)
+		}
+	}
+	// A client is the subject, not a place: "Client offline: Garage camera",
+	// then "Client seen again: Garage camera".
+	if incident.Condition == ClientOffline {
+		subject = "Client offline: " + device
+		if n.Event == "resolved" {
+			subject = "Client seen again: " + device
 		}
 	}
 	if value != "" {

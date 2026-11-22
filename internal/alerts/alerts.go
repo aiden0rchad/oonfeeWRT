@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +50,24 @@ const (
 	RoamRateMax = 100_000
 )
 
+// ClientOffline follows one client by its MAC (owner opt-in, Phase 12): it
+// is offline when no managed device holds a current presence proof for it,
+// the same test as the Clients screen's Online column, while every device
+// that last saw it is still reachable and has read again the source that saw
+// it. A client whose witnesses cannot be read is unknown, never offline. Its
+// rules carry device ID 0 and the MAC as their identity; a locally
+// administered (randomised) MAC is refused, since the client may replace it
+// at any time.
+const (
+	ClientOffline = "client_offline"
+	// ClientOfflineDefaultHold is the hold the client panel's opt-in uses:
+	// twice the Clients screen's 15-minute online window, so a phone that
+	// leaves Wi-Fi while asleep and rejoins for its next background sync
+	// does not alert. An association list that answers without the client
+	// makes it offline at once, so the hold is the whole silence.
+	ClientOfflineDefaultHold = 30 * 60
+)
+
 // Urgency ranks a rule and every incident it opens (owner decision D23).
 // It changes how an incident is drawn and ordered, never the hold, cooldown
 // or evidence rules.
@@ -58,9 +77,9 @@ const (
 	UrgencyInfo     = "info"
 )
 
-// The six categories of D23. Client and port have no condition yet; a rule's
-// category follows from its condition and is never chosen apart from it, so
-// a rule cannot be filed where its evidence does not come from.
+// The six categories of D23. Port has no condition yet; a rule's category
+// follows from its condition and is never chosen apart from it, so a rule
+// cannot be filed where its evidence does not come from.
 const (
 	CategoryDevice   = "device"
 	CategoryInternet = "internet"
@@ -76,7 +95,8 @@ const (
 // and the controller host is only where the test runs from, not the subject.
 // Roam rate is Wi-Fi: its subject is one access point, its evidence that
 // access point's hostapd log, and what changes it is the radio side (cell
-// overlap, transmit power, 802.11r/k/v), not any one client.
+// overlap, transmit power, 802.11r/k/v), not any one client. Client offline
+// is client: its subject is the one client a rule follows.
 var conditionClasses = map[string]struct{ category, urgency string }{
 	"device_offline": {CategoryDevice, UrgencyCritical},
 	"wan_latency":    {CategoryInternet, UrgencyWarning},
@@ -84,6 +104,7 @@ var conditionClasses = map[string]struct{ category, urgency string }{
 	SpeedBelowPlan:   {CategoryInternet, UrgencyWarning},
 	MemoryUse:        {CategorySystem, UrgencyWarning},
 	RoamRate:         {CategoryWiFi, UrgencyWarning},
+	ClientOffline:    {CategoryClient, UrgencyWarning},
 }
 
 // CategoryOf is the category of a condition, empty for an unknown one.
@@ -110,9 +131,12 @@ var ErrTargetNotAdopted = errors.New("alert targets must be adopted devices")
 type TargetResolver func(deviceID int64) (string, error)
 
 type Config struct {
-	Name            string  `json:"name"`
-	Condition       string  `json:"condition"`
-	DeviceID        int64   `json:"device_id"`
+	Name      string `json:"name"`
+	Condition string `json:"condition"`
+	DeviceID  int64  `json:"device_id"`
+	// MAC is the client a client_offline rule follows, lower-case and
+	// colon-separated; empty for every other condition.
+	MAC             string  `json:"mac,omitempty"`
 	Threshold       float64 `json:"threshold"`
 	HoldSeconds     int64   `json:"hold_seconds"`
 	CooldownSeconds int64   `json:"cooldown_seconds"`
@@ -124,7 +148,8 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.Name) == "" || utf8.RuneCountInString(c.Name) > 80 || strings.ContainsAny(c.Name, "\r\n\x00") {
 		return errors.New("name must contain 1–80 characters without line breaks")
 	}
-	if c.Condition == SpeedBelowPlan {
+	switch c.Condition {
+	case SpeedBelowPlan:
 		if c.DeviceID != 0 {
 			return errors.New("speed_below_plan is measured from the controller host; device_id must be zero")
 		}
@@ -134,13 +159,26 @@ func (c Config) Validate() error {
 		if c.HoldSeconds != 0 {
 			return errors.New("speed_below_plan hold_seconds must be zero; each acknowledged test is evaluated once")
 		}
-	} else {
+	case ClientOffline:
+		if c.DeviceID != 0 {
+			return errors.New("client_offline follows a client by its MAC; device_id must be zero")
+		}
+		if err := ValidClientMAC(c.MAC); err != nil {
+			return err
+		}
+		if c.HoldSeconds < 60 || c.HoldSeconds > 86400 {
+			return errors.New("hold_seconds must be between 60 and 86400")
+		}
+	default:
 		if c.DeviceID <= 0 {
 			return errors.New("device_id must be positive")
 		}
 		if c.HoldSeconds < 60 || c.HoldSeconds > 86400 {
 			return errors.New("hold_seconds must be between 60 and 86400")
 		}
+	}
+	if c.Condition != ClientOffline && c.MAC != "" {
+		return errors.New("mac is only for client_offline rules")
 	}
 	if c.CooldownSeconds < 60 || c.CooldownSeconds > 604800 {
 		return errors.New("cooldown_seconds must be between 60 and 604800")
@@ -152,9 +190,9 @@ func (c Config) Validate() error {
 		return errors.New("urgency must be critical, warning, or info")
 	}
 	switch c.Condition {
-	case "device_offline":
+	case "device_offline", ClientOffline:
 		if c.Threshold != 0 {
-			return errors.New("device_offline threshold must be zero")
+			return fmt.Errorf("%s threshold must be zero", c.Condition)
 		}
 	case "wan_latency":
 		if c.Threshold <= 0 || c.Threshold > 60000 {
@@ -183,7 +221,32 @@ func (c Config) Validate() error {
 			return fmt.Errorf("roam threshold must be a whole number of roams from 1 to %d", RoamRateMax)
 		}
 	default:
-		return errors.New("condition must be device_offline, wan_latency, wan_loss, memory_use, roam_rate, or speed_below_plan")
+		return errors.New("condition must be device_offline, client_offline, wan_latency, wan_loss, memory_use, roam_rate, or speed_below_plan")
+	}
+	return nil
+}
+
+// ErrRandomisedMAC is why a client with a locally administered MAC cannot be
+// followed: the device chose the address and may replace it at any time
+// (per network, per day, or on every join), so a rule would lose the client
+// and then report a departure that never happened.
+var ErrRandomisedMAC = errors.New("this client uses a randomised (locally administered) MAC address, which the device can replace at any time, so an offline alert cannot follow it")
+
+// ValidClientMAC accepts the 48-bit unicast, globally unique MAC of one
+// client in the controller's stored form: lower-case, colon-separated.
+func ValidClientMAC(mac string) error {
+	hw, err := net.ParseMAC(mac)
+	if err != nil || len(hw) != 6 || hw.String() != mac {
+		return errors.New("mac must be a 48-bit MAC address written as six lower-case, colon-separated pairs")
+	}
+	if hw[0]&0x01 != 0 {
+		return errors.New("mac must be a client's own (unicast) address, not a group address")
+	}
+	if hw[0]&0x02 != 0 {
+		return ErrRandomisedMAC
+	}
+	if mac == "00:00:00:00:00:00" {
+		return errors.New("mac must be a client's own address, not all zeros")
 	}
 	return nil
 }
@@ -207,6 +270,9 @@ type Rule struct {
 type RuleView struct {
 	Rule
 	OpenIncidentID *int64 `json:"open_incident_id"`
+	// ClientName is the stored name of the client a client_offline rule
+	// follows, "" when it has none; the API fills it in.
+	ClientName string `json:"client_name,omitempty"`
 }
 
 func viewOf(r RuleRecord) RuleView {
@@ -451,9 +517,28 @@ type Evidence struct {
 	Sequence     int64
 	PlanRevision int64
 	ValidUntilMS int64
+	// HoldFrom is when a client_offline rule's client was last seen, or a
+	// witness it needs first answered again after a failed read if that is
+	// later, in Unix seconds. A time after a hold began restarts the hold from
+	// it, so a phone that wakes and sleeps again between two evaluations, or a
+	// read that fails and recovers between them, is given the whole hold again.
+	HoldFrom int64
 }
 
+// Source decides the given rules. An evaluation passes every rule; a check
+// before a send passes only the notice's rule, and its context says so
+// (Partial), so a source that keeps state per rule must not forget the state
+// of the rules left out.
 type Source func(context.Context, []RuleRecord, time.Time) (map[int64]Evidence, error)
+
+type partialKey struct{}
+
+// Partial reports whether a Source call carries only some of the rules.
+func Partial(ctx context.Context) bool {
+	partial, _ := ctx.Value(partialKey{}).(bool)
+	return partial
+}
+
 type Sender func(context.Context, string, string, Notification) error
 
 type Manager struct {
@@ -619,6 +704,15 @@ func (m *Manager) SaveRule(ctx context.Context, id int64, config Config, resolve
 		return RuleView{}, ErrNotFound
 	}
 	var identity string
+	// A client rule follows the client it was made for: the panel of another
+	// client makes another rule.
+	if index >= 0 {
+		previous := s.Rules[index].Config
+		if (previous.Condition == ClientOffline || config.Condition == ClientOffline) &&
+			(previous.Condition != config.Condition || previous.MAC != config.MAC) {
+			return RuleView{}, fmt.Errorf("%w: a client offline rule keeps its condition and client; remove it and opt the other client in from its panel", ErrConflict)
+		}
+	}
 	orphaned, err := storedTargetLost(s, index, resolve)
 	switch {
 	case err != nil:
@@ -632,6 +726,14 @@ func (m *Manager) SaveRule(ctx context.Context, id int64, config Config, resolve
 		identity = s.Rules[index].TargetIdentity
 	case config.Condition == SpeedBelowPlan:
 		identity = ControllerHostIdentity
+	case config.Condition == ClientOffline:
+		// One rule per client: a second would only double every notice.
+		for i, r := range s.Rules {
+			if i != index && r.Condition == ClientOffline && r.TargetIdentity == config.MAC {
+				return RuleView{}, fmt.Errorf("%w: rule %d already follows this client", ErrConflict, r.ID)
+			}
+		}
+		identity = config.MAC
 	default:
 		if identity, err = resolve(config.DeviceID); err != nil {
 			return RuleView{}, err
@@ -696,7 +798,9 @@ func (m *Manager) SetRuleEnabled(ctx context.Context, id int64, enabled bool) (R
 // storedTargetLost reports whether rule index (none for -1) has a device that can no longer be confirmed as the one
 // it was saved for.
 func storedTargetLost(s PersistentState, index int, resolve TargetResolver) (bool, error) {
-	if index < 0 || s.Rules[index].Condition == SpeedBelowPlan {
+	// The controller host and a client's MAC are identities no device
+	// removal can take away.
+	if index < 0 || s.Rules[index].Condition == SpeedBelowPlan || s.Rules[index].Condition == ClientOffline {
 		return false, nil
 	}
 	current, err := resolve(s.Rules[index].DeviceID)
@@ -1347,7 +1451,8 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 		return
 	}
 	percentOnly := r.Condition == "wan_loss" || r.Condition == MemoryUse
-	if r.Condition == "device_offline" && e.Value != 0 && e.Value != 1 || (percentOnly || r.Condition == SpeedBelowPlan || r.Condition == RoamRate) && (e.Value < 0 || percentOnly && e.Value > 100) {
+	offline := r.Condition == "device_offline" || r.Condition == ClientOffline
+	if offline && e.Value != 0 && e.Value != 1 || (percentOnly || r.Condition == SpeedBelowPlan || r.Condition == RoamRate) && (e.Value < 0 || percentOnly && e.Value > 100) {
 		e.Known, e.Reason = false, "The observed value is outside the condition's valid range"
 	}
 	gap := e.MaxGap
@@ -1372,6 +1477,16 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 		}
 		return
 	}
+	// A client rule's evidence says in words who saw the client and when, or
+	// which devices that last saw it are reachable; that is its reason in
+	// every known state but the wait for a newer observation.
+	if r.Condition == ClientOffline && e.Reason != "" {
+		defer func() {
+			if r.State != "unknown" {
+				r.Reason = e.Reason
+			}
+		}()
+	}
 	r.Value, r.ObservedAt = &e.Value, &e.ObservedAt
 	r.EvidenceSource, r.EvidenceRevision = e.Source, e.PlanRevision
 	// A newer observation: a later reading time, or for speed tests a later
@@ -1382,7 +1497,7 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	}
 	breached := e.Value > r.Threshold
 	switch r.Condition {
-	case "device_offline":
+	case "device_offline", ClientOffline:
 		breached = e.Value == 1
 	case SpeedBelowPlan:
 		breached = e.Value < r.Threshold
@@ -1428,6 +1543,9 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	}
 	if !continuous || r.PendingSince == 0 || e.ObservedAt-r.LastEvidence > gap || e.ObservedAt < r.LastEvidence {
 		r.PendingSince = e.ObservedAt
+	}
+	if r.Condition == ClientOffline && e.HoldFrom > r.PendingSince {
+		r.PendingSince = min(e.HoldFrom, e.ObservedAt)
 	}
 	r.LastEvidence, r.LastSequence = e.ObservedAt, e.Sequence
 	r.State, r.Reason, r.Since = "pending", "Waiting for sustained, fresh evidence", &r.PendingSince
@@ -1611,7 +1729,7 @@ func (m *Manager) speedNoticeCurrent(ctx context.Context, s PersistentState, q Q
 		if at.UnixMilli() > q.Speed.ValidUntilMS {
 			return false, nil, nil
 		}
-		evidence, err := m.Source(ctx, []RuleRecord{r}, at)
+		evidence, err := m.Source(context.WithValue(ctx, partialKey{}, true), []RuleRecord{r}, at)
 		if err != nil {
 			return false, nil, err
 		}

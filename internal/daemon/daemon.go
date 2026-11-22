@@ -36,9 +36,19 @@ import (
 // takes it as an argument so it does not force a driver on its dependents.
 const driverName = "sqlite"
 
+// clientPresenceCache is one device's presence proofs. sources holds each
+// source's current set, seenBy each source's newest proof per MAC (retained
+// like the inventory, so a departed client keeps its last-seen time and the
+// source that gave it), answered when each source last answered, failed
+// when a read of each source last failed (never before its last answer, so a
+// clock stepped back cannot make a failure look older than that answer), and
+// recovered when each source first answered after its latest failure.
 type clientPresenceCache struct {
-	sources  map[string]collector.ClientPresence
-	lastSeen collector.ClientPresence
+	sources   map[string]collector.ClientPresence
+	seenBy    map[string]collector.ClientPresence
+	answered  map[string]int64
+	failed    map[string]int64
+	recovered map[string]int64
 }
 
 // Daemon is a running controller.

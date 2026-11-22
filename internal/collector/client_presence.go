@@ -19,6 +19,25 @@ type ClientPresenceState struct {
 	LastSeen ClientPresence
 }
 
+// ClientSighting is what one presence source of one device knows about one
+// client MAC, in Unix seconds: the newest proof it ever gave (Seen, retained
+// like the last-seen time), its proof in the set it holds now (Current, 0
+// when its last answer did not carry the MAC), when the source last answered
+// at all (Answered), when a read of it last failed (Failed, 0 for never; never
+// before Answered's value at the time it failed), and when it first answered
+// after that failure (Recovered, 0 for never).
+// A source that answered after its last proof, recently, and more recently
+// than it last failed, has looked for the client and not found it; any other
+// cannot say the client is gone, nor that it is still there.
+type ClientSighting struct {
+	Source    string
+	Seen      int64
+	Current   int64
+	Answered  int64
+	Failed    int64
+	Recovered int64
+}
+
 // ClientPresenceObservation is one successfully answered source. An empty
 // Clients map is meaningful: it clears that source's previous active set.
 type ClientPresenceObservation struct {

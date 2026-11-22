@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -21,6 +22,16 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not read alert state")
 		return
 	}
+	var macs []string
+	for _, rule := range collection.Rules {
+		if rule.Condition == alerts.ClientOffline {
+			macs = append(macs, rule.MAC)
+		}
+	}
+	names := s.clientNames(r.Context(), macs)
+	for i := range collection.Rules {
+		collection.Rules[i].ClientName = names[collection.Rules[i].MAC]
+	}
 	writeJSON(w, http.StatusOK, collection)
 }
 
@@ -28,6 +39,12 @@ func (s *Server) handleSaveAlertRule(w http.ResponseWriter, r *http.Request) {
 	var config alerts.Config
 	if !decodeJSON(w, r, &config) {
 		return
+	}
+	// A client rule follows the MAC in the form the controller stores it.
+	if config.Condition == alerts.ClientOffline {
+		if mac, err := net.ParseMAC(strings.TrimSpace(config.MAC)); err == nil {
+			config.MAC = mac.String()
+		}
 	}
 	if err := config.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -57,6 +74,9 @@ func (s *Server) handleSaveAlertRule(w http.ResponseWriter, r *http.Request) {
 	rule, err := s.Alerts.SaveRule(r.Context(), id, config, resolve)
 	if !writeAlertRuleErr(w, err) {
 		return
+	}
+	if rule.Condition == alerts.ClientOffline {
+		s.clientWitnesses.follow(rule.MAC)
 	}
 	status := http.StatusOK
 	if id == 0 {
@@ -299,6 +319,12 @@ func writeAlertChannelErr(w http.ResponseWriter, err error) bool {
 
 func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, now time.Time) (map[int64]alerts.Evidence, error) {
 	out := make(map[int64]alerts.Evidence, len(rules))
+	followed := followedMACs(rules)
+	// A send check passes one rule; only an evaluation's full set says which
+	// clients are no longer followed.
+	if !alerts.Partial(ctx) {
+		s.clientWitnesses.keep(followed)
+	}
 	if len(rules) == 0 {
 		return out, nil
 	}
@@ -324,6 +350,7 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 	memory, memoryErr := s.memoryReadings(ctx, rules, now)
 	roams, roamErr := s.roamRates(ctx, rules)
 	var speed *alerts.Evidence
+	names := s.clientNames(ctx, followed)
 	for _, rule := range rules {
 		if rule.Condition == alerts.SpeedBelowPlan {
 			if speed == nil {
@@ -334,6 +361,10 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 				speed = &e
 			}
 			out[rule.ID] = *speed
+			continue
+		}
+		if rule.Condition == alerts.ClientOffline {
+			out[rule.ID] = s.clientOfflineEvidence(rule.TargetIdentity, names[rule.TargetIdentity], devices, now)
 			continue
 		}
 		evidence := alerts.Evidence{Reason: "Device or current observation is unavailable"}

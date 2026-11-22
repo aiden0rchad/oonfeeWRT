@@ -102,6 +102,12 @@ type Fleet interface {
 	// LivePresence is the latest authoritative reachability proof per client
 	// MAC. Inventory-only host hints and DHCP leases are never included.
 	LivePresence(deviceID int64) (collector.ClientPresenceState, bool)
+
+	// ClientSightings is what each presence source of a device knows about one
+	// lower-case MAC, from the same proofs as LivePresence: a source is listed
+	// once it has proved the MAC. False means the device has no presence state
+	// since the controller started. Read from memory; no router is asked.
+	ClientSightings(deviceID int64, mac string) ([]collector.ClientSighting, bool)
 }
 
 // Server serves /api/v1.
@@ -253,6 +259,9 @@ type Server struct {
 	afterRestoreInspected      func(string)
 	afterRestorePrepared       func()
 	suppressionMu              sync.Mutex
+	// clientWitnesses remembers which device sources last saw each client a
+	// client_offline rule follows (client_offline.go).
+	clientWitnesses witnessMemory
 }
 
 // New builds a Server.

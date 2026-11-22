@@ -4,6 +4,7 @@ import { api, ApiError, isDemo, onControllerRestart, onUnauthorized } from './li
 import type { ControllerUpdateStatus, Dashboard as DashboardData, Device, SessionInfo } from './lib/api'
 import { nextAlertsRequest, openIncidentCount, openIncidentMark } from './lib/alerts'
 import type { AlertResponse } from './lib/alerts'
+import type { AlertFeed } from './screens/ClientOfflineAlert'
 import { Auth } from './screens/Auth'
 import { Dashboard, DashboardSkeleton } from './screens/Dashboard'
 import { Statistics } from './screens/Statistics'
@@ -390,6 +391,8 @@ export function App() {
   const [openIncidents, setOpenIncidents] = useState<number | null>(null)
   // The open-incident mark's colour and words (the most urgent open incident), kept with the count it came with.
   const [incidentMark, setIncidentMark] = useState<ReturnType<typeof openIncidentMark>>(null)
+  // The newest alert result, for an open client panel's offline alert.
+  const [alertFeed, setAlertFeed] = useState<AlertFeed | null>(null)
   const alertsRefresh = useRef<AbortController | null>(null)
   // The newest alert load the dot shows, by `nextAlertsRequest`: the shell's poll and the Alerts screen both
   // report, and a load that started earlier never replaces one that started later.
@@ -439,6 +442,7 @@ export function App() {
     alertsRefresh.current?.abort()
     alertsRefresh.current = null
     setOpenIncidents(null)
+    setAlertFeed(null)
     dashboardRefresh.current = null
     devicesRefresh.current = null
     updatesRefresh.current = null
@@ -485,6 +489,13 @@ export function App() {
       adoptFromApp.current = false
       window.history.back()
     } else navigate('devices', null, 'network', true)
+  }, [navigate])
+
+  // A client's offline alert opens its rule on Alerts → Rules: the screen reads the rule from the address.
+  const openAlertRule = useCallback((id: number) => {
+    if (heldSheets.current > 0) return
+    navigate('alerts')
+    window.history.replaceState(null, '', `/alerts?tab=rules&rule=${id}`)
   }, [navigate])
 
   const prepareUpdateDialog = useCallback(() => {
@@ -760,6 +771,7 @@ export function App() {
     alertsShown.current = order
     setOpenIncidents(openIncidentCount(result))
     setIncidentMark(openIncidentMark(result))
+    setAlertFeed({ result, order })
   }, [])
   const refreshAlerts = useCallback(async () => {
     // The Alerts screen loads every 30 s and reports each result itself; a second request would only race it.
@@ -1181,7 +1193,8 @@ export function App() {
             )}
             {screen === 'clients' && (
               <ClientsScreen
-                openClient={itemRequest?.type === 'client' ? itemRequest.client : null} onOpenClientHandled={clearItemRequest} />
+                openClient={itemRequest?.type === 'client' ? itemRequest.client : null} onOpenClientHandled={clearItemRequest}
+                owner={session?.role === 'owner'} onOpenAlertRule={openAlertRule} alertFeed={alertFeed} />
             )}
             {screen === 'policy' && (
               <PolicyScreen />

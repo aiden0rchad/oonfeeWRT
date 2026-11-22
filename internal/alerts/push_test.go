@@ -250,6 +250,24 @@ func TestPushPayloadCarriesOnlyTheMinimum(t *testing.T) {
 	if got := string(PushPayload(speed)); !strings.Contains(got, `"body":"Measured from the controller host"`) {
 		t.Fatalf("below-plan payload %s", got)
 	}
+	client := firing
+	client.Incident.Condition, client.Incident.DeviceID, client.Incident.DeviceName = ClientOffline, 0, "00:11:32:aa:bb:01"
+	if got := string(PushPayload(client)); !strings.Contains(got, `Client offline"`) || !strings.Contains(got, `"body":"Unnamed client"`) || strings.Contains(got, "00:11:32") {
+		t.Fatalf("unnamed client payload %s", got)
+	}
+	client.Incident.DeviceName = "Camera 00-11-32-AA-BB-01 garage"
+	if got := string(PushPayload(client)); !strings.Contains(got, `"body":"Camera garage"`) || strings.Contains(strings.ToLower(got), "00-11-32") {
+		t.Fatalf("a MAC inside a client name: %s", got)
+	}
+	for _, name := range []string{"cam00-11-32-aa-bb-01", "cam0011.32AA.bb01", "cam001132aabb01"} {
+		client.Incident.DeviceName = name
+		for _, event := range []string{"firing", "resolved"} {
+			client.Event = event
+			if got := strings.ToLower(string(PushPayload(client))); !strings.Contains(got, `"body":"cam"`) || strings.Contains(got, "32aa") || strings.Contains(got, "32-aa") {
+				t.Fatalf("a MAC run into a hostname, %s: %s", event, got)
+			}
+		}
+	}
 	long := firing
 	long.Incident.DeviceName = strings.Repeat("é", 100)
 	var message pushMessage

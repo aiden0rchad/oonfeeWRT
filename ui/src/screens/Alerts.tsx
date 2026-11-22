@@ -2,10 +2,9 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api } from '../lib/api'
 import type { Device, SessionInfo } from '../lib/api'
-import { CATEGORIES, CATEGORY_OF, categoryLabel, DEFAULT_URGENCY, nextAlertsRequest, openIncidentCount, URGENCIES, urgencyOf, urgencyRank } from '../lib/alerts'
+import { CATEGORIES, CATEGORY_OF, categoryLabel, DEFAULT_URGENCY, EVALUATION_OLD, EVALUATION_PENDING, evaluationStale as staleEvaluation, nextAlertsRequest, openIncidentCount, RULE_STATE, URGENCIES, urgencyOf, urgencyRank } from '../lib/alerts'
 import type { AlertChannel, AlertCondition, AlertIncident, AlertResponse, AlertRule, AlertRuleInput, AlertUrgency } from '../lib/alerts'
 import { Button, Field, Status, Unknown } from '../components/ui'
-import type { StatusTone } from '../components/ui'
 import { DataGrid } from '../components/DataGrid'
 import type { Column } from '../components/DataGrid'
 import { PageTabs } from '../components/PageTabs'
@@ -25,15 +24,7 @@ const CONDITIONS: Record<AlertCondition, { label: string; unit: string; remedy: 
   memory_use: { label: 'High memory use', unit: '%', remedy: 'Compare the device’s memory trend in Statistics with recent changes: added packages, large block lists and many tracked connections all use memory. A restart frees memory only until the cause returns.' },
   roam_rate: { label: 'Frequent roaming', unit: 'roams', remedy: 'Open Reports → Roaming to see which clients and which access-point pairs the roams are between. Clients moving back and forth between two access points usually means their cells overlap at similar strength: compare channel and transmit power in Radios. A busy corridor also roams a lot, so a count is not a diagnosis on its own.' },
   speed_below_plan: { label: 'Speed below plan', unit: '%', remedy: 'Check that the controller uses the same internet connection as your network, then compare with the provider’s line status. A test run while the network is quiet is the fairest comparison. One result is not a diagnosis.' },
-}
-
-/** Only firing and pending are coloured (design direction, Alerts); every other state is a neutral word. */
-const RULE_STATE: Record<AlertRule['state'], { word: string; tone: StatusTone }> = {
-  firing: { word: 'Firing', tone: 'critical' },
-  pending: { word: 'Pending', tone: 'warning' },
-  clear: { word: 'Clear', tone: 'neutral' },
-  unknown: { word: 'Awaiting evidence', tone: 'unknown' },
-  disabled: { word: 'Disabled', tone: 'neutral' },
+  client_offline: { label: 'Client offline', unit: '', remedy: 'Check the client’s power and its Wi-Fi or cable, then open it on the Clients screen to see when and where it was last seen. A client that sleeps or leaves on purpose also goes offline; raise the sustained time if that is normal for it.' },
 }
 
 const DELIVERY: Record<AlertIncident['delivery_state'], string> = {
@@ -79,7 +70,10 @@ const OWNER_ONLY = 'You can review rules and incidents. Only the controller owne
 const newRule = (): AlertRuleInput => ({ name: '', condition: 'device_offline', device_id: 0, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600,
   urgency: DEFAULT_URGENCY.device_offline, enabled: false })
 const inputOf = (rule: AlertRule): AlertRuleInput => ({ name: rule.name, condition: rule.condition, device_id: rule.device_id, threshold: rule.threshold,
-  hold_seconds: rule.hold_seconds, cooldown_seconds: rule.cooldown_seconds, urgency: rule.urgency, enabled: rule.enabled })
+  hold_seconds: rule.hold_seconds, cooldown_seconds: rule.cooldown_seconds, urgency: rule.urgency, enabled: rule.enabled,
+  ...(rule.condition === 'client_offline' ? { mac: rule.mac } : {}) })
+/** Offline conditions measure nothing: a rule has no threshold and an incident no value. */
+const isOffline = (condition: AlertCondition) => condition === 'device_offline' || condition === 'client_offline'
 /** The urgency select's own option for "follow the condition's default"; never sent to the controller. */
 const CONDITION_DEFAULT = 'condition-default'
 const when = (value: number | null) => value == null ? 'Not yet' : dateTime(value)
@@ -87,7 +81,7 @@ const errorText = (cause: unknown) => cause instanceof Error ? cause.message : S
 const conditionLabel = (condition: AlertCondition) => CONDITIONS[condition]?.label ?? condition
 /** A configured threshold by 4.9: "> 80 ms", "> 3%", "< 80% of plan", "> 30 roams/h". Device offline has none. */
 const threshold = (rule: Pick<AlertRule, 'condition' | 'threshold'>) =>
-  rule.condition === 'device_offline' ? ''
+  isOffline(rule.condition) ? ''
     : rule.condition === 'speed_below_plan' ? `<${NBSP}${measure(rule.threshold, '%')} of plan`
     : rule.condition === 'roam_rate' ? `>${NBSP}${roams(rule.threshold)}/h`
     : `>${NBSP}${measure(rule.threshold, CONDITIONS[rule.condition]?.unit ?? '')}`
@@ -106,14 +100,14 @@ const fromHost = (condition: AlertCondition) => condition === 'speed_below_plan'
  *  measurement is Unknown with its reason; device offline measures nothing, so it has no value at all. A roam count
  *  is "6 roams/h" in a grid cell and says its window in full where it has the room (`long`). */
 const observed = (condition: AlertCondition, value: number | null, missing: string, long = false): ReactNode =>
-  condition === 'device_offline' ? ''
+  isOffline(condition) ? ''
     : value == null ? <Unknown why={missing} />
     : condition === 'wan_latency' ? latency(value) : condition === 'wan_loss' || condition === 'memory_use' ? percent(value, 1)
     : condition === 'roam_rate' ? (long ? `${roams(value)} in an hour` : `${roams(value)}/h`)
     : condition === 'speed_below_plan' ? `${planPercent(value)} of plan` : ''
 /** The same value in a panel row, where a missing one is said inline rather than behind a small popover target (4.12). */
 const observedInline = (condition: AlertCondition, value: number | null, missing: string): ReactNode =>
-  condition !== 'device_offline' && value == null ? missing : observed(condition, value, missing, true)
+  !isOffline(condition) && value == null ? missing : observed(condition, value, missing, true)
 /** An open incident whose rule has no current evidence: it stays open (missing evidence never resolves it), and is
  *  said to be waiting wherever it is shown, so its value is never read as a breach measured now. */
 const isAwaiting = (incident: Pick<AlertIncident, 'state'>, rule: Pick<AlertRule, 'state'> | null | undefined) =>
@@ -283,11 +277,12 @@ export function Alerts({ devices, session, onAlerts }: {
 
   const rules = data?.rules ?? []
   const incidents = data?.incidents ?? []
-  const evaluationStale = data?.evaluated_at != null && (now - data.evaluated_at > 180 || data.evaluated_at - now > 60)
+  const evaluationStale = staleEvaluation(data?.evaluated_at ?? null, now)
   const deviceName = (id: number) => devices.find((device) => device.id === id)?.name || `Device ${id}`
-  /** A below-plan rule has no device: its target is where the test runs. */
-  const target = (item: { condition: AlertCondition; device_id: number }) =>
-    item.condition === 'speed_below_plan' ? SPEED_VANTAGE : deviceName(item.device_id)
+  /** A below-plan rule has no device: its target is where the test runs. A client rule's is the client's stored
+   *  name, which can change, or its MAC; the MAC it follows is in the rule's panel. */
+  const target = (item: Pick<AlertRule, 'condition' | 'device_id' | 'mac' | 'client_name'>) =>
+    item.condition === 'speed_below_plan' ? SPEED_VANTAGE : item.condition === 'client_offline' ? item.client_name || item.mac || '' : deviceName(item.device_id)
   const incidentTarget = (incident: AlertIncident) =>
     incident.condition === 'speed_below_plan' ? SPEED_VANTAGE : incident.device_name || deviceName(incident.device_id)
   // A grid row is one line: the below-plan source is named short in the Device column, and in full beside the plan
@@ -536,8 +531,9 @@ export function Alerts({ devices, session, onAlerts }: {
       action={owner && <Button kind="primary" onClick={() => { openPanel('new'); setFocusRequest((n) => n + 1) }} disabled={busy || !data}>Create rule</Button>}
       onRowClick={(rule) => { openPanel(String(rule.id)); setFocusRequest((n) => n + 1) }}
       status={gridStatus}
-      // Below 720 px the urgency is one of the row's two facts, so it is said where the colour is not.
-      list={{ state: 'state', facts: [{ header: 'Urgency', render: (rule: AlertRule) => urgencyOf(rule.urgency).word }, 'device'] }}
+      // Below 720 px the urgency is said where the colour is not, with the target on the same full-width line, so a
+      // long name at 200% text is cut at the end rather than broken into letters.
+      list={{ state: 'state', facts: [{ header: 'Urgency and target', wide: true, render: (rule: AlertRule) => `${urgencyOf(rule.urgency).word} · ${ruleSource(rule)}` }] }}
       empty="No alert rules yet. Start with a gateway offline rule, then add sustained latency or packet loss if those matter to you."
       panel={{
         key: openRule ? String(openRule.id) : null,
@@ -622,9 +618,7 @@ export function Alerts({ devices, session, onAlerts }: {
   </StateLine>
   const evaluationNote = data && (data.evaluated_at == null || evaluationStale) && <p className="insights-state" role="status">
     <span className="insights-dot" data-tone="warning" aria-hidden="true" />
-    <span>{data.evaluated_at == null
-      ? 'Waiting for the first rule evaluation. Stored rule state is not a new check.'
-      : 'Rule evaluation is not recent. These are retained states, not current health confirmation. Check the controller process and refresh.'}</span>
+    <span>{data.evaluated_at == null ? EVALUATION_PENDING : EVALUATION_OLD}</span>
   </p>
   const panelFreshness = mode !== 'docked' && <>{loadFailure}{evaluationNote}</>
 
@@ -707,8 +701,8 @@ function RulePanel({
   onOpenIncident: (id: number) => void
   busy: boolean
   devices: Device[]
-  /** Where the rule is observed: its device, or the controller host for a below-plan rule. */
-  target: (rule: Pick<AlertRule, 'condition' | 'device_id'>) => string
+  /** Where the rule is observed: its device, the client it follows, or the controller host for a below-plan rule. */
+  target: (rule: Pick<AlertRule, 'condition' | 'device_id' | 'mac'>) => string
   notice: string
   /** The acknowledged rule, or the failure. Enabled-only changes nothing else of the rule as stored. */
   onSave: (draft: AlertRuleInput, id: number | undefined, enabledOnly: boolean) => Promise<AlertRule | string>
@@ -767,7 +761,7 @@ function RulePanel({
       setError('The below-plan threshold must be a whole percentage of the plan from 1 to 100.')
       return
     }
-    if (!locked && draft.condition !== 'device_offline' && draft.condition !== 'speed_below_plan' && draft.condition !== 'roam_rate' && (!(draft.threshold > 0) ||
+    if (!locked && !isOffline(draft.condition) && draft.condition !== 'speed_below_plan' && draft.condition !== 'roam_rate' && (!(draft.threshold > 0) ||
       (draft.condition === 'memory_use' && draft.threshold >= 100) || (draft.condition === 'wan_loss' && draft.threshold > 100))) {
       setError(draft.condition === 'memory_use' ? 'The memory threshold must be greater than zero and below 100%.'
         : draft.condition === 'wan_loss' ? 'The loss threshold must be greater than zero and at most 100%.' : 'The latency threshold must be greater than zero.')
@@ -786,6 +780,8 @@ function RulePanel({
   const condition = CONDITIONS[draft.condition]
   const speed = draft.condition === 'speed_below_plan'
   const roaming = draft.condition === 'roam_rate'
+  // A client rule is made from the client's panel and follows that one MAC: its condition and client stay fixed.
+  const client = draft.condition === 'client_offline'
 
   const enabledBox = <label className="alerts-checkbox"><input type="checkbox" checked={draft.enabled} disabled={busy} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />Enable this rule</label>
   // What the condition reads and when it awaits evidence, beside the threshold it qualifies.
@@ -797,7 +793,9 @@ function RulePanel({
         <p className="alerts-text">At each evaluation, about once a minute, the rule uses the latest completed test someone ran, so it says nothing about the line between tests. A failed or cancelled test is skipped and never opens or recovers an incident. 24 hours after the latest completed test the rule awaits evidence until someone runs another. After the plan changes, an earlier test is not compared with the new plan: the rule says so and waits for a new test.</p>
       </details>
     </>
-    : <p className="alerts-text">{draft.condition === 'memory_use'
+    : <p className="alerts-text">{client
+      ? 'Offline when no access point or router has a current sighting of this client, as the Clients screen counts online, while every one that last saw it can still be read. When one of them can’t be reached, the controller can’t tell whether the client is online: no new incident opens, and an open one stays open. A phone that leaves Wi-Fi while asleep is offline until it rejoins, so keep the sustained time longer than its sleep.'
+      : draft.condition === 'memory_use'
       ? 'The device’s stored memory share, averaged over five minutes. Only the newest complete reading from the last ten minutes counts; a missing, old or invalid reading leaves the rule awaiting evidence.'
       : roaming
         ? 'Roams to or from this access point in the last hour, counted from the retained association history. A roam is logged by the access point the client joins, so every Wi-Fi router’s log must have been read without a break for that hour, and this access point must log Wi-Fi associations (hostapd), or the rule awaits evidence. A wired router therefore never fires, and a gap, a stale read, a router removed within the hour or history removed by retention never opens or recovers an incident.'
@@ -817,27 +815,34 @@ function RulePanel({
     </div>}
     <fieldset disabled={busy || locked} className="alerts-fields alerts-fields-panel" aria-describedby={locked ? 'alerts-rule-locked' : undefined}>
       <Field label="Rule name" value={draft.name} required maxLength={80} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
-      <label>Condition<select value={draft.condition} onChange={(event) => {
-        const next = event.target.value as AlertCondition
-        const toSpeed = next === 'speed_below_plan'
-        setDraft({
-          ...draft,
-          condition: next,
-          threshold: next === 'device_offline' ? 0 : next === 'wan_latency' ? 100 : toSpeed ? 80 : next === 'memory_use' ? 90 : next === 'roam_rate' ? 30 : 5,
-          // A below-plan rule has no device and no hold; a device rule needs both.
-          device_id: toSpeed ? 0 : draft.device_id || (devices[0]?.id ?? 0),
-          hold_seconds: toSpeed ? 0 : draft.hold_seconds || 300,
-          // The new condition's default urgency, unless the owner has picked one.
-          urgency: urgencyChosen ? draft.urgency : DEFAULT_URGENCY[next],
-        })
-      }}>{Object.entries(CONDITIONS).map(([value, info]) => <option key={value} value={value}>{info.label}</option>)}</select></label>
+      {client
+        ? <PropList>
+          <PropRow label="Condition">{conditionLabel(draft.condition)}</PropRow>
+          {rule?.client_name && <PropRow label="Client">{rule.client_name}</PropRow>}
+          <PropRow label="MAC" copy>{draft.mac}</PropRow>
+        </PropList>
+        : <label>Condition<select value={draft.condition} onChange={(event) => {
+          const next = event.target.value as AlertCondition
+          const toSpeed = next === 'speed_below_plan'
+          setDraft({
+            ...draft,
+            condition: next,
+            threshold: next === 'device_offline' ? 0 : next === 'wan_latency' ? 100 : toSpeed ? 80 : next === 'memory_use' ? 90 : next === 'roam_rate' ? 30 : 5,
+            // A below-plan rule has no device and no hold; a device rule needs both.
+            device_id: toSpeed ? 0 : draft.device_id || (devices[0]?.id ?? 0),
+            hold_seconds: toSpeed ? 0 : draft.hold_seconds || 300,
+            // The new condition's default urgency, unless the owner has picked one.
+            urgency: urgencyChosen ? draft.urgency : DEFAULT_URGENCY[next],
+          })
+        }}>{Object.entries(CONDITIONS).filter(([value]) => value !== 'client_offline')
+          .map(([value, info]) => <option key={value} value={value}>{info.label}</option>)}</select></label>}
       <p className="alerts-text">Category: {categoryLabel(CATEGORY_OF[draft.condition] ?? draft.condition)}, set by the condition.</p>
       {speed
         ? <>
           <p className="alerts-text"><strong>Nothing runs speed tests on a schedule.</strong> Each test is started and confirmed by hand on the Dashboard, and this rule only reflects those tests.</p>
           <p className="alerts-text">{SPEED_VANTAGE}, not from a router.</p>
         </>
-        : <label>{roaming ? 'Access point' : 'Device'}<select value={draft.device_id || ''} required onChange={(event) => setDraft({ ...draft, device_id: Number(event.target.value) })}>
+        : !client && <label>{roaming ? 'Access point' : 'Device'}<select value={draft.device_id || ''} required onChange={(event) => setDraft({ ...draft, device_id: Number(event.target.value) })}>
           <option value="" disabled>Select a device</option>{devices.map((device) => <option key={device.id} value={device.id}>{device.name || device.host}</option>)}
         </select></label>}
       {speed
@@ -846,7 +851,7 @@ function RulePanel({
         : roaming
           ? <Field label="Above (roams in an hour)" type="number" required min="1" max="100000" step="1"
             value={draft.threshold} onChange={(event) => setDraft({ ...draft, threshold: Number(event.target.value) })} />
-          : draft.condition !== 'device_offline' && <Field label={draft.condition === 'memory_use' ? 'Above (% average over five minutes)' : `Above (${condition.unit})`}
+          : !isOffline(draft.condition) && <Field label={draft.condition === 'memory_use' ? 'Above (% average over five minutes)' : `Above (${condition.unit})`}
             type="number" required min="0" max={draft.condition === 'wan_loss' || draft.condition === 'memory_use' ? 100 : 60000} step="any"
             value={draft.threshold} onChange={(event) => setDraft({ ...draft, threshold: Number(event.target.value) })} />}
       {evidenceHelp}
@@ -884,7 +889,7 @@ function RulePanel({
   }, [confirmDelete, busy])
 
   const footer = owner && (rule || isNew) ? <>
-    <button type="submit" form={formID} className="ui-button" data-kind="primary" disabled={busy || (!speed && !draft.device_id)}>{busy ? 'Saving…' : 'Save rule'}</button>
+    <button type="submit" form={formID} className="ui-button" data-kind="primary" disabled={busy || (!speed && !client && !draft.device_id)}>{busy ? 'Saving…' : 'Save rule'}</button>
     {/* Cancel returns the urgency picker with the draft: an existing rule's urgency is its own, never the default. */}
     <Button disabled={busy} onClick={() => { if (isNew) onClose(); else { setDraft(initial()); setUrgencyChosen(true); setError('') } }}>Cancel</Button>
     {rule && (confirmDelete
@@ -918,7 +923,7 @@ function RulePanel({
       <PropList>
         <PropRow label="State"><RuleState rule={rule} /></PropRow>
         <PropRow label="Why">{rule.reason || (rule.enabled ? 'Waiting for evaluation.' : 'Enable this rule to begin evaluation.')}</PropRow>
-        {rule.condition !== 'device_offline' && (rule.state === 'unknown' && rule.value == null
+        {!isOffline(rule.condition) && (rule.state === 'unknown' && rule.value == null
           // An unknown rule holds no current value, whether or not one was measured before (an open incident keeps
           // the value it opened on, linked from the lock notice): say what is missing now, not that nothing was measured.
           ? <PropRow label="Current value">Awaiting fresh evidence</PropRow>
@@ -935,7 +940,9 @@ function RulePanel({
     {rule && !(owner && locked) && whatToCheck}
     {(rule || isNew) && <PanelSection title={isNew ? 'New rule' : 'Rule'}>
       {owner ? form : rule && <PropList>
-        {rule.condition !== 'speed_below_plan' && <PropRow label="Device">{target(rule)}</PropRow>}
+        {rule.condition === 'client_offline'
+          ? <>{rule.client_name && <PropRow label="Client">{rule.client_name}</PropRow>}<PropRow label="MAC" copy>{rule.mac}</PropRow></>
+          : rule.condition !== 'speed_below_plan' && <PropRow label="Device">{target(rule)}</PropRow>}
         <PropRow label="Condition">{conditionLabel(rule.condition)}</PropRow>
         <PropRow label="Category">{categoryLabel(rule.category)}</PropRow>
         <PropRow label="Urgency"><Urgency urgency={rule.urgency} /></PropRow>
@@ -998,11 +1005,11 @@ function IncidentPanel({
         <PropRow label="State"><IncidentState incident={incident} awaiting={isAwaiting(incident, rule)} /></PropRow>
         <PropRow label="Urgency">{incident.state === 'firing' ? <Urgency urgency={incident.urgency} /> : urgencyOf(incident.urgency).word}</PropRow>
         <PropRow label="Category">{categoryLabel(incident.category)}</PropRow>
-        {incident.condition !== 'speed_below_plan' && <PropRow label="Device">{device}</PropRow>}
+        {incident.condition !== 'speed_below_plan' && <PropRow label={incident.condition === 'client_offline' ? 'Client' : 'Device'}>{device}</PropRow>}
         <PropRow label="Condition">{conditionLabel(incident.condition)}</PropRow>
         {/* An open incident keeps the value it opened with (a below-plan one, its newest test's); a recovered one, the
           * value it recovered on. Neither is a measurement taken now. */}
-        {incident.condition !== 'device_offline' && <PropRow label={incident.state === 'firing' && incident.condition !== 'speed_below_plan' ? 'Value when opened' : 'Value'}>
+        {!isOffline(incident.condition) && <PropRow label={incident.state === 'firing' && incident.condition !== 'speed_below_plan' ? 'Value when opened' : 'Value'}>
           {observedInline(incident.condition, incident.value, 'No measurement was recorded for this incident')}{incident.value != null && fromHost(incident.condition)}
         </PropRow>}
         <PropRow label="Started">{dateTime(incident.started_at)}</PropRow>

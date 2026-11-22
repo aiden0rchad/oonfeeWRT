@@ -57,6 +57,9 @@ type stubFleet struct {
 	// vitals is each device's last successful poll. Absent means no poll has
 	// succeeded since the controller started.
 	vitals map[int64]DeviceVitals
+	// sightings is each device's per-source knowledge of client MACs. A
+	// device absent here has no presence state since the controller started.
+	sightings map[int64]map[string][]collector.ClientSighting
 }
 
 type recordingProvisioner struct {
@@ -112,6 +115,13 @@ func (f *stubFleet) LivePresence(id int64) (collector.ClientPresenceState, bool)
 	return m, ok
 }
 
+func (f *stubFleet) ClientSightings(id int64, mac string) ([]collector.ClientSighting, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	byMAC, ok := f.sightings[id]
+	return byMAC[mac], ok
+}
+
 func activePresence(active collector.ClientPresence) collector.ClientPresenceState {
 	lastSeen := make(collector.ClientPresence, len(active))
 	for mac, at := range active {
@@ -144,10 +154,11 @@ func (f *stubFleet) Broadcasting(id int64) ([]collector.AP, bool) {
 func newStubFleet() *stubFleet {
 	return &stubFleet{focused: map[int64]int{}, tier: map[int64]collector.Tier{},
 		quiesced: map[int64]bool{}, clients: map[int64]*int{},
-		overhead: map[int64]collector.Overhead{},
-		degraded: map[int64][]collector.Degradation{},
-		presence: map[int64]collector.ClientPresenceState{},
-		vitals:   map[int64]DeviceVitals{}}
+		overhead:  map[int64]collector.Overhead{},
+		degraded:  map[int64][]collector.Degradation{},
+		presence:  map[int64]collector.ClientPresenceState{},
+		sightings: map[int64]map[string][]collector.ClientSighting{},
+		vitals:    map[int64]DeviceVitals{}}
 }
 
 func (f *stubFleet) Focus(deviceID int64) func() {

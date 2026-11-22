@@ -443,6 +443,11 @@ func TestBelowPlanNoticeIsNotSentWhenItsResultTurnsStaleDuringTheClaim(t *testin
 	calls := 0
 	m.Source = func(ctx context.Context, rules []RuleRecord, at time.Time) (map[int64]Evidence, error) {
 		calls++
+		// The evaluation passes every rule; the send check passes one and
+		// says so, so a source keeping state per rule keeps the others'.
+		if Partial(ctx) != (calls == 2) {
+			t.Errorf("call %d: Partial=%v", calls, Partial(ctx))
+		}
 		evidence, err := source(ctx, rules, at)
 		if calls == 2 {
 			// The send-time check accepts the result; the clock then passes its last fresh millisecond.
@@ -1406,6 +1411,36 @@ func TestUpgradeTakesEachRecordsOwnClassAndValidationKeepsThemLinked(t *testing.
 	c.Incidents[1].State, c.Incidents[1].ResolvedAt = "resolved", ptr(int64(400))
 	if err := ValidatePersistentState(c); err != nil {
 		t.Fatalf("recovered snapshot rejected: %v", err)
+	}
+}
+
+// A restored state cannot hold two rules on one client, nor a client rule
+// linked to an incident another rule opened: one client's return would
+// resolve the other's incident.
+func TestPersistedClientRulesKeepTheirOwnClientAndIncident(t *testing.T) {
+	client := func(id int64, mac string, incident int64) RuleRecord {
+		return RuleRecord{Rule: Rule{Config: Config{Name: "Camera", Condition: ClientOffline, MAC: mac, HoldSeconds: ClientOfflineDefaultHold,
+			CooldownSeconds: 3600, Urgency: UrgencyWarning, Enabled: true}, ID: id, Category: CategoryClient, State: "firing"}, TargetIdentity: mac, IncidentID: incident}
+	}
+	open := func(id, rule int64) Incident {
+		return Incident{ID: id, RuleID: rule, RuleName: "Camera", Condition: ClientOffline, Category: CategoryClient, Urgency: UrgencyWarning,
+			State: "firing", StartedAt: 100}
+	}
+	s := PersistentState{NextRuleID: 2, NextIncidentID: 2,
+		Rules:     []RuleRecord{client(1, "00:11:32:aa:bb:01", 1), client(2, "00:11:32:aa:bb:02", 2)},
+		Incidents: []Incident{open(1, 1), open(2, 2)}}
+	if err := ValidatePersistentState(s); err != nil {
+		t.Fatalf("two clients with their own incidents: %v", err)
+	}
+	duplicate := s
+	duplicate.Rules = []RuleRecord{s.Rules[0], client(2, "00:11:32:aa:bb:01", 2)}
+	if ValidatePersistentState(duplicate) == nil {
+		t.Fatal("two rules on one client accepted")
+	}
+	crossed := s
+	crossed.Rules = []RuleRecord{s.Rules[0], client(2, "00:11:32:aa:bb:02", 1)}
+	if ValidatePersistentState(crossed) == nil {
+		t.Fatal("a client rule linked to another rule's incident accepted")
 	}
 }
 

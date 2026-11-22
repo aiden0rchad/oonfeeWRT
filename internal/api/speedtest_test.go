@@ -97,6 +97,10 @@ func (f *speedFleetSpy) LivePresence(int64) (collector.ClientPresenceState, bool
 	f.call()
 	return collector.ClientPresenceState{}, false
 }
+func (f *speedFleetSpy) ClientSightings(int64, string) ([]collector.ClientSighting, bool) {
+	f.call()
+	return nil, false
+}
 
 func TestSpeedTestAPIRequiresConsentAndNeverTouchesFleet(t *testing.T) {
 	h := newHarness(t)

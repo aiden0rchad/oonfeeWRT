@@ -366,6 +366,14 @@ func PushPayload(n Notification) []byte {
 	if n.Event != "test" {
 		incident := n.Incident
 		device := incident.DeviceName
+		if incident.Condition == ClientOffline {
+			// An unnamed client is named by its MAC in the app, and a name may
+			// hold one; an address stays out of a push.
+			device = strings.Join(strings.Fields(macText.ReplaceAllString(device, " ")), " ")
+			if device == "" {
+				device = "Unnamed client"
+			}
+		}
 		switch {
 		case incident.Condition == SpeedBelowPlan:
 			device = "Measured from the controller host"
@@ -386,6 +394,11 @@ func PushPayload(n Notification) []byte {
 	payload, _ := json.Marshal(message)
 	return payload
 }
+
+// macText finds a 48-bit MAC anywhere in a name, also run into a word
+// ("cam00-11-32-aa-bb-01"): written with colons or dashes, in dotted groups
+// of four ("0011.32aa.bb01"), or as twelve hex digits ("001132aabb01").
+var macText = regexp.MustCompile(`(?i)[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}|[0-9a-f]{4}(?:\.[0-9a-f]{4}){2}|[0-9a-f]{12}`)
 
 // pushUrgency is the RFC 8030 Urgency header: a firing critical incident, or
 // one whose urgency this build does not know, is high; warning and a test

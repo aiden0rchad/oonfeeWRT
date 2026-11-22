@@ -566,6 +566,26 @@ describe('Client table', () => {
     expect(within(table).getByText('Kettle').closest('tr')!.querySelectorAll('td')[band].textContent).toMatch(/^2\.4\sGHz$/)
   })
 
+  it('words the presence filter as the rows do: no current sighting, never offline', async () => {
+    const base = { first_seen: 1, last_seen: 2, blocked: false, scope: 'local' as const, connection: 'unknown' as const }
+    const page: ClientPage = {
+      clients: [{ ...base, mac: '00:11:32:aa:bb:01', name: 'Garage camera', online: false }],
+      total: 1, limit: 500, offset: 0, note: '', scope_note: '',
+      facets: { presence: [{ value: 'online', count: 3 }, { value: 'offline', count: 1 }], connection: [], scope: [] },
+    }
+    window.history.replaceState(null, '', '/clients?presence=offline')
+    apiMocks.clients.mockResolvedValue(page)
+    render(<Clients />)
+    const table = await screen.findByRole('table', { name: 'Client devices' })
+    await waitFor(() => expect(within(table).getByText('Garage camera')).toBeTruthy())
+    expect(apiMocks.clients).toHaveBeenCalledWith(expect.objectContaining({ presence: 'offline' }))
+    expect(screen.getByRole('button', { name: 'Remove filter Presence: No current sighting' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Add filter' }))
+    const group = within(screen.getByRole('dialog', { name: 'Filters' })).getByRole('group', { name: 'Presence' })
+    expect(within(group).getByRole('button', { name: /^No current sighting\s*1/ })).toBeTruthy()
+    expect(within(group).queryByRole('button', { name: /^offline/ })).toBeNull()
+  })
+
   it('shows a band only for one established association, and says which evidence withheld it otherwise', async () => {
     const base = { first_seen: 1, last_seen: 2, blocked: false, scope: 'local' as const, online: true }
     const page: ClientPage = {

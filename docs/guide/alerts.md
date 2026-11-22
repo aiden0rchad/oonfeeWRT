@@ -1,6 +1,6 @@
 ---
 title: Alerts and notifications
-description: Configure sustained offline, WAN latency, WAN loss, memory and speed-below-plan conditions with a category and an urgency, honest evidence states, and optional encrypted delivery to a webhook, ntfy or Telegram.
+description: Configure sustained offline, WAN latency, WAN loss, memory and speed-below-plan conditions, and opt-in offline alerts for chosen clients, with a category and an urgency, honest evidence states, and optional encrypted delivery to a webhook, ntfy or Telegram.
 ---
 
 # Alerts and notifications
@@ -50,12 +50,13 @@ retain the controller's normal session and CSRF protections.
 | Memory use | System | Warning | Greater than the configured percentage of the device's memory | Fresh, consecutive, complete five-minute memory-share rollups (`sys_mem_pct`) from the selected device |
 | Frequent roaming | Wi-Fi | Warning | More than the configured whole number of roams to or from the access point in an hour | The last hour of every Wi-Fi router's log, read without a break and freshly, with no association history removed by retention inside it, from an access point that logs Wi-Fi associations |
 | Speed below plan | Internet | Warning | Below the configured whole percentage of the [internet plan](./dashboard.md#set-the-internet-plan) | The latest completed speed test someone ran by hand, which must have finished within the last 24 hours and run under the plan still in force. Nothing runs tests on a schedule |
+| Client offline | Client | Warning | Not applicable | Made only from a client's panel (below). No current sighting of the client by any adopted device, while every device that last saw it can still be read and has read again the source that saw it |
 
 ### Category and urgency
 
 Every rule belongs to one **category**, which follows from its condition:
-**Device**, **Internet**, **Wi-Fi**, **Client**, **Port**, or **System**. Client
-and Port have no condition yet, so no rule is filed under them. The
+**Device**, **Internet**, **Wi-Fi**, **Client**, **Port**, or **System**. Port
+has no condition yet, so no rule is filed under it. The
 Rules list is grouped by category, and both the Rules list and the open
 incidents can be filtered by category and by urgency (the filters are kept in
 the page address, for example `/alerts?urgency=critical`).
@@ -84,6 +85,92 @@ the test runs from the controller host.
 one access point, its evidence is that access point's hostapd log, and what
 changes the count is the radio side (cell overlap, transmit power, 802.11r/k/v)
 rather than any one client or the router's health.
+
+### Offline alerts for a chosen client
+
+No client is followed by default. An Owner opts one in from its panel: open it
+on **Clients**, and under **Offline alert** read what the rule will do, then
+choose **Alert me when it goes offline**. That saves an enabled **Client
+offline** rule named after the client, with a 30-minute sustained duration
+(**Alert after** in the panel), a one-hour cooldown and Warning urgency; all of
+them but the client can be changed afterwards on **Alerts → Rules**, where the
+panel's **Change or remove in Alerts** button, which receives focus after the
+opt-in, opens the rule. Alerts names the rule's target by the client's current
+name, with the MAC it follows in the rule's panel. A Client offline rule is
+never created from the Alerts page, and its condition and client cannot be
+changed, by the page or the API: it follows that one MAC address. Other roles
+see the rule and its state in the client's panel but cannot add one. While the
+panel stays open, the alert state follows the controller's minute-by-minute
+refresh, never an answer to a request that started earlier, and **Controller
+last evaluated** gives the age of the controller's latest rule evaluation
+("Awaiting first evaluation" before one), with the Alerts page's warning when
+that evaluation is more than three minutes old. When the panel's own read
+fails it says so, with **Retry**, above whatever an earlier read showed. An
+open incident of a disabled
+rule says to re-enable the rule: a disabled rule is not evaluated, so a
+sighting alone cannot resolve it.
+
+A client using a **private address** (a randomised, locally administered MAC,
+the "private Wi-Fi address" of current phones and laptops) cannot be followed:
+the device chooses that address and may replace it per network, per day or on
+every join, so a rule would lose the client and then report a departure that
+never happened. The panel says so for everyone, and the controller refuses such
+a rule. To follow the device, turn off the private address for this network on
+it; after it reconnects, open its new entry in **Clients** (the old entry keeps
+the refused address) and add the alert there. A group address or an all-zero
+address is refused too; open the device's entry that shows its own MAC address
+instead.
+
+The evidence is the presence the **Clients** screen already shows as Online
+(and otherwise as **No current sighting**, never as offline, since the device
+that would see the client may be the one that cannot be read); no router read
+is added. The client is **present** while any adopted device
+holds a current sighting of it: an access point's Wi-Fi association list, or a
+router's IPv4 or IPv6 neighbour table or bridge forwarding table. It is
+**offline** when none does and every device that saw it within 15 minutes of
+its last sighting has answered since and no longer lists it. An access point
+that answers its association list without the client makes it offline at
+once, so the sustained duration is the whole silence before an alert.
+
+The client is **unknown**, not offline, while any device that last saw it is
+unreachable (in backoff after a failed poll, or not answering its minute log
+poll even though its last full poll still looks recent), paused or resumed but
+not yet polled again, not being polled, no longer adopted (deleted even
+between two evaluations), added again since, has not answered a poll since the
+controller started, failed its latest read of the source that saw the client,
+or has not read that source since (the association list is read on every
+poll, the neighbour and bridge tables every 15 minutes). A time on a device
+later than the controller's clock is unknown too. It is also unknown until
+some device has seen it since the controller started. Unknown opens nothing
+and recovers nothing, so an access point outage never alerts on the clients
+behind it, and an open incident stays open until a device that can be read
+sees the client again: a sighting the unreachable access point reported before
+it stopped answering does not count. The rule's reason names the device in
+each case.
+
+A sighting between two evaluations, such as a phone waking for a background
+sync and sleeping again, starts the sustained duration again from that
+sighting. So does a failed read by a device the decision needs, even one that
+fails and recovers between two evaluations: the absence counts again only from
+that device's first successful read after the failure.
+
+The 30-minute default is twice the Clients screen's 15-minute online window.
+A phone that stays associated while asleep is never offline; one that leaves
+Wi-Fi while asleep is offline until it rejoins, so the default lets it rejoin
+for its next background sync without alerting. A longer absence still alerts.
+Raise the sustained duration for a client whose normal absence is longer. The
+default was checked only against seeded data (a 25-minute sleep, a wake between
+evaluations, a client that leaves, an access point outage); how long real
+phones stay off Wi-Fi while asleep has not been measured for this controller.
+
+Notifications go through the same webhook, ntfy, Telegram and browser-push
+channels as every other rule. ntfy and Telegram say "Client offline: Garage
+camera", then "Client seen again: Garage camera"; the webhook carries the
+incident fields as for any rule. An unnamed client is named by its MAC
+address, so for such a client the webhook, ntfy and Telegram receive the MAC.
+A browser push never carries one: an address in the name is left out (written
+with colons or dashes, in dotted groups of four such as `0011.32aa.bb01`, or as
+twelve hex digits), and an unnamed client is "Unnamed client".
 
 The offline timeout follows the device's effective polling interval, including
 an intentionally widened interval. Pending adoption, never-observed devices,
@@ -500,7 +587,9 @@ It holds only:
 - a title with the urgency and the condition, such as "Critical: Device
   offline", or "Recovered: …";
 - the device name (at most 64 characters), or "Measured from the controller
-  host" for a below-plan speed test;
+  host" for a below-plan speed test, or for a client offline alert the
+  client's name with any MAC address left out ("Unnamed client" when nothing
+  is left);
 - the incident number, which the click opens, and the time the notice was
   queued.
 

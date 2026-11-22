@@ -6,14 +6,17 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/api"
 	"github.com/aiden0rchad/oonfeewrt/internal/capability"
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
+	"github.com/aiden0rchad/oonfeewrt/internal/model"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
 	"github.com/aiden0rchad/oonfeewrt/internal/telemetry"
+	"github.com/aiden0rchad/oonfeewrt/internal/topology"
 	"github.com/aiden0rchad/oonfeewrt/internal/ubus"
 )
 
@@ -211,6 +214,24 @@ func (d *Daemon) purgeDeviceState(deviceID int64) {
 	d.purgeDeviceStateLocked(deviceID)
 }
 
+// handOverWitness gives the alert evaluator what a device being deleted
+// proved about clients, before purgeDeviceStateLocked forgets it.
+func (d *Daemon) handOverWitness(device *store.Device) {
+	d.mu.Lock()
+	apiServer := d.api
+	var seenBy map[string]collector.ClientPresence
+	if state := d.lastPresence[device.ID]; state != nil {
+		seenBy = make(map[string]collector.ClientPresence, len(state.seenBy))
+		for source, seen := range state.seenBy {
+			seenBy[source] = maps.Clone(seen)
+		}
+	}
+	d.mu.Unlock()
+	if apiServer != nil && len(seenBy) > 0 {
+		apiServer.RememberRemovedWitness(device, seenBy)
+	}
+}
+
 // purgeDeviceStateLocked requires telemetryLifecycle. deleteDevice already
 // holds it across the database identity boundary and calls this form directly.
 func (d *Daemon) purgeDeviceStateLocked(deviceID int64) {
@@ -307,6 +328,12 @@ func (d *Daemon) sink() collector.Sink {
 			// topology. Consume only the payloads explicitly marked present;
 			// telemetry also records whether the router answered it.
 			d.Samples.Observe(ctx, s)
+			// A router that stops answering its minute poll may still hold a
+			// fresh-looking full poll; its presence proofs stand only until the
+			// next full poll reads them again.
+			if s.Outcome() == collector.PollUnanswered {
+				d.recordPresenceFailure(s.DeviceID, s.At)
+			}
 			if s.LogOnly && s.LogsFresh {
 				if err := logs.record(ctx, s.DeviceID, s.At, s.LogEpoch, s.Logs); err != nil {
 					d.Log.Error("could not ingest auxiliary OpenWrt log page", "device", s.MAC, "err", err)
@@ -357,6 +384,7 @@ func (d *Daemon) sink() collector.Sink {
 			// The live channel is told too: an open panel otherwise keeps its
 			// last frame's counts until that frame's window runs out.
 			d.withdrawRadioEvidence(id)
+			d.recordPresenceFailure(id, s.At)
 			d.publishLive(s)
 			return
 		case !wasUp && seen:
@@ -661,7 +689,9 @@ func (d *Daemon) withdrawRadioEvidence(deviceID int64) {
 // split: a paused device is not polled, so what it last saw is evidence of
 // nothing, neither of an association nor against another device's. Resuming
 // keeps last_seen, so counts left in the vitals would read as current on the
-// face until the first resumed poll.
+// face until the first resumed poll. For the same reason every presence
+// source it read is marked failed now: what it saw is kept, but it vouches for
+// nothing, present or gone, until a resumed poll reads that source again.
 func (d *Daemon) forgetLiveStations(deviceID int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -669,6 +699,9 @@ func (d *Daemon) forgetLiveStations(deviceID int64) {
 	if v, ok := d.lastVitals[deviceID]; ok {
 		v.Clients, v.RadioClients = nil, nil
 		d.lastVitals[deviceID] = v
+	}
+	if state := d.lastPresence[deviceID]; state != nil {
+		state.markFailed(time.Now().Unix())
 	}
 }
 
@@ -698,9 +731,11 @@ func (d *Daemon) recordLivePresence(s collector.Snapshot) {
 	state := d.lastPresence[s.DeviceID]
 	if state == nil {
 		state = &clientPresenceCache{
-			sources: map[string]collector.ClientPresence{}, lastSeen: collector.ClientPresence{},
+			sources: map[string]collector.ClientPresence{}, seenBy: map[string]collector.ClientPresence{},
+			answered: map[string]int64{}, failed: map[string]int64{}, recovered: map[string]int64{},
 		}
 	}
+	at := s.At.Unix()
 	cutoff := s.At.Add(-telemetry.DefaultClientTTL).Unix()
 	for source, clients := range state.sources {
 		for mac, at := range clients {
@@ -712,25 +747,77 @@ func (d *Daemon) recordLivePresence(s collector.Snapshot) {
 			delete(state.sources, source)
 		}
 	}
-	for mac, at := range state.lastSeen {
-		if at < cutoff {
-			delete(state.lastSeen, mac)
+	for source, seen := range state.seenBy {
+		for mac, at := range seen {
+			if at < cutoff {
+				delete(seen, mac)
+			}
+		}
+		if len(seen) == 0 {
+			delete(state.seenBy, source)
 		}
 	}
 	for _, observation := range observations {
 		clients := make(collector.ClientPresence, len(observation.Clients))
+		seen := state.seenBy[observation.Source]
+		if seen == nil {
+			seen = collector.ClientPresence{}
+			state.seenBy[observation.Source] = seen
+		}
 		for mac, at := range observation.Clients {
 			clients[mac] = at
-			if at > state.lastSeen[mac] {
-				state.lastSeen[mac] = at
+			if at > seen[mac] {
+				seen[mac] = at
 			}
 		}
 		// Replacement is load-bearing: a successful known-empty source clears
 		// its previous current set. Failed/unasked sources emit no observation
 		// and retain their timestamp until the API freshness window expires.
 		state.sources[observation.Source] = clients
+		// The first answer after a failure is where a witness's proof of
+		// absence starts again (the hold restarts from it).
+		if failed := state.failed[observation.Source]; failed > 0 && failed >= state.answered[observation.Source] {
+			state.recovered[observation.Source] = at
+		}
+		state.answered[observation.Source] = at
+	}
+	// A presence source that was read and did not answer is a failed read,
+	// not a source nobody asked: the topology sources say so, and the
+	// association list, read on every poll, failed when a device that
+	// answered it before gives no complete list now.
+	for _, source := range s.Topology.Sources {
+		if presenceSource(source.Source) && source.State != model.TopologySourceObserved && source.State != model.TopologySourceEmpty {
+			state.failed[source.Source] = max(at, state.answered[source.Source])
+		}
+	}
+	if _, before := state.answered[topology.SourceAssociations]; before && state.answered[topology.SourceAssociations] != at {
+		state.failed[topology.SourceAssociations] = max(at, state.answered[topology.SourceAssociations])
 	}
 	d.lastPresence[s.DeviceID] = state
+}
+
+func presenceSource(source string) bool {
+	return source == topology.SourceAssociations || source == topology.SourceNeighbors(4) ||
+		source == topology.SourceNeighbors(6) || source == topology.SourceBridgeFDB
+}
+
+// recordPresenceFailure marks every presence source of a device that did not
+// answer a poll as failed at that time; what it proved before is kept.
+func (d *Daemon) recordPresenceFailure(deviceID int64, at time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if state := d.lastPresence[deviceID]; state != nil {
+		state.markFailed(at.Unix())
+	}
+}
+
+// markFailed fails every source the device answered before, at at or, when
+// the clock has stepped back, at that source's last answer: a failure is
+// never ordered before the answer it follows.
+func (state *clientPresenceCache) markFailed(at int64) {
+	for source, answered := range state.answered {
+		state.failed[source] = max(at, answered)
+	}
 }
 
 func (d *Daemon) livePresence(deviceID int64) (collector.ClientPresenceState, bool) {
@@ -750,8 +837,32 @@ func (d *Daemon) livePresence(deviceID int64) (collector.ClientPresenceState, bo
 			}
 		}
 	}
-	for mac, at := range state.lastSeen {
-		out.LastSeen[mac] = at
+	for _, seen := range state.seenBy {
+		for mac, at := range seen {
+			if at > out.LastSeen[mac] {
+				out.LastSeen[mac] = at
+			}
+		}
+	}
+	return out, true
+}
+
+// clientSightings is what each presence source of one device knows about
+// one MAC: a source is listed when it ever proved the MAC. False when the
+// device has no presence state since the controller started.
+func (d *Daemon) clientSightings(deviceID int64, mac string) ([]collector.ClientSighting, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	state, ok := d.lastPresence[deviceID]
+	if !ok {
+		return nil, false
+	}
+	var out []collector.ClientSighting
+	for source, seen := range state.seenBy {
+		if at, ok := seen[mac]; ok {
+			out = append(out, collector.ClientSighting{Source: source, Seen: at, Current: state.sources[source][mac],
+				Answered: state.answered[source], Failed: state.failed[source], Recovered: state.recovered[source]})
+		}
 	}
 	return out, true
 }

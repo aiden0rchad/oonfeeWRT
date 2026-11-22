@@ -99,12 +99,17 @@ func ValidatePersistentState(s PersistentState) error {
 		return invalid
 	}
 	ruleIDs := map[int64]bool{}
+	followed := map[string]bool{}
 	for _, r := range s.Rules {
 		if r.Config.Validate() != nil || r.Category != CategoryOf(r.Condition) || r.ID <= 0 || r.ID > s.NextRuleID || ruleIDs[r.ID] || r.TargetIdentity == "" || len(r.TargetIdentity) > 128 || len(r.Reason) > 512 ||
-			(r.Condition == SpeedBelowPlan) != (r.TargetIdentity == ControllerHostIdentity) {
+			(r.Condition == SpeedBelowPlan) != (r.TargetIdentity == ControllerHostIdentity) ||
+			r.Condition == ClientOffline && (r.TargetIdentity != r.MAC || followed[r.MAC]) {
 			return invalid
 		}
 		ruleIDs[r.ID] = true
+		if r.Condition == ClientOffline {
+			followed[r.MAC] = true
+		}
 		switch r.State {
 		case "disabled", "unknown", "pending", "firing", "clear":
 		default:
@@ -120,7 +125,7 @@ func ValidatePersistentState(s PersistentState) error {
 	}
 	for _, incident := range s.Incidents {
 		deviceOK := incident.DeviceID > 0
-		if incident.Condition == SpeedBelowPlan {
+		if incident.Condition == SpeedBelowPlan || incident.Condition == ClientOffline {
 			deviceOK = incident.DeviceID == 0
 		}
 		if incident.ID <= 0 || incident.ID > s.NextIncidentID || incidents[incident.ID].ID != 0 || incident.RuleID <= 0 || incident.RuleID > s.NextRuleID || !deviceOK || !classified(incident) || len(incident.RuleName) > 320 || len(incident.DeviceName) > 1024 || len(incident.DeliveryError) > 512 || incident.StartedAt <= 0 {
@@ -141,13 +146,14 @@ func ValidatePersistentState(s PersistentState) error {
 		}
 	}
 	// A rule cannot be edited while its incident is open, so the open
-	// incident still has the rule's class, and a queued notice the class of
-	// the incident it reports.
+	// incident is that rule's own, still firing, and still has the rule's
+	// class, and a queued notice the class of the incident it reports.
 	for _, rule := range s.Rules {
 		if rule.IncidentID == 0 {
 			continue
 		}
-		if incident, ok := incidents[rule.IncidentID]; !ok || incident.Category != rule.Category || incident.Urgency != rule.Urgency {
+		if incident, ok := incidents[rule.IncidentID]; !ok || incident.RuleID != rule.ID || incident.State != "firing" ||
+			incident.Category != rule.Category || incident.Urgency != rule.Urgency {
 			return invalid
 		}
 	}

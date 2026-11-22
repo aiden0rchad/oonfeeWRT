@@ -112,6 +112,28 @@ describe('Alerts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
     await waitFor(() => expect(mocks.saveAlertRule).toHaveBeenCalledWith(expect.objectContaining({ condition: 'roam_rate', threshold: 40, urgency: 'warning', device_id: 7 }), undefined))
   })
+  it('keeps a client rule on its client: no condition or device to change, the MAC sent back, and no new client rule from here', async () => {
+    const camera = rule({ id: 4, name: 'Garage camera offline', condition: 'client_offline', category: 'client', urgency: 'warning', device_id: 0,
+      mac: '00:11:32:aa:bb:01', hold_seconds: 1800, state: 'unknown', reason: 'Hall AP, which last saw this client, cannot be reached, so the controller can\'t tell whether the client is online: no new alert opens, and an open one stays open' })
+    mocks.alerts.mockResolvedValue({ ...response(), rules: [camera] })
+    mocks.saveAlertRule.mockResolvedValue({ ...camera, hold_seconds: 3600 })
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Rules')
+    fireEvent.click(await screen.findByText('Garage camera offline'))
+    await screen.findByText(/Hall AP, which last saw this client, cannot be reached/)
+    expect(screen.queryByRole('combobox', { name: 'Condition' })).toBeNull()
+    expect(screen.queryByRole('combobox', { name: 'Device' })).toBeNull()
+    expect(screen.queryByLabelText(/^Above/)).toBeNull()
+    fireEvent.change(screen.getByLabelText('Sustained for (minutes)'), { target: { value: '60' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
+    await waitFor(() => expect(mocks.saveAlertRule).toHaveBeenCalledWith({ name: 'Garage camera offline', condition: 'client_offline', device_id: 0,
+      mac: '00:11:32:aa:bb:01', threshold: 0, hold_seconds: 3600, cooldown_seconds: 3600, urgency: 'warning', enabled: true }, 4))
+
+    fireEvent.click(screen.getByRole('button', { name: /Close/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Create rule' }))
+    const condition = await screen.findByRole('combobox', { name: 'Condition' }) as HTMLSelectElement
+    expect([...condition.options].map((option) => option.value)).not.toContain('client_offline')
+  })
   it('locks every setting but Enabled while the rule has an open incident, and links to it', async () => {
     mocks.alerts.mockResolvedValue({ ...response(), evaluated_at: Date.now() / 1000, rules: [rule({ id: 1, name: 'Gateway offline', state: 'firing' })],
       incidents: [{ id: 9, rule_id: 1, rule_name: 'Gateway offline', device_id: 7, device_name: 'Gateway', condition: 'device_offline', category: 'device', urgency: 'critical', state: 'firing',

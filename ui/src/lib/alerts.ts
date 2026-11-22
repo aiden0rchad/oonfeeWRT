@@ -1,4 +1,6 @@
-export type AlertCondition = 'device_offline' | 'wan_latency' | 'wan_loss' | 'memory_use' | 'roam_rate' | 'speed_below_plan'
+import type { StatusTone } from '../components/ui'
+
+export type AlertCondition = 'device_offline' | 'wan_latency' | 'wan_loss' | 'memory_use' | 'roam_rate' | 'speed_below_plan' | 'client_offline'
 /** Owner decision D23. Urgency colours and orders an incident; it never changes the hold, cooldown or evidence rules. */
 export type AlertUrgency = 'critical' | 'warning' | 'info'
 /** Owner decision D23. A rule's category follows from its condition; the server sets it. */
@@ -6,12 +8,16 @@ export type AlertCategory = 'device' | 'internet' | 'wifi' | 'client' | 'port' |
 export interface AlertRuleInput {
   name: string; condition: AlertCondition; device_id: number; threshold: number
   hold_seconds: number; cooldown_seconds: number; urgency: AlertUrgency; enabled: boolean
+  /** The client a client_offline rule follows, lower-case and colon-separated; absent for every other condition. */
+  mac?: string
 }
 export interface AlertRule extends AlertRuleInput {
   id: number; category: AlertCategory; state: 'disabled' | 'unknown' | 'pending' | 'firing' | 'clear'
   since: number | null; value: number | null; observed_at: number | null; reason: string
   /** The rule's open incident, null when none; may be older than the newest 100 listed. Only Enabled may change while set. */
   open_incident_id?: number | null
+  /** The stored name of the client a client_offline rule follows; absent when it has none. */
+  client_name?: string
 }
 export interface AlertIncident {
   id: number; rule_id: number; rule_name: string; device_id: number; device_name: string
@@ -83,18 +89,56 @@ export function urgencyRank(value: string): number {
 /** The urgency a new rule starts with for each condition: what a rule stored before urgency existed migrated to. */
 export const DEFAULT_URGENCY: Record<AlertCondition, AlertUrgency> = {
   device_offline: 'critical', wan_latency: 'warning', wan_loss: 'warning', memory_use: 'warning', roam_rate: 'warning', speed_below_plan: 'warning',
+  client_offline: 'warning',
 }
 
 /** The category the server files each condition under; shown in a new rule's form before it is saved. */
 export const CATEGORY_OF: Record<AlertCondition, AlertCategory> = {
   device_offline: 'device', wan_latency: 'internet', wan_loss: 'internet', memory_use: 'system', roam_rate: 'wifi', speed_below_plan: 'internet',
+  client_offline: 'client',
 }
 
-/** In D23's order. Client and port have no condition yet, so no rule is filed under them. */
+/** In D23's order. Port has no condition yet, so no rule is filed under it. */
 export const CATEGORIES: { value: AlertCategory; label: string }[] = [
   { value: 'device', label: 'Device' }, { value: 'internet', label: 'Internet' }, { value: 'wifi', label: 'Wi-Fi' },
   { value: 'client', label: 'Client' }, { value: 'port', label: 'Port' }, { value: 'system', label: 'System' },
 ]
+
+/** Only firing and pending are coloured (design direction, Alerts); every other state is a neutral word. */
+export const RULE_STATE: Record<AlertRule['state'], { word: string; tone: StatusTone }> = {
+  firing: { word: 'Firing', tone: 'critical' },
+  pending: { word: 'Pending', tone: 'warning' },
+  clear: { word: 'Clear', tone: 'neutral' },
+  unknown: { word: 'Awaiting evidence', tone: 'unknown' },
+  disabled: { word: 'Disabled', tone: 'neutral' },
+}
+
+/** `alerts.ClientOfflineDefaultHold`: twice the Clients screen's 15-minute online window, so a phone that leaves
+ *  Wi-Fi while asleep and rejoins for its next background sync does not alert. */
+export const CLIENT_OFFLINE_HOLD_SECONDS = 30 * 60
+
+/** A MAC as the controller stores a client rule's: lower case, colon-separated. */
+export const canonicalMac = (mac: string) => mac.trim().toLowerCase().replaceAll('-', ':')
+
+/** Why an offline alert cannot follow this MAC, as the controller refuses it, or null when it can. `randomised` is a
+ *  private (locally administered) address, which the device can be told to stop using. */
+export function clientOfflineRefusal(mac: string): { reason: string; randomised: boolean } | null {
+  const canonical = canonicalMac(mac)
+  const refuse = (reason: string, randomised = false) => ({ reason, randomised })
+  if (!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(canonical)) return refuse('This address is not a 48-bit MAC address, so an offline alert cannot follow it.')
+  const first = Number.parseInt(canonical.slice(0, 2), 16)
+  if (first & 0x01) return refuse('This is a group address, not one client’s own, so an offline alert cannot follow it.')
+  if (first & 0x02) return refuse('This client uses a private address: a randomised (locally administered) MAC the device can replace at any time, so an offline alert cannot follow it.', true)
+  if (canonical === '00:00:00:00:00:00') return refuse('This address is all zeros, not a client’s own, so an offline alert cannot follow it.')
+  return null
+}
+
+/** Whether the controller's last rule evaluation (`evaluated_at`, Unix seconds) is too old, or ahead of this clock,
+ *  to be read as current: rules are evaluated every minute. */
+export const evaluationStale = (evaluatedAt: number | null, nowSeconds: number) =>
+  evaluatedAt != null && (nowSeconds - evaluatedAt > 180 || evaluatedAt - nowSeconds > 60)
+export const EVALUATION_PENDING = 'Waiting for the first rule evaluation. Stored rule state is not a new check.'
+export const EVALUATION_OLD = 'Rule evaluation is not recent. These are retained states, not current health confirmation. Check the controller process and refresh.'
 
 export function categoryLabel(value: string): string {
   return CATEGORIES.find((category) => category.value === value)?.label ?? value

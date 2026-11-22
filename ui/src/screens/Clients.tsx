@@ -13,6 +13,9 @@ import { Age, Quantity } from '../components/Quantity'
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { ClientObservability } from './ClientObservability'
 import { ClientPolicyForm } from './ClientPolicyForm'
+import { ClientOfflineAlert } from './ClientOfflineAlert'
+import type { AlertFeed } from './ClientOfflineAlert'
+import { canonicalMac } from '../lib/alerts'
 import { DeviceGlyph } from '../components/DeviceGlyph'
 import './Inventory.css'
 
@@ -61,6 +64,9 @@ export function Clients({
   openClient = null,
   onOpenClientHandled,
   onReviewChanges,
+  owner = false,
+  onOpenAlertRule,
+  alertFeed = null,
 }: {
   /** A request from outside (the command palette) to open one client's panel. */
   openClient?: Client | null
@@ -68,6 +74,12 @@ export function Clients({
   onOpenClientHandled?: () => void
   /** After a client policy save: where Preview and Apply are. */
   onReviewChanges?: () => void
+  /** The signed-in account is the owner, who alone can opt a client into an offline alert. */
+  owner?: boolean
+  /** Opens an alert rule on Insights → Alerts. */
+  onOpenAlertRule?: (id: number) => void
+  /** The shell's minute-by-minute alert result, which keeps an open panel's offline alert current. */
+  alertFeed?: AlertFeed | null
 } = {}) {
   // Network defaults to the one this controller manages.
   //
@@ -478,7 +490,7 @@ export function Clients({
           counted: 'all',
           fields: [
             { key: 'scope', label: 'Network', options: page?.facets.scope ?? [], selected: scope, onChange: setFilter('scope') },
-            { key: 'presence', label: 'Presence', options: page?.facets.presence ?? [], selected: presence, onChange: setFilter('presence') },
+            { key: 'presence', label: 'Presence', options: page?.facets.presence ?? [], selected: presence, onChange: setFilter('presence'), optionLabel: presenceOption },
             { key: 'connection', label: 'Connection', options: page?.facets.connection ?? [], selected: connection, onChange: setFilter('connection') },
             { key: 'band', label: 'Band', options: page?.facets.band ?? [], selected: band, onChange: setFilter('band'), optionLabel: bandOption },
             { key: 'type', label: 'Inferred type', options: page?.facets.type ?? [], selected: type, onChange: setFilter('type'), optionLabel: typeOption },
@@ -499,7 +511,7 @@ export function Clients({
           onPrevious: offset > 0 ? () => setOffset(Math.max(0, offset - limit)) : undefined,
           onNext: offset + limit < page.total ? () => setOffset(offset + limit) : undefined,
         } : undefined}
-        list={{ state: { header: 'State', render: (c) => <Status value={c.online ? 'online' : 'offline'} /> }, facts: ['ip', 'signal'] }}
+        list={{ state: { header: 'State', render: (c) => <Presence online={c.online} /> }, facts: ['ip', 'signal'] }}
         empty="No clients seen yet. The inventory is built from the baseline poll, so it fills in within a minute of a device coming online."
         panel={{
           key: listed?.mac ?? null,
@@ -538,6 +550,9 @@ export function Clients({
           focusRow={focusRow}
           focusRequest={focusRequest}
           onClose={close}
+          owner={owner}
+          onOpenAlertRule={onOpenAlertRule}
+          alertFeed={alertFeed}
           onSaved={(saved) => {
             const apply = (c: Client): Client => sameMAC(c.mac, saved.mac)
               ? { ...c, blocked: saved.blocked, fixed_ip: saved.fixed_ip, group: saved.group }
@@ -597,6 +612,11 @@ function whyNoAP(c: Client) {
   return c.association_ambiguous
     ? 'multiple managed access points currently report this MAC; no single access point is selected'
     : 'no access point this controller manages is reporting this client. It reached this list through ARP or DHCP, which sees every host on the network — including ones served by equipment oonfeeWRT does not run.'
+}
+
+/** Presence labels for the filter, as the rows word them: no fresh sighting is not proof that a client is gone. */
+function presenceOption(value: string) {
+  return value === 'offline' ? 'No current sighting' : value
 }
 
 /** Band labels for the filter: the stored codes are not words. "unknown" also
@@ -666,13 +686,14 @@ function TypeValue({ client: c, inline = false }: { client: Client; inline?: boo
 function ClientFace({ client: c }: { client: Client }) {
   return (
     <span className="device-face" data-client={c.mac}>
-      <span className="ui-status device-face-dot" data-tone={c.online ? 'neutral' : 'critical'}><span className="ui-status-dot" aria-hidden /></span>
+      <span className="ui-status device-face-dot" data-tone={c.online ? 'neutral' : 'unknown'}><span className="ui-status-dot" aria-hidden /></span>
       <span className="device-face-glyph"><DeviceGlyph kind={c.connection === 'wireless' ? 'wireless' : 'client'} size={16} /></span>
       <strong className="device-face-name">{c.name || c.mac}</strong>
-      {/* The dot is decoration: the state is a word, shown while the client is offline and read out always. */}
+      {/* The dot is decoration: the state is words, shown while there is no current sighting and read out always.
+        * No sighting is not "offline": the device that would see the client may be the one that cannot be read. */}
       {c.online
         ? <span className="dg-sr-only device-face-state">online</span>
-        : <span className="ui-status device-face-state" data-tone="critical"><span className="ui-status-word">offline</span></span>}
+        : <span className="ui-status device-face-state" data-tone="unknown" title="No current sighting"><span className="ui-status-word">No current sighting</span></span>}
       {c.blocked && <span className="device-face-flag">Blocked</span>}
     </span>
   )
@@ -709,12 +730,20 @@ function ScopeValue({ client: c }: { client: Client }) {
 }
 
 /**
+ * Presence in the panel, which also shows the offline alert: no fresh sighting is not proof that a client is gone
+ * (nobody may be able to look), so it is a neutral "No current sighting", never a red "offline".
+ */
+function Presence({ online }: { online: boolean }) {
+  return online ? <Status value="online" /> : <Status value="offline" word="No current sighting" tone="unknown" />
+}
+
+/**
  * The client panel: Overview, Insights (the 24-hour investigation, full width
  * on request) and Manage (the client's desired policy).
  */
 function ClientPanel({
   mac, client, missing, lookupFailed, live = 'current', onRetryLookup, apName, tab, onTab, wide, onWide, onPrevious, onNext, onPinned, focusRow, focusRequest,
-  onClose, onSaved, onReviewChanges,
+  onClose, onSaved, onReviewChanges, owner, onOpenAlertRule, alertFeed,
 }: {
   mac: string
   client: Client | null
@@ -737,6 +766,9 @@ function ClientPanel({
   onClose: () => void
   onSaved: (client: PolicyClient) => void
   onReviewChanges?: () => void
+  owner: boolean
+  onOpenAlertRule?: (id: number) => void
+  alertFeed: AlertFeed | null
 }) {
   const name = client ? client.name || client.mac : mac
   // The top bar names the open client ("Clients / <name>") and links back, which closes this.
@@ -769,7 +801,7 @@ function ClientPanel({
     meta: client && <>
       {live === 'current'
         ? <>
-            <Status value={client.online ? 'online' : 'offline'} />
+            <Presence online={client.online} />
             {client.online && <span>{client.connection === 'wireless' ? 'Wi-Fi' : 'Connection unknown'}</span>}
           </>
         : <span>{live === 'checking' ? 'Checking…' : 'Not current'}</span>}
@@ -803,10 +835,10 @@ function ClientPanel({
         {live === 'failed' && <div role="alert" className="panel-vitals-note">{WHY.liveFailed}</div>}
         <PropList>
           {live === 'current'
-            ? <PropRow label="State"><Status value={client.online ? 'online' : 'offline'} /></PropRow>
+            ? <PropRow label="State"><Presence online={client.online} /></PropRow>
             : <PropRow label="State">
                 <span style={{ color: 'var(--text-secondary)' }}>
-                  Last observed {client.online ? 'online' : 'offline'}, <Age seconds={client.last_seen} />
+                  Last observed {client.online ? 'online' : 'with no current sighting'}, <Age seconds={client.last_seen} />
                 </span>
               </PropRow>}
           {live === 'current' && client.online && <>
@@ -850,6 +882,7 @@ function ClientPanel({
         </PropList>
         <p className="client-prop-note">{RETENTION_NOTE}</p>
       </PanelSection>
+      <ClientOfflineAlert key={canonicalMac(client.mac)} mac={client.mac} name={client.name} owner={owner} feed={alertFeed} onOpenRule={onOpenAlertRule} />
     </>
   )
 
