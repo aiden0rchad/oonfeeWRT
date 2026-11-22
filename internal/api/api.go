@@ -458,6 +458,8 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"PUT /api/v1/alerts/channels/{id}", store.RoleOwner, s.handleSaveAlertChannel},
 		{"DELETE /api/v1/alerts/channels/{id}", store.RoleOwner, s.handleDeleteAlertChannel},
 		{"POST /api/v1/alerts/channels/{id}/test", store.RoleOwner, s.handleTestAlertChannel},
+		{"POST /api/v1/alerts/push/key", store.RoleOwner, s.handleAlertPushKey},
+		{"POST /api/v1/alerts/push/subscriptions", store.RoleOwner, s.handleSubscribeAlertPush},
 		{"GET /api/v1/firmware", store.RoleViewer, s.handleFirmware},
 		{"GET /api/v1/updates", store.RoleViewer, s.handleUpdates},
 		{"POST /api/v1/updates/check", store.RoleAdmin, s.handleCheckUpdates},

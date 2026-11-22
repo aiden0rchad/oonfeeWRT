@@ -25,23 +25,31 @@ export interface AlertDelivery {
   configured: boolean; host: string; enabled: boolean
   last_attempt_at: number | null; last_success_at: number | null; last_error: string
 }
-export type AlertChannelKind = 'ntfy' | 'telegram'
-/** An ntfy or Telegram destination beside the webhook, each with its own outbox. The API never returns its secrets.
- * `revision` is opaque and changes exactly when the saved destination does, in any session. */
+export type AlertChannelKind = 'ntfy' | 'telegram' | 'webpush'
+/** An ntfy, Telegram or browser-push destination beside the webhook, each with its own outbox. The API never returns
+ * its secrets. `revision` is opaque and changes exactly when the saved destination does, in any session. A push
+ * subscription's `endpoint_id` names its endpoint without revealing it, so a browser can find its own card. */
 export interface AlertChannel {
   id: number; kind: AlertChannelKind; name: string; host: string; revision: string; enabled: boolean; queued: number
-  last_attempt_at: number | null; last_success_at: number | null; last_error: string
+  last_attempt_at: number | null; last_success_at: number | null; last_error: string; endpoint_id?: string
 }
-/** A create or change. An omitted secret keeps the stored value; an empty ntfy `token` removes the access token. */
+/** A create or change. An omitted secret keeps the stored value; an empty ntfy `token` removes the access token. A
+ * push subscription takes only `name` and `enabled` here; its destination comes from its browser. */
 export interface AlertChannelInput {
   kind: AlertChannelKind; name: string; enabled: boolean
   server_url?: string; topic?: string; token?: string; chat_id?: string
 }
+/** A browser's PushSubscription as the controller stores it, with the controller key it was made with. */
+export interface PushSubscriptionInput {
+  name: string; public_key: string; endpoint: string; keys: { p256dh: string; auth: string }
+}
+/** A push subscription the controller removed because its push service reported it gone, newest first. */
+export interface PushRemoval { name: string; host: string; at: number }
 /** Owner decision D24: off by default; opens private-address servers to ntfy channels alone. */
 export interface PrivateNtfy { allowed: boolean; changed_at: number | null; changed_by: string }
 export interface AlertResponse {
   rules: AlertRule[]; incidents: AlertIncident[]; delivery: AlertDelivery; evaluated_at: number | null
-  channels: AlertChannel[]; private_ntfy: PrivateNtfy
+  channels: AlertChannel[]; private_ntfy: PrivateNtfy; push: { removed: PushRemoval[] }
   counts?: { open_incidents: number }
 }
 

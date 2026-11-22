@@ -322,12 +322,42 @@ func TestARefreshedNoticeShedForSpaceGivesBackItsMarker(t *testing.T) {
 			Channels: []Channel{{ID: 1, Kind: ChannelNtfy, Queue: []QueuedDelivery{{Notification: Notification{EventID: tc.eventID,
 				Event: "firing", At: 9000, Incident: Incident{ID: 5, RuleID: 7}}}}}},
 		}
-		if !shedChannelBytes(&s, before, found, 1) || len(s.Channels[0].Queue) != 0 {
+		if !(&Manager{}).shedChannelBytes(&s, before, found, 1) || len(s.Channels[0].Queue) != 0 {
 			t.Fatalf("%s: nothing shed", tc.eventID)
 		}
 		if got := s.Rules[0].Channels[0].NotifiedSource; got != tc.want {
 			t.Fatalf("%s: marker %q after the shed, want %q", tc.eventID, got, tc.want)
 		}
+	}
+}
+
+// A notice refused for space while it is being sent stops that send: it is
+// recorded as failed, so it must not then be delivered. Sends of other
+// notices go on.
+func TestANoticeShedForSpaceStopsItsSendInProgress(t *testing.T) {
+	shedCancelled, otherCancelled := false, false
+	m := &Manager{inflight: map[string]*inflightSend{
+		"shed":  {channel: 1, cancel: func() { shedCancelled = true }},
+		"other": {channel: 2, cancel: func() { otherCancelled = true }},
+	}}
+	notice := func(claim string) QueuedDelivery {
+		return QueuedDelivery{Claim: claim, ClaimedAt: 9000, Notification: Notification{EventID: "oonfeewrt-alert-1-firing", Event: "firing", At: 9000,
+			Incident: Incident{ID: 1, RuleID: 1}}}
+	}
+	s := PersistentState{Channels: []Channel{{ID: 1, Kind: ChannelNtfy, Queue: []QueuedDelivery{notice("shed")}},
+		{ID: 2, Kind: ChannelTelegram, Queue: []QueuedDelivery{notice("other")}}}}
+	if !m.shedChannelBytes(&s, nil, map[noticeKey]bool{}, 1) || len(s.Channels[0].Queue)+len(s.Channels[1].Queue) != 1 {
+		t.Fatalf("shed: %+v", s.Channels)
+	}
+	shed := "shed"
+	if len(s.Channels[0].Queue) == 1 {
+		shed = "other"
+	}
+	if !m.inflight[shed].withdrawn || (shed == "shed") != shedCancelled || (shed == "other") != otherCancelled {
+		t.Fatalf("shed %s: withdrawn %v, cancelled %v/%v", shed, m.inflight[shed].withdrawn, shedCancelled, otherCancelled)
+	}
+	if len(m.withdrawing) != 1 {
+		t.Fatalf("%d sends await the write's commit, want 1", len(m.withdrawing))
 	}
 }
 
@@ -347,13 +377,64 @@ func TestADeadChannelsBacklogIsShedBeforeAHealthyChannelsNotice(t *testing.T) {
 			c.Queue = append([]QueuedDelivery(nil), c.Queue...)
 			s.Channels = append(s.Channels, c)
 		}
-		shedChannelBytes(&s, nil, map[noticeKey]bool{}, 1)
+		(&Manager{}).shedChannelBytes(&s, nil, map[noticeKey]bool{}, 1)
 		if got := s.channel(2); len(got.Queue) != 1 || got.Status.LastError != "" {
 			t.Fatalf("order %d first: the healthy channel lost its notice: %+v", order[0].ID, got)
 		}
 		if got := s.channel(1); len(got.Queue) != 2 || got.Status.LastError != channelStateFull {
 			t.Fatalf("order %d first: the dead channel kept its backlog: %+v", order[0].ID, got)
 		}
+	}
+}
+
+// Among queues of equal length, a notice is refused from one that is already
+// failing: an older failed push notice goes before a healthy channel's fresh
+// one, in either configuration order.
+func TestAFailingQueueIsShedBeforeAnEquallyLongHealthyOne(t *testing.T) {
+	notice := func(incident, at int64, attempts int) QueuedDelivery {
+		return QueuedDelivery{Notification: Notification{EventID: fmt.Sprintf("oonfeewrt-alert-%d-firing", incident), Event: "firing", At: at,
+			Incident: Incident{ID: incident, RuleID: incident}}, Attempts: attempts}
+	}
+	dead := Channel{ID: 1, Kind: ChannelPush, Queue: []QueuedDelivery{notice(1, 9000, 1)}}
+	healthy := Channel{ID: 2, Kind: ChannelNtfy, Queue: []QueuedDelivery{notice(2, 9300, 0)}}
+	for _, order := range [][]Channel{{dead, healthy}, {healthy, dead}} {
+		s := PersistentState{Channels: make([]Channel, 0, 2)}
+		for _, c := range order {
+			c.Queue = append([]QueuedDelivery(nil), c.Queue...)
+			s.Channels = append(s.Channels, c)
+		}
+		(&Manager{}).shedChannelBytes(&s, nil, map[noticeKey]bool{}, 1)
+		if got := s.channel(2); len(got.Queue) != 1 {
+			t.Fatalf("order %d first: the healthy channel lost its fresh notice", order[0].ID)
+		}
+		if got := s.channel(1); len(got.Queue) != 0 {
+			t.Fatalf("order %d first: the failing push kept its notice", order[0].ID)
+		}
+	}
+}
+
+// A portable restore removes every browser push subscription with its
+// outcomes and clocks, so a browser removed after the backup was taken is
+// not reachable from the restored controller; other channels stay, off.
+func TestARestoreRemovesEveryPushSubscription(t *testing.T) {
+	s := PersistentState{
+		Channels: []Channel{
+			{ID: 1, Kind: ChannelNtfy, Ciphertext: []byte("n"), Status: Delivery{Enabled: true}},
+			{ID: 2, Kind: ChannelPush, Ciphertext: []byte("p"), EndpointID: "0123456789abcdef", Status: Delivery{Enabled: true}},
+		},
+		Incidents:   []Incident{{ID: 7, Channels: []ChannelOutcome{{Channel: 1, State: "sent"}, {Channel: 2, State: "failed"}}}},
+		Rules:       []RuleRecord{{Rule: Rule{ID: 3}, Channels: []RuleChannel{{Channel: 1}, {Channel: 2}}}},
+		PushRemoved: []PushRemoval{{Name: "Old", Host: "push.example.net", At: 1}},
+	}
+	PauseForRestore(&s)
+	if len(s.Channels) != 1 || s.Channels[0].ID != 1 || s.Channels[0].Status.Enabled {
+		t.Fatalf("channels after restore: %+v", s.Channels)
+	}
+	if len(s.Incidents[0].Channels) != 1 || s.Incidents[0].Channels[0].Channel != 1 || len(s.Rules[0].Channels) != 1 || s.Rules[0].Channels[0].Channel != 1 {
+		t.Fatalf("push records kept: %+v %+v", s.Incidents[0].Channels, s.Rules[0].Channels)
+	}
+	if len(s.PushRemoved) != 0 {
+		t.Fatalf("removals kept: %+v", s.PushRemoved)
 	}
 }
 
@@ -383,6 +464,40 @@ func TestANewChannelNeverTakesTheRoomTheWebhooksClaimsNeed(t *testing.T) {
 		after, _ := repository.LoadAlertState(ctx)
 		if tc.ok != (err == nil) || !tc.ok && (!errors.Is(err, ErrConflict) || len(after.Channels) != 0 || after.NextChannelID != 0) {
 			t.Fatalf("%d bytes spare: %v, channels %+v", tc.spare, err, after.Channels)
+		}
+	}
+}
+
+// The push key pair is configuration too: the first PushKey near the bound
+// is refused and stores nothing, rather than taking the webhook's claim room.
+func TestThePushKeyNeverTakesTheRoomTheWebhooksClaimsNeed(t *testing.T) {
+	for _, tc := range []struct {
+		spare int
+		ok    bool
+	}{{100, false}, {1500, true}} {
+		m, repository, _, _ := testManager(t)
+		ctx := context.Background()
+		url := "https://hooks.example.com/alerts"
+		if _, err := m.SetDelivery(ctx, DeliveryRequest{Enabled: true, URL: &url}); err != nil {
+			t.Fatal(err)
+		}
+		s, _ := repository.LoadAlertState(ctx)
+		s.Incidents = []Incident{{ID: 1, RuleID: 1, State: "resolved", DeliveryState: "sent"}}
+		base, _ := json.Marshal(s)
+		target := MaxSavedStateBytes - ClaimReserve - tc.spare
+		s.Incidents[0].DeviceName = strings.Repeat("a", target-len(base))
+		if err := repository.SaveAlertState(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		_, err := m.PushKey(ctx)
+		after, _ := repository.LoadAlertState(ctx)
+		if tc.ok != (err == nil) || !tc.ok && (!errors.Is(err, ErrConflict) || after.VAPIDPublicKey != "") {
+			t.Fatalf("%d bytes spare: %v, key %q", tc.spare, err, after.VAPIDPublicKey)
+		}
+		if tc.ok {
+			if encoded, _ := json.Marshal(after); len(encoded) > MaxSavedStateBytes-ClaimReserve {
+				t.Fatalf("%d bytes spare: the key left %d bytes, less than one claim", tc.spare, MaxSavedStateBytes-len(encoded))
+			}
 		}
 	}
 }
@@ -539,6 +654,9 @@ func newFakeServer(t *testing.T, host string, address string, handler func(http.
 	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true,
 		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	if ip := net.ParseIP(host); ip != nil {
+		template.DNSNames, template.IPAddresses = nil, []net.IP{ip}
+	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)

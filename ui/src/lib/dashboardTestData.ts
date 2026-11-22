@@ -57,7 +57,7 @@ export const incident = (id: number, rule_id: number, state: AlertIncident['stat
 export const alertResponse = (over: Partial<AlertResponse> = {}): AlertResponse => ({
   rules: [], incidents: [], evaluated_at: Date.now() / 1000,
   delivery: { configured: false, host: '', enabled: false, last_attempt_at: null, last_success_at: null, last_error: '' },
-  channels: [], private_ntfy: { allowed: false, changed_at: null, changed_by: '' },
+  channels: [], private_ntfy: { allowed: false, changed_at: null, changed_by: '' }, push: { removed: [] },
   ...over,
 })
 

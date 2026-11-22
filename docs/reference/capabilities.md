@@ -66,7 +66,7 @@ beyond the evidence stated in their guides.
 | Capability | What is available | Boundary |
 |---|---|---|
 | [Reports](../guide/reports.md) | Equal-length period comparisons, sample-weighted averages, explicit coverage, CSV export | Stored WAN evidence only; not billed byte totals, whole-network DPI, or an ISP uptime guarantee |
-| [Alerts](../guide/alerts.md) | Owner-configured device-offline, WAN latency/loss, memory-use and speed-below-plan rules, each with a category (device, internet, Wi-Fi, client, port, system) and an urgency (critical, warning, info); persistent incidents coloured and ordered by urgency; generic webhook delivery carrying both | Missing/stale evidence stays unknown; urgency never changes holds or cooldowns; no CPU-load rules, Telegram-specific integration, Web Push, or router remediation |
+| [Alerts](../guide/alerts.md) | Owner-configured device-offline, WAN latency/loss, memory-use and speed-below-plan rules, each with a category (device, internet, Wi-Fi, client, port, system) and an urgency (critical, warning, info); persistent incidents coloured and ordered by urgency; generic webhook, ntfy, Telegram and browser Web Push delivery, each with its own queue | Missing/stale evidence stays unknown; urgency never changes holds or cooldowns; push messages pass through the browser maker's push service; no CPU-load rules or router remediation |
 | [Firmware](../guide/firmware.md) | Stored identity inventory and explicit official same-branch catalogue checks | No image download, staging, flashing, scheduled update, or recovery guarantee |
 | Optional router helper | Manually built/installed, narrow on-demand rpcd helper source | Ordinary adoption remains agent-free; no automatic install, daemon, listener, arbitrary-command channel, or firmware-write method |
 | [Integrations](../guide/integrations.md) | Explicit AdGuard Home aggregate checks and helper-backed WireGuard peer/counter reads | No DNS changes, tunnel creation, key export, query-log ingestion, automatic polling, or SNMP integration |
@@ -76,8 +76,8 @@ beyond the evidence stated in their guides.
 | [Isolated demo](../guide/demo.md) | Separate populated synthetic read-only build | No controller calls, sockets, real credentials, router changes, or public deployment implied |
 | Schema 25 | Schema 23 → 24 alert state → 25 encrypted integration settings | Requires the matching pre-upgrade schema-23 recovery unit to return to v0.1.5 |
 
-Firmware execution, SNMP, Web Push, Telegram-specific delivery, full
-localization, and virtual-machine nesting remain unfinished or unavailable.
+Firmware execution, SNMP, Telegram-specific delivery, full localization, and
+virtual-machine nesting remain unfinished or unavailable.
 Neither a polished workspace nor a passing synthetic demo is proof of complete
 product parity or a successful physical-network operation.
 

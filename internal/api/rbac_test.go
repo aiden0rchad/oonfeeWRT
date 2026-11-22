@@ -136,6 +136,8 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"PUT /api/v1/alerts/channels/{id}",
 		"DELETE /api/v1/alerts/channels/{id}",
 		"POST /api/v1/alerts/channels/{id}/test",
+		"POST /api/v1/alerts/push/key",
+		"POST /api/v1/alerts/push/subscriptions",
 		"PUT /api/v1/alerts/private-ntfy",
 		"GET /api/v1/accounts",
 		"GET /api/v1/backups",

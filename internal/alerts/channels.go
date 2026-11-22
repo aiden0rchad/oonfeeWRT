@@ -1,6 +1,7 @@
 package alerts
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -32,13 +33,16 @@ const (
 	TelegramHost = "api.telegram.org"
 )
 
-// Channel is an ntfy or Telegram destination with its own outbox. Status
-// carries the same delivery facts the webhook's Delivery does; Configured is
-// always true. Ciphertext seals every destination detail (channelSecret).
+// Channel is an ntfy, Telegram or Web Push destination with its own outbox.
+// Status carries the same delivery facts the webhook's Delivery does;
+// Configured is always true. Ciphertext seals every destination detail
+// (channelSecret). EndpointID names a push subscription's endpoint without
+// revealing it (pushEndpointID); other kinds have none.
 type Channel struct {
 	ID         int64            `json:"id"`
 	Kind       string           `json:"kind"`
 	Name       string           `json:"name"`
+	EndpointID string           `json:"endpoint_id,omitempty"`
 	Status     Delivery         `json:"status"`
 	Ciphertext []byte           `json:"ciphertext"`
 	Queue      []QueuedDelivery `json:"queue"`
@@ -62,6 +66,7 @@ type ChannelView struct {
 	Name          string `json:"name"`
 	Host          string `json:"host"`
 	Revision      string `json:"revision"`
+	EndpointID    string `json:"endpoint_id,omitempty"`
 	Enabled       bool   `json:"enabled"`
 	Queued        int    `json:"queued"`
 	LastAttemptAt *int64 `json:"last_attempt_at"`
@@ -74,7 +79,7 @@ func channelView(c Channel) ChannelView {
 	// destination changes, so its digest is a revision that discloses nothing.
 	digest := sha256.Sum256(c.Ciphertext)
 	return ChannelView{ID: c.ID, Kind: c.Kind, Name: c.Name, Host: c.Status.Host, Revision: hex.EncodeToString(digest[:8]),
-		Enabled: c.Status.Enabled, Queued: len(c.Queue), LastAttemptAt: c.Status.LastAttemptAt,
+		EndpointID: c.EndpointID, Enabled: c.Status.Enabled, Queued: len(c.Queue), LastAttemptAt: c.Status.LastAttemptAt,
 		LastSuccessAt: c.Status.LastSuccessAt, LastError: c.Status.LastError}
 }
 
@@ -96,12 +101,16 @@ func privateNtfyView(s PersistentState) PrivateNtfyView {
 }
 
 // channelSecret is what a channel's ciphertext seals: for ntfy the server URL,
-// topic and optional access token; for Telegram the bot token and chat ID.
+// topic and optional access token; for Telegram the bot token and chat ID;
+// for Web Push the browser's endpoint and its two keys.
 type channelSecret struct {
 	ServerURL string `json:"server_url,omitempty"`
 	Topic     string `json:"topic,omitempty"`
 	Token     string `json:"token,omitempty"`
 	ChatID    string `json:"chat_id,omitempty"`
+	Endpoint  string `json:"endpoint,omitempty"`
+	P256dh    string `json:"p256dh,omitempty"`
+	Auth      string `json:"auth,omitempty"`
 }
 
 // ChannelTarget is a channel's destination as a sender needs it.
@@ -111,6 +120,12 @@ type ChannelTarget struct {
 	Topic     string
 	Token     string
 	ChatID    string
+	// A push subscription, and the controller's VAPID key pair to sign for it.
+	Endpoint     string
+	P256dh       string
+	Auth         string
+	VAPIDPublic  string
+	VAPIDPrivate string
 	// AllowPrivate is the owner's private-ntfy setting when the send was
 	// claimed; only an ntfy send reads it.
 	AllowPrivate bool
@@ -295,8 +310,8 @@ func validateSecret(kind string, d channelSecret, allowPrivate bool) error {
 		if len(d.Token) > 256 || strings.IndexFunc(d.Token, func(r rune) bool { return r <= ' ' || r > '~' }) >= 0 {
 			return errors.New("ntfy access token must be at most 256 printable characters without spaces")
 		}
-		if d.ChatID != "" {
-			return errors.New("an ntfy channel has no chat ID")
+		if d.ChatID != "" || d.Endpoint != "" || d.P256dh != "" || d.Auth != "" {
+			return errors.New("an ntfy channel has no chat ID or push subscription")
 		}
 	case ChannelTelegram:
 		if !telegramTokenPattern.MatchString(d.Token) {
@@ -305,8 +320,18 @@ func validateSecret(kind string, d channelSecret, allowPrivate bool) error {
 		if _, ok := telegramChat(d.ChatID); !ok {
 			return errors.New("Telegram chat ID must be a number such as -1001234567890 (no leading zeros), or @channelname")
 		}
-		if d.ServerURL != "" || d.Topic != "" {
-			return errors.New("a Telegram channel has no server URL or topic")
+		if d.ServerURL != "" || d.Topic != "" || d.Endpoint != "" || d.P256dh != "" || d.Auth != "" {
+			return errors.New("a Telegram channel has no server URL, topic or push subscription")
+		}
+	case ChannelPush:
+		if _, err := ValidatePushEndpoint(d.Endpoint); err != nil {
+			return err
+		}
+		if err := validPushKeys(d.P256dh, d.Auth); err != nil {
+			return err
+		}
+		if d.ServerURL != "" || d.Topic != "" || d.Token != "" || d.ChatID != "" {
+			return errors.New("a push subscription has no server URL, topic, token or chat ID")
 		}
 	default:
 		return errors.New("channel kind must be ntfy or telegram")
@@ -316,10 +341,14 @@ func validateSecret(kind string, d channelSecret, allowPrivate bool) error {
 
 // channelHost is the host a channel's view shows.
 func channelHost(kind string, d channelSecret) string {
-	if kind == ChannelTelegram {
+	raw := d.ServerURL
+	switch kind {
+	case ChannelTelegram:
 		return TelegramHost
+	case ChannelPush:
+		raw = d.Endpoint
 	}
-	u, err := url.Parse(d.ServerURL)
+	u, err := url.Parse(raw)
 	if err != nil {
 		return ""
 	}
@@ -330,9 +359,10 @@ func channelHost(kind string, d channelSecret) string {
 // recovery without returning any secret. The private-ntfy setting is not
 // applied: a stored private server stays valid, and each send applies the
 // setting in force then.
-func ValidateChannelSecret(plain []byte, kind, host string) error {
+func ValidateChannelSecret(plain []byte, kind, host, endpointID string) error {
 	var d channelSecret
-	if json.Unmarshal(plain, &d) != nil || validateSecret(kind, d, true) != nil || channelHost(kind, d) != host {
+	if json.Unmarshal(plain, &d) != nil || validateSecret(kind, d, true) != nil || channelHost(kind, d) != host ||
+		kind == ChannelPush && pushEndpointID(d.Endpoint) != endpointID {
 		return errors.New("stored channel destination is invalid")
 	}
 	return nil
@@ -380,7 +410,54 @@ func (m *Manager) channelSecret(c Channel) (channelSecret, error) {
 
 func targetOf(kind string, d channelSecret, allowPrivate bool) ChannelTarget {
 	return ChannelTarget{Kind: kind, ServerURL: d.ServerURL, Topic: d.Topic, Token: d.Token, ChatID: d.ChatID,
-		AllowPrivate: allowPrivate}
+		Endpoint: d.Endpoint, P256dh: d.P256dh, Auth: d.Auth, AllowPrivate: allowPrivate}
+}
+
+// withPushKey adds the controller's VAPID key pair to a push target. An error
+// is a DeliveryError, so it is what the channel's last error shows.
+func (m *Manager) withPushKey(s PersistentState, target *ChannelTarget) error {
+	if target.Kind != ChannelPush {
+		return nil
+	}
+	var err error
+	if target.VAPIDPublic, target.VAPIDPrivate, err = m.vapid(s); err != nil {
+		return DeliveryError("The controller's push key could not be read. Check that the controller keyring is available.")
+	}
+	return nil
+}
+
+// otherChannels counts the ntfy and Telegram channels, which MaxChannels
+// bounds; push subscriptions have their own bound.
+func otherChannels(s PersistentState) int {
+	n := 0
+	for _, c := range s.Channels {
+		if c.Kind != ChannelPush {
+			n++
+		}
+	}
+	return n
+}
+
+// admitDestination refuses a new or changed destination for c unless the
+// room every outbox's claims and outcomes need (ClaimReserve each, the
+// webhook's included) is still free after it: an evaluation can shed channel
+// notices, outcomes and errors, but not a channel's configuration, so a
+// channel saved into that room could leave the webhook unable to record a
+// claim. It is checked before anything is withdrawn, with c's queue gone as
+// the save leaves it.
+func admitDestination(s *PersistentState, c *Channel) error {
+	queue := c.Queue
+	c.Queue = nil
+	raw, err := json.Marshal(s)
+	c.Queue = queue
+	if err != nil {
+		return err
+	}
+	if len(raw) > MaxSavedStateBytes-ClaimReserve*(len(s.Channels)+1) {
+		return fmt.Errorf("%w: alert storage is nearly full, so this channel would leave too little room "+
+			"for the webhook's and the channels' deliveries; remove a channel first", ErrConflict)
+	}
+	return nil
 }
 
 // SaveChannel creates channel id 0 or changes channel id. It sends nothing.
@@ -401,7 +478,7 @@ func (m *Manager) SaveChannel(ctx context.Context, id int64, request ChannelRequ
 	c := s.channel(id)
 	switch {
 	case id == 0:
-		if len(s.Channels) >= MaxChannels {
+		if otherChannels(s) >= MaxChannels {
 			return ChannelView{}, fmt.Errorf("%w: at most %d ntfy and Telegram channels are supported", ErrConflict, MaxChannels)
 		}
 		if request.Kind != ChannelNtfy && request.Kind != ChannelTelegram {
@@ -416,12 +493,19 @@ func (m *Manager) SaveChannel(ctx context.Context, id int64, request ChannelRequ
 		if request.Kind != "" && request.Kind != c.Kind {
 			return ChannelView{}, InputError{errors.New("a channel's kind cannot change; add a new channel instead")}
 		}
+		push := c.Kind == ChannelPush
+		if push && (request.ServerURL != nil || request.Topic != nil || request.Token != nil || request.ChatID != nil) {
+			return ChannelView{}, InputError{errors.New("a push subscription's destination comes from its browser; only its name and automatic alerts can change")}
+		}
 		// Turning a channel off or renaming it must work even when its keyring
 		// cannot be opened or its stored server is no longer allowed: neither
-		// needs the secret.
-		if !request.Enabled && request.ServerURL == nil && request.Topic == nil && request.Token == nil && request.ChatID == nil {
-			c.Name, c.Status.Enabled = strings.TrimSpace(request.Name), false
-			m.cancelQueued(&s, id, 0)
+		// needs the secret. A push subscription's destination never changes
+		// here, so renaming or turning it on needs no secret either.
+		if push || !request.Enabled && request.ServerURL == nil && request.Topic == nil && request.Token == nil && request.ChatID == nil {
+			c.Name, c.Status.Enabled = strings.TrimSpace(request.Name), request.Enabled
+			if !request.Enabled {
+				m.cancelQueued(&s, id, 0)
+			}
 			if err := m.save(ctx, s); err != nil {
 				return ChannelView{}, err
 			}
@@ -464,24 +548,9 @@ func (m *Manager) SaveChannel(ctx context.Context, id int64, request ChannelRequ
 		c.Status.LastAttemptAt, c.Status.LastSuccessAt, c.Status.LastError = nil, nil, ""
 	}
 	saved := c.ID
-	// A new or changed destination is admitted only with the room every
-	// outbox's claims and outcomes need (ClaimReserve each, the webhook's
-	// included) still free after it: an evaluation can shed channel notices,
-	// outcomes and errors, but not a channel's configuration, so a channel
-	// saved into that room could leave the webhook unable to record a claim.
-	// It is checked before anything is withdrawn, with this channel's queue
-	// gone as the save leaves it.
 	if id == 0 || d != previous {
-		queue := c.Queue
-		c.Queue = nil
-		raw, err := json.Marshal(s)
-		c.Queue = queue
-		if err != nil {
+		if err := admitDestination(&s, c); err != nil {
 			return ChannelView{}, err
-		}
-		if len(raw) > MaxSavedStateBytes-ClaimReserve*(len(s.Channels)+1) {
-			return ChannelView{}, fmt.Errorf("%w: alert storage is nearly full, so this channel would leave too little room "+
-				"for the webhook's and the channels' deliveries; remove a channel first", ErrConflict)
 		}
 	}
 	m.cancelQueued(&s, saved, 0)
@@ -492,7 +561,8 @@ func (m *Manager) SaveChannel(ctx context.Context, id int64, request ChannelRequ
 }
 
 // DeleteChannel removes a channel, its queued notices and its outcomes on
-// every incident. Nothing is sent.
+// every incident. Nothing is sent. For a push subscription this deletes the
+// stored endpoint and keys: the controller can no longer reach that browser.
 func (m *Manager) DeleteChannel(ctx context.Context, id int64) (ChannelView, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -505,7 +575,24 @@ func (m *Manager) DeleteChannel(ctx context.Context, id int64) (ChannelView, err
 		return ChannelView{}, ErrNotFound
 	}
 	removed := channelView(s.Channels[index])
-	m.cancelQueued(&s, id, 0)
+	m.removeChannel(&s, id)
+	return removed, m.save(ctx, s)
+}
+
+// removeChannel drops channel id with its queue, withdrawing a send in
+// progress, and its outcomes and clocks on every incident and rule.
+func (m *Manager) removeChannel(s *PersistentState, id int64) {
+	m.cancelQueued(s, id, 0)
+	dropChannel(s, id)
+}
+
+// dropChannel removes channel id, its outcomes on every incident and its
+// clocks on every rule. Its queue goes with it, unsent.
+func dropChannel(s *PersistentState, id int64) {
+	index := channelIndex(*s, id)
+	if index < 0 {
+		return
+	}
 	s.Channels = append(s.Channels[:index], s.Channels[index+1:]...)
 	for i := range s.Incidents {
 		var outcomes []ChannelOutcome
@@ -525,7 +612,6 @@ func (m *Manager) DeleteChannel(ctx context.Context, id int64) (ChannelView, err
 		}
 		s.Rules[i].Channels = clocks
 	}
-	return removed, m.save(ctx, s)
 }
 
 // TestChannel sends one test notification to a channel, enabled or not,
@@ -551,13 +637,17 @@ func (m *Manager) TestChannel(ctx context.Context, id int64) error {
 		m.mu.Unlock()
 		return ErrNotFound
 	}
-	kind := c.Kind
+	kind, revision := c.Kind, c.Ciphertext
 	d, err := m.channelSecret(*c)
 	if err != nil {
 		m.mu.Unlock()
 		return DeliveryError("The test was not sent: the channel's destination could not be read. Check that the controller keyring is available.")
 	}
 	target := targetOf(kind, d, s.PrivateNtfyAllowed)
+	if err := m.withPushKey(s, &target); err != nil {
+		m.mu.Unlock()
+		return DeliveryError("The test was not sent: " + string(err.(DeliveryError)))
+	}
 	notice := Notification{EventID: "oonfeewrt-test-" + token, Event: "test", At: m.Now().Unix()}
 	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -570,14 +660,31 @@ func (m *Manager) TestChannel(ctx context.Context, id int64) error {
 	m.mu.Unlock()
 	sendErr := m.SendChannel(sendCtx, target, notice)
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	withdrawn := send.withdrawn
 	delete(m.inflight, token)
-	m.mu.Unlock()
 	switch {
 	case sendErr == nil:
 		return nil
 	case withdrawn:
 		return DeliveryError("The test was stopped because this channel or the private ntfy setting changed while it was being sent. Nothing was confirmed; send it again.")
+	case errors.Is(sendErr, ErrPushGone):
+		// The subscription the test reached is gone: it is dropped now, as a
+		// queued notice's would be, unless it changed during the test. The
+		// push service has answered, so a caller that hangs up now does not
+		// keep the gone subscription.
+		dropCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer done()
+		s, err := m.Store.LoadAlertState(dropCtx)
+		if err != nil {
+			return err
+		}
+		if c := s.channel(id); c != nil && bytes.Equal(c.Ciphertext, revision) {
+			m.dropGonePush(&s, id, m.Now().Unix())
+			if err := m.save(dropCtx, s); err != nil {
+				return err
+			}
+		}
 	}
 	return DeliveryError(channelFailure(kind, sendErr))
 }

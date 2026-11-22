@@ -465,13 +465,15 @@ application accounting.
 ## Can the controller send notifications?
 
 An Owner can create sustained-condition alert rules and explicitly configure
-generic webhook delivery. Nothing is sent to a third party until delivery is
-configured and enabled. Rules cover device-offline, WAN latency/loss, memory
+delivery: a generic webhook, ntfy and Telegram channels, and Web Push to a
+browser that an Owner turned on from that browser. Nothing is sent to a third
+party until delivery is configured and enabled. Push messages pass through the
+browser maker's push service, which sees when each is sent and to which browser
+but cannot read it. Rules cover device-offline, WAN latency/loss, memory
 use and speed-below-plan conditions, each with a category and an urgency
 (critical, warning or info); CPU-load rules are not included.
-This is not built-in Telegram-specific delivery, Web Push, or automatic
-network repair. See the [Alerts guide](../guide/alerts.md) for freshness,
-hold-window, cooldown, and retry boundaries.
+This is not automatic network repair. See the [Alerts guide](../guide/alerts.md)
+for freshness, hold-window, cooldown, and retry boundaries.
 
 ## Does restoring a backup replay notifications?
 
@@ -487,8 +489,8 @@ a separate control. See [Upgrade and roll back](../installation/upgrades.md).
 No. A saved arrangement changes coordinates only. Measured, inferred,
 ambiguous, unknown, and expired evidence stay distinct. The map does not infer
 VM nesting, device manufacturers, or new cables from an icon or its location.
-SNMP, firmware execution, Web Push, Telegram-specific integration, full
-localization, and VM nesting remain pending, not completed parity features.
+SNMP, firmware execution, full localization, and VM nesting remain pending,
+not completed parity features.
 
 ## Where should I start?
 

@@ -323,7 +323,10 @@ evaluation cadence before processing; cooldowns and open incidents survive.
 A portable restore pauses external webhook, ntfy and Telegram delivery and
 cancels queued notifications before the restored database can become active.
 It preserves rules, incident history, cooldown history, and the encrypted
-destinations.
+destinations, except browser push subscriptions: those are removed, and each
+browser turns push on again. A browser removed after the backup was made
+therefore cannot be reached from the restored controller, though the backup
+file itself still holds its sealed subscription until that file is deleted.
 Pending holds and the last evaluation are reset; existing open incidents are
 not marked recovered without newer evidence.
 
@@ -351,6 +354,13 @@ channel as failed; a refused notice is not retried, but the next qualifying
 event is queued as usual once there is room. A new channel, or a changed
 destination, is refused while storage is that full, since a channel's own
 settings are never given up for space.
+
+The controller keeps the newest 500 incidents. An open incident, or one the
+webhook still has a notice for, is never dropped. Channels and browsers
+together can hold up to 600 waiting notices, so they could otherwise keep
+every one of the 500 alive and stop the controller from recording the next
+incident. When that happens, the oldest closed incidents that only channel
+notices still hold give up those notices, and their channels' cards say so.
 
 1. Open **Alerts → Delivery** as an Owner and choose **Add a channel**.
 2. Pick **ntfy** and enter the server's HTTPS URL (for example
@@ -426,6 +436,92 @@ Turning it off again keeps saved channels, but each send applies the setting in
 force, so a channel with a private server shows a delivery error until it is
 changed.
 
+## Browser push notifications
+
+An Owner can have alerts shown as **notifications in a browser**, on a desktop
+or a phone, with the browser's own Web Push. Open **Alerts → Delivery** in the
+browser that should receive them and choose **Turn on push in this browser**.
+Only that click asks the browser for permission to show notifications, and
+only while the browser has not yet been asked; opening the page never does.
+Push needs the controller opened over HTTPS. On iPhone and iPad (iOS 16.4 or
+later), Safari offers push only to the app added to the Home Screen: Share,
+then **Add to Home Screen**, then open it from there.
+
+Each browser gets its own card, up to eight, and its own queue with the
+channels' rules (three attempts, five minutes apart, dropped after 30
+minutes, at most 50 waiting), so a browser that is gone or offline never
+delays the webhook, a channel or another browser. The last attempt to send a
+notice starts no later than 30 minutes after it was queued, and the push
+service may hold an accepted one for an offline browser for about 30 minutes
+more, so a notification can appear about an hour after its notice was queued. That can
+be long after the incident began: a newer speed test queues a fresh notice for
+an incident already open. On browsers that show notification times, the time
+shown is when the notice was queued. **Send test** works as it does for a
+channel. **Last accepted by push service** on a card means the push service
+took the message, not that the browser showed it.
+
+Turning push on always makes a new subscription in that browser, ending any
+it still held: one the push service reported gone can otherwise be handed
+back by the browser and fail again. It replaces only the subscription the page
+read; if another tab turned push on or off in the meantime, nothing is
+replaced and the page shows the browser's subscription as it now is. If the
+controller's answer is lost, the page never stores the subscription a second
+time; it reads the controller's list instead and says whether this browser has
+a card, keeping the browser's new subscription either way. If that list cannot
+be read either, or the page cannot read this browser's subscription, it says
+so and offers **Check again** instead of **Turn on** until both can be read,
+since it cannot tell which card is this browser's. Two tabs of the same
+browser turning push on or off take turns, so one tab's cleanup never ends a
+subscription the other just stored (browsers without the Web Locks API do not
+take turns).
+**Turn off push in this browser** asks first, checks the browser still holds
+the subscription the question was about, then deletes the stored
+subscription with its waiting notices and its delivery results, and then
+ends this browser's own subscription. To pause a browser's alerts instead,
+edit its card and turn automatic alerts off: that keeps the subscription and
+its delivery results, but cancels its waiting notices. **Remove** on another
+browser's card deletes the controller's copy and stops sending to that
+browser; the browser may keep its own subscription, and turning push on there
+again replaces it.
+
+**What the push service sees.** Every push goes through the push service the
+browser uses, run by the browser's maker or a company it chose. Each card
+names its service's host, and its operator where the host makes that plain
+(for example `fcm.googleapis.com` is Google's, `*.push.services.mozilla.com`
+Mozilla's, `web.push.apple.com` Apple's, `*.notify.windows.com`
+Microsoft's). That service receives and forwards each message. It cannot read
+the words, but it sees when each message is sent, which browser it is for,
+that it came from this controller, and its delivery priority (RFC 8030
+`Urgency`): high for a critical incident, normal for a warning or a test, low
+for an info incident or a recovery. The message itself is encrypted for that
+browser alone (RFC 8291) and padded to one size, so its length says nothing.
+It holds only:
+
+- a title with the urgency and the condition, such as "Critical: Device
+  offline", or "Recovered: …";
+- the device name (at most 64 characters), or "Measured from the controller
+  host" for a below-plan speed test;
+- the incident number, which the click opens, and the time the notice was
+  queued.
+
+Rule names, measured values, reasons and categories stay on the controller.
+The phone or computer shows the notification, on its lock screen too if its
+settings allow. Clicking it brings forward a window already showing that
+incident, or opens a new one; it never navigates a controller window that is
+open on another screen. The browser's endpoint and keys are encrypted by the
+controller keyring and never returned; the card shows only the push service's
+host.
+
+The controller signs each push with its own key pair (VAPID, RFC 8292),
+created the first time a browser turns push on and sealed by the keyring. The
+signature's contact (`sub`) is this software's project page, not the
+controller or its owner. The connection follows ntfy's stricter public-address
+rules with private servers blocked. A push service that answers 404 or 410 is
+saying the subscription no longer exists: the controller removes it with its
+queue, without retrying, and the Delivery tab says which browser was removed
+and why. A portable restore removes every browser's push subscription (see
+[Restoring a controller backup](#restoring-a-controller-backup)).
+
 ## Troubleshoot without hiding useful evidence
 
 | Symptom | Checks |
@@ -435,7 +531,8 @@ changed.
 | Hold takes longer than expected | WAN resolution is five minutes; a gap restarts the pending hold, and a retained point cannot advance it |
 | New incident has no notification | Check whether delivery is configured and enabled, whether the rule is in cooldown, and whether the pending queue is full |
 | Webhook delivery failed | Check public DNS, HTTPS/TLS validity, receiver authentication, and its required JSON format; confirm it returns `2xx` without redirecting |
-| ntfy or Telegram channel failed | Read the channel's own error under **Alerts → Delivery**: it names the HTTP status or refusal (for example a wrong token, a bot blocked in the chat, a private ntfy server with the setting off). Use **Send test** after a change |
+| ntfy, Telegram or push channel failed | Read the channel's own error under **Alerts → Delivery**: it names the HTTP status or refusal (for example a wrong token, a bot blocked in the chat, a private ntfy server with the setting off, a push service refusing the signature). Use **Send test** after a change |
+| Push notification never appears | Check that the browser still allows notifications for the controller's site, that the operating system shows that browser's notifications (focus modes can hide them), and on iPhone or iPad that the app was opened from the Home Screen |
 | Open incident becomes unknown | Observations stopped before recovery could be confirmed; restore coverage rather than treating missing data as success |
 | Rule editing is blocked | The incident is still active. Disable the rule to stop evaluation, or wait for proved recovery before changing its condition |
 

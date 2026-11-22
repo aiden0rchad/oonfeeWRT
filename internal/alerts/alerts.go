@@ -3,6 +3,7 @@
 package alerts
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -392,6 +393,14 @@ type PersistentState struct {
 	PrivateNtfyAllowed   bool   `json:"private_ntfy_allowed,omitempty"`
 	PrivateNtfyChangedAt int64  `json:"private_ntfy_changed_at,omitempty"`
 	PrivateNtfyChangedBy string `json:"private_ntfy_changed_by,omitempty"`
+	// The controller's VAPID key pair (RFC 8292) for Web Push, created on
+	// first use: the public key as browsers take it, the private key sealed
+	// by the keyring under VAPIDContext.
+	VAPIDPublicKey  string `json:"vapid_public_key,omitempty"`
+	VAPIDCiphertext []byte `json:"vapid_ciphertext,omitempty"`
+	// PushRemoved is the newest push subscriptions the controller removed
+	// because their push service reported them gone.
+	PushRemoved []PushRemoval `json:"push_removed,omitempty"`
 }
 
 type Collection struct {
@@ -403,6 +412,7 @@ type Collection struct {
 	Delivery    Delivery        `json:"delivery"`
 	Channels    []ChannelView   `json:"channels"`
 	PrivateNtfy PrivateNtfyView `json:"private_ntfy"`
+	Push        PushView        `json:"push"`
 	EvaluatedAt *int64          `json:"evaluated_at"`
 }
 
@@ -452,7 +462,7 @@ type Manager struct {
 	Keys   func() Keeper
 	Source Source
 	Send   Sender
-	// SendChannel delivers to an ntfy or Telegram channel.
+	// SendChannel delivers to an ntfy, Telegram or push channel.
 	SendChannel ChannelSender
 	Now         func() time.Time
 	// inflight holds the sends in progress, by claim token, so a write that
@@ -567,7 +577,7 @@ func (m *Manager) List(ctx context.Context) (Collection, error) {
 		return Collection{}, err
 	}
 	out := Collection{Rules: []RuleView{}, Incidents: []Incident{}, Delivery: s.Delivery, Channels: []ChannelView{},
-		PrivateNtfy: privateNtfyView(s), EvaluatedAt: s.EvaluatedAt}
+		PrivateNtfy: privateNtfyView(s), Push: pushView(s), EvaluatedAt: s.EvaluatedAt}
 	for _, c := range s.Channels {
 		out.Channels = append(out.Channels, channelView(c))
 	}
@@ -1025,8 +1035,8 @@ func (m *Manager) evaluateRules(ctx context.Context) ([]int64, error) {
 		evaluate(&s, &s.Rules[i], evidence[s.Rules[i].ID], now)
 	}
 	s.EvaluatedAt = &now
-	prune(&s)
-	fitChannelNotices(&s, before, found)
+	m.prune(&s)
+	m.fitChannelNotices(&s, before, found)
 	// A below-plan notice being sent that this evaluation no longer backs
 	// (the rule recovered, went unknown or moved on to another test) is
 	// withdrawn before the transition commits, in every outbox.
@@ -1059,6 +1069,10 @@ type deliveryClaim struct {
 	token          string
 	ctx            context.Context
 	cancel         context.CancelFunc
+	// revision is the channel's sealed destination as claimed: a push
+	// service's "gone" applies to the stored subscription only while it is
+	// still this one.
+	revision []byte
 }
 
 // claimDelivery takes the notice at the head of one outbox when it is due,
@@ -1153,7 +1167,11 @@ func (m *Manager) claimDelivery(ctx context.Context, channel int64) (deliveryCla
 		} else {
 			var d channelSecret
 			d, claim.destinationErr = m.channelSecret(*s.channel(channel))
+			claim.revision = s.channel(channel).Ciphertext
 			claim.target = targetOf(box.kind, d, s.PrivateNtfyAllowed)
+			if claim.destinationErr == nil {
+				claim.destinationErr = m.withPushKey(s, &claim.target)
+			}
 		}
 		// A below-plan notice is never sent after its result turns stale. The
 		// clock is read again now, after the evidence check and the claim save,
@@ -1215,8 +1233,11 @@ func channelFailure(kind string, err error) string {
 	if delivery, ok := errors.AsType[DeliveryError](err); ok {
 		return truncateUTF8(string(delivery), 512)
 	}
-	if kind == ChannelTelegram {
+	switch kind {
+	case ChannelTelegram:
 		return "Telegram delivery failed. Check the bot token, the chat ID and the controller keyring."
+	case ChannelPush:
+		return "Push delivery failed. Check the controller keyring, or turn push off and on again in that browser."
 	}
 	return "ntfy delivery failed. Check the server URL, the topic, the access token and the controller keyring."
 }
@@ -1254,6 +1275,14 @@ func (m *Manager) reconcileDelivery(ctx context.Context, c deliveryClaim, sendEr
 		}
 	}
 	switch {
+	case c.kind == ChannelPush && errors.Is(sendErr, ErrPushGone) && bytes.Equal(s.channel(c.channel).Ciphertext, c.revision):
+		// The push service says the subscription no longer exists. Retrying
+		// cannot help, so the subscription is removed with its queue, and the
+		// removal is kept for the Delivery tab. It applies while the stored
+		// destination is still the one this send used, even when a write
+		// withdrew this send for another reason (its incident was pruned, its
+		// evidence moved on): a browser that subscribed again is kept.
+		m.dropGonePush(&s, c.channel, now)
 	case sendErr != nil && withdrawn && !attempted:
 		// A write withdrew it before it was delivered: not an attempt. A
 		// notice the write left queued is checked again at the next claim,
@@ -1298,7 +1327,9 @@ func (m *Manager) reconcileDelivery(ctx context.Context, c deliveryClaim, sendEr
 			finish(&s, c.channel, c.delivery, "sent", "")
 		}
 	}
-	return m.Store.SaveAlertState(ctx, s)
+	// Through m.save, so sends this write withdrew (a gone subscription's
+	// other notices) are settled with its commit.
+	return m.save(ctx, s)
 }
 
 func queuedFor(queue []QueuedDelivery, n Notification) bool {
@@ -1734,14 +1765,14 @@ const ClaimReserve = 512 + 6*512 + ChannelQueueLimit*48
 // fields are never touched, so the channels can never take from a transition
 // or a webhook delivery more than they held before it: their configuration
 // and their rules' clocks.
-func fitChannelNotices(s *PersistentState, before map[int64][]RuleChannel, found map[noticeKey]bool) {
+func (m *Manager) fitChannelNotices(s *PersistentState, before map[int64][]RuleChannel, found map[noticeKey]bool) {
 	if len(s.Channels) == 0 {
 		return
 	}
 	limit := MaxSavedStateBytes - ClaimReserve*(len(s.Channels)+1)
 	for {
 		raw, err := json.Marshal(s)
-		if err != nil || len(raw) <= limit || !shedChannelBytes(s, before, found, len(raw)-limit) {
+		if err != nil || len(raw) <= limit || !m.shedChannelBytes(s, before, found, len(raw)-limit) {
 			return
 		}
 	}
@@ -1756,7 +1787,7 @@ type noticeKey struct {
 // shedChannelBytes removes channel material, in fitChannelNotices's order,
 // until about over encoded bytes are gone. It reports false when there was
 // none left to remove.
-func shedChannelBytes(s *PersistentState, before map[int64][]RuleChannel, found map[noticeKey]bool, over int) bool {
+func (m *Manager) shedChannelBytes(s *PersistentState, before map[int64][]RuleChannel, found map[noticeKey]bool, over int) bool {
 	shed := false
 	for over > 0 {
 		next := channelToShed(s)
@@ -1768,6 +1799,11 @@ func shedChannelBytes(s *PersistentState, before map[int64][]RuleChannel, found 
 		encoded, _ := json.Marshal(q)
 		over -= len(encoded)
 		c.Queue = c.Queue[:len(c.Queue)-1]
+		// A send of it in progress is stopped: the notice is recorded as
+		// failed for space, so it must not then be delivered.
+		if q.Claim != "" {
+			m.withdraw(func(send *inflightSend) bool { return m.inflight[q.Claim] == send })
+		}
 		finish(s, c.ID, q, "failed", "")
 		if !found[noticeKey{c.ID, q.Notification.EventID}] {
 			restoreRuleChannel(s, before, q.Notification.Incident.RuleID, c.ID)
@@ -1821,17 +1857,19 @@ func restoreRuleChannel(s *PersistentState, before map[int64][]RuleChannel, rule
 // channelToShed is the index of the channel to refuse a notice from next, or
 // -1 when no channel has one: the one holding the most waiting notices, so a
 // dead channel's backlog goes before a healthy channel's only notice whatever
-// order the channels were added in; among equals, the one whose last notice
-// is the newest. Its last notice is the one refused.
+// order the channels were added in; among equals, one whose oldest notice
+// has already failed, then the one whose last notice is the newest. Its
+// last notice is the one refused.
 func channelToShed(s *PersistentState) int {
-	next, most, at := -1, 0, int64(0)
+	next, most, failing, at := -1, 0, false, int64(0)
 	for i, c := range s.Channels {
 		n := len(c.Queue)
 		if n == 0 {
 			continue
 		}
-		if last := c.Queue[n-1].Notification.At; next < 0 || n > most || n == most && last >= at {
-			next, most, at = i, n, last
+		last, fails := c.Queue[n-1].Notification.At, c.Queue[0].Attempts > 0
+		if next < 0 || n > most || n == most && (fails && !failing || fails == failing && last >= at) {
+			next, most, failing, at = i, n, fails, last
 		}
 	}
 	return next
@@ -1841,9 +1879,11 @@ const restoreReason = "Waiting for fresh evaluation after controller restore; ex
 
 // PauseForRestore is the rewrite a portable restore applies to the restored
 // state: the webhook and every channel off, every outbox cancelled without
-// replay, private ntfy servers blocked again (the owner of the restored
-// controller opts in afresh, with its own audit record), and every rule back
-// to awaiting fresh evidence. Open incidents stay open.
+// replay, every browser push subscription removed (a browser removed after
+// the backup was made must not become reachable again; each browser turns
+// push on afresh), private ntfy servers blocked again (the owner of the
+// restored controller opts in afresh, with its own audit record), and every
+// rule back to awaiting fresh evidence. Open incidents stay open.
 func PauseForRestore(s *PersistentState) {
 	s.Delivery.Enabled, s.EvaluatedAt = false, nil
 	s.PrivateNtfyAllowed, s.PrivateNtfyChangedAt, s.PrivateNtfyChangedBy = false, 0, ""
@@ -1868,6 +1908,12 @@ func PauseForRestore(s *PersistentState) {
 		}
 		channel.Queue = nil
 	}
+	for c := len(s.Channels) - 1; c >= 0; c-- {
+		if s.Channels[c].Kind == ChannelPush {
+			dropChannel(s, s.Channels[c].ID)
+		}
+	}
+	s.PushRemoved = nil
 	for i := range s.Rules {
 		rule := &s.Rules[i]
 		rule.PendingSince, rule.LastEvaluation = 0, 0
@@ -1882,30 +1928,78 @@ func PauseForRestore(s *PersistentState) {
 	}
 }
 
-func activeIncidents(s PersistentState) map[int64]bool {
-	active := make(map[int64]bool)
-	for _, r := range s.Rules {
-		if r.IncidentID != 0 {
-			active[r.IncidentID] = true
-		}
-	}
-	for _, box := range s.outboxes() {
-		for _, q := range *box.queue {
-			active[q.Notification.Incident.ID] = true
-		}
-	}
-	return active
-}
+// MaxIncidents is how many incidents the stored state keeps.
+const MaxIncidents = 500
 
-func prune(s *PersistentState) {
-	if len(s.Incidents) <= 500 {
+// channelIncidentsFull is a channel's last error after prune dropped its
+// notices so the incident history could stay within MaxIncidents.
+const channelIncidentsFull = "The controller keeps 500 incidents, so this channel's waiting notices for the oldest closed incidents were dropped. The webhook and open incidents were kept."
+
+// prune keeps at most MaxIncidents incidents, dropping the oldest that
+// nothing still needs. An open incident or one the webhook still has a
+// notice for is never dropped; together those are at most MaxRules plus the
+// webhook's 100 notices, far below the bound. Eight browsers and four
+// channels can between them hold notices for more incidents than the bound
+// leaves, which would make every evaluation unsaveable and stop every
+// outbox, the webhook's too. So when too few incidents are free, the oldest
+// incidents only channel notices hold give up those notices (and any send of
+// them in progress) and are dropped with the rest.
+func (m *Manager) prune(s *PersistentState) {
+	if len(s.Incidents) <= MaxIncidents {
 		return
 	}
-	active := activeIncidents(*s)
-	remove := len(s.Incidents) - 500
+	kept := make(map[int64]bool)
+	for _, r := range s.Rules {
+		if r.IncidentID != 0 {
+			kept[r.IncidentID] = true
+		}
+	}
+	for _, q := range s.Queue {
+		kept[q.Notification.Incident.ID] = true
+	}
+	held := make(map[int64]bool)
+	for _, c := range s.Channels {
+		for _, q := range c.Queue {
+			held[q.Notification.Incident.ID] = true
+		}
+	}
+	remove := len(s.Incidents) - MaxIncidents
+	free := 0
+	for _, incident := range s.Incidents {
+		if !kept[incident.ID] && !held[incident.ID] {
+			free++
+		}
+	}
+	shed := make(map[int64]bool)
+	for _, incident := range s.Incidents {
+		if free >= remove {
+			break
+		}
+		if !kept[incident.ID] && held[incident.ID] {
+			shed[incident.ID] = true
+			free++
+		}
+	}
+	if len(shed) > 0 {
+		m.withdraw(func(send *inflightSend) bool { return send.channel != 0 && !send.test && shed[send.incident] })
+		for i := range s.Channels {
+			c := &s.Channels[i]
+			before := len(c.Queue)
+			keep := c.Queue[:0]
+			for _, q := range c.Queue {
+				if !shed[q.Notification.Incident.ID] {
+					keep = append(keep, q)
+				}
+			}
+			c.Queue = keep
+			if len(keep) < before {
+				c.Status.LastError = channelIncidentsFull
+			}
+		}
+	}
 	keep := s.Incidents[:0]
 	for _, incident := range s.Incidents {
-		if remove > 0 && !active[incident.ID] {
+		if remove > 0 && !kept[incident.ID] && (!held[incident.ID] || shed[incident.ID]) {
 			remove--
 			continue
 		}

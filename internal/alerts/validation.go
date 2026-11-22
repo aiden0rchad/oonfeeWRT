@@ -1,6 +1,8 @@
 package alerts
 
 import (
+	"crypto/ecdh"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -90,7 +92,7 @@ func UpgradeState(s *PersistentState) {
 // silently rebound to the next router that reuses the old inventory ID.
 func ValidatePersistentState(s PersistentState) error {
 	invalid := errors.New("stored alert state is invalid")
-	if len(s.Rules) > MaxRules || len(s.Incidents) > 500 || len(s.Queue) > 100 || s.NextRuleID < 0 || s.NextIncidentID < 0 || s.NextRuleID == math.MaxInt64 || s.NextIncidentID == math.MaxInt64 {
+	if len(s.Rules) > MaxRules || len(s.Incidents) > MaxIncidents || len(s.Queue) > 100 || s.NextRuleID < 0 || s.NextIncidentID < 0 || s.NextRuleID == math.MaxInt64 || s.NextIncidentID == math.MaxInt64 {
 		return invalid
 	}
 	if len(s.DestinationCiphertext) > 16384 || s.Delivery.Configured != (len(s.DestinationCiphertext) != 0) || (s.Delivery.Enabled && !s.Delivery.Configured) || len(s.Delivery.Host) > 253 || len(s.Delivery.LastError) > 512 {
@@ -155,17 +157,43 @@ func ValidatePersistentState(s PersistentState) error {
 	// A grant of private ntfy servers is valid only with the change that made
 	// it recorded: an unattributed grant is never trusted, from a backup or
 	// anywhere else.
-	if len(s.Channels) > MaxChannels || s.NextChannelID < 0 || s.NextChannelID == math.MaxInt64 ||
+	if otherChannels(s) > MaxChannels || len(s.Channels)-otherChannels(s) > MaxPushSubscriptions ||
+		s.NextChannelID < 0 || s.NextChannelID == math.MaxInt64 ||
 		s.PrivateNtfyChangedAt < 0 || len(s.PrivateNtfyChangedBy) > 256 ||
 		s.PrivateNtfyAllowed && (s.PrivateNtfyChangedAt == 0 || s.PrivateNtfyChangedBy == "") {
 		return invalid
 	}
+	// The VAPID public key is stored exactly when its sealed private key is,
+	// is a P-256 point as browsers take it, and exists whenever a push
+	// subscription does: every subscription was made against it.
+	if (s.VAPIDPublicKey == "") != (len(s.VAPIDCiphertext) == 0) || len(s.VAPIDCiphertext) > 512 ||
+		s.VAPIDPublicKey == "" && len(s.Channels) > otherChannels(s) {
+		return invalid
+	}
+	if s.VAPIDPublicKey != "" {
+		point, err := base64.RawURLEncoding.DecodeString(s.VAPIDPublicKey)
+		if err != nil || len(point) != 65 {
+			return invalid
+		}
+		if _, err := ecdh.P256().NewPublicKey(point); err != nil {
+			return invalid
+		}
+	}
+	if len(s.PushRemoved) > maxPushRemoved {
+		return invalid
+	}
+	for _, r := range s.PushRemoved {
+		if validChannelName(r.Name) != nil || r.Host == "" || len(r.Host) > 253 || r.At <= 0 {
+			return invalid
+		}
+	}
 	channels := map[int64]bool{}
 	for _, c := range s.Channels {
-		if c.ID <= 0 || c.ID > s.NextChannelID || channels[c.ID] || (c.Kind != ChannelNtfy && c.Kind != ChannelTelegram) ||
+		if c.ID <= 0 || c.ID > s.NextChannelID || channels[c.ID] || (c.Kind != ChannelNtfy && c.Kind != ChannelTelegram && c.Kind != ChannelPush) ||
 			validChannelName(c.Name) != nil || !c.Status.Configured || len(c.Ciphertext) == 0 || len(c.Ciphertext) > 16384 ||
 			c.Status.Host == "" || len(c.Status.Host) > 253 || len(c.Status.LastError) > 512 || len(c.Queue) > ChannelQueueLimit ||
-			(c.Kind == ChannelTelegram && c.Status.Host != TelegramHost) || !validNotices(c.Queue, incidents) {
+			(c.Kind == ChannelTelegram && c.Status.Host != TelegramHost) || !validNotices(c.Queue, incidents) ||
+			(c.Kind == ChannelPush) != (c.EndpointID != "") || c.EndpointID != "" && !pushEndpointIDPattern.MatchString(c.EndpointID) {
 			return invalid
 		}
 		channels[c.ID] = true

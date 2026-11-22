@@ -3,6 +3,9 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +60,70 @@ func TestAlertStatePersistsWithSchema24Migration(t *testing.T) {
 	}
 	if err := db.SaveAlertState(ctx, alerts.PersistentState{Rules: make([]alerts.RuleRecord, 51)}); err == nil {
 		t.Fatal("unbounded rules accepted")
+	}
+}
+
+// A portable restore keeps the controller's push key, turns the ntfy channel
+// off and drops every browser subscription with its history. A restored state
+// that has a browser subscription but no push key is refused.
+func TestPortableRestoreKeepsThePushKeyAndDropsBrowsers(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "alerts.db")
+	keeper := testProtector(t, path)
+	db, err := Open(ctx, driver, path, keeper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	manager := alerts.New(db, func(context.Context, []alerts.RuleRecord, time.Time) (map[int64]alerts.Evidence, error) {
+		return nil, nil
+	}, func() alerts.Keeper { return keeper })
+	topic, server := "alerts", "https://ntfy.example.com"
+	if _, err := manager.SaveChannel(ctx, 0, alerts.ChannelRequest{Kind: alerts.ChannelNtfy, Name: "Phone", Enabled: true, ServerURL: &server, Topic: &topic}); err != nil {
+		t.Fatal(err)
+	}
+	key, err := manager.PushKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := alerts.PushSubscriptionRequest{Name: "Laptop", PublicKey: key, Endpoint: "https://push.example.net/push/restore"}
+	request.Keys.P256dh = base64.RawURLEncoding.EncodeToString(browser.PublicKey().Bytes())
+	request.Keys.Auth = base64.RawURLEncoding.EncodeToString(make([]byte, 16))
+	if _, _, err := manager.SubscribePush(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	original, err := db.LoadAlertState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PausePortableRestoreAlertDelivery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state, err := db.LoadAlertState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.VAPIDPublicKey != key || !bytes.Equal(state.VAPIDCiphertext, original.VAPIDCiphertext) {
+		t.Fatal("the restore lost the controller's push key")
+	}
+	if len(state.Channels) != 1 || state.Channels[0].Kind != alerts.ChannelNtfy || state.Channels[0].Status.Enabled || len(state.PushRemoved) != 0 {
+		t.Fatalf("restored channels: %+v, removed %+v", state.Channels, state.PushRemoved)
+	}
+	// The original state with both halves of the push key gone.
+	original.VAPIDPublicKey, original.VAPIDCiphertext = "", nil
+	raw, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL().Exec(`UPDATE controller_alert_state SET state_json=? WHERE id=1`, raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PausePortableRestoreAlertDelivery(ctx); err == nil {
+		t.Fatal("a restored browser subscription without the push key it was made with was accepted")
 	}
 }
 

@@ -651,7 +651,7 @@ export const alerts: AlertResponse = {
   incidents: [{ id: 1, rule_id: 2, rule_name: 'Sustained WAN latency', device_id: 1, device_name: devices[0].name, condition: 'wan_latency', category: 'internet', urgency: 'warning',
     state: 'resolved', started_at: demoSeconds - 3900, resolved_at: demoSeconds - 3600, value: 86, delivery_state: 'not_configured', delivery_error: '' }],
   delivery: { configured: false, host: '', enabled: false, last_attempt_at: null, last_success_at: null, last_error: '' },
-  channels: [], private_ntfy: { allowed: false, changed_at: null, changed_by: '' },
+  channels: [], private_ntfy: { allowed: false, changed_at: null, changed_by: '' }, push: { removed: [] },
 }
 
 // When the demo's plan was raised to 1000/200; tests since then ran under it.

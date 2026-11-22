@@ -195,10 +195,23 @@ func (db *DB) validateRecoveryAlerts(ctx context.Context, q siteReader) error {
 		if err != nil {
 			return errors.New("stored alert channel failed authentication")
 		}
-		err = alerts.ValidateChannelSecret(plain, c.Kind, c.Status.Host)
+		err = alerts.ValidateChannelSecret(plain, c.Kind, c.Status.Host, c.EndpointID)
 		clear(plain)
 		if err != nil {
 			return errors.New("stored alert channel failed validation")
+		}
+	}
+	// The VAPID private key is sealed under its public key, so it is never
+	// paired with another one.
+	if state.VAPIDPublicKey != "" {
+		plain, err := db.protector.Unseal(state.VAPIDCiphertext, []byte(alerts.VAPIDContext(state.VAPIDPublicKey)))
+		if err != nil {
+			return errors.New("stored push key failed authentication")
+		}
+		err = alerts.ValidateVAPIDKey(plain, state.VAPIDPublicKey)
+		clear(plain)
+		if err != nil {
+			return errors.New("stored push key failed validation")
 		}
 	}
 	return nil

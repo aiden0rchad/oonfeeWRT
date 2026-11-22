@@ -48,7 +48,9 @@ recovery planning. A controller backup is not a firmware rollback image.
 During disposable restore preparation, v0.1.8 pauses webhook
 delivery and cancels the pending outbox before the prepared state can replace
 the controller. Alert rules, incident history, cooldowns, and the encrypted
-destination are retained, but old hold/evaluation continuity is reset. Missing
+destination are retained, but old hold/evaluation continuity is reset. Browser
+push subscriptions are removed, so each browser turns push on again; the
+backup file itself still holds them, sealed, until it is deleted. Missing
 post-restore evidence must not create a false recovery notification.
 
 After restoring, an Owner must review the restored devices, rule targets, and

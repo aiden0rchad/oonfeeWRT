@@ -550,13 +550,17 @@ export function Alerts({ devices, session, onAlerts }: {
   </>
 
   const delivery = data?.delivery
-  const enabledChannels = data?.channels.filter((channel) => channel.enabled).length ?? 0
-  const outlets = [delivery?.enabled && delivery.configured ? 'webhook' : '', enabledChannels > 0 ? `${decimal(enabledChannels)} ${enabledChannels === 1 ? 'channel' : 'channels'}` : ''].filter(Boolean)
+  const enabled = data?.channels.filter((channel) => channel.enabled) ?? []
+  const count = (n: number, one: string, many: string) => n > 0 ? `${decimal(n)} ${n === 1 ? one : many}` : ''
+  const browsers = enabled.filter((channel) => channel.kind === 'webpush').length
+  const outlets = [delivery?.enabled && delivery.configured ? 'webhook' : '', count(enabled.length - browsers, 'channel', 'channels'),
+    count(browsers, 'browser with push', 'browsers with push')].filter(Boolean)
+  const outletText = outlets.length < 2 ? outlets.join('') : `${outlets.slice(0, -1).join(', ')} and ${outlets.at(-1)}`
   const deliveryTab = data && delivery && <>
   <section className="alerts-section alerts-delivery" aria-labelledby="alerts-webhook-heading">
     <p className="alerts-text">Rules work in app without an external service. Each place below sends on its own: one that is down or slow never holds up another. No automatic test notification is sent when you save.</p>
     <PropList>
-      <PropRow label="Delivery">{outlets.length === 0 ? 'In app only' : `In app, ${outlets.join(' and ')}`}</PropRow>
+      <PropRow label="Delivery">{outlets.length === 0 ? 'In app only' : `In app, ${outletText}`}</PropRow>
     </PropList>
     <h2 id="alerts-webhook-heading" className="alerts-heading">Webhook</h2>
     <PropList>
@@ -596,6 +600,7 @@ export function Alerts({ devices, session, onAlerts }: {
   <AlertChannels
     channels={data.channels}
     privateNtfy={data.private_ntfy}
+    push={data.push}
     owner={owner}
     onChannel={(channel) => acknowledge((current) => ({ ...current,
       channels: current.channels.some((item) => item.id === channel.id)

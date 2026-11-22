@@ -1491,6 +1491,35 @@ keeps room for its claims; a new or changed channel is refused when that room
 is not free. Portable restore turns every channel off, cancels its queue and
 blocks private ntfy servers again.
 
+Phase 8 adds Web Push (RFC 8030) in the same row. Each browser's subscription
+is a channel of kind `webpush`, at most eight beside the four other channels,
+with its own outbox, so a dead push endpoint delays only itself. The endpoint
+and keys are sealed like any channel destination; the API returns only the
+push service's host and `endpoint_id`, the first 16 hex digits of the
+endpoint's SHA-256, so a browser can find its own card. Encryption (RFC 8291,
+aes128gcm, padded to one 1024-byte record) and the VAPID signature (RFC 8292)
+come from `github.com/SherClockHolmes/webpush-go` (owner decision D25), whose
+one request is sent through the webhook's pinned, no-redirect client, only to
+the endpoint's host and only to addresses ntfy's stricter public rule admits
+(no site-local, reserved or zoned IPv6). The VAPID audience is the endpoint's
+HTTPS origin, an explicit `:443` dropped. The VAPID key pair is created on
+first use, only while every outbox's claim reserve stays free; the private key
+is sealed under a context naming the public key and checked against it on
+load. The payload is `{v, title, body, incident, at}`: urgency and condition,
+device name, incident number and the time the notice was queued; the
+`Urgency` header (high, normal, low) is the one plain-text signal of urgency.
+A 404 or 410 removes the subscription and its queue instead of retrying, also
+after a test whose caller has gone, and the newest four removals are kept for
+the Delivery tab. When notices must be shed for space, a queue whose oldest
+notice has already failed goes before an equally long healthy one. A portable
+restore removes every push subscription. The service worker shows a push as a
+notification timed at `at`, and on a click focuses a window already at
+`/alerts?incident=N` or opens a new one, never navigating an open window; the
+handler stores and fetches nothing (the browser may load the app icon). Turning
+push on always makes a fresh browser subscription, and the browser ends only
+the subscription the controller deleted. The demo build replaces
+`src/lib/push.ts` and never registers the worker.
+
 Schema 32 adds the association history of Phase 13 (owner decision D21):
 `association_events` keeps hostapd connect, disconnect and roam transitions
 (router log time, client, access point and interface, the access point left

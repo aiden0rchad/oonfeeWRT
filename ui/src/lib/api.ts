@@ -10,7 +10,7 @@
 //    session and lets the app fall back to the sign-in screen rather than
 //    leaving a logged-out page showing stale data.
 
-import type { AlertChannel, AlertChannelInput, AlertDelivery, AlertResponse, AlertRule, AlertRuleInput, PrivateNtfy } from './alerts'
+import type { AlertChannel, AlertChannelInput, AlertDelivery, AlertResponse, AlertRule, AlertRuleInput, PrivateNtfy, PushSubscriptionInput } from './alerts'
 import type { FirmwareInventory, FirmwareResult } from './firmware'
 import type { AdGuardConfig, AdGuardResult, WireGuardResult } from './integrations'
 import { notifyInvalidated, notifyStaged } from './stagedChanges'
@@ -2390,6 +2390,11 @@ export const api = {
   /** One explicit test send, enabled or not; never queued or retried, and it changes nothing about the channel. A
    *  refused or failed send resolves with `sent: false` and the destination's answer; a controller fault rejects. */
   testAlertChannel: (id: number) => post<{ sent: boolean; error: string }>(`/alerts/channels/${id}/test`, {}),
+  /** The controller's VAPID public key, created on first use. Nothing is sent. */
+  pushKey: () => post<{ public_key: string }>('/alerts/push/key', {}),
+  /** Stores this browser's subscription as a channel, on; the same endpoint again is the same channel. Nothing is sent.
+   *  Unsubscribing is `deleteAlertChannel`, which deletes the stored endpoint and keys. */
+  subscribePush: (input: PushSubscriptionInput) => post<AlertChannel>('/alerts/push/subscriptions', input),
   /** Needs a recent `reauthenticate`; the change is audited. `changed` is false when the setting already had the
    * requested value (another session set it), and then nothing was written or audited. */
   setPrivateNtfy: (allowed: boolean) => request<PrivateNtfy & { changed: boolean }>('/alerts/private-ntfy', { method: 'PUT', body: JSON.stringify({ allowed }) }),

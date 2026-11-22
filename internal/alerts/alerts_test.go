@@ -20,41 +20,53 @@ import (
 
 // memoryRepository is the manager's store in these tests. It is safe for the
 // tick goroutines and the test to use at once; failSaves makes that many of
-// the next saves fail, then saves work again.
+// the next saves fail, then saves work again. Like the SQLite store, it
+// refuses a read or a write on a context that is already done; saved, when
+// set, sees the context of each write that is about to commit.
 type memoryRepository struct {
 	mu        sync.Mutex
 	raw       []byte
 	failSaves int
 	audits    []Audit
+	saved     func(context.Context)
 }
 
-func (r *memoryRepository) LoadAlertState(context.Context) (PersistentState, error) {
+func (r *memoryRepository) LoadAlertState(ctx context.Context) (PersistentState, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var state PersistentState
+	if err := ctx.Err(); err != nil {
+		return state, err
+	}
 	if len(r.raw) != 0 {
 		return state, json.Unmarshal(r.raw, &state)
 	}
 	return state, nil
 }
-func (r *memoryRepository) SaveAlertState(_ context.Context, state PersistentState) error {
+func (r *memoryRepository) SaveAlertState(ctx context.Context, state PersistentState) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.saveLocked(state)
+	return r.saveLocked(ctx, state)
 }
-func (r *memoryRepository) saveLocked(state PersistentState) error {
+func (r *memoryRepository) saveLocked(ctx context.Context, state PersistentState) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if r.failSaves > 0 {
 		r.failSaves--
 		return errors.New("fixture persistence failure")
+	}
+	if r.saved != nil {
+		r.saved(ctx)
 	}
 	var err error
 	r.raw, err = json.Marshal(state)
 	return err
 }
-func (r *memoryRepository) SaveAlertStateAudited(_ context.Context, state PersistentState, audit Audit) error {
+func (r *memoryRepository) SaveAlertStateAudited(ctx context.Context, state PersistentState, audit Audit) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.saveLocked(state); err != nil {
+	if err := r.saveLocked(ctx, state); err != nil {
 		return err
 	}
 	r.audits = append(r.audits, audit)

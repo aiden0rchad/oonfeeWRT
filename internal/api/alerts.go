@@ -243,6 +243,40 @@ func (s *Server) handleSetPrivateNtfy(w http.ResponseWriter, r *http.Request) {
 	}{view, changed})
 }
 
+// handleAlertPushKey returns the controller's VAPID public key, which a browser needs to subscribe, creating the key
+// pair on first use. It is a POST because that first use writes the sealed private key. Nothing is sent.
+func (s *Server) handleAlertPushKey(w http.ResponseWriter, r *http.Request) {
+	key, err := s.Alerts.PushKey(r.Context())
+	if errors.Is(err, alerts.ErrConflict) {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not create the push key: check that the controller keyring is available")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"public_key": key})
+}
+
+// handleSubscribeAlertPush stores this browser's push subscription as a channel of its own: 201 when it is new, 200
+// when the controller already had it. Nothing is sent; Send test on its card is the only send outside an incident.
+// Unsubscribing is DELETE /api/v1/alerts/channels/{id}, which deletes the stored endpoint and keys.
+func (s *Server) handleSubscribeAlertPush(w http.ResponseWriter, r *http.Request) {
+	var request alerts.PushSubscriptionRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	channel, created, err := s.Alerts.SubscribePush(r.Context(), request)
+	if !writeAlertChannelErr(w, err) {
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, channel)
+}
+
 // writeAlertChannelErr answers a failed channel write and reports whether err was nil. Only an InputError's text
 // is shown: it names the field and holds no secret.
 func writeAlertChannelErr(w http.ResponseWriter, err error) bool {

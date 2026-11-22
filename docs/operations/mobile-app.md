@@ -59,6 +59,15 @@ credentials. API requests, mutations, assets, and other origins are not
 intercepted by its offline-navigation handler. There is no offline controller
 or background management mode.
 
+If an Owner turns on [browser push alerts](../guide/alerts.md#browser-push-notifications),
+the same worker shows each push as a notification, with the time the notice
+was queued, and on a click brings forward a window already showing that
+incident or opens a new one. It stores nothing from a push and makes no
+request of its own to show it; the browser loads the app icon from the
+controller when it can. On iPhone and iPad, Web Push is offered only to the
+app added to the Home Screen and opened from there, on iOS 16.4 or later;
+this has not been tried on a real device.
+
 ## Upgrades and removal
 
 Update the controller normally. Its embedded UI, service worker, and manifest

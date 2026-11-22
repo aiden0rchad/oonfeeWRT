@@ -54,6 +54,8 @@ func (t ChannelTransport) Send(ctx context.Context, target ChannelTarget, n Noti
 		return t.sendNtfy(ctx, target, n)
 	case ChannelTelegram:
 		return t.sendTelegram(ctx, target, n)
+	case ChannelPush:
+		return t.sendPush(ctx, target, n)
 	}
 	return DeliveryError("Unknown channel kind.")
 }
