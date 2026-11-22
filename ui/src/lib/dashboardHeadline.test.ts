@@ -71,19 +71,24 @@ describe('headline rules, first match wins', () => {
     expect(summaryOnly.sentence).toBe('1 of 6 devices is offline.')
   })
 
-  it('rule 4, api.alerts: names the firing rule and its device', () => {
+  it('rule 4, api.alerts: names the most urgent firing rule or open incident, in its urgency colour', () => {
     const result = line({
-      alerts: alertResponse({ evaluated_at: now / 1000, rules: [{ ...rule(1, 'firing', 'High WAN latency'), device_id: 1 }] }),
+      alerts: alertResponse({ evaluated_at: now / 1000, rules: [{ ...rule(1, 'firing', 'High WAN latency', 'warning'), device_id: 1 }] }),
       devices: [device(1, { name: 'Studio gateway' })],
     })
-    expect(result).toMatchObject({ rule: 4, sentence: 'High WAN latency on Studio gateway.', tone: 'warning' })
+    expect(result).toMatchObject({ rule: 4, sentence: 'Warning: High WAN latency on Studio gateway.', tone: 'warning' })
+    // A critical incident outranks an info rule listed before it.
+    const mixed = line({ alerts: alertResponse({ evaluated_at: now / 1000, rules: [rule(1, 'firing', 'Memory', 'info')], incidents: [incident(2, 9, 'firing', 'critical')] }) })
+    expect(mixed).toMatchObject({ rule: 4, sentence: 'Critical: rule-9 on device-1.', tone: 'critical' })
+    const info = line({ alerts: alertResponse({ evaluated_at: now / 1000, rules: [rule(1, 'firing', 'Memory', 'info')] }) })
+    expect(info).toMatchObject({ rule: 4, tone: 'accent' })
   })
 
   it('rule 4, api.alerts: an open incident, and incidents the server only counted, also match', () => {
     const open = line({ alerts: alertResponse({ evaluated_at: now / 1000, incidents: [incident(1, 9)] }) })
-    expect(open).toMatchObject({ rule: 4, sentence: 'rule-9 on device-1.' })
+    expect(open).toMatchObject({ rule: 4, sentence: 'Critical: rule-9 on device-1.' })
     const counted = line({ alerts: alertResponse({ evaluated_at: now / 1000, counts: { open_incidents: 3 } }) })
-    expect(counted).toMatchObject({ rule: 4, sentence: '3 incidents are open.' })
+    expect(counted).toMatchObject({ rule: 4, sentence: '3 incidents are open; urgency not known.', tone: 'critical' })
   })
 
   it('rule 5, invalidGateways and management_mode_error: says writes are blocked', () => {
@@ -295,7 +300,7 @@ describe('headline before the alert rules have answered', () => {
       ...invalid,
       alerts: alertResponse({ evaluated_at: now / 1000, rules: [{ ...rule(1, 'firing', 'High WAN latency'), device_id: 1 }] }),
     })
-    expect(firing).toMatchObject({ rule: 4, sentence: 'High WAN latency on Studio gateway.' })
+    expect(firing).toMatchObject({ rule: 4, sentence: 'Critical: High WAN latency on Studio gateway.' })
     expect(firing.more).toBe('and 1 more thing needs attention')
   })
 

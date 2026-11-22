@@ -68,7 +68,7 @@ func testManager(t *testing.T) (*Manager, *memoryRepository, *Evidence, *int64) 
 }
 
 func ruleConfig() Config {
-	return Config{Name: "Gateway offline", Condition: "device_offline", DeviceID: 1, HoldSeconds: 60, CooldownSeconds: 600, Enabled: true}
+	return Config{Name: "Gateway offline", Condition: "device_offline", DeviceID: 1, HoldSeconds: 60, CooldownSeconds: 600, Urgency: UrgencyCritical, Enabled: true}
 }
 
 func mustTick(t *testing.T, manager *Manager) {
@@ -80,7 +80,7 @@ func mustTick(t *testing.T, manager *Manager) {
 
 func TestSustainedConditionUnknownAndRecovery(t *testing.T) {
 	m, _, e, now := testManager(t)
-	if _, err := m.SaveRule(context.Background(), 0, ruleConfig(), "fixture-identity"); err != nil {
+	if _, err := m.SaveRule(context.Background(), 0, ruleConfig(), identityOf("fixture-identity")); err != nil {
 		t.Fatal(err)
 	}
 	mustTick(t, m)
@@ -117,7 +117,7 @@ func TestRetainedWANPointCannotSatisfyHoldAndMissingBucketResets(t *testing.T) {
 	config := ruleConfig()
 	config.Condition, config.Threshold, config.HoldSeconds = "wan_latency", 100, 300
 	e.Value, e.MaxGap = 200, 300
-	if _, err := m.SaveRule(context.Background(), 0, config, "fixture-identity"); err != nil {
+	if _, err := m.SaveRule(context.Background(), 0, config, identityOf("fixture-identity")); err != nil {
 		t.Fatal(err)
 	}
 	for range 6 {
@@ -167,7 +167,7 @@ func TestCooldownSurvivesManagerRestartAndStopsRepeatFlood(t *testing.T) {
 		return nil
 	}
 	m.Send = sender
-	if _, err := m.SaveRule(context.Background(), 0, ruleConfig(), "fixture-identity"); err != nil {
+	if _, err := m.SaveRule(context.Background(), 0, ruleConfig(), identityOf("fixture-identity")); err != nil {
 		t.Fatal(err)
 	}
 	mustTick(t, m)
@@ -214,7 +214,7 @@ func TestPersistenceFailurePreventsSendAndTransportFailureIsRedacted(t *testing.
 	if _, err := m.SetDelivery(context.Background(), DeliveryRequest{Enabled: true, URL: &url}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.SaveRule(context.Background(), 0, ruleConfig(), "fixture"); err != nil {
+	if _, err := m.SaveRule(context.Background(), 0, ruleConfig(), identityOf("fixture")); err != nil {
 		t.Fatal(err)
 	}
 	mustTick(t, m)
@@ -252,7 +252,7 @@ func TestPersistenceFailurePreventsSendAndTransportFailureIsRedacted(t *testing.
 func TestActiveRuleCanDisableWithoutClaimingRecovery(t *testing.T) {
 	m, _, e, now := testManager(t)
 	config := ruleConfig()
-	rule, err := m.SaveRule(context.Background(), 0, config, "fixture")
+	rule, err := m.SaveRule(context.Background(), 0, config, identityOf("fixture"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestActiveRuleCanDisableWithoutClaimingRecovery(t *testing.T) {
 	e.ObservedAt = *now
 	mustTick(t, m)
 	config.Enabled = false
-	if _, err := m.SaveRule(context.Background(), rule.ID, config, "fixture"); err != nil {
+	if _, err := m.SaveRule(context.Background(), rule.ID, config, identityOf("fixture")); err != nil {
 		t.Fatal(err)
 	}
 	list, _ := m.List(context.Background())
@@ -269,7 +269,7 @@ func TestActiveRuleCanDisableWithoutClaimingRecovery(t *testing.T) {
 		t.Fatal("disabling a rule implied recovery")
 	}
 	config.DeviceID = 2
-	if _, err := m.SaveRule(context.Background(), rule.ID, config, "different"); !errors.Is(err, ErrConflict) {
+	if _, err := m.SaveRule(context.Background(), rule.ID, config, identityOf("different")); !errors.Is(err, ErrConflict) {
 		t.Fatal("active rule was retargeted")
 	}
 }
@@ -282,7 +282,7 @@ func TestDisablingRuleCancelsOnlyItsPendingRetryWithoutRecoveryOrReplay(t *testi
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := m.SaveRule(ctx, 0, ruleConfig(), "fixture"); err != nil {
+		if _, err := m.SaveRule(ctx, 0, ruleConfig(), identityOf("fixture")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -304,7 +304,7 @@ func TestDisablingRuleCancelsOnlyItsPendingRetryWithoutRecoveryOrReplay(t *testi
 	}
 	config := ruleConfig()
 	config.Enabled = false
-	if _, err := m.SaveRule(ctx, 1, config, "fixture"); err != nil {
+	if _, err := m.SaveRule(ctx, 1, config, identityOf("fixture")); err != nil {
 		t.Fatal(err)
 	}
 	state, _ = repository.LoadAlertState(ctx)
@@ -320,7 +320,7 @@ func TestDisablingRuleCancelsOnlyItsPendingRetryWithoutRecoveryOrReplay(t *testi
 		t.Fatalf("disabled rule retried after restart: %v", sends)
 	}
 	config.Enabled = true
-	if _, err := restarted.SaveRule(ctx, 1, config, "fixture"); err != nil {
+	if _, err := restarted.SaveRule(ctx, 1, config, identityOf("fixture")); err != nil {
 		t.Fatal(err)
 	}
 	*now += 60
@@ -341,8 +341,8 @@ func TestBelowPlanRetryIsDroppedOnceItsTestIsStale(t *testing.T) {
 	if _, err := m.SetDelivery(ctx, DeliveryRequest{Enabled: true, URL: &url}); err != nil {
 		t.Fatal(err)
 	}
-	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Enabled: true}
-	if _, err := m.SaveRule(ctx, 0, config, ControllerHostIdentity); err != nil {
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Urgency: UrgencyWarning, Enabled: true}
+	if _, err := m.SaveRule(ctx, 0, config, identityOf(ControllerHostIdentity)); err != nil {
 		t.Fatal(err)
 	}
 	sends := 0
@@ -382,8 +382,8 @@ func TestBelowPlanNoticeCarriesTheTestCurrentWhenSent(t *testing.T) {
 	if _, err := m.SetDelivery(ctx, DeliveryRequest{Enabled: true, URL: &url}); err != nil {
 		t.Fatal(err)
 	}
-	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Enabled: true}
-	if _, err := m.SaveRule(ctx, 0, config, ControllerHostIdentity); err != nil {
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Urgency: UrgencyWarning, Enabled: true}
+	if _, err := m.SaveRule(ctx, 0, config, identityOf(ControllerHostIdentity)); err != nil {
 		t.Fatal(err)
 	}
 	var sent []Notification
@@ -454,8 +454,8 @@ func TestBelowPlanNoticeCarriesTheTestCurrentWhenSent(t *testing.T) {
 func TestBelowPlanTransitionsWithinOneSecond(t *testing.T) {
 	m, repository, e, now := testManager(t)
 	ctx := context.Background()
-	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Enabled: true}
-	if _, err := m.SaveRule(ctx, 0, config, ControllerHostIdentity); err != nil {
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Urgency: UrgencyWarning, Enabled: true}
+	if _, err := m.SaveRule(ctx, 0, config, identityOf(ControllerHostIdentity)); err != nil {
 		t.Fatal(err)
 	}
 	e.MaxGap, e.ObservedAt = SpeedEvidenceMaxAge, *now
@@ -486,8 +486,8 @@ func TestBelowPlanTransitionsWithinOneSecond(t *testing.T) {
 func TestExclusiveWriteWaitsForTheTickInProgress(t *testing.T) {
 	m, repository, e, _ := testManager(t)
 	ctx := context.Background()
-	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Enabled: true}
-	if _, err := m.SaveRule(ctx, 0, config, ControllerHostIdentity); err != nil {
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Urgency: UrgencyWarning, Enabled: true}
+	if _, err := m.SaveRule(ctx, 0, config, identityOf(ControllerHostIdentity)); err != nil {
 		t.Fatal(err)
 	}
 	e.Value, e.MaxGap = 60, SpeedEvidenceMaxAge
@@ -533,8 +533,8 @@ func TestExclusiveWriteDoesNotWaitForAWebhook(t *testing.T) {
 	if _, err := m.SetDelivery(ctx, DeliveryRequest{Enabled: true, URL: &url}); err != nil {
 		t.Fatal(err)
 	}
-	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Enabled: true}
-	if _, err := m.SaveRule(ctx, 0, config, ControllerHostIdentity); err != nil {
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Urgency: UrgencyWarning, Enabled: true}
+	if _, err := m.SaveRule(ctx, 0, config, identityOf(ControllerHostIdentity)); err != nil {
 		t.Fatal(err)
 	}
 	e.Value, e.MaxGap, e.Sequence = 60, SpeedEvidenceMaxAge, 1
@@ -573,8 +573,8 @@ func speedFixture(t *testing.T) (*Manager, *memoryRepository, *Evidence, *int64)
 	if _, err := m.SetDelivery(context.Background(), DeliveryRequest{Enabled: true, URL: &url}); err != nil {
 		t.Fatal(err)
 	}
-	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Enabled: true}
-	if _, err := m.SaveRule(context.Background(), 0, config, ControllerHostIdentity); err != nil {
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Urgency: UrgencyWarning, Enabled: true}
+	if _, err := m.SaveRule(context.Background(), 0, config, identityOf(ControllerHostIdentity)); err != nil {
 		t.Fatal(err)
 	}
 	e.Value, e.MaxGap, e.Source, e.Sequence, e.PlanRevision = 60, SpeedEvidenceMaxAge, "test-a", 1, 7
@@ -678,7 +678,7 @@ func TestClaimLeftByAStoppedControllerIsRetriedUncounted(t *testing.T) {
 	if _, err := m.SetDelivery(ctx, DeliveryRequest{Enabled: true, URL: &url}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.SaveRule(ctx, 0, ruleConfig(), "fixture"); err != nil {
+	if _, err := m.SaveRule(ctx, 0, ruleConfig(), identityOf("fixture")); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.evaluateRules(ctx); err != nil {
@@ -760,7 +760,7 @@ func TestDisablingRecoveredRuleCancelsPendingRecoveryDelivery(t *testing.T) {
 	if _, err := m.SetDelivery(ctx, DeliveryRequest{Enabled: true, URL: &url}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.SaveRule(ctx, 0, ruleConfig(), "fixture"); err != nil {
+	if _, err := m.SaveRule(ctx, 0, ruleConfig(), identityOf("fixture")); err != nil {
 		t.Fatal(err)
 	}
 	m.Send = func(_ context.Context, _, _ string, notification Notification) error {
@@ -778,7 +778,7 @@ func TestDisablingRecoveredRuleCancelsPendingRecoveryDelivery(t *testing.T) {
 	mustTick(t, m)
 	config := ruleConfig()
 	config.Enabled = false
-	if _, err := m.SaveRule(ctx, 1, config, "fixture"); err != nil {
+	if _, err := m.SaveRule(ctx, 1, config, identityOf("fixture")); err != nil {
 		t.Fatal(err)
 	}
 	state, _ := repository.LoadAlertState(ctx)
@@ -914,4 +914,233 @@ func TestOpenIncidentCountIncludesRowsOutsideNewestHundred(t *testing.T) {
 	if err != nil || len(list.Incidents) != 100 || list.Counts.OpenIncidents != 1 {
 		t.Fatalf("bounded page lost full count: %+v %v", list, err)
 	}
+}
+
+func TestMemoryIncidentCarriesItsCategoryAndUrgencyAndOnlyFreshEvidenceResolvesIt(t *testing.T) {
+	m, _, e, now := testManager(t)
+	ctx := context.Background()
+	url := "https://hooks.example.com/alerts"
+	if _, err := m.SetDelivery(ctx, DeliveryRequest{Enabled: true, URL: &url}); err != nil {
+		t.Fatal(err)
+	}
+	var payloads []string
+	m.Send = func(_ context.Context, _, _ string, n Notification) error {
+		raw, err := json.Marshal(n) // what SendWebhook posts
+		payloads = append(payloads, string(raw))
+		return err
+	}
+	config := Config{Name: "Memory", Condition: MemoryUse, DeviceID: 1, Threshold: 90, HoldSeconds: 300, CooldownSeconds: 600, Urgency: UrgencyInfo, Enabled: true}
+	rule, err := m.SaveRule(ctx, 0, config, identityOf("fixture"))
+	if err != nil || rule.Category != CategorySystem {
+		t.Fatalf("saved rule: %+v %v", rule, err)
+	}
+	e.Value, e.MaxGap = 95, 300
+	// Evaluation runs every minute; the evidence is a new five-minute bucket.
+	bucket := func() {
+		for range 5 {
+			*now += 60
+			mustTick(t, m)
+		}
+		e.ObservedAt = *now
+		mustTick(t, m)
+	}
+	mustTick(t, m)
+	bucket()
+	list, _ := m.List(ctx)
+	if list.Rules[0].State != "firing" || list.Incidents[0].Category != CategorySystem || list.Incidents[0].Urgency != UrgencyInfo {
+		t.Fatalf("memory incident: %+v", list)
+	}
+	if len(payloads) != 1 || !strings.Contains(payloads[0], `"category":"system"`) || !strings.Contains(payloads[0], `"urgency":"info"`) {
+		t.Fatalf("firing payload: %v", payloads)
+	}
+	// A share above 100 % is not a reading, and missing evidence is not one
+	// either: neither resolves the incident.
+	for _, step := range []func(){func() { e.Value = 101 }, func() { e.Value, e.Known = 50, false }} {
+		step()
+		bucket()
+		list, _ = m.List(ctx)
+		if list.Rules[0].State != "unknown" || list.Incidents[0].State != "firing" {
+			t.Fatalf("invalid or missing evidence resolved the incident: %+v", list)
+		}
+	}
+	e.Known = true
+	bucket()
+	list, _ = m.List(ctx)
+	if list.Incidents[0].State != "resolved" || len(payloads) != 2 || !strings.Contains(payloads[1], `"urgency":"info"`) {
+		t.Fatalf("fresh recovery: %+v %v", list, payloads)
+	}
+}
+
+func TestUrgencyAndMemoryThresholdBounds(t *testing.T) {
+	memory := Config{Name: "Memory", Condition: MemoryUse, DeviceID: 1, Threshold: 90, HoldSeconds: 300, CooldownSeconds: 600, Urgency: UrgencyWarning}
+	if err := memory.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, edit := range []func(*Config){
+		func(c *Config) { c.Threshold = 0 },
+		func(c *Config) { c.Threshold = -1 },
+		// A share never exceeds 100 %, so a rule above 100 could never fire.
+		func(c *Config) { c.Threshold = 100 },
+		func(c *Config) { c.Urgency = "" },
+		func(c *Config) { c.Urgency = "Critical" },
+		func(c *Config) { c.DeviceID = 0 },
+		func(c *Config) { c.HoldSeconds = 0 },
+	} {
+		c := memory
+		edit(&c)
+		if err := c.Validate(); err == nil {
+			t.Fatalf("invalid config accepted: %+v", c)
+		}
+	}
+	for _, threshold := range []float64{0.005, 99.99} {
+		c := memory
+		c.Threshold = threshold
+		if err := c.Validate(); err != nil {
+			t.Fatalf("%v %% rejected: %v", threshold, err)
+		}
+	}
+}
+
+// Stored five-minute buckets are published a little after they end, while
+// evaluation runs on its own minute timer. An evaluation in between still
+// sees the previous bucket, which must neither restart the hold nor bridge a
+// bucket that was never written.
+func TestBucketHoldSurvivesPublicationDelayButNotAMissingBucket(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		m, _, e, now := testManager(t)
+		config := Config{Name: "Memory", Condition: MemoryUse, DeviceID: 1, Threshold: 90, HoldSeconds: 600, CooldownSeconds: 600, Urgency: UrgencyWarning, Enabled: true}
+		if _, err := m.SaveRule(context.Background(), 0, config, identityOf("fixture")); err != nil {
+			t.Fatal(err)
+		}
+		const first = 9900 // a bucket end
+		// Before the first high bucket the device read normal.
+		e.Value, e.MaxGap, e.MaxAge, e.ObservedAt = 50, 300, 600, first-300
+		// Each bucket: one evaluation 2 s after it ends, before it is
+		// published, then it is published and evaluated every minute. In the
+		// skip case the middle bucket is never written and the one after it is
+		// published exactly at its end, while the first is still within MaxAge
+		// (600 s old): only the 600 s step between the two buckets, longer than
+		// MaxGap, can restart the hold.
+		for end := int64(first); end <= first+600; end += 300 {
+			late := skip && end == first+600
+			if late {
+				e.Value, e.ObservedAt = 95, end
+			}
+			*now = end + 2
+			if late {
+				*now = end
+			}
+			mustTick(t, m)
+			if !skip || end != first+300 {
+				e.Value, e.ObservedAt = 95, end
+			}
+			for offset := int64(32); offset < 300; offset += 60 {
+				*now = end + offset
+				mustTick(t, m)
+			}
+		}
+		list, _ := m.List(context.Background())
+		rule := list.Rules[0]
+		if !skip && (rule.State != "firing" || len(list.Incidents) != 1) {
+			t.Fatalf("uninterrupted buckets did not satisfy the hold: %+v", rule)
+		}
+		if skip && (rule.State != "pending" || rule.Since == nil || *rule.Since != first+600 || len(list.Incidents) != 0) {
+			t.Fatalf("a missing bucket was bridged: %+v", rule)
+		}
+	}
+}
+
+func TestUpgradeTakesEachRecordsOwnClassAndValidationKeepsThemLinked(t *testing.T) {
+	// Before urgency existed, a rule that had moved from device offline to
+	// WAN latency kept its recovered offline incident and a queued notice.
+	s := PersistentState{
+		NextRuleID: 1, NextIncidentID: 2,
+		Rules: []RuleRecord{{Rule: Rule{Config: Config{Name: "Gateway", Condition: "wan_latency", DeviceID: 1, Threshold: 80, HoldSeconds: 300, CooldownSeconds: 600, Enabled: true},
+			ID: 1, State: "firing"}, TargetIdentity: "fixture", IncidentID: 2}},
+		Incidents: []Incident{
+			{ID: 1, RuleID: 1, RuleName: "Gateway", DeviceID: 1, Condition: "device_offline", State: "resolved", StartedAt: 100, ResolvedAt: ptr(int64(200))},
+			{ID: 2, RuleID: 1, RuleName: "Gateway", DeviceID: 1, Condition: "wan_latency", State: "firing", StartedAt: 300},
+		},
+	}
+	s.Queue = []QueuedDelivery{{Notification: Notification{EventID: "oonfeewrt-alert-1-resolved", Event: "resolved", At: 200, Incident: s.Incidents[0]}, ExpiresAt: 2000}}
+	UpgradeState(&s)
+	if err := ValidatePersistentState(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Incidents[0]; got.Category != CategoryDevice || got.Urgency != UrgencyCritical {
+		t.Fatalf("recovered incident took its rule's later class: %+v", got)
+	}
+	if got := s.Queue[0].Notification.Incident; got.Category != CategoryDevice || got.Urgency != UrgencyCritical {
+		t.Fatalf("queued notice: %+v", got)
+	}
+	for name, edit := range map[string]func(*PersistentState){
+		"open incident urgency differs from its rule":     func(s *PersistentState) { s.Incidents[1].Urgency = UrgencyInfo },
+		"queued notice urgency differs from its incident": func(s *PersistentState) { s.Queue[0].Notification.Incident.Urgency = UrgencyInfo },
+	} {
+		c := s
+		c.Incidents = append([]Incident(nil), s.Incidents...)
+		c.Queue = append([]QueuedDelivery(nil), s.Queue...)
+		edit(&c)
+		if ValidatePersistentState(c) == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+	}
+	// A recovered incident keeps the class it opened with after its rule's urgency changes.
+	c := s
+	c.Rules = append([]RuleRecord(nil), s.Rules...)
+	c.Rules[0].IncidentID, c.Rules[0].Urgency = 0, UrgencyInfo
+	c.Incidents = append([]Incident(nil), s.Incidents...)
+	c.Incidents[1].State, c.Incidents[1].ResolvedAt = "resolved", ptr(int64(400))
+	if err := ValidatePersistentState(c); err != nil {
+		t.Fatalf("recovered snapshot rejected: %v", err)
+	}
+}
+
+func TestAnActiveRulesUrgencyCannotChangeUnderItsOpenIncident(t *testing.T) {
+	m, _, e, now := testManager(t)
+	config := ruleConfig()
+	rule, err := m.SaveRule(context.Background(), 0, config, identityOf("fixture"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTick(t, m)
+	*now += 60
+	e.ObservedAt = *now
+	mustTick(t, m)
+	config.Urgency = UrgencyInfo
+	if _, err := m.SaveRule(context.Background(), rule.ID, config, identityOf("fixture")); !errors.Is(err, ErrConflict) {
+		t.Fatalf("urgency changed under an open incident: %v", err)
+	}
+	// The evidence goes missing: the rule stops saying firing, but its
+	// incident is still open, and the view still names it, including in the
+	// answer to an Enabled-only save.
+	e.Known = false
+	*now += 60
+	mustTick(t, m)
+	list, _ := m.List(context.Background())
+	open := list.Rules[0].OpenIncidentID
+	if list.Rules[0].State != "unknown" || open == nil || *open != list.Incidents[0].ID || list.Incidents[0].State != "firing" {
+		t.Fatalf("rule %+v, incidents %+v", list.Rules[0], list.Incidents)
+	}
+	config.Urgency, config.Enabled = UrgencyCritical, false
+	saved, err := m.SaveRule(context.Background(), rule.ID, config, identityOf("fixture"))
+	if err != nil || saved.OpenIncidentID == nil || *saved.OpenIncidentID != *open {
+		t.Fatalf("enabled-only save: %+v %v", saved, err)
+	}
+	// The Enabled-only write changes nothing else, and the incident stays open through it.
+	enabled, err := m.SetRuleEnabled(context.Background(), rule.ID, true)
+	list, _ = m.List(context.Background())
+	if err != nil || !enabled.Enabled || enabled.Urgency != UrgencyCritical || enabled.OpenIncidentID == nil || *enabled.OpenIncidentID != *open || list.Incidents[0].State != "firing" {
+		t.Fatalf("set enabled: %+v %v, incidents %+v", enabled, err, list.Incidents)
+	}
+	if _, err := m.SetRuleEnabled(context.Background(), 99, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing rule: %v", err)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// identityOf resolves every device ID to identity, as if one adopted device answered them all.
+func identityOf(identity string) TargetResolver {
+	return func(int64) (string, error) { return identity, nil }
 }

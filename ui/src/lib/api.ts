@@ -2214,6 +2214,9 @@ export const api = {
   saveAlertRule: (rule: AlertRuleInput, id?: number) => id == null
     ? post<AlertRule>('/alerts/rules', rule)
     : request<AlertRule>(`/alerts/rules/${id}`, { method: 'PUT', body: JSON.stringify(rule) }),
+  /** Changes only Enabled, against the rule as the controller holds it, never writing back other settings. */
+  setAlertRuleEnabled: (id: number, enabled: boolean) =>
+    request<AlertRule>(`/alerts/rules/${id}/enabled`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
   deleteAlertRule: (id: number) => del<{ deleted: boolean }>(`/alerts/rules/${id}`),
   saveAlertDelivery: (settings: { enabled: boolean; url?: string; bearer_token?: string }) => post<AlertDelivery>('/alerts/delivery', settings),
   setupState: () => get<{ needs_setup: boolean }>('/setup'),

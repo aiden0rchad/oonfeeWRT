@@ -651,7 +651,9 @@ describe('App session boundaries', () => {
       const insights = await screen.findByRole('button', { name: 'Insights' })
       await waitFor(() => expect(insights.querySelector('.app-nav-alert-dot')).toBeTruthy())
       expect(insights.getAttribute('aria-describedby')).toBe('insights-incident-status')
-      expect(document.getElementById('insights-incident-status')?.textContent).toBe('2 alert incidents are open')
+      // The two open incidents are only counted, not listed, so their urgency is not known and is said so.
+      expect(document.getElementById('insights-incident-status')?.textContent).toBe('2 alert incidents are open; urgency not known')
+      expect(insights.querySelector('.app-nav-alert-dot')?.getAttribute('data-tone')).toBe('critical')
       // Below 720 px the rail is a closed drawer: the button that opens it carries the same mark and description.
       const menu = screen.getByRole('button', { name: 'Open navigation' })
       expect(menu.querySelector('.app-nav-alert-dot')).toBeTruthy()

@@ -1,3 +1,4 @@
+import { urgencyOf, urgencyRank } from './alerts'
 import type { AlertResponse } from './alerts'
 import type { Dashboard, Device } from './api'
 import { alertRows, eventText, invalidGateways, missingWAN } from './dashboardFacts'
@@ -22,9 +23,13 @@ export type AttentionGroup = 'alerts' | 'devices' | 'logs'
 export interface AttentionItem {
   key: string
   kind: 'wan' | 'rule' | 'incident' | 'incident-count' | 'offline' | 'offline-count' | 'config' | 'event'
-  /** The state word printed beside the dot. */
+  /** The state word printed beside the dot; an alert row adds its urgency ("firing, warning"), so the colour is
+   *  never its only carrier. */
   status: string
-  tone: 'critical' | 'warning'
+  /** The dot's colour: an alert row takes its urgency's (info is the accent); every other row is critical or warning. */
+  tone: 'critical' | 'warning' | 'accent'
+  /** An alert row's urgency word ("Warning"); the headline names it. */
+  urgency?: string
   text: string
   group: AttentionGroup
   /** The device whose panel owns the row, when one is known. */
@@ -114,27 +119,39 @@ export function attention({ data, devices, devicesLoaded, alerts, alertsFailed, 
       [gateway.management_mode_error, gateway.function_error])
   }
 
+  // Firing rules and open incidents, most urgent first (a stable sort keeps the server's order within an
+  // urgency), each in its urgency's colour. The headline names the first.
+  const alertItems: { rank: number; item: AttentionItem }[] = []
   const firingRules = (alerts?.rules ?? []).filter((rule) => rule.state === 'firing')
   const firingRuleIDs = new Set(firingRules.map((rule) => rule.id))
+  const alertState = (state: string, urgency: string) => ({
+    status: `${state}, ${urgencyOf(urgency).word.toLocaleLowerCase()}`, tone: urgencyOf(urgency).tone, urgency: urgencyOf(urgency).word,
+  })
+  // What the headline names: the rule, and its device unless the rule's name already says it ("Lab gateway offline"
+  // on Lab gateway), so enlarged text is not spent on it twice.
+  const onDevice = (name: string, device: string | undefined) =>
+    device && !name.toLocaleLowerCase().includes(device.toLocaleLowerCase()) ? `${name} on ${device}` : name
   for (const rule of firingRules) {
+    const rank = urgencyRank(rule.urgency)
+    const state = alertState('firing', rule.urgency)
     if (rule.condition === 'speed_below_plan') {
       // The verdict rests on one test: say when it was measured, so it is not
       // read as the state of the line now.
       const measured = rule.observed_at != null ? `, test of ${dateTime(rule.observed_at)}` : ''
-      items.push({
-        key: `rule:${rule.id}`, kind: 'rule', status: 'firing', tone: 'warning',
+      alertItems.push({ rank, item: {
+        key: `rule:${rule.id}`, kind: 'rule', ...state,
         text: `Alert rule “${rule.name}” is firing, ${vantage}${measured}`, subject: `${rule.name}, ${vantage}${measured}`,
         group: 'alerts', weight: 1,
-      })
+      } })
       continue
     }
     const owner = devices.find((device) => device.id === rule.device_id)
     const on = owner ? deviceName(owner) : undefined
-    items.push({
-      key: `rule:${rule.id}`, kind: 'rule', status: 'firing', tone: 'warning',
-      text: `Alert rule “${rule.name}” is firing`, subject: on ? `${rule.name} on ${on}` : rule.name,
+    alertItems.push({ rank, item: {
+      key: `rule:${rule.id}`, kind: 'rule', ...state,
+      text: `Alert rule “${rule.name}” is firing`, subject: onDevice(rule.name, on),
       device: on, group: 'alerts', weight: 1,
-    })
+    } })
   }
   // An open incident of a rule that is itself listed as firing is the same problem.
   const openIncidents = (alerts?.incidents ?? []).filter((entry) => entry.state === 'firing')
@@ -150,21 +167,27 @@ export function attention({ data, devices, devicesLoaded, alerts, alertsFailed, 
     const waiting = incident.condition === 'speed_below_plan' && owner?.state === 'unknown'
     const awaiting = waiting ? ', awaiting evidence' : ''
     const step = waiting && owner?.reason ? `. ${owner.reason}` : ''
-    items.push({
-      key: `incident:${incident.id}`, kind: 'incident', status: 'open', tone: 'warning',
+    alertItems.push({ rank: urgencyRank(incident.urgency), item: {
+      key: `incident:${incident.id}`, kind: 'incident', ...alertState('open', incident.urgency),
       text: `Open incident “${incident.rule_name}”${where}${awaiting}${step}`,
-      subject: `${incident.rule_name}${where}${awaiting}`, group: 'alerts',
+      subject: `${incident.condition === 'speed_below_plan' ? `${incident.rule_name}${where}` : onDevice(incident.rule_name, incident.device_name)}${awaiting}`, group: 'alerts',
       at: incident.started_at, weight: 1,
-    })
+    } })
   }
+  items.push(...alertItems.sort((a, b) => a.rank - b.rank).map(({ item }) => item))
   // The server counts every open incident but lists only the newest ones. Every
   // visible open row (listed above or folded into its firing rule) is already
-  // accounted for, so only the remainder is added, as one named item.
-  const hiddenOpen = Math.max(0, (alerts?.counts?.open_incidents ?? 0) - openIncidents.length)
+  // accounted for, so only the remainder is added, as one named item. Its
+  // urgency is not known, so it is not played down: it takes the critical colour.
+  // A firing rule always has an open incident; when that incident is older than the newest 100, the rule's row
+  // already stands for it, so it is not counted again here.
+  const listedRuleIDs = new Set(openIncidents.map((incident) => incident.rule_id))
+  const unlistedFiring = firingRules.filter((rule) => !listedRuleIDs.has(rule.id)).length
+  const hiddenOpen = Math.max(0, (alerts?.counts?.open_incidents ?? 0) - openIncidents.length - unlistedFiring)
   if (hiddenOpen > 0) {
     items.push({
-      key: 'incident:hidden', kind: 'incident-count', status: 'open', tone: 'warning',
-      text: `${decimal(hiddenOpen)} more open incident${hiddenOpen === 1 ? '' : 's'} not in the newest 100 shown`,
+      key: 'incident:hidden', kind: 'incident-count', status: 'open', tone: 'critical',
+      text: `${decimal(hiddenOpen)} more open incident${hiddenOpen === 1 ? '' : 's'} not in the newest 100 shown; urgency not known`,
       group: 'alerts', weight: hiddenOpen,
     })
   }

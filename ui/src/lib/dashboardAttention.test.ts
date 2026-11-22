@@ -122,8 +122,15 @@ describe('attention', () => {
 
   it('counts open incidents the server did not list, so a truncated history is never an all-clear', () => {
     const result = list({ alerts: alertResponse({ incidents: [incident(1, 1, 'resolved')], counts: { open_incidents: 1 } }) })
-    expect(texts(result)).toEqual(['1 more open incident not in the newest 100 shown'])
+    expect(texts(result)).toEqual(['1 more open incident not in the newest 100 shown; urgency not known'])
     expect(result.count).toBe(1)
+  })
+
+  it('does not count a firing rule twice when its open incident is older than the newest 100', () => {
+    const result = list({ alerts: alertResponse({ rules: [rule(1, 'firing', 'wan down', 'warning')], incidents: [], counts: { open_incidents: 2 } }) })
+    // One open incident belongs to the firing rule; only the other is unlisted.
+    expect(result.items.map((item) => [item.kind, item.status, item.weight])).toEqual([['rule', 'firing, warning', 1], ['incident-count', 'open', 1]])
+    expect(result.count).toBe(2)
   })
 
   it('adds nothing for the server count when every open incident is already listed', () => {

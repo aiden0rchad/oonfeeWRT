@@ -253,7 +253,8 @@ func TestPrepareResetsPortableAlertContinuity(t *testing.T) {
 		now := int64(10000)
 		state := alerts.PersistentState{NextRuleID: 1, EvaluatedAt: &now, Rules: []alerts.RuleRecord{{
 			Rule: alerts.Rule{ID: 1, Config: alerts.Config{Name: "Gateway", Condition: "device_offline", DeviceID: 1,
-				HoldSeconds: 60, CooldownSeconds: 60, Enabled: true}, State: "pending", Since: &now},
+				HoldSeconds: 60, CooldownSeconds: 60, Urgency: alerts.UrgencyCritical, Enabled: true}, Category: alerts.CategoryDevice,
+				State: "pending", Since: &now},
 			TargetIdentity: "fixture-identity", PendingSince: now, LastEvaluation: now, LastEvidence: now,
 		}}}
 		if err := db.SaveAlertState(context.Background(), state); err != nil {

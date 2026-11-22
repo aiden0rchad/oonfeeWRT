@@ -30,8 +30,65 @@ const (
 	SpeedEvidenceMaxAge = 24 * 60 * 60
 )
 
+// MemoryUse compares a device's stored five-minute memory share
+// (telemetry sys_mem_pct) with a threshold in percent.
+const MemoryUse = "memory_use"
+
+// Urgency ranks a rule and every incident it opens (owner decision D23).
+// It changes how an incident is drawn and ordered, never the hold, cooldown
+// or evidence rules.
+const (
+	UrgencyCritical = "critical"
+	UrgencyWarning  = "warning"
+	UrgencyInfo     = "info"
+)
+
+// The six categories of D23. Wi-Fi, client and port have no condition yet;
+// a rule's category follows from its condition and is never chosen apart
+// from it, so a rule cannot be filed where its evidence does not come from.
+const (
+	CategoryDevice   = "device"
+	CategoryInternet = "internet"
+	CategoryWiFi     = "wifi"
+	CategoryClient   = "client"
+	CategoryPort     = "port"
+	CategorySystem   = "system"
+)
+
+// conditionClasses holds every condition's category and the urgency a rule
+// gets when it was stored before urgency existed. Speed below plan is
+// internet: it judges the line against the plan bought from the provider,
+// and the controller host is only where the test runs from, not the subject.
+var conditionClasses = map[string]struct{ category, urgency string }{
+	"device_offline": {CategoryDevice, UrgencyCritical},
+	"wan_latency":    {CategoryInternet, UrgencyWarning},
+	"wan_loss":       {CategoryInternet, UrgencyWarning},
+	SpeedBelowPlan:   {CategoryInternet, UrgencyWarning},
+	MemoryUse:        {CategorySystem, UrgencyWarning},
+}
+
+// CategoryOf is the category of a condition, empty for an unknown one.
+func CategoryOf(condition string) string { return conditionClasses[condition].category }
+
+// DefaultUrgency is the urgency a rule stored without one migrates to.
+func DefaultUrgency(condition string) string { return conditionClasses[condition].urgency }
+
+func validUrgency(urgency string) bool {
+	return urgency == UrgencyCritical || urgency == UrgencyWarning || urgency == UrgencyInfo
+}
+
 var ErrNotFound = errors.New("alert rule not found")
 var ErrConflict = errors.New("alert rule cannot be changed in its current state")
+
+// ErrTargetGone and ErrTargetNotAdopted are what a TargetResolver returns
+// when no device, or no adopted device, has the ID it was asked about.
+var ErrTargetGone = errors.New("device not found")
+var ErrTargetNotAdopted = errors.New("alert targets must be adopted devices")
+
+// TargetResolver names the identity of the adopted device a device ID names
+// now, or returns ErrTargetGone or ErrTargetNotAdopted. SaveRule calls it
+// under the manager lock, for the rule's stored device and the submitted one.
+type TargetResolver func(deviceID int64) (string, error)
 
 type Config struct {
 	Name            string  `json:"name"`
@@ -40,6 +97,7 @@ type Config struct {
 	Threshold       float64 `json:"threshold"`
 	HoldSeconds     int64   `json:"hold_seconds"`
 	CooldownSeconds int64   `json:"cooldown_seconds"`
+	Urgency         string  `json:"urgency"`
 	Enabled         bool    `json:"enabled"`
 }
 
@@ -71,6 +129,9 @@ func (c Config) Validate() error {
 	if math.IsNaN(c.Threshold) || math.IsInf(c.Threshold, 0) {
 		return errors.New("threshold must be finite")
 	}
+	if !validUrgency(c.Urgency) {
+		return errors.New("urgency must be critical, warning, or info")
+	}
 	switch c.Condition {
 	case "device_offline":
 		if c.Threshold != 0 {
@@ -84,24 +145,50 @@ func (c Config) Validate() error {
 		if c.Threshold <= 0 || c.Threshold > 100 {
 			return errors.New("WAN loss threshold must be greater than zero and at most 100 percent")
 		}
+	case MemoryUse:
+		// A share is at most 100 % and the rule fires above the threshold,
+		// so 100 could never fire.
+		if c.Threshold <= 0 || c.Threshold >= 100 {
+			return errors.New("memory threshold must be greater than zero and below 100 percent")
+		}
 	case SpeedBelowPlan:
 		if c.Threshold < 1 || c.Threshold > 100 {
 			return errors.New("below-plan threshold must be between 1 and 100 percent of the plan")
 		}
 	default:
-		return errors.New("condition must be device_offline, wan_latency, wan_loss, or speed_below_plan")
+		return errors.New("condition must be device_offline, wan_latency, wan_loss, memory_use, or speed_below_plan")
 	}
 	return nil
 }
 
 type Rule struct {
 	Config
+	// Category follows from Condition (CategoryOf); it is not part of Config
+	// because no request chooses it.
+	Category   string   `json:"category"`
 	ID         int64    `json:"id"`
 	State      string   `json:"state"`
 	Since      *int64   `json:"since"`
 	Value      *float64 `json:"value"`
 	ObservedAt *int64   `json:"observed_at"`
 	Reason     string   `json:"reason"`
+}
+
+// RuleView is a rule as the API returns it. OpenIncidentID names the rule's
+// open incident, null when it has none: while it is set only Enabled may
+// change, even when the incident is older than the newest 100 listed.
+type RuleView struct {
+	Rule
+	OpenIncidentID *int64 `json:"open_incident_id"`
+}
+
+func viewOf(r RuleRecord) RuleView {
+	view := RuleView{Rule: r.Rule}
+	if r.IncidentID != 0 {
+		id := r.IncidentID
+		view.OpenIncidentID = &id
+	}
+	return view
 }
 
 // RuleRecord retains continuity and cooldown separately from the public view.
@@ -124,12 +211,16 @@ type RuleRecord struct {
 }
 
 type Incident struct {
-	ID            int64    `json:"id"`
-	RuleID        int64    `json:"rule_id"`
-	RuleName      string   `json:"rule_name"`
-	DeviceID      int64    `json:"device_id"`
-	DeviceName    string   `json:"device_name"`
-	Condition     string   `json:"condition"`
+	ID         int64  `json:"id"`
+	RuleID     int64  `json:"rule_id"`
+	RuleName   string `json:"rule_name"`
+	DeviceID   int64  `json:"device_id"`
+	DeviceName string `json:"device_name"`
+	Condition  string `json:"condition"`
+	// Category and Urgency are the rule's when the incident opened. A rule
+	// with an open incident cannot be edited, so they stay the rule's.
+	Category      string   `json:"category"`
+	Urgency       string   `json:"urgency"`
 	State         string   `json:"state"`
 	StartedAt     int64    `json:"started_at"`
 	ResolvedAt    *int64   `json:"resolved_at"`
@@ -199,7 +290,7 @@ type Collection struct {
 	Counts struct {
 		OpenIncidents int `json:"open_incidents"`
 	} `json:"counts"`
-	Rules       []Rule     `json:"rules"`
+	Rules       []RuleView `json:"rules"`
 	Incidents   []Incident `json:"incidents"`
 	Delivery    Delivery   `json:"delivery"`
 	EvaluatedAt *int64     `json:"evaluated_at"`
@@ -219,7 +310,14 @@ type Evidence struct {
 	Known      bool
 	Value      float64
 	ObservedAt int64
+	// MaxGap is the longest step between two observations that still counts
+	// as one uninterrupted run; a longer step restarts a hold. MaxAge is the
+	// oldest an observation may be and still count at all; 0 means MaxGap.
+	// They differ for stored buckets, which are published a little after
+	// their end: the newest one may be older than the bucket spacing for a
+	// moment without any reading having been missed.
 	MaxGap     int64
+	MaxAge     int64
 	DeviceName string
 	Reason     string
 	// Source, Sequence and PlanRevision identify the speed test, its place in
@@ -294,14 +392,14 @@ func (m *Manager) List(ctx context.Context) (Collection, error) {
 	if err != nil {
 		return Collection{}, err
 	}
-	out := Collection{Rules: []Rule{}, Incidents: []Incident{}, Delivery: s.Delivery, EvaluatedAt: s.EvaluatedAt}
+	out := Collection{Rules: []RuleView{}, Incidents: []Incident{}, Delivery: s.Delivery, EvaluatedAt: s.EvaluatedAt}
 	for _, incident := range s.Incidents {
 		if incident.State == "firing" {
 			out.Counts.OpenIncidents++
 		}
 	}
 	for _, rule := range s.Rules {
-		out.Rules = append(out.Rules, rule.Rule)
+		out.Rules = append(out.Rules, viewOf(rule))
 	}
 	for i := len(s.Incidents) - 1; i >= 0 && len(out.Incidents) < 100; i-- {
 		out.Incidents = append(out.Incidents, s.Incidents[i])
@@ -309,18 +407,18 @@ func (m *Manager) List(ctx context.Context) (Collection, error) {
 	return out, nil
 }
 
-func (m *Manager) SaveRule(ctx context.Context, id int64, config Config, identity string) (Rule, error) {
+// SaveRule creates rule id 0 or replaces rule id. A rule whose stored device can no longer be confirmed (removed,
+// un-adopted, or its ID now names another device) keeps the identity it was saved with, and only Enabled may change;
+// otherwise the submitted device must be adopted.
+func (m *Manager) SaveRule(ctx context.Context, id int64, config Config, resolve TargetResolver) (RuleView, error) {
 	if err := config.Validate(); err != nil {
-		return Rule{}, err
-	}
-	if identity == "" {
-		return Rule{}, errors.New("device identity is unavailable")
+		return RuleView{}, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, err := m.Store.LoadAlertState(ctx)
 	if err != nil {
-		return Rule{}, err
+		return RuleView{}, err
 	}
 	index := -1
 	for i := range s.Rules {
@@ -330,11 +428,30 @@ func (m *Manager) SaveRule(ctx context.Context, id int64, config Config, identit
 		}
 	}
 	if id != 0 && index < 0 {
-		return Rule{}, ErrNotFound
+		return RuleView{}, ErrNotFound
+	}
+	var identity string
+	orphaned, err := storedTargetLost(s, index, resolve)
+	switch {
+	case err != nil:
+		return RuleView{}, err
+	case orphaned:
+		previous := s.Rules[index].Config
+		previous.Enabled = config.Enabled
+		if previous != config {
+			return RuleView{}, fmt.Errorf("%w: the rule's device is no longer adopted, so only Enabled can change", ErrConflict)
+		}
+		identity = s.Rules[index].TargetIdentity
+	case config.Condition == SpeedBelowPlan:
+		identity = ControllerHostIdentity
+	default:
+		if identity, err = resolve(config.DeviceID); err != nil {
+			return RuleView{}, err
+		}
 	}
 	if id == 0 {
 		if len(s.Rules) >= MaxRules {
-			return Rule{}, fmt.Errorf("%w: a maximum of 50 alert rules is supported", ErrConflict)
+			return RuleView{}, fmt.Errorf("%w: a maximum of 50 alert rules is supported", ErrConflict)
 		}
 		s.NextRuleID++
 		id = s.NextRuleID
@@ -344,34 +461,89 @@ func (m *Manager) SaveRule(ctx context.Context, id int64, config Config, identit
 		previous := s.Rules[index].Config
 		previous.Enabled = config.Enabled
 		if previous != config || s.Rules[index].TargetIdentity != identity {
-			return Rule{}, fmt.Errorf("%w: an active rule can be disabled, but its condition cannot be edited until recovery", ErrConflict)
+			return RuleView{}, fmt.Errorf("%w: an active rule can be disabled, but its condition cannot be edited until recovery", ErrConflict)
 		}
-		s.Rules[index].Enabled = config.Enabled
-		s.Rules[index].State, s.Rules[index].Reason = "disabled", "Rule is disabled; the incident has not been marked recovered"
-		if config.Enabled {
-			s.Rules[index].State, s.Rules[index].Reason = "unknown", "Waiting for fresh evidence"
+		m.setLockedEnabled(&s, index, config.Enabled)
+		if err := m.Store.SaveAlertState(ctx, s); err != nil {
+			return RuleView{}, err
+		}
+		return viewOf(s.Rules[index]), nil
+	}
+	m.replaceRule(&s, index, id, config, identity)
+	if err := m.Store.SaveAlertState(ctx, s); err != nil {
+		return RuleView{}, err
+	}
+	return viewOf(s.Rules[index]), nil
+}
+
+// SetRuleEnabled changes only Enabled, against the rule as stored when the lock is taken, so it never writes back
+// settings another save changed meanwhile. It neither re-checks the target nor re-judges the stored settings, so a
+// rule with an open incident or a lost device can always be disabled or enabled.
+func (m *Manager) SetRuleEnabled(ctx context.Context, id int64, enabled bool) (RuleView, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, err := m.Store.LoadAlertState(ctx)
+	if err != nil {
+		return RuleView{}, err
+	}
+	for index := range s.Rules {
+		if s.Rules[index].ID != id {
+			continue
+		}
+		if s.Rules[index].IncidentID != 0 {
+			m.setLockedEnabled(&s, index, enabled)
 		} else {
-			m.cancelQueuedDeliveries(&s, id)
+			config := s.Rules[index].Config
+			config.Enabled = enabled
+			m.replaceRule(&s, index, id, config, s.Rules[index].TargetIdentity)
 		}
 		if err := m.Store.SaveAlertState(ctx, s); err != nil {
-			return Rule{}, err
+			return RuleView{}, err
 		}
-		return s.Rules[index].Rule, nil
+		return viewOf(s.Rules[index]), nil
 	}
+	return RuleView{}, ErrNotFound
+}
+
+// storedTargetLost reports whether rule index (none for -1) has a device that can no longer be confirmed as the one
+// it was saved for.
+func storedTargetLost(s PersistentState, index int, resolve TargetResolver) (bool, error) {
+	if index < 0 || s.Rules[index].Condition == SpeedBelowPlan {
+		return false, nil
+	}
+	current, err := resolve(s.Rules[index].DeviceID)
+	if errors.Is(err, ErrTargetGone) || errors.Is(err, ErrTargetNotAdopted) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return current != s.Rules[index].TargetIdentity, nil
+}
+
+// setLockedEnabled changes Enabled of a rule with an open incident; the incident stays open either way.
+func (m *Manager) setLockedEnabled(s *PersistentState, index int, enabled bool) {
+	rule := &s.Rules[index]
+	rule.Enabled = enabled
+	rule.State, rule.Reason = "disabled", "Rule is disabled; the incident has not been marked recovered"
+	if enabled {
+		rule.State, rule.Reason = "unknown", "Waiting for fresh evidence"
+	} else {
+		m.cancelQueuedDeliveries(s, rule.ID)
+	}
+}
+
+// replaceRule stores config as rule id at index, starting its evaluation afresh and keeping only its cooldown.
+func (m *Manager) replaceRule(s *PersistentState, index int, id int64, config Config, identity string) {
 	state := "unknown"
 	if !config.Enabled {
 		state = "disabled"
 	}
-	rule := Rule{Config: config, ID: id, State: state, Reason: "Waiting for the next evaluation"}
-	lastNotification := s.Rules[index].LastNotification
-	s.Rules[index] = RuleRecord{Rule: rule, TargetIdentity: identity, LastNotification: lastNotification}
+	rule := Rule{Config: config, Category: CategoryOf(config.Condition), ID: id, State: state, Reason: "Waiting for the next evaluation"}
+	s.Rules[index] = RuleRecord{Rule: rule, TargetIdentity: identity, LastNotification: s.Rules[index].LastNotification}
 	if !config.Enabled {
-		m.cancelQueuedDeliveries(&s, id)
+		m.cancelQueuedDeliveries(s, id)
 	}
-	if err := m.Store.SaveAlertState(ctx, s); err != nil {
-		return Rule{}, err
-	}
-	return rule, nil
 }
 
 func (m *Manager) DeleteRule(ctx context.Context, id int64) error {
@@ -744,16 +916,21 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 		r.State, r.Reason = "disabled", "Rule is disabled"
 		return
 	}
-	if r.Condition == "device_offline" && e.Value != 0 && e.Value != 1 || (r.Condition == "wan_loss" || r.Condition == SpeedBelowPlan) && (e.Value < 0 || r.Condition == "wan_loss" && e.Value > 100) {
+	percentOnly := r.Condition == "wan_loss" || r.Condition == MemoryUse
+	if r.Condition == "device_offline" && e.Value != 0 && e.Value != 1 || (percentOnly || r.Condition == SpeedBelowPlan) && (e.Value < 0 || percentOnly && e.Value > 100) {
 		e.Known, e.Reason = false, "The observed value is outside the condition's valid range"
 	}
 	gap := e.MaxGap
 	if gap <= 0 {
 		gap = 120
 	}
+	maxAge := e.MaxAge
+	if maxAge <= 0 {
+		maxAge = gap
+	}
 	continuous := r.LastEvaluation > 0 && now-r.LastEvaluation <= 120 && now >= r.LastEvaluation
 	r.LastEvaluation = now
-	if !e.Known || math.IsInf(e.Value, 0) || math.IsNaN(e.Value) || e.ObservedAt <= 0 || e.ObservedAt > now || now-e.ObservedAt > gap {
+	if !e.Known || math.IsInf(e.Value, 0) || math.IsNaN(e.Value) || e.ObservedAt <= 0 || e.ObservedAt > now || now-e.ObservedAt > maxAge {
 		r.State, r.Reason, r.Value, r.ObservedAt = "unknown", e.Reason, nil, nil
 		if r.Reason == "" {
 			r.Reason = "Fresh observation is unavailable; existing incidents are not resolved"
@@ -822,8 +999,8 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	s.NextIncidentID++
 	r.IncidentID = s.NextIncidentID
 	incident := Incident{ID: r.IncidentID, RuleID: r.ID, RuleName: r.Name, DeviceID: r.DeviceID,
-		DeviceName: e.DeviceName, Condition: r.Condition, State: "firing", StartedAt: now,
-		Value: &e.Value, DeliveryState: "not_configured"}
+		DeviceName: e.DeviceName, Condition: r.Condition, Category: r.Category, Urgency: r.Urgency,
+		State: "firing", StartedAt: now, Value: &e.Value, DeliveryState: "not_configured"}
 	if r.LastNotification == 0 || now-r.LastNotification >= r.CooldownSeconds {
 		queued := false
 		if r.Condition == SpeedBelowPlan {
@@ -965,10 +1142,57 @@ func finishDelivery(s *PersistentState, q QueuedDelivery, state, detail string) 
 	}
 }
 
-func prune(s *PersistentState) {
-	if len(s.Incidents) <= 500 {
-		return
+// MaxStateBytes is the largest encoded state the controller_alert_state
+// table accepts (schema 31; 2097152 before). The 64 KiB above the old bound
+// is the headroom the category and urgency upgrade needs: it adds at most
+// 43 bytes to each of 50 rules, 500 incidents and 100 queued notices, so any
+// state the old bound admitted still fits once classified, with
+// RestoreReserveBytes to spare.
+const MaxStateBytes = 2162688
+
+// RestoreReserveBytes is kept free by every ordinary save for the rewrite a
+// portable restore makes (PauseForRestore). That rewrite empties the queue
+// and clears evidence, which only shrinks the state; what can grow is each
+// rule's state and reason, at most 50 × (8 + len(restoreReason)) bytes, and
+// each incident with a queued notice gains a cancellation note no longer
+// than the notice that is dropped. So a state this controller saved always
+// fits once paused, and a backup that would not is refused at preview.
+const RestoreReserveBytes = 8192
+
+// MaxSavedStateBytes is the bound EncodeState applies to ordinary saves.
+const MaxSavedStateBytes = MaxStateBytes - RestoreReserveBytes
+
+const restoreReason = "Waiting for fresh evaluation after controller restore; existing incidents remain open"
+
+// PauseForRestore is the rewrite a portable restore applies to the restored
+// state: delivery off, the queue cancelled without replay, and every rule
+// back to awaiting fresh evidence. Open incidents stay open.
+func PauseForRestore(s *PersistentState) {
+	s.Delivery.Enabled, s.EvaluatedAt = false, nil
+	for _, queued := range s.Queue {
+		for i := range s.Incidents {
+			if s.Incidents[i].ID == queued.Notification.Incident.ID {
+				s.Incidents[i].DeliveryState = "cancelled"
+				s.Incidents[i].DeliveryError = "Pending delivery cancelled by controller restore; no historical replay was sent"
+			}
+		}
 	}
+	s.Queue = nil
+	for i := range s.Rules {
+		rule := &s.Rules[i]
+		rule.PendingSince, rule.LastEvaluation = 0, 0
+		rule.Since, rule.Value, rule.ObservedAt = nil, nil, nil
+		if rule.IncidentID == 0 {
+			rule.LastEvidence = 0
+		}
+		rule.State, rule.Reason = "disabled", "Rule is disabled"
+		if rule.Enabled {
+			rule.State, rule.Reason = "unknown", restoreReason
+		}
+	}
+}
+
+func activeIncidents(s PersistentState) map[int64]bool {
 	active := make(map[int64]bool)
 	for _, r := range s.Rules {
 		if r.IncidentID != 0 {
@@ -978,6 +1202,14 @@ func prune(s *PersistentState) {
 	for _, q := range s.Queue {
 		active[q.Notification.Incident.ID] = true
 	}
+	return active
+}
+
+func prune(s *PersistentState) {
+	if len(s.Incidents) <= 500 {
+		return
+	}
+	active := activeIncidents(*s)
 	remove := len(s.Incidents) - 500
 	keep := s.Incidents[:0]
 	for _, incident := range s.Incidents {
@@ -988,4 +1220,27 @@ func prune(s *PersistentState) {
 		keep = append(keep, incident)
 	}
 	s.Incidents = keep
+}
+
+// EncodeState is the stored form of s, or an error when it exceeds
+// MaxSavedStateBytes. Nothing is dropped to make it fit.
+func EncodeState(s *PersistentState) ([]byte, error) {
+	return encodeWithin(s, MaxSavedStateBytes)
+}
+
+// EncodeRestoredState is the stored form of a state PauseForRestore
+// rewrote, which may use the reserve up to MaxStateBytes.
+func EncodeRestoredState(s *PersistentState) ([]byte, error) {
+	return encodeWithin(s, MaxStateBytes)
+}
+
+func encodeWithin(s *PersistentState, limit int) ([]byte, error) {
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return nil, errors.New("alert state could not be encoded")
+	}
+	if len(raw) > limit {
+		return nil, errors.New("alert state exceeds its size limit")
+	}
+	return raw, nil
 }

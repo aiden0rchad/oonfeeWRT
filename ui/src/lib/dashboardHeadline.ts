@@ -36,8 +36,8 @@ export interface Headline {
   /** null while the first alert response is awaited and no rule that does not need it matched. */
   rule: HeadlineRule | null
   sentence: string
-  /** The colour of the 8 px dot before the sentence; null draws none. */
-  tone: 'critical' | 'warning' | null
+  /** The colour of the 8 px dot before the sentence; null draws none. Rule 4 takes the named alert's urgency. */
+  tone: 'critical' | 'warning' | 'accent' | null
   /** What the condition means for the network, for rules 1 and 5. */
   note: string | null
   /** What else needs attention, beyond what the sentence already names. */
@@ -159,7 +159,7 @@ export function headline({ data, devices, devicesLoaded, alerts, alertsFailed, n
     return {
       rule,
       sentence,
-      tone: rule === 4 ? 'warning' : 'critical',
+      tone: rule === 4 ? covered[0].tone : 'critical',
       note,
       more,
       gates: sources,
@@ -201,13 +201,14 @@ export function headline({ data, devices, devicesLoaded, alerts, alertsFailed, n
   // 1-3 and 5 do not need them, so a known problem is never hidden behind the wait.
   const pending = alerts == null && !alertsFailed
 
-  // 4: api.alerts, a firing rule or an open incident.
+  // 4: api.alerts, a firing rule or an open incident; the list puts the most urgent first. The sentence starts with
+  // its urgency, so the dot's colour is never the only place it is said.
   const [alert] = pending ? [] : of('rule', 'incident', 'incident-count')
   if (alert) {
     return result(4,
       alert.subject
-        ? `${alert.subject}.`
-        : `${plural(alert.weight, 'incident is', 'incidents are')} open.`,
+        ? `${alert.urgency ? `${alert.urgency}: ` : ''}${alert.subject}.`
+        : `${plural(alert.weight, 'incident is', 'incidents are')} open; urgency not known.`,
       [alert])
   }
 

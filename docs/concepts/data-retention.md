@@ -42,7 +42,10 @@ service connection or installs a helper.
 
 Alert incident retention is count-bounded, not an unlimited archive: pruning
 targets 500 incidents while retaining those referenced by active rules or
-pending delivery. The encoded alert state has a 2 MiB storage bound. Export
+pending delivery. The encoded alert state has a storage bound of 2 MiB plus
+64 KiB (schema 31 raised it from 2 MiB so that state stored before alert
+categories and urgency still fits once it gains them); ordinary saves keep 8 KiB
+of it free for the rewrite a portable restore makes. Export
 incident evidence through your approved support process when longer retention
 is required; do not infer a fixed number of days from this count limit.
 

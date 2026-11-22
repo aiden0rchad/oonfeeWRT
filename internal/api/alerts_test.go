@@ -12,6 +12,7 @@ import (
 	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
+	"github.com/aiden0rchad/oonfeewrt/internal/telemetry"
 )
 
 func TestAlertRulesCRUDAndCSRF(t *testing.T) {
@@ -21,7 +22,7 @@ func TestAlertRulesCRUDAndCSRF(t *testing.T) {
 	}
 	h.setup()
 	device := h.seedDevice("alerts-fixture", true, nil)
-	config := alerts.Config{Name: "Offline fixture", Condition: "device_offline", DeviceID: device.ID, HoldSeconds: 60, CooldownSeconds: 600, Enabled: true}
+	config := alerts.Config{Name: "Offline fixture", Condition: "device_offline", DeviceID: device.ID, HoldSeconds: 60, CooldownSeconds: 600, Urgency: alerts.UrgencyCritical, Enabled: true}
 	csrf := h.csrf
 	h.csrf = ""
 	if response := h.do(http.MethodPost, "/api/v1/alerts/rules", config); response.Code != http.StatusForbidden {
@@ -35,6 +36,9 @@ func TestAlertRulesCRUDAndCSRF(t *testing.T) {
 	var rule alerts.Rule
 	if err := json.Unmarshal(response.Body.Bytes(), &rule); err != nil {
 		t.Fatal(err)
+	}
+	if rule.Category != alerts.CategoryDevice || rule.Urgency != alerts.UrgencyCritical {
+		t.Fatalf("created rule class: %+v", rule)
 	}
 	path := fmt.Sprintf("/api/v1/alerts/rules/%d", rule.ID)
 	config.Enabled = false
@@ -58,6 +62,68 @@ func TestAlertRulesCRUDAndCSRF(t *testing.T) {
 	config.HoldSeconds = -1
 	if response := h.do(http.MethodPost, "/api/v1/alerts/rules", config); response.Code != http.StatusBadRequest {
 		t.Fatal("invalid hold accepted")
+	}
+}
+
+// A rule whose device has since gone can no longer be re-checked against an adopted device, but it can still be
+// disabled or enabled, against the identity it was saved with; any other change is refused, retargeting included,
+// and so is a save that would bind it to another device that now has its old ID.
+func TestAlertRuleWhoseDeviceIsGoneCanOnlyChangeEnabled(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	device := h.seedDevice("alerts-gone", true, nil)
+	other := h.seedDevice("alerts-other-device", true, nil)
+	config := alerts.Config{Name: "Gone", Condition: "device_offline", DeviceID: device.ID, HoldSeconds: 60, CooldownSeconds: 600, Urgency: alerts.UrgencyCritical, Enabled: true}
+	response := h.do(http.MethodPost, "/api/v1/alerts/rules", config)
+	var rule alerts.RuleView
+	if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &rule) != nil {
+		t.Fatalf("create: %d %s", response.Code, response.Body.String())
+	}
+	if _, err := h.db.SQL().Exec(`DELETE FROM devices WHERE id=?`, device.ID); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/v1/alerts/rules/%d", rule.ID)
+	edited := config
+	edited.Urgency = alerts.UrgencyInfo
+	if response := h.do(http.MethodPut, path, edited); response.Code != http.StatusConflict {
+		t.Fatalf("edit of a rule whose device is gone: %d %s", response.Code, response.Body.String())
+	}
+	retarget := config
+	retarget.DeviceID = other.ID
+	if response := h.do(http.MethodPut, path, retarget); response.Code != http.StatusConflict {
+		t.Fatalf("a rule whose device is gone was retargeted: %d %s", response.Code, response.Body.String())
+	}
+	config.Enabled = false
+	response = h.do(http.MethodPut, path, config)
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &rule) != nil || rule.Enabled || rule.State != "disabled" {
+		t.Fatalf("disable: %d %s", response.Code, response.Body.String())
+	}
+	// Another device now answers to the old ID: the rule stays bound to the device it was saved for.
+	if _, err := h.db.SQL().Exec(`UPDATE devices SET id=? WHERE id=?`, device.ID, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	config.Enabled = true
+	if response := h.do(http.MethodPut, path, config); response.Code != http.StatusOK {
+		t.Fatalf("enable after the ID was reused: %d %s", response.Code, response.Body.String())
+	}
+	if response := h.do(http.MethodPut, path, edited); response.Code != http.StatusConflict {
+		t.Fatalf("edit after the ID was reused: %d %s", response.Code, response.Body.String())
+	}
+	if response := h.do(http.MethodPut, path+"/enabled", map[string]bool{"enabled": false}); response.Code != http.StatusOK {
+		t.Fatalf("enabled-only endpoint: %d %s", response.Code, response.Body.String())
+	}
+	state, err := h.db.LoadAlertState(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := state.Rules[0]; got.TargetIdentity != strings.ToLower(device.MAC) || got.Enabled || got.Urgency != alerts.UrgencyCritical {
+		t.Fatalf("rule rebound or changed: %+v", got)
+	}
+	if _, err := h.db.SQL().Exec(`DELETE FROM devices WHERE id=?`, device.ID); err != nil {
+		t.Fatal(err)
+	}
+	if response := h.do(http.MethodPost, "/api/v1/alerts/rules", config); response.Code != http.StatusNotFound {
+		t.Fatalf("a new rule on a removed device: %d %s", response.Code, response.Body.String())
 	}
 }
 
@@ -148,5 +214,67 @@ func TestAlertOfflineEvidenceHonorsPollingAndDeviceIdentity(t *testing.T) {
 	evidence, _ = h.srv.alertEvidence(context.Background(), rules, now)
 	if evidence[1].Known {
 		t.Fatal("reused device ID retargeted alert")
+	}
+}
+
+func TestAlertMemoryEvidenceReadsOnlyAFreshCompleteBucket(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	now := time.Now()
+	recent := now.Unix()
+	device := h.seedDevice("memory-fixture", true, &recent)
+	rules := []alerts.RuleRecord{{Rule: alerts.Rule{Config: alerts.Config{DeviceID: device.ID, Condition: alerts.MemoryUse}, ID: 1}, TargetIdentity: device.MAC}}
+	read := func() alerts.Evidence {
+		t.Helper()
+		evidence, err := h.srv.alertEvidence(ctx, rules, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return evidence[1]
+	}
+	write := func(rows ...store.RollupRow) {
+		t.Helper()
+		if err := h.db.WriteRollups(ctx, rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	window := telemetry.DefaultWindow
+	current := now.Truncate(window)
+	mem := func(start time.Time, value float64, key string) store.RollupRow {
+		return store.RollupRow{DeviceID: device.ID, Kind: string(telemetry.KindMemPct), Key: key, TS: start.Unix(), Avg: value, Min: value, Max: value, Cnt: 5}
+	}
+	if e := read(); e.Known || !strings.Contains(e.Reason, "memory") {
+		t.Fatalf("no reading: %+v", e)
+	}
+	// A stale bucket, a bucket still in progress, an interface-keyed series
+	// and an impossible share are none of them evidence.
+	write(mem(current.Add(-4*window), 95, ""), mem(current, 96, ""), mem(current.Add(-window), 97, "wlan0"))
+	if e := read(); e.Known {
+		t.Fatalf("stale, in-progress or keyed bucket read as evidence: %+v", e)
+	}
+	// An invalid newest bucket is not answered by a valid older one that is
+	// still fresh: the newest says nothing, so the rule is unknown.
+	write(mem(current.Add(-2*window), 91, ""), mem(current.Add(-window), 140, ""))
+	if e := read(); e.Known {
+		t.Fatalf("invalid newest bucket fell back to an older one: %+v", e)
+	}
+	write(mem(current.Add(-window), 92, ""))
+	if e := read(); !e.Known || e.Value != 92 {
+		t.Fatalf("valid newest bucket: %+v", e)
+	}
+	empty := mem(current.Add(-window), 93, "")
+	empty.Cnt = 0
+	write(empty)
+	if e := read(); e.Known {
+		t.Fatalf("bucket without samples read as evidence: %+v", e)
+	}
+	write(mem(current.Add(-window), 93, ""))
+	e := read()
+	if !e.Known || e.Value != 93 || e.ObservedAt != current.Unix() || e.MaxGap != 300 || e.MaxAge != 600 {
+		t.Fatalf("newest complete bucket: %+v", e)
+	}
+	rules[0].TargetIdentity = "different-device"
+	if e := read(); e.Known {
+		t.Fatal("reused device ID retargeted a memory rule")
 	}
 }

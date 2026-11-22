@@ -12,7 +12,8 @@
 .alerts-content:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .alerts-section { display: grid; gap: var(--space-3); min-width: 0; }
 .alerts-heading { margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-semibold); line-height: var(--leading-sm); }
-.alerts-caveat { margin-top: 0; column-gap: var(--space-4); }
+.alerts-heading:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.alerts-caveat { margin-top: 0; column-gap: var(--space-4); line-height: calc(20 / 13); }
 
 /* Unitless leading here and on the field labels, so lines grow with enlarged text instead of overlapping. */
 .alerts-empty, .alerts-text, .alerts-note, .alerts-notice {
@@ -48,8 +49,33 @@
 .alerts-panel-notice { flex-basis: 100%; color: var(--text-secondary); font-size: var(--text-xs); line-height: calc(16 / 12); }
 .alerts-panel-error { flex-basis: 100%; margin: 0; color: var(--critical); font-size: var(--text-xs); line-height: calc(16 / 12); overflow-wrap: anywhere; }
 
-/* List rows below 720 px: the state word and two facts. */
-.alerts-page .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { white-space: nowrap; }
+/* List rows below 720 px: the state word and two facts. These lists are never windowed (at most 100 incidents and
+ * 50 rules, under the DataGrid's 150-row threshold), so a row may grow: with enlarged text its lines keep
+ * font-relative leading instead of overlapping, and the state word ("Firing, warning", "Awaiting evidence") wraps
+ * under itself rather than being cut, so the urgency is always readable. */
+.alerts-page .dg[data-mode='list'] .dg-table tr[data-row] { grid-template-rows: auto auto; height: auto; min-height: 56px; }
+.alerts-page .dg[data-mode='list'] td > .dg-cell { height: auto; line-height: calc(20 / 13); }
+.alerts-page .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { white-space: nowrap; line-height: calc(16 / 12); }
+.alerts-page .dg[data-mode='list'] td[data-slot='state'] { max-width: 45vw; white-space: normal; }
+.alerts-page .dg[data-mode='list'] td[data-slot='state'] > .dg-cell { overflow: visible; }
+.alerts-page .dg[data-mode='list'] td[data-slot='state'] .ui-status { align-items: baseline; }
+.alerts-page .dg[data-mode='list'] td[data-slot='state'] .ui-status-dot { align-self: center; }
+
+/* Table rows (720 px and wider), for the same reason: every cell keeps font-relative leading and grows with enlarged
+ * text rather than being cut at the bottom. The urgency and state words also wrap under themselves rather than being
+ * shortened with an ellipsis; names and other secondary facts still ellipsise on one line, with the full text on
+ * hover, focus and in the panel (4.12). Group headers grow with their text. */
+.alerts-page .dg[data-mode='table'] td { line-height: calc(20 / 13); }
+.alerts-page .dg[data-mode='table'] td > .dg-cell { height: auto; }
+.alerts-page .dg[data-mode='table'] td[data-kind='state'] { white-space: normal; }
+.alerts-page .dg[data-mode='table'] td[data-kind='state'] > .dg-cell { overflow: visible; }
+.alerts-page .dg[data-mode='table'] td[data-kind='state'] .ui-status { align-items: baseline; }
+.alerts-page .dg[data-mode='table'] td[data-kind='state'] .ui-status-dot { align-self: center; }
+.alerts-page .dg .dg-table tr.dg-group > td { height: auto; }
+.alerts-page .dg .dg-table tr.dg-group .dg-cell { height: auto; line-height: calc(16 / 12); white-space: normal; }
+
+/* Locked: the notice and the Enabled control together, above the settings. */
+.alerts-lock { display: grid; gap: var(--space-2); }
 
 @media (pointer: coarse) {
   .alerts-checkbox { min-height: 44px; }

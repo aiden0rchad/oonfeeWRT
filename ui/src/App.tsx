@@ -2,7 +2,7 @@ import { Component, useCallback, useEffect, useId, useMemo, useRef, useState } f
 import type { ComponentProps, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { api, ApiError, isDemo, onControllerRestart, onUnauthorized } from './lib/api'
 import type { ControllerUpdateStatus, Dashboard as DashboardData, Device, SessionInfo } from './lib/api'
-import { nextAlertsRequest, openIncidentCount } from './lib/alerts'
+import { nextAlertsRequest, openIncidentCount, openIncidentMark } from './lib/alerts'
 import type { AlertResponse } from './lib/alerts'
 import { Auth } from './screens/Auth'
 import { Dashboard, DashboardSkeleton } from './screens/Dashboard'
@@ -388,6 +388,8 @@ export function App() {
   // Open alert incidents for the Insights rail dot: null until a load succeeds. A failed load keeps the
   // last known count, so an open incident never disappears because the evidence went missing.
   const [openIncidents, setOpenIncidents] = useState<number | null>(null)
+  // The open-incident mark's colour and words (the most urgent open incident), kept with the count it came with.
+  const [incidentMark, setIncidentMark] = useState<ReturnType<typeof openIncidentMark>>(null)
   const alertsRefresh = useRef<AbortController | null>(null)
   // The newest alert load the dot shows, by `nextAlertsRequest`: the shell's poll and the Alerts screen both
   // report, and a load that started earlier never replaces one that started later.
@@ -757,6 +759,7 @@ export function App() {
     if (order <= alertsShown.current) return
     alertsShown.current = order
     setOpenIncidents(openIncidentCount(result))
+    setIncidentMark(openIncidentMark(result))
   }, [])
   const refreshAlerts = useCallback(async () => {
     // The Alerts screen loads every 30 s and reports each result itself; a second request would only race it.
@@ -897,6 +900,11 @@ export function App() {
   const showNavigationLabels = navigationExpanded || mobileNavigationOpen
   const updateAvailable = updateStatus?.state === 'available' && updateStatus.update_available
   const incidentOpen = openIncidents != null && openIncidents > 0
+  // One mark and one sentence for the rail item, its tooltip and the mobile menu button.
+  const incidentTone = incidentMark?.tone ?? 'critical'
+  const incidentText = incidentMark?.text ?? (openIncidents === 1 ? 'An alert incident is open' : `${openIncidents} alert incidents are open`)
+  const incidentWord = incidentMark?.word ?? 'Urgency unknown'
+  const railLabel = (item: typeof RAIL[number]) => item.id === 'insights' && incidentOpen ? `${item.label}: ${incidentText}` : item.label
   const currentDestination = destinationOf(screen)
   const railStopId = railStop ?? currentDestination ?? RAIL[0].id
   const hideTooltip = () => {
@@ -950,21 +958,21 @@ export function App() {
       setRailStop(null)
       navigate(item.screen)
     }}
-    onPointerEnter={(event) => { if (event.pointerType === 'mouse') showTooltip(event.currentTarget, item.label, 400) }}
+    onPointerEnter={(event) => { if (event.pointerType === 'mouse') showTooltip(event.currentTarget, railLabel(item), 400) }}
     onPointerLeave={hideTooltip}
-    onFocus={(event) => { if (keyboardFocused(event.currentTarget)) showTooltip(event.currentTarget, item.label, 0) }}
+    onFocus={(event) => { if (keyboardFocused(event.currentTarget)) showTooltip(event.currentTarget, railLabel(item), 0) }}
     onBlur={hideTooltip}
   >
     <NavigationIcon name={item.icon} />
-    {showNavigationLabels && <span>{item.label}</span>}
+    {/* With labels (expanded rail, mobile drawer) there is no tooltip, so the urgency is printed under the label too. */}
+    {showNavigationLabels && <span className="app-nav-label">{item.label}{item.id === 'insights' && incidentOpen
+      && <span className="app-nav-alert-word" data-tone={incidentTone} aria-hidden="true">{incidentWord}</span>}</span>}
     {item.id === 'settings' && updateAvailable && <span className="controller-update-nav-dot" aria-hidden="true" />}
     {item.id === 'settings' && updateAvailable && <span id="controller-update-navigation-status" className="controller-update-sr-only">
       Controller update available: {updateStatus.latest_tag}
     </span>}
-    {item.id === 'insights' && incidentOpen && <span className="app-nav-alert-dot" aria-hidden="true" />}
-    {item.id === 'insights' && incidentOpen && <span id="insights-incident-status" className="controller-update-sr-only">
-      {openIncidents === 1 ? 'An alert incident is open' : `${openIncidents} alert incidents are open`}
-    </span>}
+    {item.id === 'insights' && incidentOpen && <span className="app-nav-alert-dot" data-tone={incidentTone} aria-hidden="true" />}
+    {item.id === 'insights' && incidentOpen && <span id="insights-incident-status" className="controller-update-sr-only">{incidentText}</span>}
   </button>
   const signOut = async () => {
     setSigningOut(true)
@@ -1070,7 +1078,7 @@ export function App() {
               aria-describedby={incidentOpen ? 'insights-incident-status' : undefined}
               aria-expanded={mobileNavigationOpen} aria-controls="app-navigation" onClick={() => setMobileNavigationOpen(true)}>
               <NavigationIcon name="menu" />
-              {incidentOpen && <span className="app-nav-alert-dot" aria-hidden="true" />}
+              {incidentOpen && <span className="app-nav-alert-dot" data-tone={incidentTone} aria-hidden="true" />}
             </button>
             <div className="app-title">
               {trail

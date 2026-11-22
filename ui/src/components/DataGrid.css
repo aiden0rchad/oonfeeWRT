@@ -409,6 +409,8 @@ button.dg-th-target:hover { color: var(--text-primary); }
   text-overflow: ellipsis;
 }
 .dg-cell > * { vertical-align: top; }
+/* Hidden text a list row needs (what its undrawn cells said) and a table row already shows. */
+.dg[data-mode='table'] [data-list-only] { display: none; }
 
 .dg-table [data-kind='number'],
 .dg-table [data-kind='age'] { text-align: right; }
@@ -424,6 +426,7 @@ button.dg-th-target:hover { color: var(--text-primary); }
 .dg-scroll[data-scrolled-x] [data-pinned] { box-shadow: inset -1px 0 0 var(--border); }
 
 .dg-table tr[data-row] { scroll-margin-top: 32px; }
+@media (pointer: coarse) { .dg-table tr[data-row] { scroll-margin-top: 44px; } }
 .dg-table tr[data-clickable] { cursor: pointer; }
 .dg-table tr[data-row]:hover > td { background: var(--surface-2); }
 /* The row whose property panel is open: the quiet fill and the 2 px accent bar at its start (3.1). */
@@ -625,6 +628,12 @@ button.dg-th-target:hover { color: var(--text-primary); }
   .dg-columns > li { grid-template-columns: 20px minmax(0, 1fr) 44px 44px; }
   .dg-text-button, .dg-footer .ui-button, .dg-footer select { min-height: 44px; }
   .dg[data-mode='table'] .dg-table td { height: 44px; }
+  /* A sort button fills its header cell, 44 px tall, so the target is the cell, not the label (4.12). The windowing
+   * measures the header as drawn (headerHeight in DataGrid.tsx). Number and age headers keep their label at the end,
+   * over the right-aligned values. */
+  .dg-table th { height: 44px; }
+  .dg-th-target { width: 100%; height: 44px; }
+  .dg-table th:is([data-kind='number'], [data-kind='age']) .dg-th-target { justify-content: flex-end; }
 }
 
 @media (forced-colors: active) {

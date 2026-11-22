@@ -2,8 +2,8 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api } from '../lib/api'
 import type { Device, SessionInfo } from '../lib/api'
-import { nextAlertsRequest, openIncidentCount } from '../lib/alerts'
-import type { AlertCondition, AlertIncident, AlertResponse, AlertRule, AlertRuleInput } from '../lib/alerts'
+import { CATEGORIES, CATEGORY_OF, categoryLabel, DEFAULT_URGENCY, nextAlertsRequest, openIncidentCount, URGENCIES, urgencyOf, urgencyRank } from '../lib/alerts'
+import type { AlertCondition, AlertIncident, AlertResponse, AlertRule, AlertRuleInput, AlertUrgency } from '../lib/alerts'
 import { Button, Field, Status, Unknown } from '../components/ui'
 import type { StatusTone } from '../components/ui'
 import { DataGrid } from '../components/DataGrid'
@@ -21,6 +21,7 @@ const CONDITIONS: Record<AlertCondition, { label: string; unit: string; remedy: 
   device_offline: { label: 'Device offline', unit: '', remedy: 'Check power, the Ethernet uplink, management reachability, and controller credentials. A collection gap alone does not confirm recovery.' },
   wan_latency: { label: 'High WAN latency', unit: 'ms', remedy: 'Check WAN utilization and wired latency. Compare Statistics with local gateway reachability before changing your ISP or QoS settings.' },
   wan_loss: { label: 'WAN packet loss', unit: '%', remedy: 'Check the WAN cable, modem and provider status. The probe target may also limit ICMP; packet loss is not a diagnosis on its own.' },
+  memory_use: { label: 'High memory use', unit: '%', remedy: 'Compare the device’s memory trend in Statistics with recent changes: added packages, large block lists and many tracked connections all use memory. A restart frees memory only until the cause returns.' },
   speed_below_plan: { label: 'Speed below plan', unit: '%', remedy: 'Check that the controller uses the same internet connection as your network, then compare with the provider’s line status. A test run while the network is quiet is the fairest comparison. One result is not a diagnosis.' },
 }
 
@@ -37,8 +38,24 @@ const DELIVERY: Record<AlertIncident['delivery_state'], string> = {
   not_configured: 'Not configured', pending: 'Pending', sent: 'Sent', failed: 'Failed', cooldown: 'In cooldown', cancelled: 'Cancelled',
 }
 
-/** The tab, the open rule and the open incident, with their value on a bare URL (`/alerts`). `rule` is an id, or `new`. */
-const ALERT_QUERY = { tab: '', rule: '', incident: '' }
+/** The tab, the open rule and the open incident, with their value on a bare URL (`/alerts`). `rule` is an id, or `new`.
+ *  `category` and `urgency` filter the rule list and the open incidents. */
+const ALERT_QUERY = { tab: '', rule: '', incident: '', category: '', urgency: '' }
+type ClassFilter = { category: string; urgency: string }
+const CATEGORY_ORDER = CATEGORIES.map((category) => category.value as string)
+const categoryRank = (value: string) => { const at = CATEGORY_ORDER.indexOf(value); return at < 0 ? CATEGORY_ORDER.length : at }
+const matches = (row: ClassFilter, filter: ClassFilter) =>
+  (!filter.category || row.category === filter.category) && (!filter.urgency || row.urgency === filter.urgency)
+/** One field's values with their counts, among the rows the other field lets through, in D23's order. */
+function facet(rows: ClassFilter[], field: keyof ClassFilter, filter: ClassFilter) {
+  const counts = new Map<string, number>()
+  for (const row of rows) {
+    if (!matches(row, { ...filter, [field]: '' })) continue
+    counts.set(row[field], (counts.get(row[field]) ?? 0) + 1)
+  }
+  const rank = field === 'urgency' ? urgencyRank : categoryRank
+  return [...counts].sort(([a], [b]) => rank(a) - rank(b)).map(([value, count]) => ({ value, count }))
+}
 type AlertTab = 'incidents' | 'rules' | 'delivery'
 const TABS: { id: AlertTab; label: string }[] = [
   { id: 'incidents', label: 'Incidents' }, { id: 'rules', label: 'Rules' }, { id: 'delivery', label: 'Delivery' },
@@ -46,9 +63,13 @@ const TABS: { id: AlertTab; label: string }[] = [
 const REFRESH_SECONDS = 30
 const OWNER_ONLY = 'You can review rules and incidents. Only the controller owner can change rules or notification delivery.'
 
-const newRule = (): AlertRuleInput => ({ name: '', condition: 'device_offline', device_id: 0, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600, enabled: false })
+// A new rule starts with its condition's default urgency; urgency never changes the sustained time or cooldown (D23).
+const newRule = (): AlertRuleInput => ({ name: '', condition: 'device_offline', device_id: 0, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600,
+  urgency: DEFAULT_URGENCY.device_offline, enabled: false })
 const inputOf = (rule: AlertRule): AlertRuleInput => ({ name: rule.name, condition: rule.condition, device_id: rule.device_id, threshold: rule.threshold,
-  hold_seconds: rule.hold_seconds, cooldown_seconds: rule.cooldown_seconds, enabled: rule.enabled })
+  hold_seconds: rule.hold_seconds, cooldown_seconds: rule.cooldown_seconds, urgency: rule.urgency, enabled: rule.enabled })
+/** The urgency select's own option for "follow the condition's default"; never sent to the controller. */
+const CONDITION_DEFAULT = 'condition-default'
 const when = (value: number | null) => value == null ? 'Not yet' : dateTime(value)
 const errorText = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
 const conditionLabel = (condition: AlertCondition) => CONDITIONS[condition]?.label ?? condition
@@ -63,12 +84,12 @@ const sustained = (rule: Pick<AlertRule, 'condition' | 'hold_seconds'>) =>
 const sustainedLabel = (condition: AlertCondition) => condition === 'speed_below_plan' ? 'Evaluated' : 'Sustained for'
 /** The source beside a below-plan value or threshold, so the panel names it where it matters and nowhere else. */
 const fromHost = (condition: AlertCondition) => condition === 'speed_below_plan' ? `, ${SPEED_VANTAGE.charAt(0).toLowerCase()}${SPEED_VANTAGE.slice(1)}` : ''
-/** A measured value by 4.9: latency with one decimal below 100 ms, loss with one decimal. A missing WAN
+/** A measured value by 4.9: latency with one decimal below 100 ms, loss and memory with one decimal. A missing
  *  measurement is Unknown with its reason; device offline measures nothing, so it has no value at all. */
 const observed = (condition: AlertCondition, value: number | null, missing: string): ReactNode =>
   condition === 'device_offline' ? ''
     : value == null ? <Unknown why={missing} />
-    : condition === 'wan_latency' ? latency(value) : condition === 'wan_loss' ? percent(value, 1)
+    : condition === 'wan_latency' ? latency(value) : condition === 'wan_loss' || condition === 'memory_use' ? percent(value, 1)
     : condition === 'speed_below_plan' ? `${percent(value, 1)} of plan` : ''
 /** The same value in a panel row, where a missing one is said inline rather than behind a small popover target (4.12). */
 const observedInline = (condition: AlertCondition, value: number | null, missing: string): ReactNode =>
@@ -78,10 +99,17 @@ const awaitingEvidence = (rule: AlertRule | null) =>
   rule?.condition === 'speed_below_plan' && rule.state === 'unknown' && rule.reason
     ? <p className="alerts-text"><strong>Awaiting evidence.</strong> {rule.reason}.</p> : null
 
-function IncidentState({ incident }: { incident: Pick<AlertIncident, 'state'> }) {
-  return incident.state === 'firing'
-    ? <Status value="firing" word="Firing" tone="critical" />
-    : <Status value="resolved" word="Recovered" tone="neutral" />
+/** An open incident is drawn in its urgency's colour (D23); a recovered one is a neutral word. */
+function IncidentState({ incident }: { incident: Pick<AlertIncident, 'state' | 'urgency'> }) {
+  if (incident.state !== 'firing') return <Status value="resolved" word="Recovered" tone="neutral" />
+  const { word, tone } = urgencyOf(incident.urgency)
+  // The urgency is said in the word too, so the colour is never its only carrier.
+  return <Status value="firing" word={`Firing, ${word.toLocaleLowerCase()}`} tone={tone} />
+}
+
+function Urgency({ urgency }: { urgency: AlertUrgency }) {
+  const { word, tone } = urgencyOf(urgency)
+  return <Status value={urgency} word={word} tone={tone} />
 }
 
 function DeliveryState({ incident }: { incident: Pick<AlertIncident, 'delivery_state'> }) {
@@ -109,7 +137,8 @@ export function Alerts({ devices, session, onAlerts }: {
   onAlerts?: (data: AlertResponse, order: number) => void
 }) {
   const owner = session.role === 'owner'
-  const [{ tab: tabParam, rule: ruleParam, incident: incidentParam }, setQuery] = useUrlFilters(ALERT_QUERY)
+  const [{ tab: tabParam, rule: ruleParam, incident: incidentParam, category: categoryParam, urgency: urgencyParam }, setQuery] = useUrlFilters(ALERT_QUERY)
+  const classFilter: ClassFilter = { category: categoryParam, urgency: urgencyParam }
   const tab: AlertTab = tabParam === 'rules' || tabParam === 'delivery' ? tabParam : 'incidents'
   const [data, setData] = useState<AlertResponse | null>(null)
   const [loadedAt, setLoadedAt] = useState<number | undefined>(undefined)
@@ -271,13 +300,14 @@ export function Alerts({ devices, session, onAlerts }: {
   /**
    * Saves, then returns the acknowledged rule, or the failure. The outcome belongs to the rule it saved: if the panel
    * has moved to another rule meanwhile, a failure is said on the page and a new rule does not take the panel back.
+   * Enabled-only, it changes nothing else of the rule as the controller holds it then.
    */
-  const saveRule = async (draft: AlertRuleInput, id: number | undefined): Promise<AlertRule | string> => {
+  const saveRule = async (draft: AlertRuleInput, id: number | undefined, enabledOnly = false): Promise<AlertRule | string> => {
     const subject = id == null ? 'new' : String(id)
     setPanelNotice(null)
     let stored: AlertRule | null = null
     const failure = await mutate(async () => {
-      const result = await api.saveAlertRule(draft, id)
+      const result = enabledOnly && id != null ? await api.setAlertRuleEnabled(id, draft.enabled) : await api.saveAlertRule(draft, id)
       stored = result
       acknowledgeRules((current) => current.some((rule) => rule.id === result.id)
         ? current.map((rule) => rule.id === result.id ? result : rule)
@@ -308,17 +338,26 @@ export function Alerts({ devices, session, onAlerts }: {
   // A rule row holds no measurement, so the source is named short; values carry the full vantage point.
   const ruleSource = (rule: AlertRule) => rule.condition === 'speed_below_plan' ? 'Controller host' : target(rule)
   const ruleColumns: Column<AlertRule>[] = [
-    { key: 'name', header: 'Rule', render: (rule) => <span data-rule={rule.id}>{rule.name}</span>, sortBy: (rule) => rule.name.toLocaleLowerCase() },
+    // Grouped, the category is the group header's, a row hidden from assistive technology, and below 720 px the
+    // Category cell is not drawn: the list row says it in hidden text (table rows have the cell; Alerts.css).
+    { key: 'name', header: 'Rule', render: (rule) => <span data-rule={rule.id}>{rule.name}<span className="dg-sr-only" data-list-only>, {categoryLabel(rule.category)}</span></span>, sortBy: (rule) => rule.name.toLocaleLowerCase() },
+    { key: 'category', header: 'Category', width: 112, render: (rule) => categoryLabel(rule.category), sortBy: (rule) => categoryRank(rule.category) * 10 + urgencyRank(rule.urgency) },
+    { key: 'urgency', header: 'Urgency', kind: 'state', width: 120, render: (rule) => <Urgency urgency={rule.urgency} />, sortBy: (rule) => urgencyRank(rule.urgency) },
     { key: 'device', header: 'Device or source', kind: 'name', width: 168, render: ruleSource, sortBy: ruleSource },
     { key: 'condition', header: 'Condition', width: 152, render: (rule) => conditionLabel(rule.condition), sortBy: (rule) => conditionLabel(rule.condition) },
     { key: 'threshold', header: 'Threshold', kind: 'number', width: 136, render: threshold },
     { key: 'hold', header: 'Sustained', kind: 'number', width: 104, render: sustained, sortBy: (rule) => rule.hold_seconds },
-    { key: 'state', header: 'State', kind: 'state', width: 152, render: (rule) => <RuleState rule={rule} />, sortBy: (rule) => RULE_STATE[rule.state]?.word ?? rule.state },
+    { key: 'state', header: 'State', kind: 'state', width: 168, render: (rule) => <RuleState rule={rule} />, sortBy: (rule) => RULE_STATE[rule.state]?.word ?? rule.state },
     { key: 'enabled', header: 'Enabled', width: 88, render: (rule) => rule.enabled ? 'Yes' : 'No', sortBy: (rule) => rule.enabled ? 0 : 1 },
   ]
 
   const incidentColumns = (resolved: boolean): Column<AlertIncident>[] => [
     { key: 'rule', header: 'Rule', render: (incident) => <span data-incident={incident.id}>{incident.rule_name}</span>, sortBy: (incident) => incident.rule_name.toLocaleLowerCase() },
+    // An open incident is drawn in its urgency's colour; a recovered one names its urgency without a dot, so a past
+    // problem never reads as a current one.
+    { key: 'urgency', header: 'Urgency', kind: 'state', width: 120,
+      render: (incident) => resolved ? urgencyOf(incident.urgency).word : <Urgency urgency={incident.urgency} />, sortBy: (incident) => urgencyRank(incident.urgency) },
+    { key: 'category', header: 'Category', width: 112, priority: 3, render: (incident) => categoryLabel(incident.category), sortBy: (incident) => categoryRank(incident.category) },
     { key: 'device', header: 'Device', kind: 'name', width: 168, render: incidentSource, sortBy: incidentSource },
     // The rule's name usually says the condition; it goes first when the table is narrower than 1024 px.
     { key: 'condition', header: 'Condition', width: 152, priority: 3, render: (incident) => conditionLabel(incident.condition) },
@@ -335,16 +374,34 @@ export function Alerts({ devices, session, onAlerts }: {
   const incidentList = (resolved: boolean) => ({
     state: { header: 'State', render: (incident: AlertIncident) => <IncidentState incident={incident} /> },
     facts: [
-      { header: resolved ? 'Device and recovery' : 'Device and start', render: (incident: AlertIncident) =>
-        `${incidentTarget(incident)} · ${resolved ? `Recovered ${when(incident.resolved_at)}` : `Started ${dateTime(incident.started_at)}`}` },
+      // A recovered row has no coloured state, so its urgency is said here, in words.
+      { header: resolved ? 'Urgency, device and recovery' : 'Device and start', render: (incident: AlertIncident) =>
+        `${resolved ? `${urgencyOf(incident.urgency).word} · ` : ''}${incidentTarget(incident)} · ${resolved ? `Recovered ${when(incident.resolved_at)}` : `Started ${dateTime(incident.started_at)}`}` },
       { header: 'Delivery', render: (incident: AlertIncident) => incident.delivery_state === 'failed' ? <DeliveryState incident={incident} /> : null },
     ],
   })
 
   const open = incidents.filter((incident) => incident.state === 'firing')
+  // Open incidents most urgent first; the sort is stable, so the server's newest-first order holds within an urgency.
+  const openShown = open.filter((incident) => matches(incident, classFilter)).sort((a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency))
   const recovered = incidents.filter((incident) => incident.state === 'resolved')
   const openTotal = data ? openIncidentCount(data) : 0
   const hiddenOpen = openTotal - open.length
+  // Rules by category in D23's order, most urgent first within one, so the group headers never split.
+  const rulesShown = rules.filter((rule) => matches(rule, classFilter))
+    .sort((a, b) => categoryRank(a.category) - categoryRank(b.category) || urgencyRank(a.urgency) - urgencyRank(b.urgency))
+  /** The two filter chips. The server lists every rule, so their counts cover all of them; it lists only the newest
+   *  100 incidents, so incident counts cover the rows loaded here. */
+  const filterActive = classFilter.category !== '' || classFilter.urgency !== ''
+  const classFilters = (rows: ClassFilter[], counted: 'all' | 'loaded') => ({
+    counted,
+    fields: [
+      { key: 'urgency', label: 'Urgency', options: facet(rows, 'urgency', classFilter), selected: urgencyParam,
+        onChange: (value: string) => setQuery({ urgency: value }), optionLabel: (value: string) => urgencyOf(value).word },
+      { key: 'category', label: 'Category', options: facet(rows, 'category', classFilter), selected: categoryParam,
+        onChange: (value: string) => setQuery({ category: value }), optionLabel: categoryLabel },
+    ],
+  })
   const enabledRules = rules.filter((rule) => rule.enabled).length
   // "Watching" only while the controller is evaluating; otherwise the rules are merely enabled.
   const evaluating = data?.evaluated_at != null && !evaluationStale
@@ -355,6 +412,15 @@ export function Alerts({ devices, session, onAlerts }: {
       : `${decimal(enabledRules)} ${enabledRules === 1 ? 'rule is' : 'rules are'} ${evaluating ? 'watching' : 'enabled'}.`
   const loading = !data && !loadError
   const gridStatus = { loading, loadedAt, staleAfter: 2 * REFRESH_SECONDS }
+  // Clearing the last filter while no open incident is listed removes the grid, and with it the control it handed
+  // focus to: the Open heading takes focus instead of the page.
+  const openHeading = useRef<HTMLHeadingElement>(null)
+  const hadFilter = useRef(filterActive)
+  const openListed = open.length > 0
+  useEffect(() => {
+    if (hadFilter.current && !filterActive && !openListed && document.activeElement === document.body) openHeading.current?.focus()
+    hadFilter.current = filterActive
+  }, [filterActive, openListed])
 
   const incidentsTab = <>
     <p className="insights-caveat alerts-caveat">
@@ -362,15 +428,20 @@ export function Alerts({ devices, session, onAlerts }: {
       {data && <span>Last evaluation: {when(data.evaluated_at)}.</span>}
     </p>
     <section className="alerts-section" aria-labelledby="alerts-open-heading">
-      <h2 id="alerts-open-heading" className="alerts-heading">Open</h2>
-      {data && open.length === 0 && hiddenOpen === 0 && <p className="alerts-empty">No open incidents. {watching}</p>}
+      <h2 id="alerts-open-heading" ref={openHeading} tabIndex={-1} className="alerts-heading">Open</h2>
+      {/* Filtered, the grid says that nothing matches; one empty sentence, never two. */}
+      {data && open.length === 0 && hiddenOpen === 0 && !filterActive && <p className="alerts-empty">No open incidents. {watching}</p>}
       {data && open.length === 0 && hiddenOpen > 0 && <p className="insights-state">
         <span className="insights-dot" data-tone="critical" aria-hidden="true" />
         <span>{decimal(hiddenOpen)} {hiddenOpen === 1 ? 'incident is' : 'incidents are'} open. None is among the newest 100 retained incidents, so they cannot be listed here.</span>
       </p>}
-      {(loading || open.length > 0) && <DataGrid
-        tableLabel="Open incidents" noun="open incidents" rows={open} columns={incidentColumns(false)} rowKey={(incident) => String(incident.id)}
-        count={open.length > 0 ? `${decimal(openTotal)} open` : undefined} status={gridStatus}
+      {/* An active filter keeps its toolbar, and so its Clear filters, after the last listed open incident recovers. */}
+      {(loading || open.length > 0 || filterActive) && <DataGrid
+        tableLabel="Open incidents" noun="open incidents" rows={openShown} columns={incidentColumns(false)} rowKey={(incident) => String(incident.id)}
+        // Filtered, the count says how many of all the open incidents match (those beyond the newest 100 have no
+        // known class, so a filter can never claim them), even when every listed one does.
+        count={open.length > 0 ? (filterActive ? `${decimal(openShown.length)} of ${decimal(openTotal)} open` : `${decimal(openTotal)} open`) : undefined} status={gridStatus}
+        filters={classFilters(open, 'loaded')}
         list={incidentList(false)}
         onRowClick={(incident) => { openIncidentPanel(String(incident.id)); setFocusRequest((n) => n + 1) }}
         panel={{ key: openIncident?.state === 'firing' ? String(openIncident.id) : null, docked: mode === 'docked', onFollow: (incident) => openIncidentPanel(String(incident.id)), onClose: closeIncident, onOrder: onOpenOrder }}
@@ -393,12 +464,16 @@ export function Alerts({ devices, session, onAlerts }: {
   const rulesTab = <>
     {!owner && <p className="alerts-note">{OWNER_ONLY}</p>}
     <DataGrid
-      tableLabel="Alert rules" noun="rules" rows={rules} columns={ruleColumns} rowKey={(rule) => String(rule.id)}
-      count={rules.length > 0 ? `${decimal(rules.length)} ${rules.length === 1 ? 'rule' : 'rules'}` : undefined}
+      tableLabel="Alert rules" noun="rules" rows={rulesShown} columns={ruleColumns} rowKey={(rule) => String(rule.id)}
+      count={rules.length === 0 ? undefined : filterActive ? `${decimal(rulesShown.length)} of ${decimal(rules.length)} rules`
+        : `${decimal(rules.length)} ${rules.length === 1 ? 'rule' : 'rules'}`}
+      filters={rules.length > 0 ? classFilters(rules, 'all') : undefined}
+      group={{ of: (rule) => rule.category, label: (rule) => categoryLabel(rule.category), column: 'category' }}
       action={owner && <Button kind="primary" onClick={() => { openPanel('new'); setFocusRequest((n) => n + 1) }} disabled={busy || !data}>Create rule</Button>}
       onRowClick={(rule) => { openPanel(String(rule.id)); setFocusRequest((n) => n + 1) }}
       status={gridStatus}
-      list={{ state: 'state', facts: ['device', 'threshold'] }}
+      // Below 720 px the urgency is one of the row's two facts, so it is said where the colour is not.
+      list={{ state: 'state', facts: [{ header: 'Urgency', render: (rule: AlertRule) => urgencyOf(rule.urgency).word }, 'device'] }}
       empty="No alert rules yet. Start with a gateway offline rule, then add sustained latency or packet loss if those matter to you."
       panel={{
         key: openRule ? String(openRule.id) : null,
@@ -479,6 +554,15 @@ export function Alerts({ devices, session, onAlerts }: {
       id={openID}
       rule={openID === 'new' ? null : openRule ?? null}
       owner={owner}
+      // The rule's open incident, as the controller names it: while it is open the controller accepts only a change
+      // of Enabled, so the form says so, and links to it when it is among the newest 100 listed. Only against an
+      // older controller that does not name the incident do the rule state and the listed incidents lock it, so a
+      // save answering "none" unlocks it even when the refresh after it fails.
+      openIncident={openRule ? incidents.find((incident) => incident.state === 'firing' && (openRule.open_incident_id !== undefined
+        ? incident.id === openRule.open_incident_id : incident.rule_id === openRule.id)) ?? null : null}
+      locked={openRule != null && (openRule.open_incident_id !== undefined ? openRule.open_incident_id !== null
+        : openRule.state === 'firing' || incidents.some((incident) => incident.rule_id === openRule.id && incident.state === 'firing'))}
+      onOpenIncident={(incident) => { setQuery({ tab: '', rule: '', incident: String(incident) }); setFocusRequest((n) => n + 1) }}
       busy={busy}
       devices={devices}
       target={target}
@@ -516,20 +600,25 @@ export function Alerts({ devices, session, onAlerts }: {
  * panel footer.
  */
 function RulePanel({
-  id, rule, owner, busy, devices, target, notice, onSave, onDelete, onPrevious, onNext, onClose, focusRow, focusRequest, freshness,
+  id, rule, owner, openIncident, locked, onOpenIncident, busy, devices, target, notice, onSave, onDelete, onPrevious, onNext, onClose, focusRow, focusRequest, freshness,
 }: {
   /** The rule's id as in the URL, or `new`. */
   id: string
   /** Null for a new rule, or for an id the controller no longer holds. */
   rule: AlertRule | null
   owner: boolean
+  /** The rule's open incident when it is listed, for the link beside the lock notice. */
+  openIncident: AlertIncident | null
+  /** An incident of this rule is open: the controller accepts only a change of Enabled until it recovers. */
+  locked: boolean
+  onOpenIncident: (id: number) => void
   busy: boolean
   devices: Device[]
   /** Where the rule is observed: its device, or the controller host for a below-plan rule. */
   target: (rule: Pick<AlertRule, 'condition' | 'device_id'>) => string
   notice: string
-  /** The acknowledged rule, or the failure. */
-  onSave: (draft: AlertRuleInput, id: number | undefined) => Promise<AlertRule | string>
+  /** The acknowledged rule, or the failure. Enabled-only changes nothing else of the rule as stored. */
+  onSave: (draft: AlertRuleInput, id: number | undefined, enabledOnly: boolean) => Promise<AlertRule | string>
   onDelete: (id: number) => Promise<string | null>
   onPrevious?: () => void
   onNext?: () => void
@@ -541,7 +630,13 @@ function RulePanel({
 }) {
   const isNew = id === 'new'
   const initial = (): AlertRuleInput => rule ? inputOf(rule) : { ...newRule(), device_id: devices[0]?.id ?? 0 }
-  const [draft, setDraft] = useState<AlertRuleInput>(initial)
+  const [edit, setDraft] = useState<AlertRuleInput>(initial)
+  // Locked, the form shows the rule as stored with only Enabled from the owner, and Save sends only Enabled: an edit
+  // typed before the incident opened is neither shown nor sent, nor does it block the save.
+  const draft = locked && rule ? { ...inputOf(rule), enabled: edit.enabled } : edit
+  // An existing rule's urgency was chosen; a new rule's follows its condition's default until the owner picks one,
+  // even a pick equal to the default, so a later condition change does not undo it.
+  const [urgencyChosen, setUrgencyChosen] = useState(!isNew)
   const [formFor, setFormFor] = useState(id)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [error, setError] = useState('')
@@ -551,6 +646,7 @@ function RulePanel({
   if (formFor !== id) {
     setFormFor(id)
     setDraft(initial())
+    setUrgencyChosen(id !== 'new')
     setConfirmDelete(false)
     setError('')
   }
@@ -568,8 +664,16 @@ function RulePanel({
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     setError('')
+    // The controller's bounds, checked here too so the owner hears them before a round trip. A share never exceeds
+    // 100 %, so a memory rule must stay below it to be able to fire. A locked rule's stored settings are not re-judged.
+    if (!locked && draft.condition !== 'device_offline' && draft.condition !== 'speed_below_plan' && (!(draft.threshold > 0) ||
+      (draft.condition === 'memory_use' && draft.threshold >= 100) || (draft.condition === 'wan_loss' && draft.threshold > 100))) {
+      setError(draft.condition === 'memory_use' ? 'The memory threshold must be greater than zero and below 100%.'
+        : draft.condition === 'wan_loss' ? 'The loss threshold must be greater than zero and at most 100%.' : 'The latency threshold must be greater than zero.')
+      return
+    }
     const subject = id
-    const outcome = await onSave(draft, rule?.id)
+    const outcome = await onSave(draft, rule?.id, locked && rule != null)
     // Only into the form of the rule it saved: the panel may show another rule by now. A new rule's form has
     // become the saved rule's.
     const own = shown.current === subject || (subject === 'new' && typeof outcome !== 'string' && shown.current === String(outcome.id))
@@ -581,8 +685,27 @@ function RulePanel({
   const condition = CONDITIONS[draft.condition]
   const speed = draft.condition === 'speed_below_plan'
 
+  const enabledBox = <label className="alerts-checkbox"><input type="checkbox" checked={draft.enabled} disabled={busy} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />Enable this rule</label>
+  // What the condition reads and when it awaits evidence, beside the threshold it qualifies.
+  const evidenceHelp = <p className="alerts-text">{speed
+    ? 'Each completed speed test is compared once with the contracted plan it ran under. Either direction the plan sets can trigger the rule, and the lower share decides; a plan with only one rate set is evaluated on that rate alone. A failed test, a test older than 24 hours, or a test from before the plan changed leaves the rule awaiting evidence. Tests run only when someone selects Run speed test.'
+    : draft.condition === 'memory_use'
+      ? 'The device’s stored memory share, averaged over five minutes. Only the newest complete reading from the last ten minutes counts; a missing, old or invalid reading leaves the rule awaiting evidence.'
+      : draft.condition === 'device_offline'
+        ? 'Offline rules need an adopted device that has answered before and is still polled; a collection gap alone never confirms recovery.'
+        : 'WAN rules need fresh stored gateway probes; missing measurements leave the rule awaiting evidence.'}</p>
   const form = <form id={formID} className="alerts-panel-form" onSubmit={submit}>
-    <fieldset disabled={busy} className="alerts-fields alerts-fields-panel">
+    {/* Locked, the one thing that can change sits with the notice, above the settings it leaves alone. */}
+    {locked && <div className="alerts-lock">
+      <p className="alerts-notice" id="alerts-rule-locked">
+        <strong>Rule settings are locked until the open incident recovers.</strong> You can still disable or enable the rule.
+        {openIncident
+          ? <> <button type="button" className="insights-text-button" onClick={() => onOpenIncident(openIncident.id)}>Open the incident</button></>
+          : ' The incident is older than the newest 100 retained incidents listed here, so it cannot be opened from this page.'}
+      </p>
+      {enabledBox}
+    </div>}
+    <fieldset disabled={busy || locked} className="alerts-fields alerts-fields-panel" aria-describedby={locked ? 'alerts-rule-locked' : undefined}>
       <Field label="Rule name" value={draft.name} required maxLength={80} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
       <label>Condition<select value={draft.condition} onChange={(event) => {
         const next = event.target.value as AlertCondition
@@ -590,12 +713,15 @@ function RulePanel({
         setDraft({
           ...draft,
           condition: next,
-          threshold: next === 'device_offline' ? 0 : next === 'wan_latency' ? 100 : toSpeed ? 80 : 5,
+          threshold: next === 'device_offline' ? 0 : next === 'wan_latency' ? 100 : toSpeed ? 80 : next === 'memory_use' ? 90 : 5,
           // A below-plan rule has no device and no hold; a device rule needs both.
           device_id: toSpeed ? 0 : draft.device_id || (devices[0]?.id ?? 0),
           hold_seconds: toSpeed ? 0 : draft.hold_seconds || 300,
+          // The new condition's default urgency, unless the owner has picked one.
+          urgency: urgencyChosen ? draft.urgency : DEFAULT_URGENCY[next],
         })
       }}>{Object.entries(CONDITIONS).map(([value, info]) => <option key={value} value={value}>{info.label}</option>)}</select></label>
+      <p className="alerts-text">Category: {categoryLabel(CATEGORY_OF[draft.condition] ?? draft.condition)}, set by the condition.</p>
       {speed
         ? <p className="alerts-text">{SPEED_VANTAGE}, not from a router.</p>
         : <label>Device<select value={draft.device_id || ''} required onChange={(event) => setDraft({ ...draft, device_id: Number(event.target.value) })}>
@@ -604,17 +730,30 @@ function RulePanel({
       {speed
         ? <Field label="Below (% of plan)" type="number" required min="1" max="100" step="any"
           value={draft.threshold} onChange={(event) => setDraft({ ...draft, threshold: Number(event.target.value) })} />
-        : draft.condition !== 'device_offline' && <Field label={`Above (${condition.unit})`} type="number" required min="0.01" max={draft.condition === 'wan_loss' ? 100 : 60000} step="any"
+        : draft.condition !== 'device_offline' && <Field label={draft.condition === 'memory_use' ? 'Above (% average over five minutes)' : `Above (${condition.unit})`}
+          type="number" required min="0" max={draft.condition === 'wan_loss' || draft.condition === 'memory_use' ? 100 : 60000} step="any"
           value={draft.threshold} onChange={(event) => setDraft({ ...draft, threshold: Number(event.target.value) })} />}
+      {evidenceHelp}
       {!speed && <Field label="Sustained for (minutes)" type="number" required min="1" max="1440" step="1" value={draft.hold_seconds / 60}
         onChange={(event) => setDraft({ ...draft, hold_seconds: Number(event.target.value) * 60 })} />}
       <Field label="Notification cooldown (minutes)" type="number" required min="1" max="10080" step="1" value={draft.cooldown_seconds / 60}
         onChange={(event) => setDraft({ ...draft, cooldown_seconds: Number(event.target.value) * 60 })} />
+      {/* "Condition default" is an option of its own, so naming the urgency the default happens to be is a change the
+        * browser reports, and that pick then survives a change of condition. */}
+      <label>Urgency<select value={urgencyChosen || locked ? draft.urgency : CONDITION_DEFAULT} aria-describedby="alerts-urgency-help"
+        onChange={(event) => {
+          const picked = event.target.value
+          setUrgencyChosen(picked !== CONDITION_DEFAULT)
+          setDraft({ ...draft, urgency: picked === CONDITION_DEFAULT ? DEFAULT_URGENCY[draft.condition] : picked as AlertUrgency })
+        }}>
+        <option value={CONDITION_DEFAULT}>Use condition default ({urgencyOf(DEFAULT_URGENCY[draft.condition] ?? 'critical').word})</option>
+        {URGENCIES.map((urgency) => <option key={urgency.value} value={urgency.value}>{urgency.word}</option>)}
+        {/* A value from a newer controller stays selected, as it is, until the owner picks another. */}
+        {!URGENCIES.some((urgency) => urgency.value === draft.urgency) && <option value={draft.urgency}>{draft.urgency}</option>}
+      </select></label>
+      <p className="alerts-text" id="alerts-urgency-help">Urgency sets the colour and order of this rule’s incidents and travels with every notification. It never changes the sustained time, the cooldown, or when an incident opens or recovers.</p>
     </fieldset>
-    <p className="alerts-text">{speed
-      ? 'Each completed speed test is compared once with the contracted plan it ran under. Either direction the plan sets can trigger the rule, and the lower share decides; a plan with only one rate set is evaluated on that rate alone. A failed test, a test older than 24 hours, or a test from before the plan changed leaves the rule awaiting evidence. Tests run only when someone selects Run speed test.'
-      : 'WAN rules need fresh stored gateway probes; missing measurements remain unknown.'}</p>
-    <label className="alerts-checkbox"><input type="checkbox" checked={draft.enabled} disabled={busy} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />Enable this rule</label>
+    {!locked && enabledBox}
   </form>
 
   // Each button of the delete pair replaces itself, so focus moves to its counterpart instead of dropping to <body>.
@@ -630,7 +769,8 @@ function RulePanel({
 
   const footer = owner && (rule || isNew) ? <>
     <button type="submit" form={formID} className="ui-button" data-kind="primary" disabled={busy || (!speed && !draft.device_id)}>{busy ? 'Saving…' : 'Save rule'}</button>
-    <Button disabled={busy} onClick={() => { if (isNew) onClose(); else { setDraft(initial()); setError('') } }}>Cancel</Button>
+    {/* Cancel returns the urgency picker with the draft: an existing rule's urgency is its own, never the default. */}
+    <Button disabled={busy} onClick={() => { if (isNew) onClose(); else { setDraft(initial()); setUrgencyChosen(true); setError('') } }}>Cancel</Button>
     {rule && (confirmDelete
       ? <span className="alerts-confirm" role="group" aria-labelledby="alerts-delete-question"><span id="alerts-delete-question">Delete this rule?</span>
         <button ref={confirmButton} type="button" className="ui-button" data-kind="default" disabled={busy} onClick={async () => {
@@ -643,6 +783,10 @@ function RulePanel({
     {error && <p className="alerts-panel-error" role="alert">{error}</p>}
   </> : undefined
 
+  const whatToCheck = <PanelSection title="What to check">
+    <p className="alerts-text">{(rule ? CONDITIONS[rule.condition] : condition)?.remedy}</p>
+    <p className="alerts-text">Missing evidence never confirms that an incident has recovered.</p>
+  </PanelSection>
   return <PropertyPanel
     name={name}
     meta={rule && <><RuleState rule={rule} />{rule.condition !== 'speed_below_plan' && <span>{target(rule)}</span>}</>}
@@ -663,20 +807,23 @@ function RulePanel({
         {rule.since != null && <PropRow label="Since">{dateTime(rule.since)}</PropRow>}
       </PropList>
     </PanelSection>}
-    {(rule || isNew) && <PanelSection title="What to check">
-      <p className="alerts-text">{(rule ? CONDITIONS[rule.condition] : condition)?.remedy}</p>
-      <p className="alerts-text">Missing evidence never confirms that an incident has recovered.</p>
-    </PanelSection>}
+    {/* On create the fields come first: there is nothing to check yet, only what the condition will ask of you. Locked,
+      * the owner's one possible change, with the notice that explains it, comes first too. */}
+    {rule && !(owner && locked) && whatToCheck}
     {(rule || isNew) && <PanelSection title={isNew ? 'New rule' : 'Rule'}>
       {owner ? form : rule && <PropList>
         {rule.condition !== 'speed_below_plan' && <PropRow label="Device">{target(rule)}</PropRow>}
         <PropRow label="Condition">{conditionLabel(rule.condition)}</PropRow>
+        <PropRow label="Category">{categoryLabel(rule.category)}</PropRow>
+        <PropRow label="Urgency"><Urgency urgency={rule.urgency} /></PropRow>
         {threshold(rule) && <PropRow label="Threshold">{threshold(rule)}{fromHost(rule.condition)}</PropRow>}
         <PropRow label={sustainedLabel(rule.condition)}>{sustained(rule)}</PropRow>
         <PropRow label="Cooldown">{duration(rule.cooldown_seconds)}</PropRow>
         <PropRow label="Enabled">{rule.enabled ? 'Yes' : 'No'}</PropRow>
       </PropList>}
     </PanelSection>}
+    {rule && owner && locked && whatToCheck}
+    {isNew && whatToCheck}
   </PropertyPanel>
 }
 
@@ -724,6 +871,8 @@ function IncidentPanel({
     {incident && <PanelSection title="Incident">
       <PropList>
         <PropRow label="State"><IncidentState incident={incident} /></PropRow>
+        <PropRow label="Urgency">{incident.state === 'firing' ? <Urgency urgency={incident.urgency} /> : urgencyOf(incident.urgency).word}</PropRow>
+        <PropRow label="Category">{categoryLabel(incident.category)}</PropRow>
         {incident.condition !== 'speed_below_plan' && <PropRow label="Device">{device}</PropRow>}
         <PropRow label="Condition">{conditionLabel(incident.condition)}</PropRow>
         {incident.condition !== 'device_offline' && <PropRow label="Value">{observedInline(incident.condition, incident.value, 'No measurement was recorded for this incident')}{incident.value != null && fromHost(incident.condition)}</PropRow>}

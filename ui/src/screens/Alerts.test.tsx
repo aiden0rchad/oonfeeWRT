@@ -4,13 +4,13 @@ import { Alerts } from './Alerts'
 import type { Device, SessionInfo } from '../lib/api'
 import type { AlertResponse, AlertRule } from '../lib/alerts'
 
-const mocks = vi.hoisted(() => ({ alerts: vi.fn(), saveAlertRule: vi.fn(), deleteAlertRule: vi.fn(), saveAlertDelivery: vi.fn() }))
+const mocks = vi.hoisted(() => ({ alerts: vi.fn(), saveAlertRule: vi.fn(), setAlertRuleEnabled: vi.fn(), deleteAlertRule: vi.fn(), saveAlertDelivery: vi.fn() }))
 vi.mock('../lib/api', () => ({ api: mocks }))
 const session = (role = 'owner') => ({ role } as SessionInfo)
 const devices = [{ id: 7, name: 'Gateway' }] as Device[]
 const response = (): AlertResponse => ({ rules: [], incidents: [], evaluated_at: null, delivery: { configured: false, enabled: false, host: '', last_attempt_at: null, last_success_at: null, last_error: '' } })
 const rule = (over: Partial<AlertRule>): AlertRule => ({
-  id: 1, name: 'Rule', condition: 'device_offline', device_id: 7, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600,
+  id: 1, name: 'Rule', condition: 'device_offline', category: 'device', urgency: 'critical', device_id: 7, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600,
   enabled: true, state: 'clear', since: null, value: null, observed_at: null, reason: '', ...over,
 })
 const openTab = async (name: string) => fireEvent.click(await screen.findByRole('tab', { name }))
@@ -56,8 +56,107 @@ describe('Alerts', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Create rule' }))
     fireEvent.change(await screen.findByLabelText('Rule name'), { target: { value: 'Gateway offline' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
-    await waitFor(() => expect(mocks.saveAlertRule).toHaveBeenCalledWith({ name: 'Gateway offline', condition: 'device_offline', device_id: 7, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600, enabled: false }, undefined))
+    await waitFor(() => expect(mocks.saveAlertRule).toHaveBeenCalledWith({ name: 'Gateway offline', condition: 'device_offline', device_id: 7, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600, urgency: 'critical', enabled: false }, undefined))
     expect(mocks.saveAlertDelivery).not.toHaveBeenCalled()
+  })
+  it('keeps an urgency the owner named, even the default, when the condition changes, and blocks a memory threshold that could never fire', async () => {
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Rules')
+    fireEvent.click(await screen.findByRole('button', { name: 'Create rule' }))
+    fireEvent.change(await screen.findByLabelText('Rule name'), { target: { value: 'Memory' } })
+    const urgency = screen.getByRole('combobox', { name: 'Urgency' }) as HTMLSelectElement
+    const condition = screen.getByRole('combobox', { name: 'Condition' })
+    const shown = () => urgency.options[urgency.selectedIndex]?.textContent
+    // Untouched, urgency follows the condition's default, and says which it is.
+    fireEvent.change(condition, { target: { value: 'memory_use' } })
+    expect(shown()).toBe('Use condition default (Warning)')
+    fireEvent.change(condition, { target: { value: 'device_offline' } })
+    expect(shown()).toBe('Use condition default (Critical)')
+    // Naming Critical, the default here, is a change of the select's value (a browser reports it), and it stays.
+    expect(urgency.value).not.toBe('critical')
+    fireEvent.change(urgency, { target: { value: 'critical' } })
+    fireEvent.change(condition, { target: { value: 'memory_use' } })
+    expect(shown()).toBe('Critical')
+    const above = screen.getByLabelText('Above (% average over five minutes)')
+    fireEvent.change(above, { target: { value: '100' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
+    expect(await screen.findByText('The memory threshold must be greater than zero and below 100%.')).toBeTruthy()
+    expect(mocks.saveAlertRule).not.toHaveBeenCalled()
+    fireEvent.change(above, { target: { value: '95' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
+    await waitFor(() => expect(mocks.saveAlertRule).toHaveBeenCalledWith(expect.objectContaining({ condition: 'memory_use', threshold: 95, urgency: 'critical' }), undefined))
+  })
+  it('locks every setting but Enabled while the rule has an open incident, and links to it', async () => {
+    mocks.alerts.mockResolvedValue({ ...response(), evaluated_at: Date.now() / 1000, rules: [rule({ id: 1, name: 'Gateway offline', state: 'firing' })],
+      incidents: [{ id: 9, rule_id: 1, rule_name: 'Gateway offline', device_id: 7, device_name: 'Gateway', condition: 'device_offline', category: 'device', urgency: 'critical', state: 'firing',
+        started_at: Date.now() / 1000 - 600, resolved_at: null, value: null, delivery_state: 'sent', delivery_error: '' }] })
+    window.history.replaceState(null, '', '/alerts?tab=rules&rule=1')
+    render(<Alerts devices={devices} session={session()} />)
+    expect(await screen.findByText('Rule settings are locked until the open incident recovers.')).toBeTruthy()
+    // The settings sit in one disabled fieldset (jsdom does not report its controls as :disabled); Enabled is outside it.
+    const fieldset = screen.getByRole('combobox', { name: 'Urgency' }).closest('fieldset')!
+    expect(fieldset.disabled).toBe(true)
+    expect(fieldset.contains(screen.getByLabelText('Rule name'))).toBe(true)
+    const enable = screen.getByRole('checkbox', { name: 'Enable this rule' }) as HTMLInputElement
+    expect(fieldset.contains(enable) || enable.disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Open the incident' }))
+    await waitFor(() => expect(window.location.search).toBe('?incident=9'))
+    window.history.replaceState(null, '', '/alerts')
+  })
+  it('locks a rule whose open incident is not listed, saves only Enabled, and unlocks on the save’s answer when the refresh fails', async () => {
+    // The controller names open incident 3, older than the newest 100 listed, so there is no link to it; the list
+    // still shows an older firing row of the rule. The refresh after the save fails.
+    mocks.alerts.mockResolvedValueOnce({ ...response(), evaluated_at: Date.now() / 1000, counts: { open_incidents: 1 },
+      rules: [rule({ id: 1, name: 'Gateway offline', state: 'firing', open_incident_id: 3 })],
+      incidents: [{ id: 2, rule_id: 1, rule_name: 'Gateway offline', device_id: 7, device_name: 'Gateway', condition: 'device_offline', category: 'device', urgency: 'critical', state: 'firing',
+        started_at: Date.now() / 1000 - 600, resolved_at: null, value: null, delivery_state: 'sent', delivery_error: '' }] })
+      .mockRejectedValue(new Error('refresh unavailable'))
+    // Recovered meanwhile: the answer names no open incident, while the list loaded earlier still shows one firing.
+    mocks.setAlertRuleEnabled.mockResolvedValue(rule({ id: 1, name: 'Gateway offline', enabled: false, state: 'disabled', open_incident_id: null }))
+    window.history.replaceState(null, '', '/alerts?tab=rules&rule=1')
+    render(<Alerts devices={devices} session={session()} />)
+    expect(await screen.findByText('Rule settings are locked until the open incident recovers.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Open the incident' })).toBeNull()
+    expect(screen.getByText(/older than the newest 100 retained incidents/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Enable this rule' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
+    await waitFor(() => expect(mocks.setAlertRuleEnabled).toHaveBeenCalledWith(1, false))
+    expect(mocks.saveAlertRule).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByText('Rule settings are locked until the open incident recovers.')).toBeNull())
+    window.history.replaceState(null, '', '/alerts')
+  })
+  it('shows the stored settings while locked, so an earlier unsaved edit neither shows nor blocks Save', async () => {
+    // A below-plan rule: the owner switches the draft to a device condition with no device, then the rule locks.
+    const stored = rule({ id: 1, name: 'Slow line', condition: 'speed_below_plan', category: 'internet', urgency: 'warning', device_id: 0, threshold: 80, hold_seconds: 0 })
+    mocks.alerts.mockResolvedValueOnce({ ...response(), evaluated_at: Date.now() / 1000, rules: [stored] })
+      .mockResolvedValue({ ...response(), evaluated_at: Date.now() / 1000, counts: { open_incidents: 1 }, rules: [{ ...stored, state: 'firing', open_incident_id: 4 }] })
+    mocks.setAlertRuleEnabled.mockResolvedValue({ ...stored, enabled: false, state: 'disabled', open_incident_id: 4 })
+    render(<Alerts devices={[]} session={session()} />)
+    await openTab('Rules')
+    fireEvent.click(await screen.findByText('Slow line'))
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Condition' }), { target: { value: 'device_offline' } })
+    expect((screen.getByRole('button', { name: 'Save rule' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByText('Rule settings are locked until the open incident recovers.')).toBeTruthy()
+    expect((screen.getByRole('combobox', { name: 'Condition' }) as HTMLSelectElement).value).toBe('speed_below_plan')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Enable this rule' }))
+    const save = screen.getByRole('button', { name: 'Save rule' }) as HTMLButtonElement
+    expect(save.disabled).toBe(false)
+    fireEvent.click(save)
+    await waitFor(() => expect(mocks.setAlertRuleEnabled).toHaveBeenCalledWith(1, false))
+  })
+  it('returns the urgency picker with the draft on Cancel', async () => {
+    mocks.alerts.mockResolvedValue({ ...response(), rules: [rule({ id: 4, name: 'Slow WAN', condition: 'wan_latency', category: 'internet', urgency: 'critical', threshold: 80 })] })
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Rules')
+    fireEvent.click(await screen.findByText('Slow WAN'))
+    const urgency = await screen.findByRole('combobox', { name: 'Urgency' }) as HTMLSelectElement
+    fireEvent.change(urgency, { target: { value: urgency.options[0].value } })
+    expect(urgency.options[urgency.selectedIndex].textContent).toBe('Use condition default (Warning)')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(urgency.options[urgency.selectedIndex].textContent).toBe('Critical')
+    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
+    await waitFor(() => expect(mocks.saveAlertRule).toHaveBeenCalledWith(expect.objectContaining({ urgency: 'critical' }), 4))
   })
   it('deletes a rule only after the confirmation in the panel footer, keeping focus on the pair', async () => {
     mocks.deleteAlertRule.mockResolvedValue({ deleted: true })
@@ -114,7 +213,7 @@ describe('Alerts', () => {
   })
   it('says a failed refresh inside the incident panel, with Retry', async () => {
     const data = { ...response(), evaluated_at: Date.now() / 1000, rules: [rule({ id: 1, name: 'Slow WAN', state: 'firing' })],
-      incidents: [{ id: 9, rule_id: 1, rule_name: 'Slow WAN', device_id: 7, device_name: 'Gateway', condition: 'device_offline' as const, state: 'firing' as const,
+      incidents: [{ id: 9, rule_id: 1, rule_name: 'Slow WAN', device_id: 7, device_name: 'Gateway', condition: 'device_offline' as const, category: 'device' as const, urgency: 'critical' as const, state: 'firing' as const,
         started_at: Date.now() / 1000 - 600, resolved_at: null, value: null, delivery_state: 'sent' as const, delivery_error: '' }] }
     mocks.alerts.mockResolvedValueOnce(data).mockRejectedValueOnce(new Error('refresh unavailable')).mockResolvedValue(data)
     render(<Alerts devices={devices} session={session('viewer')} />)
@@ -227,7 +326,7 @@ describe('Alerts', () => {
   })
   it('opens an incident in the panel with its delivery failure, unknown value and rule', async () => {
     mocks.alerts.mockResolvedValue({ ...response(), evaluated_at: Date.now() / 1000, rules: [rule({ id: 1, name: 'Slow WAN', condition: 'wan_latency', threshold: 80, state: 'firing' })],
-      incidents: [{ id: 9, rule_id: 1, rule_name: 'Slow WAN', device_id: 7, device_name: 'Gateway', condition: 'wan_latency', state: 'firing',
+      incidents: [{ id: 9, rule_id: 1, rule_name: 'Slow WAN', device_id: 7, device_name: 'Gateway', condition: 'wan_latency', category: 'internet', urgency: 'warning', state: 'firing',
         started_at: Date.now() / 1000 - 600, resolved_at: null, value: null, delivery_state: 'failed', delivery_error: 'webhook returned 502' }] })
     render(<Alerts devices={devices} session={session('viewer')} />)
     const table = await screen.findByRole('table', { name: 'Open incidents' })
@@ -235,17 +334,67 @@ describe('Alerts', () => {
     fireEvent.click(within(table).getByText('Slow WAN'))
     await screen.findByRole('heading', { name: 'What to check' })
     const panel = document.querySelector('.property-panel') as HTMLElement
-    expect(within(panel).getAllByText('Firing').length).toBeGreaterThan(0)
+    expect(within(panel).getAllByText('Firing, warning').length).toBeGreaterThan(0)
     expect(within(panel).getByText('webhook returned 502')).toBeTruthy()
     expect(within(panel).getByText('No measurement was recorded for this incident')).toBeTruthy()
     fireEvent.click(within(panel).getByRole('button', { name: 'Open rule' }))
     await waitFor(() => expect(window.location.search).toBe('?tab=rules&rule=1'))
   })
+  it('ranks open incidents by urgency in its colour, filters by urgency from the URL, and groups rules by category', async () => {
+    const open = (id: number, name: string, urgency: 'critical' | 'warning' | 'info', category: 'device' | 'internet' | 'system') => ({
+      id, rule_id: id, rule_name: name, device_id: 7, device_name: 'Gateway', condition: 'device_offline' as const, category, urgency, state: 'firing' as const,
+      started_at: Date.now() / 1000 - 600, resolved_at: null, value: null, delivery_state: 'sent' as const, delivery_error: '' })
+    mocks.alerts.mockResolvedValue({ ...response(), evaluated_at: Date.now() / 1000,
+      rules: [rule({ id: 1, name: 'Memory', condition: 'memory_use', category: 'system', urgency: 'info', threshold: 90 }),
+        rule({ id: 2, name: 'Latency', condition: 'wan_latency', category: 'internet', urgency: 'warning', threshold: 80 }),
+        rule({ id: 3, name: 'Offline', category: 'device', urgency: 'critical' })],
+      // Newest first from the server: the info incident is the newest, the critical one the oldest.
+      incidents: [open(1, 'Memory', 'info', 'system'), open(2, 'Latency', 'warning', 'internet'), open(3, 'Offline', 'critical', 'device')] })
+    window.history.replaceState(null, '', '/alerts')
+    const view = render(<Alerts devices={devices} session={session('viewer')} />)
+    const table = await screen.findByRole('table', { name: 'Open incidents' })
+    const names = () => within(table).getAllByText(/^(Memory|Latency|Offline)$/).map((cell) => cell.textContent)
+    expect(names()).toEqual(['Offline', 'Latency', 'Memory'])
+    const tones = Array.from(table.querySelectorAll('tbody .ui-status')).map((status) => [status.textContent, status.getAttribute('data-tone')])
+    expect(tones).toEqual([['Critical', 'critical'], ['Warning', 'warning'], ['Info', 'accent']])
+    view.unmount()
+
+    window.history.replaceState(null, '', '/alerts?urgency=warning')
+    const filtered = render(<Alerts devices={devices} session={session('viewer')} />)
+    const narrowed = await screen.findByRole('table', { name: 'Open incidents' })
+    await waitFor(() => expect(within(narrowed).getAllByText(/^(Memory|Latency|Offline)$/).map((cell) => cell.textContent)).toEqual(['Latency']))
+    filtered.unmount()
+
+    window.history.replaceState(null, '', '/alerts?tab=rules')
+    render(<Alerts devices={devices} session={session('viewer')} />)
+    const rules = await screen.findByRole('table', { name: 'Alert rules' })
+    // Each rule's name carries its category for assistive technology (the group rows are hidden from it); CSS draws
+    // that text only in list rows, where the Category cell is not shown.
+    await waitFor(() => expect(Array.from(rules.querySelectorAll('[data-rule]')).map((cell) => cell.textContent)).toEqual(['Offline, Device', 'Latency, Internet', 'Memory, System']))
+    expect(Array.from(rules.querySelectorAll('tr.dg-group')).map((row) => row.textContent)).toEqual(['Device', 'Internet', 'System'])
+  })
+  it('keeps an active filter and its Clear filters when no open incident is listed', async () => {
+    mocks.alerts.mockResolvedValue({ ...response(), evaluated_at: Date.now() / 1000, rules: [rule({ id: 1, name: 'Gateway offline' })],
+      incidents: [{ id: 9, rule_id: 1, rule_name: 'Gateway offline', device_id: 7, device_name: 'Gateway', condition: 'device_offline', category: 'device', urgency: 'critical', state: 'resolved',
+        started_at: Date.now() / 1000 - 600, resolved_at: Date.now() / 1000 - 60, value: null, delivery_state: 'sent', delivery_error: '' }] })
+    window.history.replaceState(null, '', '/alerts?urgency=warning')
+    render(<Alerts devices={devices} session={session()} />)
+    expect(await screen.findByText('No open incidents match these filters.')).toBeTruthy()
+    expect(screen.queryByText(/^No open incidents\./)).toBeNull()
+    const clear = screen.getByRole('button', { name: 'Clear filters' })
+    clear.focus()
+    fireEvent.click(clear)
+    await waitFor(() => expect(window.location.search).toBe(''))
+    expect(screen.queryByRole('table', { name: 'Open incidents' })).toBeNull()
+    // The grid and its controls are gone; focus is on the Open heading, not lost to the page.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Open' })))
+    window.history.replaceState(null, '', '/alerts')
+  })
   it('names the next step of an open below-plan incident whose plan was cleared, and keeps the vantage point beside its value', async () => {
     const reason = 'No internet plan is set. Set one in Settings → Site, then run a new speed test'
     mocks.alerts.mockResolvedValue({ ...response(), evaluated_at: Date.now() / 1000,
       rules: [rule({ id: 1, name: 'Slow line', condition: 'speed_below_plan', device_id: 0, threshold: 80, state: 'unknown', reason })],
-      incidents: [{ id: 9, rule_id: 1, rule_name: 'Slow line', device_id: 0, device_name: '', condition: 'speed_below_plan', state: 'firing',
+      incidents: [{ id: 9, rule_id: 1, rule_name: 'Slow line', device_id: 0, device_name: '', condition: 'speed_below_plan', category: 'internet', urgency: 'warning', state: 'firing',
         started_at: Date.now() / 1000 - 600, resolved_at: null, value: 42, delivery_state: 'sent', delivery_error: '' }] })
     render(<Alerts devices={devices} session={session('viewer')} />)
     const table = await screen.findByRole('table', { name: 'Open incidents' })

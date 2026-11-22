@@ -501,18 +501,20 @@ export const alerts: AlertResponse = {
   // The demo's rules are evaluated as the page is read; a load-time stamp would go stale after three minutes.
   get evaluated_at() { return Math.floor(Date.now() / 1000) },
   rules: [
-    { id: 1, name: 'Gateway reachability', condition: 'device_offline', device_id: 1, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
+    { id: 1, name: 'Gateway reachability', condition: 'device_offline', category: 'device', urgency: 'critical', device_id: 1, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
       state: 'clear', since: demoSeconds - day, value: 0, observed_at: demoSeconds, reason: 'Synthetic healthy observation.' },
-    { id: 2, name: 'Sustained WAN latency', condition: 'wan_latency', device_id: 1, threshold: 80, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
+    { id: 2, name: 'Sustained WAN latency', condition: 'wan_latency', category: 'internet', urgency: 'warning', device_id: 1, threshold: 80, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
       state: 'clear', since: demoSeconds - 3600, value: 18.4, observed_at: demoSeconds, reason: 'Below the configured threshold.' },
-    { id: 3, name: 'WAN packet loss', condition: 'wan_loss', device_id: 1, threshold: 3, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
+    { id: 3, name: 'WAN packet loss', condition: 'wan_loss', category: 'internet', urgency: 'warning', device_id: 1, threshold: 3, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
       state: 'clear', since: demoSeconds - day, value: 0, observed_at: demoSeconds, reason: 'No sustained synthetic packet loss.' },
     // The demo's newest speed test is a day old: stale, so the rule awaits evidence rather than reading as clear.
-    { id: 4, name: 'Speed test below plan', condition: 'speed_below_plan', device_id: 0, threshold: 80, hold_seconds: 0, cooldown_seconds: 86400, enabled: true,
+    { id: 4, name: 'Speed test below plan', condition: 'speed_below_plan', category: 'internet', urgency: 'warning', device_id: 0, threshold: 80, hold_seconds: 0, cooldown_seconds: 86400, enabled: true,
       state: 'unknown', since: null, value: null, observed_at: null,
       reason: 'The latest speed test is more than 24 hours old; a stale test is never evidence. Run a new test' },
+    { id: 5, name: 'Gateway memory', condition: 'memory_use', category: 'system', urgency: 'info', device_id: 1, threshold: 90, hold_seconds: 900, cooldown_seconds: 3600, enabled: true,
+      state: 'clear', since: demoSeconds - day, value: 41.2, observed_at: demoSeconds, reason: 'Below the configured threshold.' },
   ],
-  incidents: [{ id: 1, rule_id: 2, rule_name: 'Sustained WAN latency', device_id: 1, device_name: devices[0].name, condition: 'wan_latency',
+  incidents: [{ id: 1, rule_id: 2, rule_name: 'Sustained WAN latency', device_id: 1, device_name: devices[0].name, condition: 'wan_latency', category: 'internet', urgency: 'warning',
     state: 'resolved', started_at: demoSeconds - 3900, resolved_at: demoSeconds - 3600, value: 86, delivery_state: 'not_configured', delivery_error: '' }],
   delivery: { configured: false, host: '', enabled: false, last_attempt_at: null, last_success_at: null, last_error: '' },
 }

@@ -1,6 +1,6 @@
 ---
 title: Alerts and webhook notifications
-description: Configure sustained offline, WAN latency, and WAN loss conditions with honest evidence states and optional encrypted webhook delivery.
+description: Configure sustained offline, WAN latency, WAN loss, memory and speed-below-plan conditions with a category and an urgency, honest evidence states, and optional encrypted webhook delivery.
 ---
 
 # Alerts and webhook notifications
@@ -32,7 +32,7 @@ and not confirmation that an existing incident recovered.
    device. **Speed below plan** has no device: it is measured from the
    controller host.
 3. Give the rule a short, recognizable name.
-4. Set its threshold, sustained duration, and notification cooldown.
+4. Set its threshold, sustained duration, notification cooldown, and urgency.
 5. Enable and save the rule. Allow the next one-minute evaluation to run.
 
 <DocScreenshot src="alerts-rule" :width="1600" :height="1000" alt="Unsaved alert rule form with device, condition, sustained-duration, and cooldown controls" caption="Review the target, condition, sustained duration, and cooldown before saving. This form was left unsaved; it did not create a rule or send a notification." />
@@ -41,12 +41,42 @@ All signed-in roles can read rules and incidents. Only Owners can create,
 change, or remove rules and configure notification delivery. The endpoints
 retain the controller's normal session and CSRF protections.
 
-| Condition | Threshold | Required evidence |
-|---|---|---|
-| Device offline | Not applicable | An adopted device that has answered before, has active polling, and has exceeded its effective offline timeout |
-| WAN latency | Greater than the configured milliseconds | Fresh, consecutive five-minute ICMP latency rollups from the currently observed managed gateway |
-| WAN loss | Greater than the configured percentage | Fresh, consecutive five-minute ICMP loss rollups from the currently observed managed gateway |
-| Speed below plan | Below the configured percentage of the [internet plan](./dashboard.md#set-the-internet-plan) | The newest finished speed test, which must have completed, finished within the last 24 hours, and run under the plan still in force |
+| Condition | Category | Default urgency | Threshold | Required evidence |
+|---|---|---|---|---|
+| Device offline | Device | Critical | Not applicable | An adopted device that has answered before, has active polling, and has exceeded its effective offline timeout |
+| WAN latency | Internet | Warning | Greater than the configured milliseconds | Fresh, consecutive five-minute ICMP latency rollups from the currently observed managed gateway |
+| WAN loss | Internet | Warning | Greater than the configured percentage | Fresh, consecutive five-minute ICMP loss rollups from the currently observed managed gateway |
+| Memory use | System | Warning | Greater than the configured percentage of the device's memory | Fresh, consecutive, complete five-minute memory-share rollups (`sys_mem_pct`) from the selected device |
+| Speed below plan | Internet | Warning | Below the configured percentage of the [internet plan](./dashboard.md#set-the-internet-plan) | The newest finished speed test, which must have completed, finished within the last 24 hours, and run under the plan still in force |
+
+### Category and urgency
+
+Every rule belongs to one **category**, which follows from its condition:
+**Device**, **Internet**, **Wi-Fi**, **Client**, **Port**, or **System**. Wi-Fi,
+Client, and Port have no condition yet, so no rule is filed under them. The
+Rules list is grouped by category, and both the Rules list and the open
+incidents can be filtered by category and by urgency (the filters are kept in
+the page address, for example `/alerts?urgency=critical`).
+
+Every rule also has an **urgency**: **Critical**, **Warning**, or **Info**. A new
+rule starts at **Use condition default**, which follows its condition's default
+urgency (above) when the condition changes; naming an urgency, even the one the
+default happens to be, keeps it through a change of condition. Urgency colours each open incident (critical red, warning amber,
+info in the accent colour) and orders them most urgent first, on the Alerts
+page, in the Dashboard headline and its attention list, and in the mark on
+**Insights** in the sidebar; where the sidebar shows labels (expanded, or the
+menu on a phone) the urgency is also printed under **Insights**, or "Urgency
+unknown" for incidents the controller counted but could not list. A recovered incident names its urgency in words, without a
+coloured dot. Urgency never changes the sustained duration, the cooldown, the
+evidence rules, or when an incident opens or recovers.
+
+An incident keeps the category and urgency its rule had when it opened. Rules
+saved before categories existed were given their condition's category and
+default urgency when the controller upgraded; their open incidents too.
+
+**Speed below plan** is filed under Internet rather than System: it is a
+measurement of the internet connection against what you pay for, even though
+the test runs from the controller host.
 
 The offline timeout follows the device's effective polling interval, including
 an intentionally widened interval. Pending adoption, never-observed devices,
@@ -91,14 +121,26 @@ test cannot make it look newer than it is.
 - A continuing incident is not sent repeatedly every minute. A fresh recovery
   is a separate transition and can produce its own notification.
 
-WAN evidence is recorded in five-minute buckets. A one-minute sustained setting
-does not turn those samples into minute-resolution measurements: another fresh
-bucket is still required. Reading the same retained point repeatedly never
-satisfies a hold. Missing buckets or a long evaluation interruption reset a
-pending hold rather than inventing continuity.
+WAN and memory evidence is recorded in five-minute buckets. A one-minute
+sustained setting does not turn those samples into minute-resolution
+measurements: another fresh bucket is still required. Reading the same retained
+point repeatedly never satisfies a hold. A bucket stays usable until it ended
+ten minutes ago, because the next one is stored shortly after its end rather
+than exactly at it; an evaluation in that moment keeps a pending hold. A
+missing bucket (two buckets more than five minutes apart) or a long evaluation
+interruption resets a pending hold rather than inventing continuity.
 
 Maximums: 50 rules; 80 characters in a rule name; latency threshold above zero
-and at most 60,000 ms; loss threshold above zero and at most 100%.
+and at most 60,000 ms; loss threshold above zero and at most 100%; memory
+threshold above zero and below 100% (a share never exceeds 100%, so 100 could
+never fire); speed-below-plan threshold from 1% to 100% of the plan.
+
+**Memory use** reads the device's average memory share over five minutes, as
+the controller already stores it; no new router read is added. Only the newest
+stored bucket that ended within the last ten minutes is read. It counts when it
+is complete, holds at least one sample and a share between 0 and 100%; when it
+does not, the rule is unknown rather than answered by an older bucket. An
+unknown reading never opens or resolves an incident.
 
 ## Understand a rule's state
 
@@ -118,13 +160,26 @@ means “recovery has not been confirmed,” not a contradictory health score.
 Disabling a rule stops evaluation and cancels its pending notification attempts,
 including retries. It does not falsely mark an active incident resolved.
 Re-enabling the rule does not replay those cancelled notifications.
-Changing its target or condition while that incident is active is blocked;
-wait for observed recovery or remove the rule. Removing a rule stops its
+Changing its target, condition, threshold, urgency, or any other setting while that incident is active is blocked;
+wait for observed recovery or remove the rule. The lock follows the open
+incident, not the rule state: it holds while the rule is unknown, and while the
+incident is older than the newest 100 the page lists (each rule in
+`GET /api/v1/alerts` names its open incident in `open_incident_id`, null when
+it has none). While locked, the form shows the stored settings and **Save rule**
+changes only Enabled, through `PUT /api/v1/alerts/rules/{id}/enabled` with
+`{"enabled": true|false}`. That request changes nothing else of the rule as
+the controller holds it at that moment, so it never writes back settings
+another owner saved meanwhile. Removing a rule stops its
 evaluation and pending delivery, but retains its historical incident record.
 
 Rule targets also bind to the original device identity internally. Removing a
 router and later reusing its numeric inventory ID cannot silently redirect an
-old rule to a different device.
+old rule to a different device: every save first checks that the rule's
+stored device is still the adopted device it was saved for. A rule whose
+device has been removed or un-adopted, or whose ID now names another device,
+keeps its original identity and can still be disabled or enabled; any other
+change, retargeting included, is refused until you delete the rule and create
+a new one for an adopted device.
 
 ## Enable optional webhook delivery
 
@@ -157,8 +212,9 @@ adapter. Services with a different required payload need an adapter you control.
   an approved public address. A hostname resolving partly to private addresses
   is rejected. Environment proxy settings cannot bypass this check.
 - The receiver sees the controller's outbound public address and the incident
-  fields, including rule name, device name, condition, value, and timestamps.
-  Configure delivery only to a destination you trust with that information.
+  fields, including rule name, device name, condition, category, urgency,
+  value, and timestamps. Configure delivery only to a destination you trust
+  with that information.
 
 ### Payload and delivery behavior
 
@@ -176,6 +232,8 @@ Each request uses `Content-Type: application/json` and includes:
     "device_id": 1,
     "device_name": "Gateway",
     "condition": "wan_latency",
+    "category": "internet",
+    "urgency": "warning",
     "state": "firing",
     "started_at": 1800000000,
     "resolved_at": null,
@@ -187,8 +245,11 @@ Each request uses `Content-Type: application/json` and includes:
 ```
 
 All API and notification timestamps are Unix **seconds**. `resolved_at` is
-`null` until a newer observation confirms recovery. The request also includes
-`X-OonfeeWRT-Event-ID` with the same stable event identifier.
+`null` until a newer observation confirms recovery. `category` is one of
+`device`, `internet`, `wifi`, `client`, `port`, `system`; `urgency` is one of
+`critical`, `warning`, `info`. Both are the rule's when the incident opened, so
+the firing and recovery notices of one incident carry the same values. The
+request also includes `X-OonfeeWRT-Event-ID` with the same stable event identifier.
 
 The receiver should return a `2xx` response and deduplicate by `event_id`.
 Delivery is **at least once when retried, not exactly once**: the receiver may

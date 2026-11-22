@@ -158,7 +158,7 @@ function withSelected(options: { value: string; count: number }[], selected: str
  * At list width (`narrow`) the chips collapse into one "Filter" chip that opens
  * the same panel as a bottom sheet.
  */
-export function FilterChips({ filters, narrow }: { filters: GridFilters; narrow: boolean }) {
+export function FilterChips({ filters, narrow, noun }: { filters: GridFilters; narrow: boolean; noun: string }) {
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const done = useRef<HTMLButtonElement>(null)
@@ -196,7 +196,9 @@ export function FilterChips({ filters, narrow }: { filters: GridFilters; narrow:
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        {narrow ? (applied.length > 0 ? `Filter (${decimal(applied.length)})` : 'Filter') : 'Add filter'}
+        {/* Below 720 px the visible words are short and stay together ("Filter (2)"); hidden text after them names
+          * what it filters ("Filter (2) open incidents"), so the visible phrase begins the accessible name. */}
+        {narrow ? <>Filter{applied.length > 0 && ` (${decimal(applied.length)})`}<span className="dg-sr-only"> {noun}</span></> : 'Add filter'}
       </button>
       {!narrow && applied.length >= 2 && (
         <button type="button" className="dg-text-button" onClick={clearFromChips}>Clear</button>

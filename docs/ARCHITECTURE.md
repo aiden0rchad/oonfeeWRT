@@ -1410,6 +1410,19 @@ remain null because the single-stream method does not probe them under load.
 No public-provider speed test has run; current evidence is source and local-test
 coverage only.
 
+Schema 31 rebuilds `controller_alert_state` with its bound raised from 2 MiB to
+2 MiB plus 64 KiB, keeping its one row. Alert rules, incidents and queued
+notices gained a category and an urgency (Phase 6); state stored before then is
+given its condition's class on load and restore, which adds at most 43 bytes a
+record, so any state the old bound admitted still saves. Nothing is pruned to
+fit: a state over the bound fails to save, as it did before. Ordinary saves stop
+8 KiB short of the table bound; that reserve is for the rewrite a portable
+restore makes (delivery paused, queue cancelled, every rule back to awaiting
+evidence with a longer reason), so a state the controller saved always fits once
+restored. Restore preview applies the same rewrite and refuses a backup whose
+rewritten state would not fit, so preview never accepts what preparation then
+rejects.
+
 Schema 19 implements account storage, atomic audited mutations, role-bearing
 sessions, exhaustive route/live authorization, My Account and owner account/
 session administration. Owner writes require a recent password step-up;

@@ -61,7 +61,7 @@ func TestSpeedBelowPlanAlertNeverFiresFromStaleOrFailedTests(t *testing.T) {
 			t.Fatalf("plan: %d %s", res.Code, res.Body.String())
 		}
 	}
-	tick := func() (alerts.Rule, []alerts.Incident) {
+	tick := func() (alerts.RuleView, []alerts.Incident) {
 		t.Helper()
 		if err := h.srv.Alerts.Tick(ctx); err != nil {
 			t.Fatal(err)
@@ -76,7 +76,7 @@ func TestSpeedBelowPlanAlertNeverFiresFromStaleOrFailedTests(t *testing.T) {
 
 	created := h.do(http.MethodPost, "/api/v1/alerts/rules", map[string]any{
 		"name": "Below plan", "condition": "speed_below_plan", "device_id": 0,
-		"threshold": 80, "hold_seconds": 0, "cooldown_seconds": 600, "enabled": true})
+		"threshold": 80, "hold_seconds": 0, "cooldown_seconds": 600, "urgency": "warning", "enabled": true})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("rule: %d %s", created.Code, created.Body.String())
 	}
@@ -187,7 +187,7 @@ func TestSpeedTestStartWaitsForTheBelowPlanEvaluation(t *testing.T) {
 	}
 	if res := h.do(http.MethodPost, "/api/v1/alerts/rules", map[string]any{
 		"name": "Below plan", "condition": "speed_below_plan", "device_id": 0,
-		"threshold": 80, "hold_seconds": 0, "cooldown_seconds": 600, "enabled": true}); res.Code != http.StatusCreated {
+		"threshold": 80, "hold_seconds": 0, "cooldown_seconds": 600, "urgency": "warning", "enabled": true}); res.Code != http.StatusCreated {
 		t.Fatalf("rule: %d %s", res.Code, res.Body.String())
 	}
 	slow := 100.0
@@ -243,11 +243,11 @@ func TestSpeedBelowPlanRuleTargetAndPlanWrites(t *testing.T) {
 	h := newHarness(t)
 	h.setup()
 	for _, body := range []map[string]any{
-		{"name": "x", "condition": "speed_below_plan", "device_id": 1, "threshold": 80, "hold_seconds": 0, "cooldown_seconds": 600, "enabled": true},
-		{"name": "x", "condition": "speed_below_plan", "device_id": 0, "threshold": 80, "hold_seconds": 60, "cooldown_seconds": 600, "enabled": true},
-		{"name": "x", "condition": "speed_below_plan", "device_id": 0, "threshold": 101, "hold_seconds": 0, "cooldown_seconds": 600, "enabled": true},
-		{"name": "x", "condition": "speed_below_plan", "device_id": 0, "threshold": 0.5, "hold_seconds": 0, "cooldown_seconds": 600, "enabled": true},
-		{"name": "x", "condition": "wan_loss", "device_id": 0, "threshold": 5, "hold_seconds": 60, "cooldown_seconds": 600, "enabled": true},
+		{"name": "x", "condition": "speed_below_plan", "device_id": 1, "threshold": 80, "hold_seconds": 0, "cooldown_seconds": 600, "urgency": "warning", "enabled": true},
+		{"name": "x", "condition": "speed_below_plan", "device_id": 0, "threshold": 80, "hold_seconds": 60, "cooldown_seconds": 600, "urgency": "warning", "enabled": true},
+		{"name": "x", "condition": "speed_below_plan", "device_id": 0, "threshold": 101, "hold_seconds": 0, "cooldown_seconds": 600, "urgency": "warning", "enabled": true},
+		{"name": "x", "condition": "speed_below_plan", "device_id": 0, "threshold": 0.5, "hold_seconds": 0, "cooldown_seconds": 600, "urgency": "warning", "enabled": true},
+		{"name": "x", "condition": "wan_loss", "device_id": 0, "threshold": 5, "hold_seconds": 60, "cooldown_seconds": 600, "urgency": "warning", "enabled": true},
 	} {
 		if res := h.do(http.MethodPost, "/api/v1/alerts/rules", body); res.Code != http.StatusBadRequest {
 			t.Fatalf("%v: %d %s", body, res.Code, res.Body.String())

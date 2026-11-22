@@ -38,7 +38,7 @@ The Dashboard never shows a health score. The first rule that matches wins:
 | 1 | A gateway has a fresh observation of no default route | “*Gateway* has no internet route.”, or “*N* gateways have no internet route.” |
 | 2 | The fixed-target ping gets no reply | “The internet is not answering.”, with “Last reply 14:05.” or “No reply observed since …” |
 | 3 | Devices are offline | “*Device* is offline.” or “*N* of *M* devices are offline.” |
-| 4 | An alert rule is firing or an incident is open | The rule and its device, such as “High WAN latency on Studio gateway.”, or “*N* incidents are open.” |
+| 4 | An alert rule is firing or an incident is open | The most urgent one and its device, such as “High WAN latency on Studio gateway.”, or “*N* incidents are open.” The dot takes its [urgency](./alerts.md#category-and-urgency): red for critical, amber for warning, the accent colour for info |
 | 5 | A device has an invalid management configuration | “*Device*’s configuration is invalid; writes are blocked.” |
 | 6 | None of the above, and every check could be made | “No problems detected in current checks.” |
 | 7 | None of the above, but a check could not be made or warnings remain | “Nothing wrong in what could be checked.”, or “Recent warnings need review.” (errors, or both, when present) |
@@ -80,7 +80,11 @@ controller counted none, not that it could not count.
 This section appears only when something is listed. It shows named things that
 are wrong, each counted once, in three groups: **Alerts**, **Devices** and
 **Recent warnings and errors**. A row opens its device or its screen. Up to
-five rows show per group (three on narrow screens), then “and *N* more”.
+five rows show per group (three on narrow screens), then “and *N* more”. Alert
+rows are ordered most urgent first, each dot in its urgency's colour; open
+incidents the controller counted but could not list are shown in red, because
+their urgency is not known. The mark on **Insights** in the sidebar takes the
+colour of the most urgent open incident in the same way.
 
 The count is a lower bound (“≥ 3”) when a source could not be read, and the
 section says which one: alert rules, the warning and error feed, or the device

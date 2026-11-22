@@ -8,6 +8,51 @@ import (
 	"strings"
 )
 
+// UpgradeState fills in what state stored before categories and urgency
+// existed lacks. Every urgency then was the condition's default, so each
+// rule and incident takes its own condition's category and default urgency:
+// a recovered incident keeps the class of the condition it recorded even
+// when its rule has since moved to another one. A queued notice takes the
+// class of the incident it reports. It never changes a value already set, so
+// it is a no-op on current state. Stores call it after decoding and before
+// ValidatePersistentState, which then requires both on every record and
+// that they agree.
+func UpgradeState(s *PersistentState) {
+	for i := range s.Rules {
+		r := &s.Rules[i]
+		if r.Category == "" {
+			r.Category = CategoryOf(r.Condition)
+		}
+		if r.Urgency == "" {
+			r.Urgency = DefaultUrgency(r.Condition)
+		}
+	}
+	classes := make(map[int64]*Incident, len(s.Incidents))
+	for i := range s.Incidents {
+		incident := &s.Incidents[i]
+		if incident.Category == "" {
+			incident.Category = CategoryOf(incident.Condition)
+		}
+		if incident.Urgency == "" {
+			incident.Urgency = DefaultUrgency(incident.Condition)
+		}
+		classes[incident.ID] = incident
+	}
+	for i := range s.Queue {
+		notice := &s.Queue[i].Notification.Incident
+		category, urgency := CategoryOf(notice.Condition), DefaultUrgency(notice.Condition)
+		if source := classes[notice.ID]; source != nil {
+			category, urgency = source.Category, source.Urgency
+		}
+		if notice.Category == "" {
+			notice.Category = category
+		}
+		if notice.Urgency == "" {
+			notice.Urgency = urgency
+		}
+	}
+}
+
 // ValidatePersistentState is also used at the imported-backup trust boundary.
 // It intentionally permits removed device targets: those remain unknown, not
 // silently rebound to the next router that reuses the old inventory ID.
@@ -21,7 +66,7 @@ func ValidatePersistentState(s PersistentState) error {
 	}
 	ruleIDs := map[int64]bool{}
 	for _, r := range s.Rules {
-		if r.Config.Validate() != nil || r.ID <= 0 || r.ID > s.NextRuleID || ruleIDs[r.ID] || r.TargetIdentity == "" || len(r.TargetIdentity) > 128 || len(r.Reason) > 512 ||
+		if r.Config.Validate() != nil || r.Category != CategoryOf(r.Condition) || r.ID <= 0 || r.ID > s.NextRuleID || ruleIDs[r.ID] || r.TargetIdentity == "" || len(r.TargetIdentity) > 128 || len(r.Reason) > 512 ||
 			(r.Condition == SpeedBelowPlan) != (r.TargetIdentity == ControllerHostIdentity) {
 			return invalid
 		}
@@ -35,16 +80,19 @@ func ValidatePersistentState(s PersistentState) error {
 			return invalid
 		}
 	}
-	incidentIDs := map[int64]bool{}
+	incidents := map[int64]Incident{}
+	classified := func(incident Incident) bool {
+		return incident.Category != "" && incident.Category == CategoryOf(incident.Condition) && validUrgency(incident.Urgency)
+	}
 	for _, incident := range s.Incidents {
 		deviceOK := incident.DeviceID > 0
 		if incident.Condition == SpeedBelowPlan {
 			deviceOK = incident.DeviceID == 0
 		}
-		if incident.ID <= 0 || incident.ID > s.NextIncidentID || incidentIDs[incident.ID] || incident.RuleID <= 0 || incident.RuleID > s.NextRuleID || !deviceOK || len(incident.RuleName) > 320 || len(incident.DeviceName) > 1024 || len(incident.DeliveryError) > 512 || incident.StartedAt <= 0 {
+		if incident.ID <= 0 || incident.ID > s.NextIncidentID || incidents[incident.ID].ID != 0 || incident.RuleID <= 0 || incident.RuleID > s.NextRuleID || !deviceOK || !classified(incident) || len(incident.RuleName) > 320 || len(incident.DeviceName) > 1024 || len(incident.DeliveryError) > 512 || incident.StartedAt <= 0 {
 			return invalid
 		}
-		incidentIDs[incident.ID] = true
+		incidents[incident.ID] = incident
 		if incident.State != "firing" && incident.State != "resolved" {
 			return invalid
 		}
@@ -58,14 +106,21 @@ func ValidatePersistentState(s PersistentState) error {
 			return invalid
 		}
 	}
+	// A rule cannot be edited while its incident is open, so the open
+	// incident still has the rule's class, and a queued notice the class of
+	// the incident it reports.
 	for _, rule := range s.Rules {
-		if rule.IncidentID != 0 && !incidentIDs[rule.IncidentID] {
+		if rule.IncidentID == 0 {
+			continue
+		}
+		if incident, ok := incidents[rule.IncidentID]; !ok || incident.Category != rule.Category || incident.Urgency != rule.Urgency {
 			return invalid
 		}
 	}
 	for _, q := range s.Queue {
 		n := q.Notification
-		if !incidentIDs[n.Incident.ID] || (n.Event != "firing" && n.Event != "resolved") || q.Attempts < 0 || q.Attempts > 3 || q.NextAttempt < 0 || q.ExpiresAt < n.At || n.At <= 0 ||
+		incident, ok := incidents[n.Incident.ID]
+		if !ok || !classified(n.Incident) || n.Incident.Category != incident.Category || n.Incident.Urgency != incident.Urgency || (n.Event != "firing" && n.Event != "resolved") || q.Attempts < 0 || q.Attempts > 3 || q.NextAttempt < 0 || q.ExpiresAt < n.At || n.At <= 0 ||
 			len(q.Claim) > 64 || q.ClaimedAt < 0 || (q.Claim != "" && q.ClaimedAt == 0) {
 			return invalid
 		}

@@ -167,6 +167,11 @@
   background: var(--warning);
 }
 
+/* An info-urgency alert named by the headline. */
+.dash-headline-dot[data-tone='accent'] {
+  background: var(--accent);
+}
+
 .dash-subline {
   min-height: var(--leading-sm);
   margin: var(--space-2) 0 0;

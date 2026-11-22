@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
 )
 
 // These ceilings are intentionally far above a practical controller site but
@@ -61,7 +63,7 @@ type recoveryBound struct {
 }
 
 var recoveryBounds = []recoveryBound{
-	{"controller alerts", "controller_alert_state", "", bytesOf("state_json"), 1, 2097152, 2097152},
+	{"controller alerts", "controller_alert_state", "", bytesOf("state_json"), 1, alerts.MaxStateBytes, alerts.MaxStateBytes},
 	{"AdGuard Home configuration", "controller_adguard_config", "", bytesOf("config_enc"), 1, 16384, 16384},
 	{"controller accounts", "admins", "", bytesOf("id", "username", "pass_hash", "created_at", "last_login", "role", "enabled", "deleted_at"), recoveryMaxAdmins, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
 	{"API tokens", "api_tokens", "", bytesOf("id", "admin_id", "name", "secret_hash", "role", "created_at", "expires_at", "last_used_at"), recoveryMaxAPITokens, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},

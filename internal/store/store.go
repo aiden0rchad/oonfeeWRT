@@ -28,7 +28,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the migration level this build expects.
-const schemaVersion = 30
+const schemaVersion = 31
 
 // secretSchemaVersion is the one-time plaintext-to-ciphertext migration. Keep
 // it explicit: a future schema bump must never re-run it against already
@@ -51,6 +51,8 @@ var migrations = map[int][]string{
 	29: rollupPollMigration,
 	// The contracted internet plan and the plan each speed test ran under.
 	30: contractedPlanMigration,
+	// Headroom in the alert-state bound for categories and urgency.
+	31: alertStateHeadroomMigration,
 	2: {
 		// The address a client was last seen at, as observed. Distinct from
 		// fixed_ip, which is a reservation an operator asked for — conflating

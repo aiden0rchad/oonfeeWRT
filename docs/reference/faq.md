@@ -466,8 +466,9 @@ application accounting.
 
 An Owner can create sustained-condition alert rules and explicitly configure
 generic webhook delivery. Nothing is sent to a third party until delivery is
-configured and enabled. Rules cover device-offline and WAN latency/loss
-conditions; CPU-load rules are not included.
+configured and enabled. Rules cover device-offline, WAN latency/loss, memory
+use and speed-below-plan conditions, each with a category and an urgency
+(critical, warning or info); CPU-load rules are not included.
 This is not built-in Telegram-specific delivery, Web Push, or automatic
 network repair. See the [Alerts guide](../guide/alerts.md) for freshness,
 hold-window, cooldown, and retry boundaries.

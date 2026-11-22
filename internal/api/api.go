@@ -448,6 +448,7 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"GET /api/v1/alerts", store.RoleViewer, s.handleAlerts},
 		{"POST /api/v1/alerts/rules", store.RoleOwner, s.handleSaveAlertRule},
 		{"PUT /api/v1/alerts/rules/{id}", store.RoleOwner, s.handleSaveAlertRule},
+		{"PUT /api/v1/alerts/rules/{id}/enabled", store.RoleOwner, s.handleSetAlertRuleEnabled},
 		{"DELETE /api/v1/alerts/rules/{id}", store.RoleOwner, s.handleDeleteAlertRule},
 		{"POST /api/v1/alerts/delivery", store.RoleOwner, s.handleAlertDelivery},
 		{"GET /api/v1/firmware", store.RoleViewer, s.handleFirmware},

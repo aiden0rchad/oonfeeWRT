@@ -371,7 +371,7 @@ test('owner creates a disabled alert rule without enabling or contacting a webho
     expect(route.request().method()).toBe('POST')
     const body = route.request().postDataJSON()
     submitted.push(body)
-    const rule = { id: 1, ...body, state: 'disabled', since: null, value: null, observed_at: null, reason: 'Rule is disabled' }
+    const rule = { id: 1, ...body, category: 'device', state: 'disabled', since: null, value: null, observed_at: null, reason: 'Rule is disabled' }
     stored.push(rule)
     await route.fulfill({ status: 201, json: rule })
   })
@@ -384,7 +384,7 @@ test('owner creates a disabled alert rule without enabling or contacting a webho
   await expect(page.getByLabel('Enable this rule')).not.toBeChecked()
   await page.getByRole('button', { name: 'Save rule', exact: true }).click()
   await expect(page.getByText('Alert rule saved.', { exact: true })).toBeVisible()
-  expect(submitted).toEqual([{ name: 'Gateway offline', condition: 'device_offline', device_id: 1, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600, enabled: false }])
+  expect(submitted).toEqual([{ name: 'Gateway offline', condition: 'device_offline', device_id: 1, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600, urgency: 'critical', enabled: false }])
   expect(unexpected).toEqual([])
 })
 
@@ -392,7 +392,7 @@ test('viewer alerts preserve open incidents when current evidence is unknown and
   const unexpected = await installControllerFixture(page, topology, { statistics: true, accountRole: 'viewer' })
   await page.route('**/api/v1/alerts', (route) => route.fulfill({ json: {
     ...alertFixture(), evaluated_at: Math.floor(Date.now() / 1000) - 600, counts: { open_incidents: 101 },
-    rules: [{ id: 1, name: 'Gateway offline', condition: 'device_offline', device_id: 1, threshold: 0,
+    rules: [{ id: 1, name: 'Gateway offline', condition: 'device_offline', category: 'device', urgency: 'critical', device_id: 1, threshold: 0,
       hold_seconds: 300, cooldown_seconds: 3600, enabled: true, state: 'unknown', since: null, value: null, observed_at: null, reason: 'Waiting for fresh evidence' }],
   } }))
   await page.goto('/alerts')
@@ -404,7 +404,8 @@ test('viewer alerts preserve open incidents when current evidence is unknown and
   await page.getByRole('tab', { name: 'Rules', exact: true }).click()
   await expect(page.getByText('Awaiting evidence', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Create rule' })).toHaveCount(0)
-  await page.getByText('Gateway offline', { exact: true }).click()
+  // The cell's accessible name is the rule's; it also holds the category text that list rows draw.
+  await page.getByRole('cell', { name: 'Gateway offline', exact: true }).click()
   const panel = page.locator('.property-panel')
   await expect(panel.getByRole('heading', { name: 'What to check' })).toBeVisible()
   await expect(panel.getByRole('button', { name: 'Save rule' })).toHaveCount(0)
@@ -3335,7 +3336,8 @@ test.describe('shared table', () => {
     expect(read(1).map((item) => item.text).join(' '), JSON.stringify(drawn)).toBe('Client 0 online')
     expect(read(2).map((item) => item.text).join(' '), JSON.stringify(drawn)).toMatch(/^192\.168\.1\.20\s+\D?55\s*dBm$/)
 
-    await page.getByRole('button', { name: 'Filter (2)' }).click()
+    // The visible "Filter (2)" leads the name, then the noun (label in name).
+    await page.getByRole('button', { name: /^Filter \(2\) / }).click()
     const sheet = page.getByRole('dialog', { name: 'Filters' })
     const box = (await sheet.boundingBox())!
     expect(box.x).toBe(0)

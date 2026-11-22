@@ -10,10 +10,23 @@ import (
 	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
 )
 
+// alertSchemaSQL bounds the state at alerts.MaxStateBytes; the v24
+// attestation compares the two, so they cannot drift apart.
 const alertSchemaSQL = `CREATE TABLE IF NOT EXISTS controller_alert_state (
  id INTEGER PRIMARY KEY CHECK (id=1),
- state_json BLOB NOT NULL CHECK (length(state_json)<=2097152)
+ state_json BLOB NOT NULL CHECK (length(state_json)<=2162688)
 )`
+
+// alertStateHeadroomMigration (schema 31) rebuilds the table under the
+// raised bound, keeping its one row. State stored under the old 2 MiB bound
+// grows when it gains categories and urgency; the headroom lets it save.
+var alertStateHeadroomMigration = []string{
+	`CREATE TABLE controller_alert_state_v31 AS SELECT id, state_json FROM controller_alert_state`,
+	`DROP TABLE controller_alert_state`,
+	alertSchemaSQL,
+	`INSERT INTO controller_alert_state(id,state_json) SELECT id, state_json FROM controller_alert_state_v31`,
+	`DROP TABLE controller_alert_state_v31`,
+}
 
 func (db *DB) LoadAlertState(ctx context.Context) (alerts.PersistentState, error) {
 	var state alerts.PersistentState
@@ -25,9 +38,12 @@ func (db *DB) LoadAlertState(ctx context.Context) (alerts.PersistentState, error
 	if err != nil {
 		return state, fmt.Errorf("store: read alert state: %w", err)
 	}
-	if len(raw) > 2097152 || json.Unmarshal(raw, &state) != nil {
+	if len(raw) > alerts.MaxStateBytes || json.Unmarshal(raw, &state) != nil {
 		return state, errors.New("store: alert state is invalid")
 	}
+	// State written before categories and urgency gains them here; the next
+	// save persists the upgraded form.
+	alerts.UpgradeState(&state)
 	if err := alerts.ValidatePersistentState(state); err != nil {
 		return state, err
 	}
@@ -38,12 +54,9 @@ func (db *DB) SaveAlertState(ctx context.Context, state alerts.PersistentState) 
 	if err := alerts.ValidatePersistentState(state); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(state)
+	raw, err := alerts.EncodeState(&state)
 	if err != nil {
-		return errors.New("store: alert state could not be encoded")
-	}
-	if len(raw) > 2097152 {
-		return errors.New("store: alert state exceeds its size limit")
+		return fmt.Errorf("store: %w", err)
 	}
 	_, err = db.sql.ExecContext(ctx, `INSERT INTO controller_alert_state(id,state_json) VALUES(1,?)
  ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json`, raw)
@@ -74,33 +87,13 @@ func (db *DB) PausePortableRestoreAlertDelivery(ctx context.Context) error {
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return errors.New("store: restored alert state is invalid")
 	}
-	state.Delivery.Enabled, state.EvaluatedAt = false, nil
-	for _, queued := range state.Queue {
-		for i := range state.Incidents {
-			if state.Incidents[i].ID == queued.Notification.Incident.ID {
-				state.Incidents[i].DeliveryState = "cancelled"
-				state.Incidents[i].DeliveryError = "Pending delivery cancelled by controller restore; no historical replay was sent"
-			}
-		}
-	}
-	state.Queue = nil
-	for i := range state.Rules {
-		rule := &state.Rules[i]
-		rule.PendingSince, rule.LastEvaluation = 0, 0
-		rule.Since, rule.Value, rule.ObservedAt = nil, nil, nil
-		if rule.IncidentID == 0 {
-			rule.LastEvidence = 0
-		}
-		rule.State, rule.Reason = "disabled", "Rule is disabled"
-		if rule.Enabled {
-			rule.State, rule.Reason = "unknown", "Waiting for fresh evaluation after controller restore; existing incidents remain open"
-		}
-	}
+	alerts.UpgradeState(&state)
+	alerts.PauseForRestore(&state)
 	if err := alerts.ValidatePersistentState(state); err != nil {
 		return err
 	}
-	raw, err = json.Marshal(state)
-	if err != nil || len(raw) > 2097152 {
+	raw, err = alerts.EncodeRestoredState(&state)
+	if err != nil {
 		return errors.New("store: restored alert state could not be encoded")
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE controller_alert_state SET state_json=? WHERE id=1`, raw); err != nil {
@@ -111,7 +104,7 @@ func (db *DB) PausePortableRestoreAlertDelivery(ctx context.Context) error {
 
 func (db *DB) validateRecoveryAlerts(ctx context.Context, q siteReader) error {
 	var size int64
-	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(length(state_json)),0) FROM controller_alert_state`).Scan(&size); err != nil || size > 2097152 {
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(length(state_json)),0) FROM controller_alert_state`).Scan(&size); err != nil || size > alerts.MaxStateBytes {
 		return errors.New("stored alert state bounds could not be verified")
 	}
 	var raw []byte
@@ -123,8 +116,21 @@ func (db *DB) validateRecoveryAlerts(ctx context.Context, q siteReader) error {
 		return errors.New("stored alert state could not be read")
 	}
 	var state alerts.PersistentState
-	if json.Unmarshal(raw, &state) != nil || alerts.ValidatePersistentState(state) != nil {
+	if json.Unmarshal(raw, &state) != nil {
 		return errors.New("stored alert state failed validation")
+	}
+	alerts.UpgradeState(&state)
+	if alerts.ValidatePersistentState(state) != nil {
+		return errors.New("stored alert state failed validation")
+	}
+	// A restore rewrites the state (PausePortableRestoreAlertDelivery); the
+	// rewritten form must fit too, so preview refuses what preparation would.
+	paused := state
+	paused.Rules = append([]alerts.RuleRecord(nil), state.Rules...)
+	paused.Incidents = append([]alerts.Incident(nil), state.Incidents...)
+	alerts.PauseForRestore(&paused)
+	if _, err := alerts.EncodeRestoredState(&paused); err != nil {
+		return errors.New("stored alert state would exceed its bound once restored")
 	}
 	if len(state.DestinationCiphertext) == 0 {
 		return nil

@@ -44,13 +44,13 @@ export const device = (id: number, over: Partial<Device> = {}): Device => ({
   id, name: `device-${id}`, host: `10.0.0.${id}`, status: 'online', ...over,
 }) as Device
 
-export const rule = (id: number, state: AlertRule['state'], name = `rule-${id}`): AlertRule => ({
-  id, name, state, condition: 'device_offline', device_id: 1, threshold: 0, hold_seconds: 300,
+export const rule = (id: number, state: AlertRule['state'], name = `rule-${id}`, urgency: AlertRule['urgency'] = 'critical'): AlertRule => ({
+  id, name, state, condition: 'device_offline', category: 'device', urgency, device_id: 1, threshold: 0, hold_seconds: 300,
   cooldown_seconds: 3600, enabled: true, since: null, value: null, observed_at: null, reason: '',
 })
 
-export const incident = (id: number, rule_id: number, state: AlertIncident['state'] = 'firing'): AlertIncident => ({
-  id, rule_id, rule_name: `rule-${rule_id}`, device_id: 1, device_name: 'device-1', condition: 'device_offline',
+export const incident = (id: number, rule_id: number, state: AlertIncident['state'] = 'firing', urgency: AlertIncident['urgency'] = 'critical'): AlertIncident => ({
+  id, rule_id, rule_name: `rule-${rule_id}`, device_id: 1, device_name: 'device-1', condition: 'device_offline', category: 'device', urgency,
   state, started_at: 1, resolved_at: null, value: null, delivery_state: 'not_configured', delivery_error: '',
 })
 

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
 	"github.com/aiden0rchad/oonfeewrt/internal/speedtest"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
+	"github.com/aiden0rchad/oonfeewrt/internal/telemetry"
 )
 
 func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
@@ -39,29 +41,21 @@ func (s *Server) handleSaveAlertRule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	identity := alerts.ControllerHostIdentity
-	if config.Condition != alerts.SpeedBelowPlan {
-		device, err := s.Store.DeviceByID(r.Context(), config.DeviceID)
-		if handleStoreErr(w, err, "device") {
-			return
+	// The manager asks, under its lock, for the rule's stored device and for the submitted one.
+	resolve := func(deviceID int64) (string, error) {
+		device, err := s.Store.DeviceByID(r.Context(), deviceID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return "", alerts.ErrTargetGone
+		case err != nil:
+			return "", err
+		case !device.Adopted():
+			return "", alerts.ErrTargetNotAdopted
 		}
-		if !device.Adopted() {
-			writeErr(w, http.StatusBadRequest, "alert targets must be adopted devices")
-			return
-		}
-		identity = strings.ToLower(device.MAC)
+		return strings.ToLower(device.MAC), nil
 	}
-	rule, err := s.Alerts.SaveRule(r.Context(), id, config, identity)
-	if errors.Is(err, alerts.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err.Error())
-		return
-	}
-	if errors.Is(err, alerts.ErrConflict) {
-		writeErr(w, http.StatusConflict, err.Error())
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not save alert rule")
+	rule, err := s.Alerts.SaveRule(r.Context(), id, config, resolve)
+	if !writeAlertRuleErr(w, err) {
 		return
 	}
 	status := http.StatusOK
@@ -69,6 +63,46 @@ func (s *Server) handleSaveAlertRule(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	writeJSON(w, status, rule)
+}
+
+// handleSetAlertRuleEnabled changes only Enabled, against the rule as the controller holds it then: the way to
+// disable or enable a rule whose other settings cannot change, without writing back settings read earlier.
+func (s *Server) handleSetAlertRuleEnabled(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.Enabled == nil {
+		writeErr(w, http.StatusBadRequest, "enabled is required")
+		return
+	}
+	rule, err := s.Alerts.SetRuleEnabled(r.Context(), id, *body.Enabled)
+	if writeAlertRuleErr(w, err) {
+		writeJSON(w, http.StatusOK, rule)
+	}
+}
+
+// writeAlertRuleErr answers a failed rule write and reports whether err was nil.
+func writeAlertRuleErr(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, alerts.ErrNotFound), errors.Is(err, alerts.ErrTargetGone):
+		writeErr(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, alerts.ErrTargetNotAdopted):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, alerts.ErrConflict):
+		writeErr(w, http.StatusConflict, err.Error())
+	default:
+		writeErr(w, http.StatusInternalServerError, "could not save alert rule")
+	}
+	return false
 }
 
 func (s *Server) handleDeleteAlertRule(w http.ResponseWriter, r *http.Request) {
@@ -128,6 +162,7 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 	}
 	_, gateway := s.dashboardGatewayTopology(ctx, devices, now)
 	wan := s.dashboardWANTelemetry(ctx, gateway, now)
+	memory, memoryErr := s.memoryReadings(ctx, rules, now)
 	var speed *alerts.Evidence
 	for _, rule := range rules {
 		if rule.Condition == alerts.SpeedBelowPlan {
@@ -188,12 +223,85 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 			if metric.Status != "fresh" || metric.Value == nil || metric.AsOf == nil || math.IsNaN(*metric.Value) || math.IsInf(*metric.Value, 0) || *metric.Value < 0 || (rule.Condition == "wan_loss" && *metric.Value > 100) {
 				break
 			}
-			// Consecutive five-minute buckets are required. The Dashboard may
-			// still display a ten-minute-old value, but that is not enough to
-			// prove this condition persisted across a missing bucket.
-			evidence.Known, evidence.Value, evidence.ObservedAt, evidence.MaxGap = true, *metric.Value, *metric.AsOf/1000, 300
+			// Consecutive five-minute buckets are required: a step longer
+			// than one bucket restarts a hold. A bucket stays evidence while
+			// the Dashboard calls it fresh (two buckets), because the next
+			// one is published shortly after its end, not at it.
+			evidence.Known, evidence.Value, evidence.ObservedAt = true, *metric.Value, *metric.AsOf/1000
+			evidence.MaxGap, evidence.MaxAge = 300, int64(dashboardWANFreshness/time.Second)
+		case alerts.MemoryUse:
+			if memoryErr != nil {
+				evidence.Reason = "Stored memory readings could not be read; existing incidents are not resolved"
+				break
+			}
+			reading, ok := memory[device.ID]
+			if !ok {
+				evidence.Reason = "No fresh, valid five-minute memory reading is stored for this device; existing incidents are not resolved"
+				break
+			}
+			// The same rule as WAN: consecutive five-minute buckets, so a
+			// missing bucket restarts a hold instead of being bridged, and a
+			// bucket counts while it is fresh under the Dashboard's rule, so
+			// the moment before the next one is published breaks nothing.
+			evidence.Known, evidence.Value, evidence.ObservedAt = true, reading.value, reading.asOf/1000
+			evidence.MaxGap, evidence.MaxAge = 300, int64(dashboardWANFreshness/time.Second)
 		}
 		out[rule.ID] = evidence
+	}
+	return out, nil
+}
+
+type memoryReading struct {
+	value float64
+	asOf  int64 // Unix milliseconds: the end of the bucket.
+}
+
+// memoryReadings is the newest complete five-minute sys_mem_pct bucket of
+// each device a memory_use rule targets that ended at most
+// dashboardWANFreshness ago (the WAN rule). The newest bucket is chosen
+// first and only then checked: when it holds no samples or no valid share,
+// the device is absent rather than answered by an older bucket, and absence
+// leaves its rules unknown. One store query serves every rule.
+func (s *Server) memoryReadings(ctx context.Context, rules []alerts.RuleRecord, now time.Time) (map[int64]memoryReading, error) {
+	var ids []int64
+	for _, rule := range rules {
+		if rule.Condition == alerts.MemoryUse && !slices.Contains(ids, rule.DeviceID) {
+			ids = append(ids, rule.DeviceID)
+		}
+	}
+	out := map[int64]memoryReading{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	// The bucket in progress is never read: To is the start of the current one.
+	to := now.Truncate(telemetry.DefaultWindow)
+	from := to.Add(-dashboardWANFreshness - telemetry.DefaultWindow)
+	key := ""
+	rows, _, bucketMS, err := s.Store.QueryObservabilityRollups(ctx, store.ObservabilityRollupQuery{
+		DeviceIDs: ids, Kinds: []string{string(telemetry.KindMemPct)}, Key: &key,
+		From: from.UnixMilli(), To: to.UnixMilli(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if bucketMS != dashboardWANBucketMS {
+		return out, nil
+	}
+	newest := map[int64]store.ObservabilityRollup{}
+	for _, row := range rows {
+		age := now.UnixMilli() - (row.TS + bucketMS)
+		if row.Kind != string(telemetry.KindMemPct) || row.Key != "" || row.TS%bucketMS != 0 || age < 0 || age > dashboardWANFreshness.Milliseconds() {
+			continue
+		}
+		if prior, ok := newest[row.DeviceID]; !ok || row.TS > prior.TS {
+			newest[row.DeviceID] = row
+		}
+	}
+	for id, row := range newest {
+		if row.Cnt <= 0 || math.IsNaN(row.Avg) || math.IsInf(row.Avg, 0) || row.Avg < 0 || row.Avg > 100 {
+			continue
+		}
+		out[id] = memoryReading{value: row.Avg, asOf: row.TS + bucketMS}
 	}
 	return out, nil
 }

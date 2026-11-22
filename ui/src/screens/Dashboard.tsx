@@ -185,7 +185,7 @@ function ScreenLink({ to, hash, onNavigate, className = 'dash-link', focusKey, c
 }
 
 /** State as a dot and a word, in the colours of `Status`, for words `Status` does not know. */
-function StateWord({ tone, children }: { tone: 'critical' | 'warning' | 'paused' | 'unknown'; children: ReactNode }) {
+function StateWord({ tone, children }: { tone: 'critical' | 'warning' | 'accent' | 'paused' | 'unknown'; children: ReactNode }) {
   return (
     <span className="ui-status" data-tone={tone}>
       <span className="ui-status-dot" aria-hidden />

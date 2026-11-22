@@ -63,7 +63,13 @@ const OVERSCAN = 8
 /** Beyond this many rows, switch to windowed rendering. Below it a plain table
  *  keeps the browser's find-in-page working over every row. */
 const VIRTUALIZE_ABOVE = 150
-const HEADER_HEIGHT = 32
+/** The header row's height as drawn (its hairline included, and 44 px targets under a coarse pointer), or, before
+ *  the table is drawn, what DataGrid.css sets: 44 px under a coarse pointer, 32 px otherwise. */
+const headerHeight = (scroll: HTMLElement | null) => {
+  const drawn = scroll?.querySelector('thead')?.getBoundingClientRect().height
+  if (drawn) return drawn
+  return typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches ? 44 : 32
+}
 /** A group header row, pinned in CSS (`.dg-group`) so windowing can place rows without measuring. */
 const GROUP_HEIGHT = 32
 const SUBJECT_MIN = 180
@@ -531,7 +537,7 @@ export function DataGrid<T>({
     if (!virtual || !el) return
     const top = blockTop(index)
     const bottom = rowTop(index) + heightOf(index)
-    const headerH = narrow ? 0 : HEADER_HEIGHT
+    const headerH = narrow ? 0 : headerHeight(el)
     if (top < el.scrollTop) el.scrollTop = top
     else if (bottom > el.scrollTop + el.clientHeight - headerH) el.scrollTop = bottom - el.clientHeight + headerH
   }
@@ -618,11 +624,12 @@ export function DataGrid<T>({
   const headerOf = (key: string | undefined) => columns.find((c) => c.key === key)?.header ?? ''
   // What the tooltip prints for a cell: the text a screen reader hears, which drops decoration hidden from it and so
   // never runs a hidden full form into the visible short one. A popover in the cell (its trigger's label, its panel)
-  // is a control beside the value, not the value, so it is left out too, whether the panel is open or not. A cell
+  // is a control beside the value, not the value, so it is left out too, whether the panel is open or not. Text a
+  // cell holds only for list rows (`data-list-only`) is not drawn in table rows, so it is left out there. A cell
   // that holds nothing else has no value to print.
   const cellText = (td: HTMLElement) => {
     const copy = td.cloneNode(true) as HTMLElement
-    copy.querySelectorAll('[aria-hidden="true"], .details-popover').forEach((el) => el.remove())
+    copy.querySelectorAll(`[aria-hidden="true"], .details-popover${narrow ? '' : ', [data-list-only]'}`).forEach((el) => el.remove())
     return copy.textContent?.trim() ?? ''
   }
   const showRowTip = (row: HTMLElement) => {
@@ -658,7 +665,7 @@ export function DataGrid<T>({
     // A field or a select owns its arrow keys; Escape returns to the row.
     if (target !== rowEl && isEntryControl(target)) return
     // A page is the box's height less a row, by the rows' own offsets (measured, when they wrap).
-    const span = Math.max(rowH, viewport - (narrow ? 0 : HEADER_HEIGHT) - rowH)
+    const span = Math.max(rowH, viewport - (narrow ? 0 : headerHeight(scroller.current)) - rowH)
     const pageDown = Math.max(index + 1, rowAt(rowTop(index) + span))
     const pageUp = Math.min(index - 1, rowAt(Math.max(0, rowTop(index) - span)))
     const jump: Record<string, number> = {
@@ -951,7 +958,7 @@ export function DataGrid<T>({
         <div ref={toolbarEl} className="dg-toolbar">
           <div className="dg-toolbar-left">
             {toolbarLeft}
-            {filters && <FilterChips filters={filters} narrow={narrow} />}
+            {filters && <FilterChips filters={filters} narrow={narrow} noun={noun} />}
           </div>
           <div className="dg-toolbar-right">
             {search && (

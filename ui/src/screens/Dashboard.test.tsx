@@ -185,12 +185,12 @@ describe('dashboard alert rules request', () => {
       mocks.alerts.mockResolvedValueOnce(alertResponse({ rules: [rule(1, 'firing', 'wan down')] }))
         .mockRejectedValueOnce(new Error('timeout'))
       show()
-      await settled('wan down on device-1.')
+      await settled('Critical: wan down on device-1.')
 
       await act(async () => { vi.advanceTimersByTime(30_000) })
       expect((await screen.findByRole('alert')).textContent).toMatch(/timeout.*last successful rules remain listed/)
       expect(within(section('Needs attention')).getByText('Alert rule “wan down” is firing')).toBeTruthy()
-      expect(headlineText()).toBe('wan down on device-1.')
+      expect(headlineText()).toBe('Critical: wan down on device-1.')
       expect(head().textContent).toContain('Alert rules could not be checked.')
     } finally {
       vi.useRealTimers()
