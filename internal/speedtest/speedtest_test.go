@@ -15,12 +15,12 @@ type memoryRepo struct {
 	finished         chan struct{}
 }
 
-func (r *memoryRepo) CreateSpeedTest(_ context.Context, job Job, maxHistory int) error {
+func (r *memoryRepo) CreateSpeedTest(_ context.Context, job Job, maxHistory int) (Job, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.job = &job
 	r.createMaxHistory = maxHistory
-	return nil
+	return job, nil
 }
 
 func (r *memoryRepo) SpeedTest(context.Context, string) (*Job, error) {
@@ -36,6 +36,10 @@ func (r *memoryRepo) SpeedTest(context.Context, string) (*Job, error) {
 func (r *memoryRepo) SpeedTests(context.Context, int) ([]Job, error) { return nil, nil }
 
 func (r *memoryRepo) ActiveSpeedTest(context.Context) (*Job, error) {
+	return r.SpeedTest(context.Background(), "")
+}
+
+func (r *memoryRepo) LatestSpeedTest(context.Context) (*Job, error) {
 	return r.SpeedTest(context.Background(), "")
 }
 
@@ -76,7 +80,10 @@ func TestManagerCloseWithZeroTimeoutReportsIdle(t *testing.T) {
 	}
 }
 
-func TestManagerClampsBackwardClock(t *testing.T) {
+// A clock stepped back lifts the start to the creation time, but the finish
+// is handed to the store as the clock read it: the store keeps that as the
+// measured finish, so a test is never aged from a time it did not end at.
+func TestManagerClampsTheStartAndReportsTheMeasuredFinish(t *testing.T) {
 	d := Descriptor{Provider: "test", Method: "controller-http-single-stream-v1",
 		Provenance: "controller-host", Endpoint: "http://127.0.0.1",
 		DownloadEndpoint: "http://127.0.0.1/down", UploadEndpoint: "http://127.0.0.1/up",
@@ -102,11 +109,11 @@ func TestManagerClampsBackwardClock(t *testing.T) {
 		t.Fatal("job did not finish")
 	}
 	stored, err := repo.SpeedTest(context.Background(), job.ID)
-	if err != nil || stored.FinishedAt == nil || *stored.FinishedAt != job.CreatedAt {
+	if err != nil || stored.FinishedAt == nil || *stored.FinishedAt != 2 {
 		t.Fatalf("finished job=%+v err=%v", stored, err)
 	}
-	if repo.createMaxHistory != 3 || repo.finishMaxHistory != 3 {
-		t.Fatalf("retention create=%d finish=%d, want 3", repo.createMaxHistory, repo.finishMaxHistory)
+	if repo.createMaxHistory != MaxHistory || repo.finishMaxHistory != MaxHistory {
+		t.Fatalf("retention create=%d finish=%d, want %d", repo.createMaxHistory, repo.finishMaxHistory, MaxHistory)
 	}
 	if !manager.Close(time.Second) {
 		t.Fatal("manager did not drain")

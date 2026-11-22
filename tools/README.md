@@ -41,7 +41,7 @@ go run ./tools/applyone /absolute/path/to/oonfeewrt.db DEVICE_HOST
 ```
 
 The first five open SQLite with `mode=ro` plus `query_only`. This source build
-requires schema 29 and `secret_state.scrub_complete=1`; they never migrate,
+requires schema 30 and `secret_state.scrub_complete=1`; they never migrate,
 finish a scrub or
 repair a colliding/partial observability table. Start the controller writable
 first when upgrading an older database.

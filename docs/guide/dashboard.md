@@ -198,18 +198,51 @@ controller's public IP and test requests are visible to Cloudflare.
 
 The result can include download, upload, idle latency, and idle jitter. Loaded
 latency and loaded jitter are not measured in v0.1.8. The controller retains
-the newest three terminal attempts, including failed or cancelled attempts, so
-a failure does not disappear from history.
+the newest 500 terminal attempts, including failed or cancelled attempts, so
+a failure does not disappear from history; the oldest is removed when a new
+attempt finishes.
 
-The card shows the most recent result when no test is running. **Previous
-tests** opens the retained attempts as a chart and a table.
+The card shows the most recent result when no test is running, ending with
+**Measured from the controller host**. When an [internet plan](#set-the-internet-plan)
+is set, each figure also says what share of the plan it reached, for example
+"912 Mbps (91% of the 1 Gbps plan)", with the same-connection caveat directly
+under it. **Previous tests** opens the three newest attempts as a chart and a
+table, each attempt with its exact time and its own vantage line; below 720 px
+the table stacks each attempt, time and source first, then its labelled values.
+**Speed test history** opens every retained result in
+[Statistics](./statistics.md#read-the-speed-test-history), at that section.
+
+An open below-plan incident whose rule has no current evidence (its test went
+stale, a newer one failed, or the plan was changed or cleared) is listed under
+**Needs attention** and named in the headline as "awaiting evidence", not as a
+current finding about the line. The list row adds the rule's next step: a new
+speed test, or, while no plan is set, "Set one in Settings → Site, then run a
+new speed test". A firing below-plan rule names the time of the test it rests
+on. Times are the measured finish as the controller clock read it, even when
+the clock was stepped back during the test.
+
+### Set the internet plan
+
+An **Admin** or **Owner** can enter the contracted download and upload rates in
+Mbps under **Settings → Site → Internet plan**: each above 0 and at most
+100,000. Either rate may be left empty; an empty rate is not compared. Saving
+is a controller setting only: no router is contacted, so there is no Preview or
+Apply. Each change is written to the audit log with the previous and new rates.
+
+Every test records the plan in force when it started. Changing the plan later
+does not rewrite the comparison shown for older tests, and a test from before a
+change is never evidence for the below-plan alert, even if the plan is changed
+back to the same rates.
 
 ### Verify the result
 
 - Confirm the result says **Completed** and has a finish time.
 - Open **Previous tests** and compare the chart bars with the exact result table.
 - Check whether the controller host uses the same uplink, VPN, container
-  network, or traffic policy as the device path you intended to evaluate.
+  network, or traffic policy as the device path you intended to evaluate. A
+  comparison with the plan is only meaningful when it does; the controller
+  cannot detect this, so every result and comparison is labelled
+  **Measured from the controller host**.
 - Compare against live traffic. A speed test run while the network is busy is
   evidence of the combined load, not an unloaded line rate.
 

@@ -10,6 +10,7 @@ import { NARROW_QUERY, useMedia } from '../lib/media'
 import { api } from '../lib/api'
 import type { Dashboard, Device, Point, Series } from '../lib/api'
 import { StateLine } from './InsightsState'
+import { SpeedHistory } from './SpeedHistory'
 import './Statistics.css'
 
 type RangeID = '6h' | '24h' | '7d' | '30d'
@@ -364,6 +365,8 @@ export function Statistics() {
           </>
         )}
       </section>
+
+      <SpeedHistory revision={revision} />
 
       <section className="statistics-section" aria-labelledby="statistics-device-title">
         <div className="statistics-section-heading">

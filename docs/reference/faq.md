@@ -351,8 +351,9 @@ notes, and fixed-address assignments.
 
 Defaults include five-minute metrics for 14 days, hourly metrics for 396 days,
 OpenWrt logs for 24 hours, closed topology intervals for 31 days, 100,000
-controller/audit events, and the newest three terminal speed tests. See the
-complete [retention table](../concepts/data-retention.md).
+controller/audit events, and the newest 500 terminal speed tests (each with
+the contracted plan it ran under). See the complete
+[retention table](../concepts/data-retention.md).
 
 The Statistics page offers 6h, 24h, and 7d views at the
 server-selected five-minute resolution and a 30d view at hourly resolution. It

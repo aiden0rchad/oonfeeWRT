@@ -856,9 +856,12 @@ export function App() {
       const item = itemNavigation.current
       itemNavigation.current = false
       if (item) return
-      // A panel opened by the URL (a deep link on first load) has already put
-      // focus on its own heading; the page heading must not take it back.
+      // A panel opened by the URL (a deep link on first load), or the section
+      // a link's #fragment names, has already put focus on its own heading;
+      // the page heading must not take it back.
       if (document.activeElement?.closest('.property-panel, .sheet')) return
+      const fragment = window.location.hash.slice(1)
+      if (fragment && document.getElementById(fragment)?.contains(document.activeElement)) return
       if (!focusPageHeading()) mainRef.current?.focus()
     }, 0)
     return () => window.clearTimeout(timer)

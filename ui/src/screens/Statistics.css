@@ -15,7 +15,7 @@
 }
 .statistics-select-control select:disabled { color: var(--text-muted); }
 
-.statistics-empty { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--leading-sm); }
+.statistics-empty { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); line-height: calc(20 / 13); }
 
 .statistics-metric-group { display: grid; gap: var(--space-3); min-width: 0; }
 .statistics-metric-group > h3 { margin: var(--space-3) 0 0; color: var(--text-secondary); font-size: var(--text-sm); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
@@ -56,6 +56,84 @@
 .statistics-reachability-legend span[data-state='down']::before { background: var(--critical); }
 .statistics-reachability-legend span[data-state='missing']::before { border: 1px solid var(--border-strong); }
 
+/* Speed test history. Measured results are accent dots in both plots (the
+   plot title names the direction); the plan is a neutral mark, never a status colour. */
+/* Unitless line heights, so the lines grow with enlarged text instead of overlapping. */
+.statistics-speed-plan, .statistics-speed-caveat { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); line-height: calc(20 / 13); }
+.statistics-speed-caveat { color: var(--text-muted); font-size: var(--text-xs); line-height: calc(16 / 12); }
+/* Two charts side by side only while each has room for its scale and dates
+   at the current text size; at larger text they stack. */
+@media (min-width: 1024px) {
+  .statistics-chart-grid.statistics-speed-charts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 30em), 1fr)); }
+}
+#speed-test-history { scroll-margin-top: var(--space-6); }
+/* The scale is an HTML column sized by its own labels; the plot takes the rest. */
+.statistics-speed-plotgrid { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-3); min-width: 0; }
+.statistics-speed-scale {
+  display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end;
+  color: var(--text-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+/* Zero line height puts each label's middle on its grid line. */
+.statistics-speed-scale span { line-height: 0; }
+.statistics-speed-figure { min-width: 0; overflow: hidden; }
+.statistics-speed-figure svg { display: block; }
+.statistics-speed-grid { stroke: var(--border); stroke-width: 1; }
+.statistics-speed-plan-mark { fill: none; stroke: var(--text-primary); stroke-width: 2; }
+.statistics-speed-plan-run { fill: none; stroke: var(--text-secondary); stroke-width: 1; stroke-dasharray: 4 3; }
+.statistics-speed-dot { fill: var(--accent); }
+.statistics-speed-footer {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--space-4); grid-column: 2;
+  color: var(--text-muted); font-size: var(--text-xs);
+}
+.statistics-speed-legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); color: var(--text-muted); font-size: var(--text-xs); }
+.statistics-speed-legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.statistics-speed-legend span::before { display: inline-block; content: ''; }
+.statistics-speed-legend span[data-mark='dot']::before { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+/* The exact figures behind every dot are in the table; this reaches it by keyboard or touch. */
+.statistics-speed-exact {
+  padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; text-decoration: underline;
+  text-underline-offset: 2px; cursor: pointer;
+}
+.statistics-speed-legend span[data-mark='plan']::before { width: 12px; height: 0; border-top: 2px solid var(--text-primary); }
+.statistics-speed-scroll { min-width: 0; overflow-x: auto; }
+.statistics-speed-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); line-height: calc(20 / 13); }
+.statistics-speed-table th, .statistics-speed-table td {
+  padding: var(--space-3) var(--space-4) var(--space-3) 0; border-bottom: 1px solid var(--border);
+  font-weight: var(--weight-regular); text-align: left; vertical-align: top; white-space: nowrap;
+}
+.statistics-speed-table thead th { color: var(--text-secondary); font-size: var(--text-xs); font-weight: var(--weight-medium); }
+.statistics-speed-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.statistics-speed-table small { display: block; color: var(--text-muted); font-size: var(--text-xs); }
+/* Failure reasons wrap; the test and its source stay in view while the table scrolls.
+   The width bounds sit on the reason, not the cell: min/max-width on a table cell is
+   undefined, and with them on the cell WebKit overflowed the table by 19 px at 1107 px. */
+.statistics-speed-state { white-space: normal; overflow-wrap: anywhere; }
+.statistics-speed-state small { min-width: 12em; max-width: 28em; }
+.statistics-speed-table .statistics-speed-test { position: sticky; left: 0; z-index: 1; background: var(--surface-0); }
+.statistics-speed-more { display: flex; }
+
+@media (max-width: 719px) {
+  .statistics-speed-table, .statistics-speed-table tbody, .statistics-speed-table tr { display: block; }
+  .statistics-speed-table thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .statistics-speed-table tr { padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
+  .statistics-speed-table tbody th, .statistics-speed-table tbody td {
+    display: block; padding: 0; border-bottom: 0; white-space: normal; overflow-wrap: anywhere;
+  }
+  .statistics-speed-table .statistics-speed-test { position: static; background: none; font-weight: var(--weight-medium); }
+  .statistics-speed-state { margin-bottom: var(--space-2); color: var(--text-secondary); }
+  .statistics-speed-state small { min-width: 0; max-width: none; }
+  /* Each rate under its own label, its plan comparison beside it. */
+  .statistics-speed-table td[data-label] {
+    display: grid; grid-template-columns: minmax(6.5em, auto) minmax(0, 1fr); column-gap: var(--space-3);
+    padding-top: var(--space-1); text-align: left;
+  }
+  .statistics-speed-table td[data-label]::before { content: attr(data-label); grid-row: 1 / span 2; color: var(--text-secondary); }
+  .statistics-speed-table td[data-label] small { grid-column: 2; }
+}
+
 @media (pointer: coarse) {
   .statistics-select-control select { min-height: 44px; }
+  .statistics-speed-exact { min-height: 44px; }
 }

@@ -15,7 +15,7 @@ import type {
 import type { AlertResponse } from '../lib/alerts'
 import { ipv6RACondition } from '../lib/eventCondition'
 import { Button, DetailsPopover, Status, Unknown, closeOutOfSight, useAnchoredPanel, useHoverDismiss } from '../components/ui'
-import { average, dateTime, dateTimeMs, decimal, duration, latency, lowerBound, percent, rate, timeOfDay, volume } from '../lib/format'
+import { average, dateTimeMs, decimal, duration, latency, lowerBound, percent, rate, timeOfDay, volume } from '../lib/format'
 import { Age, Quantity } from '../components/Quantity'
 import { Trend } from '../components/Trend'
 import { WiFiQualityMethod, WiFiQualityRadios, WiFiQualitySummary } from '../components/WiFiQuality'
@@ -36,6 +36,9 @@ import {
 import { axisCeiling, reachCells, seriesPaths, slotTimes, slotValues } from '../lib/dashboardSeries'
 import { evidenceStale, REFRESH_MS } from '../lib/dashboardEvidence'
 import './Dashboard.css'
+import {
+  contractedFor, jobTime, measuredFor, planComparison, SPEED_CAVEAT, SPEED_HISTORY_ANCHOR, vantageOf,
+} from '../lib/speedtest'
 
 /** The screens the dashboard can send the reader to. */
 export type DashboardTarget = 'devices' | 'clients' | 'topology' | 'alerts' | 'logs' | 'statistics'
@@ -151,24 +154,29 @@ function useTwoColumns(root?: RefObject<HTMLElement | null>) {
   return twoColumns
 }
 
-/** A real link to another screen; a plain click navigates inside the app. */
-function ScreenLink({ to, onNavigate, className = 'dash-link', focusKey, children }: {
+/** A real link to another screen (and a section of it); a plain click navigates inside the app. */
+function ScreenLink({ to, hash, onNavigate, className = 'dash-link', focusKey, children }: {
   to: DashboardTarget
+  /** The id of the section the link lands on. */
+  hash?: string
   onNavigate: (target: DashboardTarget) => void
   className?: string
   /** Names the link for `useTwoColumns` when its section changes column. */
   focusKey?: string
   children: ReactNode
 }) {
+  const href = `/${to}${hash ? `#${hash}` : ''}`
   return (
     <a
       className={className}
-      href={`/${to}`}
+      href={href}
       data-focus-key={focusKey}
       onClick={(event: MouseEvent<HTMLAnchorElement>) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         event.preventDefault()
         onNavigate(to)
+        // Navigation pushed the bare path; the section is named on the same entry.
+        if (hash) window.history.replaceState(window.history.state, '', href)
       }}
     >
       {children}
@@ -1005,7 +1013,7 @@ function SpeedTestRateBar({
 }) {
   const available = validTestValue(value)
   const tooltipID = `speedtest-${job.id}-${series}`
-  const time = dateTime((job.finished_at ?? job.created_at) / 1000, { seconds: true })
+  const time = dateTimeMs(jobTime(job), { seconds: true })
   return (
     <div className="speedtest-bar-row">
       <span className="speedtest-bar-label">{label}</span>
@@ -1033,7 +1041,7 @@ function SpeedTestRateBar({
         )}
         {available && (
           <span className="speedtest-bar-tooltip" id={tooltipID} role="tooltip">
-            {label} <Quantity text={rate(value * 1_000_000)} /> · {time} · {job.provider} · {speedTestProvenance(job.provenance)}
+            {label} <Quantity text={rate(value * 1_000_000)} /> · {time} · {job.provider} · {vantageOf(job.provenance)}
           </span>
         )}
       </span>
@@ -1061,7 +1069,11 @@ function SpeedTestResponsiveness({ job }: { job: SpeedTestJob }) {
   )
 }
 
-/** Up to three past attempts, as bars on one shared zero-based scale or as a table of exact results. */
+/**
+ * The three newest past attempts, as bars on one shared zero-based scale or as
+ * a table of exact results. The controller keeps 500 (D21); the full history,
+ * read against the plan, is in Statistics.
+ */
 export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
   const [view, setView] = useState<'chart' | 'table'>('chart')
   const charted = jobs.filter((job) => job.state === 'completed' && (
@@ -1075,7 +1087,7 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
       <div className="speedtest-history-toolbar">
         <div>
           <div className="speedtest-history-heading">Recent performance</div>
-          <div className="dash-note">Up to three recent attempts · controller host/container</div>
+          <div className="dash-note">The three newest attempts</div>
         </div>
         <div className="speedtest-view-toggle" role="group" aria-label="Speed test history view">
           <Button aria-pressed={view === 'chart'} kind={view === 'chart' ? 'primary' : 'default'} onClick={() => setView('chart')}>
@@ -1107,11 +1119,13 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
             </div>
             <div className="speedtest-chart-runs">
               {charted.map((job) => (
-                <section className="speedtest-chart-run" key={job.id} aria-label={`Completed test from ${dateTime((job.finished_at ?? job.created_at) / 1000, { seconds: true })}`}>
+                <section className="speedtest-chart-run" key={job.id} aria-label={`Completed test from ${dateTimeMs(jobTime(job), { seconds: true })}`}>
+                  {/* The exact time is printed, not left to the bar tooltip, which needs hover or focus on a 12 px track. */}
                   <header>
-                    <strong><Age ms={job.finished_at ?? job.created_at} /></strong>
+                    <strong><time dateTime={new Date(jobTime(job)).toISOString()}>{dateTimeMs(jobTime(job), { seconds: true })}</time></strong>
                     <span>{job.provider} · {job.method}</span>
                   </header>
+                  <div className="dash-note">{vantageOf(job.provenance)}</div>
                   <SpeedTestRateBar job={job} label="Download" series="download" value={job.download_mbps} scale={scale} />
                   <SpeedTestRateBar job={job} label="Upload" series="upload" value={job.upload_mbps} scale={scale} />
                   <SpeedTestResponsiveness job={job} />
@@ -1121,36 +1135,40 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
           </figure>
         )
       ) : (
-        <div className="dash-table-scroll" role="region" aria-label="Speed test result table" tabIndex={0}>
-          <table className="dash-table speedtest-table">
-            <thead>
-              <tr>
-                <th scope="col">Test</th>
-                <th scope="col">Status</th>
-                <th scope="col" className="num">Download</th>
-                <th scope="col" className="num">Upload</th>
-                <th scope="col" className="num">Idle latency</th>
-                <th scope="col" className="num">Idle jitter</th>
-                <th scope="col" className="num">Loaded latency</th>
-                <th scope="col" className="num">Loaded jitter</th>
+        // Below 720 px each test is a stacked block (time and source, then the
+        // labelled values), so a value never scrolls away from its test. The
+        // explicit roles keep table semantics where display is changed.
+        <div className="dash-table-scroll speedtest-table-scroll" role="region" aria-label="Speed test result table" tabIndex={0}>
+          <table className="dash-table speedtest-table" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th scope="col" role="columnheader">Test</th>
+                <th scope="col" role="columnheader">Status</th>
+                <th scope="col" role="columnheader" className="num">Download</th>
+                <th scope="col" role="columnheader" className="num">Upload</th>
+                <th scope="col" role="columnheader" className="num">Idle latency</th>
+                <th scope="col" role="columnheader" className="num">Idle jitter</th>
+                <th scope="col" role="columnheader" className="num">Loaded latency</th>
+                <th scope="col" role="columnheader" className="num">Loaded jitter</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {jobs.map((job) => (
-                <tr key={job.id}>
-                  <td>
-                    <time dateTime={new Date(job.finished_at ?? job.created_at).toISOString()}>
-                      {dateTime((job.finished_at ?? job.created_at) / 1000, { seconds: true })}
+                <tr key={job.id} role="row">
+                  <th scope="row" role="rowheader" className="speedtest-table-test">
+                    <time dateTime={new Date(jobTime(job)).toISOString()}>
+                      {dateTimeMs(jobTime(job), { seconds: true })}
                     </time>
-                    <small>{job.provider} · {job.method} · {speedTestProvenance(job.provenance)}</small>
-                  </td>
-                  <td>{job.state}{job.error ? <small>{job.error}</small> : null}</td>
-                  <td className="num"><Quantity text={formatTestRate(job.download_mbps)} /></td>
-                  <td className="num"><Quantity text={formatTestRate(job.upload_mbps)} /></td>
-                  <td className="num"><Quantity text={formatMilliseconds(job.idle_latency_ms)} /></td>
-                  <td className="num"><Quantity text={formatMilliseconds(job.idle_jitter_ms)} /></td>
-                  <td className="num"><Quantity text={formatMilliseconds(job.loaded_latency_ms)} /></td>
-                  <td className="num"><Quantity text={formatMilliseconds(job.loaded_jitter_ms)} /></td>
+                    <small>{vantageOf(job.provenance)}</small>
+                    <small>{job.provider} · {job.method}</small>
+                  </th>
+                  <td role="cell" className="speedtest-table-state">{job.state}{job.error ? <small>{job.error}</small> : null}</td>
+                  <td role="cell" className="num" data-label="Download"><Quantity text={formatTestRate(job.download_mbps)} /></td>
+                  <td role="cell" className="num" data-label="Upload"><Quantity text={formatTestRate(job.upload_mbps)} /></td>
+                  <td role="cell" className="num" data-label="Idle latency"><Quantity text={formatMilliseconds(job.idle_latency_ms)} /></td>
+                  <td role="cell" className="num" data-label="Idle jitter"><Quantity text={formatMilliseconds(job.idle_jitter_ms)} /></td>
+                  <td role="cell" className="num" data-label="Loaded latency"><Quantity text={formatMilliseconds(job.loaded_latency_ms)} /></td>
+                  <td role="cell" className="num" data-label="Loaded jitter"><Quantity text={formatMilliseconds(job.loaded_jitter_ms)} /></td>
                 </tr>
               ))}
             </tbody>
@@ -1161,7 +1179,7 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
       {view === 'chart' && uncharted.map((job) => (
         <div className="speedtest-uncharted" key={job.id}>
           <Status value={job.state} />
-          <span>{job.error || 'Throughput result unavailable'} · <Age ms={job.finished_at ?? job.created_at} /></span>
+          <span>{job.error || 'Throughput result unavailable'} · <Age ms={jobTime(job)} /> · {vantageOf(job.provenance)}</span>
         </div>
       ))}
     </div>
@@ -1312,24 +1330,39 @@ function SpeedTestImpact({
   )
 }
 
-/** The newest attempt in one line: when, what it measured, and from where. */
+/**
+ * The newest attempt in one line: when, what it measured against the plan it
+ * ran under, and from where. The vantage point sits in the same sentence as
+ * every comparison: where the controller does not share the network's
+ * internet connection, it is the only warning a reader gets.
+ */
 function LastSpeedTest({ job }: { job: SpeedTestJob }) {
-  const at = dateTimeMs(job.finished_at ?? job.created_at)
+  const at = dateTimeMs(jobTime(job))
+  const from = `${vantageOf(job.provenance)}.`
   if (job.state !== 'completed') {
-    return <p className="dash-speed-result">Last test {at} did not complete{job.error ? `: ${job.error}` : ''}.</p>
+    return <p className="dash-speed-result">Last test {at} did not complete{job.error ? `: ${job.error}` : ''}. {from}</p>
   }
-  const figure = (value: number | null | undefined, direction: string) => validTestValue(value)
-    ? <Quantity text={formatTestRate(value)} />
-    : <Unknown why={`the test recorded no ${direction} result`} />
+  const comparisons = (['download', 'upload'] as const).map((direction) => {
+    const value = measuredFor(job, direction)
+    return validTestValue(value) ? planComparison(value, contractedFor(job, direction)) : null
+  })
+  const figure = (direction: 'download' | 'upload', comparison: string | null) => {
+    const value = measuredFor(job, direction)
+    if (!validTestValue(value)) return <Unknown why={`the test recorded no ${direction} result`} />
+    return <><Quantity text={formatTestRate(value)} />{comparison && ` (${comparison})`}</>
+  }
   return (
-    <p className="dash-speed-result">
-      Last test {at}: {figure(job.download_mbps, 'download')} down, {figure(job.upload_mbps, 'upload')} up.{' '}
-      Measured from {job.provenance === 'controller-host' ? 'the controller host' : job.provenance || 'an unrecorded vantage point'}.
-    </p>
+    <>
+      <p className="dash-speed-result">
+        Last test {at}: {figure('download', comparisons[0])} down, {figure('upload', comparisons[1])} up.{' '}
+        {from}
+      </p>
+      {comparisons.some(Boolean) && <p className="dash-note dash-speed-caveat">{SPEED_CAVEAT}</p>}
+    </>
   )
 }
 
-function SpeedTest() {
+function SpeedTest({ onNavigate }: { onNavigate: (target: DashboardTarget) => void }) {
   const [collection, setCollection] = useState<SpeedTestCollection | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -1464,7 +1497,8 @@ function SpeedTest() {
   ] : []
 
   return (
-    <Section title="Speed test" className="dash-speed">
+    <Section title="Speed test" className="dash-speed"
+      aside={<ScreenLink to="statistics" hash={SPEED_HISTORY_ANCHOR} onNavigate={onNavigate} focusKey="speed:history">Speed test history</ScreenLink>}>
       {loading && (
         <p className="dash-loading" role="status">
           <span className="dash-skeleton" aria-hidden />
@@ -1636,7 +1670,7 @@ export function Dashboard({ data, devices, devicesLoaded, onNavigate, onOpenDevi
         </div>
         <div className="dash-side">
           {twoColumns && attention}
-          <SpeedTest />
+          <SpeedTest onNavigate={onNavigate} />
           {!twoColumns && activity}
         </div>
       </div>

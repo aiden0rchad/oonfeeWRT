@@ -2,7 +2,11 @@ import type { AlertResponse } from './alerts'
 import type { Dashboard, Device } from './api'
 import { alertRows, eventText, invalidGateways, missingWAN } from './dashboardFacts'
 import { ipv6RACondition } from './eventCondition'
-import { decimal } from './format'
+import { dateTime, decimal } from './format'
+import { SPEED_VANTAGE } from './speedtest'
+
+/** A below-plan rule has no device: where its test ran stands beside it instead, as beside every plan comparison. */
+const vantage = SPEED_VANTAGE.charAt(0).toLowerCase() + SPEED_VANTAGE.slice(1)
 
 /**
  * The dashboard's Needs-attention list: named things that are wrong, each
@@ -113,6 +117,17 @@ export function attention({ data, devices, devicesLoaded, alerts, alertsFailed, 
   const firingRules = (alerts?.rules ?? []).filter((rule) => rule.state === 'firing')
   const firingRuleIDs = new Set(firingRules.map((rule) => rule.id))
   for (const rule of firingRules) {
+    if (rule.condition === 'speed_below_plan') {
+      // The verdict rests on one test: say when it was measured, so it is not
+      // read as the state of the line now.
+      const measured = rule.observed_at != null ? `, test of ${dateTime(rule.observed_at)}` : ''
+      items.push({
+        key: `rule:${rule.id}`, kind: 'rule', status: 'firing', tone: 'warning',
+        text: `Alert rule “${rule.name}” is firing, ${vantage}${measured}`, subject: `${rule.name}, ${vantage}${measured}`,
+        group: 'alerts', weight: 1,
+      })
+      continue
+    }
     const owner = devices.find((device) => device.id === rule.device_id)
     const on = owner ? deviceName(owner) : undefined
     items.push({
@@ -123,12 +138,22 @@ export function attention({ data, devices, devicesLoaded, alerts, alertsFailed, 
   }
   // An open incident of a rule that is itself listed as firing is the same problem.
   const openIncidents = (alerts?.incidents ?? []).filter((entry) => entry.state === 'firing')
+  const rulesByID = new Map((alerts?.rules ?? []).map((rule) => [rule.id, rule]))
   for (const incident of openIncidents) {
     if (firingRuleIDs.has(incident.rule_id)) continue
+    const where = incident.condition === 'speed_below_plan' ? `, ${vantage}` : ` on ${incident.device_name}`
+    // A below-plan incident stays open while no test can confirm recovery; say
+    // so, so it is not read as a current finding about the line. The row adds
+    // the rule's reason, which names the next step: a new test, or a plan
+    // first when none is set.
+    const owner = rulesByID.get(incident.rule_id)
+    const waiting = incident.condition === 'speed_below_plan' && owner?.state === 'unknown'
+    const awaiting = waiting ? ', awaiting evidence' : ''
+    const step = waiting && owner?.reason ? `. ${owner.reason}` : ''
     items.push({
       key: `incident:${incident.id}`, kind: 'incident', status: 'open', tone: 'warning',
-      text: `Open incident “${incident.rule_name}” on ${incident.device_name}`,
-      subject: `${incident.rule_name} on ${incident.device_name}`, group: 'alerts',
+      text: `Open incident “${incident.rule_name}”${where}${awaiting}${step}`,
+      subject: `${incident.rule_name}${where}${awaiting}`, group: 'alerts',
       at: incident.started_at, weight: 1,
     })
   }

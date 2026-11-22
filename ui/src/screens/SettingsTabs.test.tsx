@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   meshHealth: vi.fn(),
   roamingStatus: vi.fn(),
   accounts: vi.fn(),
+  speedTests: vi.fn(),
+  setInternetPlan: vi.fn(),
 }))
 
 vi.mock('../lib/api', async (importOriginal) => {
@@ -43,6 +45,10 @@ describe('Settings sections', () => {
     mocks.lastNeighbours.mockResolvedValue({ ran: false })
     mocks.meshHealth.mockResolvedValue({ links: [], note: 'No configured mesh links.' })
     mocks.roamingStatus.mockResolvedValue({ ssids: [], skipped: [], note: '' })
+    mocks.speedTests.mockResolvedValue({
+      jobs: [], active: null,
+      contracted_plan: { download_mbps: 500, upload_mbps: 50, updated_at: 1_788_000_000_000, updated_by: 'owner' },
+    })
     mocks.firmware.mockResolvedValue({
       devices: [{
         device_id: 7, name: 'Gateway', status: 'online', management_mode: 'managed',
@@ -130,6 +136,32 @@ describe('Settings sections', () => {
       Accounts: '/settings?section=accounts',
       'API tokens': '/settings?section=tokens',
     })
+  })
+
+  it('saves the internet plan with an emptied rate as null, which stops comparing that rate', async () => {
+    mocks.setInternetPlan.mockResolvedValue({ download_mbps: 300, upload_mbps: null, updated_at: 1_788_000_100_000, updated_by: 'owner' })
+    render(<Settings devices={[]} devicesLoaded session={owner} />)
+    const download = await screen.findByLabelText('Download (Mbps), optional') as HTMLInputElement
+    const upload = screen.getByLabelText('Upload (Mbps), optional') as HTMLInputElement
+    expect([download.value, upload.value]).toEqual(['500', '50'])
+
+    fireEvent.change(download, { target: { value: '300' } })
+    fireEvent.change(upload, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save plan' }))
+
+    await waitFor(() => expect(mocks.setInternetPlan).toHaveBeenCalledWith({ download_mbps: 300, upload_mbps: null }))
+    expect(await screen.findByText('Saved. Results are compared with this plan from the next speed test on.')).toBeTruthy()
+    expect([download.value, upload.value]).toEqual(['300', ''])
+  })
+
+  it('shows the internet plan read-only to an operator and offers no Save', async () => {
+    render(<Settings devices={[]} devicesLoaded session={{ ...owner, role: 'operator', role_label: 'Operator' }} />)
+    expect(await screen.findByText('500 Mbps')).toBeTruthy()
+    expect(screen.getByText('50 Mbps')).toBeTruthy()
+    // Editing guidance is for those who can edit.
+    expect(screen.queryByText(/Leave either rate blank/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save plan' })).toBeNull()
+    expect(mocks.setInternetPlan).not.toHaveBeenCalled()
   })
 
   it('shows Diagnostics to administrators while hiding owner-only backups', async () => {

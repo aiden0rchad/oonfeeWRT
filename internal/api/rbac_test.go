@@ -83,6 +83,7 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"POST /api/v1/devices/{id}/foreign/{section}/note",
 		"POST /api/v1/roaming/neighbours",
 		"POST /api/v1/site/name",
+		"POST /api/v1/site/internet-plan",
 		"POST /api/v1/site/wlans",
 		"POST /api/v1/site/wlans/{id}",
 		"DELETE /api/v1/site/wlans/{id}",

@@ -138,7 +138,9 @@
 
 .property-panel-button:hover:not([aria-disabled='true']) { background: var(--surface-2); color: var(--text-primary); }
 .property-panel-button:focus-visible { outline-offset: -2px; }
-.property-panel-button[aria-disabled='true'] { color: var(--text-muted); cursor: default; opacity: 0.55; }
+/* Dimmed icon only: the focus outline of an end-of-list button keeps its full contrast (4.12). */
+.property-panel-button[aria-disabled='true'] { color: var(--text-muted); cursor: default; }
+.property-panel-button[aria-disabled='true'] svg { opacity: 0.55; }
 .property-panel-button[aria-pressed='true'] { background: var(--surface-2); color: var(--text-primary); }
 
 /* The tabs are the page tabs, with the panel's 16 px gutter. */

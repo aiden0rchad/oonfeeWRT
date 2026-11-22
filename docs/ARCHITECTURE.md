@@ -1378,10 +1378,35 @@ and upload endpoints from the controller host, with a 10 MiB download, 5 MiB
 upload, five idle-latency probes, one active job and a 30-second hard bound.
 The GET descriptor includes a deterministic `plan_id`; Start requires both
 `acknowledge_data_use:true` and that exact current ID, and rejects a changed
-plan with 409 before creating a job. Terminal history retains the three newest
-attempts separately from the active job. It rejects redirects and has no
-Fleet/router dependency. Loaded latency/jitter remain null because the
-single-stream method does not probe them under load.
+plan with 409 before creating a job. Terminal history retains the 500 newest
+attempts (schema 30, D21; three before) separately from the active job. Schema
+30 adds the single-row `internet_plan` (contracted download/upload Mbit/s,
+audited as `internet_plan.update`, Admin write) and `speed_test_contracts`,
+which copies the plan in force onto each job when it is created and is pruned
+with it, so a later plan change never rewrites an old comparison, and
+`speed_test_attempts`, which numbers attempts in creation order and keeps each
+one's measured finish: history, pruning and the below-plan alert order attempts
+by it, never by `created_at`, so a clock step or two tests in one second cannot
+reorder them. `speed_tests.finished_at` may not precede `created_at`, so a clock
+stepped back during a test lifts it; the measured finish is what the UI shows
+and what the alert ages the result from. Open and restore fail closed unless
+every test has exactly one attempt row with a unique sequence. An operator's
+cancellation, once stored, wins over a runner that finishes meanwhile: the
+attempt ends failed as cancelled and is never a completed result. The
+below-plan alert reads the newest attempt in one query, and every write that
+evidence depends on (a test created or finished, a plan saved) runs under the
+alert manager's `Exclusive`, so it never commits between a tick's read and the
+transition it saves. Each firing webhook carries the test ID, sequence, plan
+revision and freshness deadline it rests on; it is re-checked against the
+evidence immediately before every attempt, the request is cancelled at the
+result's last fresh millisecond, and an in-flight send is withdrawn when such a
+write or a rule change commits. A response is reconciled only against the
+queue entry still holding that attempt's claim token, and a notice once claimed
+is never changed (a newer confirming test queues a new one). Webhook I/O runs
+outside the alert lock, so rule, plan and delivery writes never wait on a
+network call. It rejects redirects and has no Fleet/router dependency. Loaded
+latency/jitter
+remain null because the single-stream method does not probe them under load.
 No public-provider speed test has run; current evidence is source and local-test
 coverage only.
 

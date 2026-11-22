@@ -303,6 +303,9 @@ func New(db *store.DB, fleet Fleet, enroll Enroller, log *slog.Logger) *Server {
 				"plan_id": job.PlanID, "state": job.State,
 			}})
 	}, log)
+	// A test created or finished never lands between a below-plan evaluation
+	// reading the newest attempt and saving what it decided.
+	srv.SpeedTests.Serialize = srv.Alerts.Exclusive
 	// One derivation at startup, with the shipped parameters, so that verifying
 	// an unknown username costs exactly what verifying a known one costs.
 	h, err := secrets.HashPassword([]byte("oonfeewrt-timing-equaliser"), secrets.DefaultParams())
@@ -458,6 +461,7 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"POST /api/v1/speedtests", store.RoleOperator, s.handleStartSpeedTest},
 		{"GET /api/v1/speedtests/{id}", store.RoleViewer, s.handleSpeedTest},
 		{"POST /api/v1/speedtests/{id}/cancel", store.RoleOperator, s.handleCancelSpeedTest},
+		{"POST /api/v1/site/internet-plan", store.RoleAdmin, s.handleSetInternetPlan},
 		{"GET /api/v1/diagnostics", store.RoleAdmin, s.handleDiagnostics},
 		{"POST /api/v1/diagnostics", store.RoleAdmin, s.handleStartDiagnostics},
 		{"GET /api/v1/diagnostics/{id}", store.RoleAdmin, s.handleDiagnosticJob},

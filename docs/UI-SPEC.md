@@ -100,8 +100,14 @@ estimate, 30-second limit, no-router-change boundary, saturation and public-IP
 exposure visible beside `Run speed test`. A nonmodal popover exposes the exact
 endpoint and method before the run. Selecting Run is the fresh data-use
 acknowledgement bound to the current `plan_id`; it then shows progress/cancel
-and the three retained terminal attempts as paired
+and the three newest terminal attempts as paired
 download/upload bars on one zero-based Mbps scale, with a full table toggle.
+The last result names each rate's share of the contracted plan in force when
+the test ran, ends "Measured from the controller host", and carries the
+same-connection caveat beneath; each of the three attempts repeats its vantage
+line. **Speed test history** opens Statistics at that section (all retained
+results, dots per test against the plan in force, never joined; stacked rows
+below 720 px; failed attempts never compared).
 Loaded latency/jitter display unavailable. Schema 19 also supplies role-bearing
 sessions, exhaustive server-side RBAC, My Account, owner account administration,
 password step-up and session revocation. The Diagnostics screen supplies the
@@ -658,7 +664,7 @@ opaque `plan_id` with a fresh data-use acknowledgement; the server rejects a
 changed plan before creating a job. While running, show progress and Cancel;
 results show
 download/upload, idle/loaded latency, jitter, time, method and provenance with
-honest unavailable fields. Retain the three newest terminal attempts. History
+honest unavailable fields. Retain the 500 newest terminal attempts (D21). History
 defaults to grouped horizontal throughput bars; latency stays off the Mbps
 axis, and the table view retains every displayed result and failure. A
 gateway-run test is a separately installed,

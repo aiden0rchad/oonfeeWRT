@@ -1148,6 +1148,15 @@
   line-height: calc(20 / 13);
 }
 
+/* The same-connection caveat sits directly under the comparison it qualifies. */
+.dash-speed-result:has(+ .dash-speed-caveat) {
+  margin-bottom: var(--space-2);
+}
+
+.dash-speed-caveat {
+  margin: 0 0 var(--space-4);
+}
+
 .speedtest-launch,
 .speedtest-active,
 .speedtest-history {
@@ -1521,6 +1530,71 @@
   max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Below 720 px a test is one stacked block: time and source, its status, then
+   each value under its label. No column can scroll a value away from its test. */
+@media (max-width: 719.98px) {
+  .speedtest-table-scroll {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .speedtest-table-scroll .speedtest-table,
+  .speedtest-table tbody,
+  .speedtest-table tr {
+    display: block;
+    white-space: normal;
+  }
+
+  .speedtest-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .speedtest-table tr {
+    padding: var(--space-3) 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .speedtest-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .speedtest-table tbody th,
+  .speedtest-table tbody td {
+    display: block;
+    padding: 0;
+    border-bottom: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .speedtest-table small {
+    max-width: none;
+    overflow: visible;
+  }
+
+  .speedtest-table-state {
+    margin-bottom: var(--space-2);
+    color: var(--text-secondary);
+  }
+
+  .speedtest-table td[data-label] {
+    display: grid;
+    grid-template-columns: minmax(7.5em, auto) minmax(0, 1fr);
+    column-gap: var(--space-3);
+    padding-top: var(--space-1);
+    text-align: left;
+  }
+
+  .speedtest-table td[data-label]::before {
+    content: attr(data-label);
+    color: var(--text-secondary);
+  }
 }
 
 /* ---- narrow (4.11) and coarse pointers (4.12) ---- */

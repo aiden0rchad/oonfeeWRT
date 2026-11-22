@@ -138,7 +138,7 @@ product parity or a successful physical-network operation.
 | Dashboard WAN throughput | **Shipped** | Uses the proved kernel route interface only when the exact RX/TX series key exists; otherwise it stays unavailable instead of guessing `wan`, an Ethernet interface, or the first series |
 | Statistics WAN history | **Shipped** | Reuses the Dashboard's exact current Gateway/route-series proof for traffic and keeps ICMP latency, loss, and reachability scoped to the fixed target. Missing buckets are visible; this is not ISP uptime or multi-WAN/failover history |
 | Device Detail interface chart | **Shipped** | Uses the current proved route-device candidate directly and can remain empty until that series has samples; explicit `null` from a v0.1.3 server prevents guessing, while omission from an older server retains the rolling-version fallback |
-| Controller-host speed test | **Shipped** | Cloudflare endpoint, about 15 MiB, one active job, 30-second hard bound, three terminal results retained |
+| Controller-host speed test | **Shipped** | Cloudflare endpoint, about 15 MiB, one active job, 30-second hard bound, run only when someone acknowledges it; the newest 500 terminal results are retained, each read against the contracted plan in force when it ran and labelled "Measured from the controller host" |
 | Gateway-run speed test | **Unavailable in v0.1.8** | Would need a separately approved router capability |
 | Loaded latency and loaded jitter | **Unavailable** | The controller-host method reports idle latency/jitter only |
 

@@ -31,6 +31,31 @@ describe('attention', () => {
     expect(result).toMatchObject({ count: 1, incomplete: true, unavailable: ['alert rules'] })
   })
 
+  it('names where and when a below-plan rule was measured, not a device, in its row and in what the headline names', () => {
+    const observed = new Date(new Date().getFullYear(), 10, 21, 9, 5).getTime() / 1000
+    const speed = { ...rule(4, 'firing', 'Internet below plan'), condition: 'speed_below_plan' as const, device_id: 0, observed_at: observed }
+    const open = { ...incident(9, 5), rule_name: 'Slow line', condition: 'speed_below_plan' as const, device_id: 0, device_name: '' }
+    const result = list({ alerts: alertResponse({ rules: [speed], incidents: [open] }), devices: [device(1)] })
+    expect(texts(result)).toEqual([
+      'Alert rule “Internet below plan” is firing, measured from the controller host, test of 21 Nov, 09:05',
+      'Open incident “Slow line”, measured from the controller host',
+    ])
+    expect(result.items.map((item) => item.subject)).toEqual([
+      'Internet below plan, measured from the controller host, test of 21 Nov, 09:05',
+      'Slow line, measured from the controller host',
+    ])
+    expect(result.items.every((item) => item.device === undefined)).toBe(true)
+  })
+
+  it('says an open below-plan incident whose rule has no current evidence is awaiting it, with the rule’s next step', () => {
+    const reason = 'No internet plan is set. Set one in Settings → Site, then run a new speed test'
+    const waiting = { ...rule(5, 'unknown', 'Slow line'), condition: 'speed_below_plan' as const, device_id: 0, reason }
+    const open = { ...incident(9, 5), rule_name: 'Slow line', condition: 'speed_below_plan' as const, device_id: 0, device_name: '' }
+    const result = list({ alerts: alertResponse({ rules: [waiting], incidents: [open] }), devices: [device(1)] })
+    expect(texts(result)).toEqual([`Open incident “Slow line”, measured from the controller host, awaiting evidence. ${reason}`])
+    expect(result.items[0].subject).toBe('Slow line, measured from the controller host, awaiting evidence')
+  })
+
   it('is incomplete when the device inventory has not loaded', () => {
     expect(list({ devices: [], devicesLoaded: false })).toMatchObject({ count: 0, incomplete: true, unavailable: ['device inventory'] })
   })

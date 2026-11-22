@@ -24,12 +24,12 @@ describe('response trust boundary', () => {
     expect(vi.mocked(fetch).mock.calls[0][1]?.method).toBe('POST')
   })
 
-  it('requests the three retained speed-test attempts by default', async () => {
+  it('requests every retained speed-test result by default (D21: 500)', async () => {
     vi.mocked(fetch).mockResolvedValue(ok({ jobs: [], active: null }))
 
     await api.speedTests()
 
-    expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/v1/speedtests?limit=3')
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/v1/speedtests?limit=500')
   })
 
   it.each([

@@ -153,7 +153,7 @@ const speedTests = {
     estimated_bytes: 15_000_000,
     max_duration_seconds: 30,
   },
-  limits: { max_history: 3 },
+  limits: { max_history: 500 },
   disclosure: {
     vantage_point: 'controller-host',
     router_management_calls: false,
@@ -161,6 +161,7 @@ const speedTests = {
     saturation_warning: 'The test may saturate the WAN while it runs.',
     privacy: 'The provider observes the controller public address and transfer metadata.',
   },
+  contracted_plan: { download_mbps: 250, upload_mbps: 100, updated_at: Date.now() - 300_000_000, updated_by: 'owner' },
 }
 
 const clientPage = {
@@ -2415,7 +2416,8 @@ test('Statistics renders gap-aware stored history in dark and light themes and s
   await expect(page.getByLabel('Device', { exact: true })).toHaveValue('1')
   await expect(page.getByLabel('Interface', { exact: true })).toHaveValue('wan')
   await expect(page.getByLabel('Radio', { exact: true })).toHaveValue('radio0')
-  await expect(page.locator('.statistics-chart:not(.statistics-reachability)')).toHaveCount(9)
+  // Stored telemetry only: the speed-test plots sit in their own section.
+  await expect(page.locator('.statistics-section:not(#speed-test-history) .statistics-chart:not(.statistics-reachability)')).toHaveCount(9)
   await expect(page.getByText('History gaps', { exact: true }).first()).toBeVisible()
   await expect(page.getByRole('button', { name: '6 hours', exact: true })).toHaveAttribute('aria-pressed', 'true')
   // No KPI tiles: the latest reading and its age sit in the chart's own header, in bits per second.

@@ -64,6 +64,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
 
   { key: 'site-name', tab: 'network', anchor: 'site-name', label: 'Site name', help: 'The name of this site', terms: [] },
   { key: 'site-identity', tab: 'network', anchor: 'site-identity', label: 'Site identifier', help: 'Seeds the 802.11r mobility domain; it does not change', terms: ['uuid', 'mobility domain', '802.11r'] },
+  { key: 'internet-plan', tab: 'network', anchor: 'internet-plan', label: 'Internet plan', help: 'Contracted download and upload rates that speed tests are compared with', terms: ['contract', 'isp', 'mbps', 'speed', 'bandwidth', 'plan'] },
   { key: 'router-changes', tab: 'network', anchor: 'router-changes', label: 'Preview changes', help: 'Read every device and review what would change before Apply', terms: ['apply', 'review', 'send', 'pending changes'] },
 
   { key: 'network-list', tab: 'networks', anchor: 'networks-list', label: 'Add a network', help: 'Networks and their VLAN, address and firewall zone', terms: ['vlan', 'subnet', 'cidr'] },

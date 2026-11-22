@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +50,12 @@ func testManager(t *testing.T) (*Manager, *memoryRepository, *Evidence, *int64) 
 	manager := New(repository, func(_ context.Context, rules []RuleRecord, _ time.Time) (map[int64]Evidence, error) {
 		out := map[int64]Evidence{}
 		for _, rule := range rules {
-			out[rule.ID] = evidence
+			e := evidence
+			// Below-plan evidence carries its freshness deadline, as the API's does.
+			if e.Sequence > 0 && e.ValidUntilMS == 0 {
+				e.ValidUntilMS = (e.ObservedAt + e.MaxGap) * 1000
+			}
+			out[rule.ID] = e
 		}
 		return out, nil
 	}, func() Keeper { return keeper })
@@ -321,6 +328,428 @@ func TestDisablingRuleCancelsOnlyItsPendingRetryWithoutRecoveryOrReplay(t *testi
 	mustTick(t, restarted)
 	if len(sends) != 2 {
 		t.Fatal("reenabling replayed the cancelled notification")
+	}
+}
+
+// A below-plan notice that failed its first send is not retried once the test
+// behind it is no longer evidence, here a day later, after a restart: the
+// incident stays open, and nothing is sent late.
+func TestBelowPlanRetryIsDroppedOnceItsTestIsStale(t *testing.T) {
+	m, repository, e, now := testManager(t)
+	ctx := context.Background()
+	url := "https://hooks.example.com/alerts"
+	if _, err := m.SetDelivery(ctx, DeliveryRequest{Enabled: true, URL: &url}); err != nil {
+		t.Fatal(err)
+	}
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Enabled: true}
+	if _, err := m.SaveRule(ctx, 0, config, ControllerHostIdentity); err != nil {
+		t.Fatal(err)
+	}
+	sends := 0
+	m.Send = func(context.Context, string, string, Notification) error {
+		sends++
+		return errors.New("fixture retry")
+	}
+	// A test 23 hours 59 minutes old at 60 % of plan opens the incident; the send fails.
+	*now += SpeedEvidenceMaxAge
+	e.Value, e.MaxGap, e.ObservedAt, e.Sequence = 60, SpeedEvidenceMaxAge, *now-SpeedEvidenceMaxAge+60, 1
+	mustTick(t, m)
+	state, _ := repository.LoadAlertState(ctx)
+	if sends != 1 || len(state.Queue) != 1 || state.Incidents[0].State != "firing" {
+		t.Fatalf("fixture: sends=%d state=%+v", sends, state)
+	}
+	// The retry falls due after the test has turned stale, in a restarted manager.
+	restarted := New(repository, m.Source, m.Keys)
+	restarted.Now, restarted.Send = m.Now, m.Send
+	*now += 300
+	mustTick(t, restarted)
+	state, _ = repository.LoadAlertState(ctx)
+	if sends != 1 || len(state.Queue) != 0 || state.Rules[0].State != "unknown" ||
+		state.Incidents[0].State != "firing" || state.Incidents[0].DeliveryState != "cancelled" {
+		t.Fatalf("stale retry: sends=%d state=%+v", sends, state)
+	}
+}
+
+// A below-plan firing notice always carries a test that is current evidence
+// at the moment it is sent. A retry moves onto a newer test that confirms the
+// breach; a notice whose test is superseded between the evaluation and the
+// send (here by a newer attempt that failed) is cancelled unsent; and once a
+// later test confirms the breach again, that test's result is notified.
+func TestBelowPlanNoticeCarriesTheTestCurrentWhenSent(t *testing.T) {
+	m, repository, e, now := testManager(t)
+	ctx := context.Background()
+	url := "https://hooks.example.com/alerts"
+	if _, err := m.SetDelivery(ctx, DeliveryRequest{Enabled: true, URL: &url}); err != nil {
+		t.Fatal(err)
+	}
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Enabled: true}
+	if _, err := m.SaveRule(ctx, 0, config, ControllerHostIdentity); err != nil {
+		t.Fatal(err)
+	}
+	var sent []Notification
+	fail := true
+	m.Send = func(_ context.Context, _, _ string, n Notification) error {
+		sent = append(sent, n)
+		if fail {
+			return errors.New("fixture retry")
+		}
+		return nil
+	}
+	e.Value, e.MaxGap, e.ObservedAt, e.Source, e.Sequence, e.PlanRevision = 60, SpeedEvidenceMaxAge, *now, "test-a", 1, 7
+	mustTick(t, m)
+	if len(sent) != 1 || *sent[0].Incident.Value != 60 {
+		t.Fatalf("first attempt: %+v", sent)
+	}
+	// Test B confirms the breach before the retry: the retry carries B.
+	*now += 300
+	e.Value, e.ObservedAt, e.Source, e.Sequence = 50, *now, "test-b", 2
+	fail = false
+	mustTick(t, m)
+	state, _ := repository.LoadAlertState(ctx)
+	if len(sent) != 2 || *sent[1].Incident.Value != 50 || len(state.Queue) != 0 ||
+		state.Incidents[0].DeliveryState != "sent" {
+		t.Fatalf("retry after a newer test: sent=%+v state=%+v", sent, state)
+	}
+
+	// A second incident: test C opens it, and a newer attempt fails between
+	// the evaluation and the send, so the send-time read no longer sees C.
+	*now += 300
+	e.Value, e.ObservedAt, e.Source, e.Sequence = 90, *now, "test-recovered", 3
+	mustTick(t, m)
+	*now += 900
+	e.Value, e.ObservedAt, e.Source, e.Sequence = 40, *now, "test-c", 4
+	source := m.Source
+	calls := 0
+	m.Source = func(ctx context.Context, rules []RuleRecord, at time.Time) (map[int64]Evidence, error) {
+		calls++
+		if calls == 2 {
+			return map[int64]Evidence{rules[0].ID: {Reason: "The latest speed test did not complete"}}, nil
+		}
+		return source(ctx, rules, at)
+	}
+	before := len(sent)
+	mustTick(t, m)
+	state, _ = repository.LoadAlertState(ctx)
+	incident := state.Incidents[len(state.Incidents)-1]
+	if calls != 2 || len(sent) != before || len(state.Queue) != 0 || incident.State != "firing" ||
+		incident.DeliveryState != "cancelled" {
+		t.Fatalf("superseded at send time: calls=%d sent=%d state=%+v", calls, len(sent)-before, state)
+	}
+	// Test D confirms the breach: its result is notified once, not test C's.
+	m.Source = source
+	*now += 60
+	e.Value, e.ObservedAt, e.Source, e.Sequence = 30, *now, "test-d", 5
+	mustTick(t, m)
+	mustTick(t, m)
+	state, _ = repository.LoadAlertState(ctx)
+	if len(sent) != before+1 || *sent[before].Incident.Value != 30 || sent[before].Event != "firing" ||
+		state.Incidents[len(state.Incidents)-1].DeliveryState != "sent" {
+		t.Fatalf("after a confirming test: sent=%+v state=%+v", sent[before:], state)
+	}
+}
+
+// Speed tests are ordered by attempt, not by their finish second: a healthy
+// result finishing in the same second as the breach resolves the incident,
+// and a breach in the same second as that clear result opens a new one.
+func TestBelowPlanTransitionsWithinOneSecond(t *testing.T) {
+	m, repository, e, now := testManager(t)
+	ctx := context.Background()
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Enabled: true}
+	if _, err := m.SaveRule(ctx, 0, config, ControllerHostIdentity); err != nil {
+		t.Fatal(err)
+	}
+	e.MaxGap, e.ObservedAt = SpeedEvidenceMaxAge, *now
+	for i, step := range []struct {
+		value      float64
+		state      string
+		incidents  int
+		openFiring int
+	}{{60, "firing", 1, 1}, {95, "clear", 1, 0}, {50, "firing", 2, 1}} {
+		*now++
+		e.Value, e.Sequence, e.Source = step.value, int64(i+1), fmt.Sprintf("test-%d", i+1)
+		mustTick(t, m)
+		state, _ := repository.LoadAlertState(ctx)
+		firing := 0
+		for _, incident := range state.Incidents {
+			if incident.State == "firing" {
+				firing++
+			}
+		}
+		if state.Rules[0].State != step.state || len(state.Incidents) != step.incidents || firing != step.openFiring {
+			t.Fatalf("step %d: rule=%+v incidents=%+v", i, state.Rules[0], state.Incidents)
+		}
+	}
+}
+
+// A plan write cannot land between a tick reading the evidence and saving the
+// transition it decided: the write waits until the tick has saved.
+func TestExclusiveWriteWaitsForTheTickInProgress(t *testing.T) {
+	m, repository, e, _ := testManager(t)
+	ctx := context.Background()
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Enabled: true}
+	if _, err := m.SaveRule(ctx, 0, config, ControllerHostIdentity); err != nil {
+		t.Fatal(err)
+	}
+	e.Value, e.MaxGap = 60, SpeedEvidenceMaxAge
+	reading, release := make(chan struct{}), make(chan struct{})
+	source := m.Source
+	m.Source = func(ctx context.Context, rules []RuleRecord, at time.Time) (map[int64]Evidence, error) {
+		close(reading)
+		<-release
+		return source(ctx, rules, at)
+	}
+	ticked := make(chan error, 1)
+	go func() { ticked <- m.Tick(ctx) }()
+	<-reading
+	written := make(chan struct{})
+	go func() {
+		_ = m.Exclusive(func() error {
+			// The tick, if it ran first, has already saved its transition.
+			if state, _ := repository.LoadAlertState(ctx); state.EvaluatedAt == nil {
+				t.Error("the write ran before the tick saved what it read")
+			}
+			close(written)
+			return nil
+		})
+	}()
+	select {
+	case <-written:
+		t.Fatal("the write did not wait for the evaluation in progress")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if err := <-ticked; err != nil {
+		t.Fatal(err)
+	}
+	<-written
+}
+
+// A write never waits on webhook I/O: while a notice is being sent, a plan or
+// rule write runs at once, and the send's outcome is still recorded after.
+func TestExclusiveWriteDoesNotWaitForAWebhook(t *testing.T) {
+	m, repository, e, _ := testManager(t)
+	ctx := context.Background()
+	url := "https://hooks.example.com/alerts"
+	if _, err := m.SetDelivery(ctx, DeliveryRequest{Enabled: true, URL: &url}); err != nil {
+		t.Fatal(err)
+	}
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Enabled: true}
+	if _, err := m.SaveRule(ctx, 0, config, ControllerHostIdentity); err != nil {
+		t.Fatal(err)
+	}
+	e.Value, e.MaxGap, e.Sequence = 60, SpeedEvidenceMaxAge, 1
+	sending, release := make(chan struct{}), make(chan struct{})
+	m.Send = func(context.Context, string, string, Notification) error {
+		close(sending)
+		<-release
+		return nil
+	}
+	ticked := make(chan error, 1)
+	go func() { ticked <- m.Tick(ctx) }()
+	<-sending
+	written := make(chan struct{})
+	go func() {
+		_ = m.Exclusive(func() error { close(written); return nil })
+	}()
+	select {
+	case <-written:
+	case <-time.After(time.Second):
+		t.Fatal("the write waited for the webhook in flight")
+	}
+	close(release)
+	if err := <-ticked; err != nil {
+		t.Fatal(err)
+	}
+	state, _ := repository.LoadAlertState(ctx)
+	if len(state.Queue) != 0 || len(state.Incidents) != 1 || state.Incidents[0].DeliveryState != "sent" {
+		t.Fatalf("outcome after the write: %+v", state)
+	}
+}
+
+func speedFixture(t *testing.T) (*Manager, *memoryRepository, *Evidence, *int64) {
+	t.Helper()
+	m, repository, e, now := testManager(t)
+	url := "https://hooks.example.com/alerts"
+	if _, err := m.SetDelivery(context.Background(), DeliveryRequest{Enabled: true, URL: &url}); err != nil {
+		t.Fatal(err)
+	}
+	config := Config{Name: "Below plan", Condition: SpeedBelowPlan, Threshold: 80, CooldownSeconds: 600, Enabled: true}
+	if _, err := m.SaveRule(context.Background(), 0, config, ControllerHostIdentity); err != nil {
+		t.Fatal(err)
+	}
+	e.Value, e.MaxGap, e.Source, e.Sequence, e.PlanRevision = 60, SpeedEvidenceMaxAge, "test-a", 1, 7
+	return m, repository, e, now
+}
+
+// A write to below-plan evidence withdraws the notice being sent before the
+// write runs: its request is already cancelled. The withdrawn attempt is not
+// counted or reported as an error, and the notice is checked again at once:
+// sent unchanged if the write left it current, cancelled unsent if not.
+func TestEvidenceWriteWithdrawsTheBelowPlanNoticeInFlight(t *testing.T) {
+	for _, invalidates := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalidates=%v", invalidates), func(t *testing.T) {
+			m, repository, e, _ := speedFixture(t)
+			ctx := context.Background()
+			var sent []Notification
+			sending := make(chan context.Context, 1)
+			m.Send = func(sendCtx context.Context, _, _ string, n Notification) error {
+				sent = append(sent, n)
+				if len(sent) > 1 {
+					return nil
+				}
+				sending <- sendCtx
+				<-sendCtx.Done()
+				return sendCtx.Err()
+			}
+			ticked := make(chan error, 1)
+			go func() { ticked <- m.Tick(ctx) }()
+			sendCtx := <-sending
+			if err := m.Exclusive(func() error {
+				if sendCtx.Err() == nil {
+					t.Error("the write ran while the notice could still be sent")
+				}
+				if invalidates {
+					*e = Evidence{Reason: "The latest speed test did not complete"}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-ticked; err != nil {
+				t.Fatal(err)
+			}
+			state, _ := repository.LoadAlertState(ctx)
+			want, wantState := 2, "sent"
+			if invalidates {
+				want, wantState = 1, "cancelled"
+			}
+			if len(sent) != want || len(state.Queue) != 0 || state.Delivery.LastError != "" ||
+				state.Incidents[0].State != "firing" || state.Incidents[0].DeliveryState != wantState {
+				t.Fatalf("sent=%+v state=%+v", sent, state)
+			}
+			if !invalidates && !reflect.DeepEqual(sent[0], sent[1]) {
+				t.Fatalf("the resend changed the notice: %+v", sent)
+			}
+		})
+	}
+}
+
+// A response is reconciled only against the claim that sent it. Test A's
+// notice is in flight when test B confirms the breach: A's notice, possibly
+// already received, is not rewritten but withdrawn and replaced by B's under
+// a new event ID, and A's late success leaves B's notice queued and pending.
+func TestLateResponseNeverSettlesTheNoticeThatReplacedIt(t *testing.T) {
+	m, repository, e, now := speedFixture(t)
+	ctx := context.Background()
+	if err := m.evaluateRules(ctx); err != nil {
+		t.Fatal(err)
+	}
+	claimed, ok, err := m.claimDelivery(ctx)
+	if err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	*now += 60
+	e.Value, e.ObservedAt, e.Source, e.Sequence = 50, *now, "test-b", 2
+	if err := m.evaluateRules(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if claimed.ctx.Err() == nil {
+		t.Fatal("the superseded notice could still be sent")
+	}
+	if err := m.reconcileDelivery(ctx, claimed, nil); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := repository.LoadAlertState(ctx)
+	if claimed.delivery.Notification.EventID != "oonfeewrt-alert-1-firing-test-1" || len(state.Queue) != 1 ||
+		state.Queue[0].Notification.EventID != "oonfeewrt-alert-1-firing-test-2" ||
+		*state.Queue[0].Notification.Incident.Value != 50 || state.Queue[0].Attempts != 0 ||
+		state.Queue[0].Claim != "" || state.Incidents[0].DeliveryState != "pending" {
+		t.Fatalf("claimed=%+v state=%+v", claimed.delivery, state)
+	}
+}
+
+// A notice left claimed by a controller that stopped mid-send is sent again,
+// unchanged, once the claim's lease ends, and the unfinished attempt is not
+// counted against the three allowed.
+func TestClaimLeftByAStoppedControllerIsRetriedUncounted(t *testing.T) {
+	m, repository, e, now := testManager(t)
+	ctx := context.Background()
+	url := "https://hooks.example.com/alerts"
+	if _, err := m.SetDelivery(ctx, DeliveryRequest{Enabled: true, URL: &url}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SaveRule(ctx, 0, ruleConfig(), "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.evaluateRules(ctx); err != nil {
+		t.Fatal(err)
+	}
+	*now += 60
+	e.ObservedAt = *now
+	if err := m.evaluateRules(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stopped, ok, err := m.claimDelivery(ctx)
+	if err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	restarted := New(repository, m.Source, m.Keys)
+	var sent []Notification
+	restarted.Now = m.Now
+	restarted.Send = func(_ context.Context, _, _ string, n Notification) error {
+		sent = append(sent, n)
+		return errors.New("fixture retry")
+	}
+	*now += 299
+	e.ObservedAt = *now
+	mustTick(t, restarted)
+	if len(sent) != 0 {
+		t.Fatal("a claim was sent again inside its lease")
+	}
+	*now++
+	mustTick(t, restarted)
+	state, _ := repository.LoadAlertState(ctx)
+	if len(sent) != 1 || !reflect.DeepEqual(sent[0], stopped.delivery.Notification) ||
+		len(state.Queue) != 1 || state.Queue[0].Attempts != 1 {
+		t.Fatalf("sent=%+v state=%+v", sent, state)
+	}
+}
+
+// A below-plan notice's request is cancelled at the last millisecond its
+// result is fresh, not at the five-second send timeout.
+func TestBelowPlanSendEndsWhenItsResultTurnsStale(t *testing.T) {
+	m, _, e, now := speedFixture(t)
+	e.ObservedAt, e.ValidUntilMS = *now, *now*1000+1500
+	var left time.Duration
+	m.Send = func(ctx context.Context, _, _ string, _ Notification) error {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Fatal("no send deadline")
+		}
+		left = time.Until(deadline)
+		return nil
+	}
+	mustTick(t, m)
+	if left <= time.Second || left > 1500*time.Millisecond {
+		t.Fatalf("send deadline in %v, want the result's 1.5 s of freshness", left)
+	}
+}
+
+// A clock stepped back after a below-plan incident opened never blocks its
+// recovery by a newer test: the recovery is dated no earlier than the opening.
+func TestRecoveryAfterAClockStepBackIsSaved(t *testing.T) {
+	m, repository, e, now := speedFixture(t)
+	m.Send = func(context.Context, string, string, Notification) error { return nil }
+	e.ObservedAt = *now
+	mustTick(t, m)
+	opened := *now
+	*now -= 3600
+	e.Value, e.ObservedAt, e.Source, e.Sequence = 95, *now-1, "test-b", 2
+	mustTick(t, m)
+	state, _ := repository.LoadAlertState(context.Background())
+	if state.Rules[0].State != "clear" || state.Incidents[0].State != "resolved" ||
+		*state.Incidents[0].ResolvedAt != opened {
+		t.Fatalf("state=%+v", state)
 	}
 }
 

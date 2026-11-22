@@ -118,6 +118,36 @@ coverage too; it is not a billing counter or SLA certificate. For sustained
 conditions, use [Alerts](./alerts.md), whose hold windows require continuous
 fresh evidence rather than visual interpolation across chart gaps.
 
+## Read the speed test history
+
+**Speed test history** lists every retained controller speed test (the newest
+500) and is not limited by the time range above. Each result and each
+comparison is labelled **Measured from the controller host**.
+
+- **Download** and **Upload** draw one dot per completed test, oldest on the
+  left. Dots are never joined: tests run only when someone presses Run, so a
+  line between two of them would suggest measurements that were never made.
+- The plan in force when each test ran is drawn as a short mark at that test,
+  with a dashed run between neighbouring tests under the same plan. A plan
+  change therefore shows as a step and does not move older comparisons.
+- Failed and cancelled attempts are counted under the charts and listed in the
+  table, never drawn. An attempt that measured one direction before it failed
+  shows that figure as **Not compared**: only a completed test is read against
+  the plan. A test cancelled just as it finished stays cancelled.
+- **View exact results**, under the charts, moves to the table; it is the
+  keyboard and touch route to the figures behind each dot.
+- The table shows each test's time, its vantage point, its result, and each
+  rate with its share of the plan, or **No plan set at test time** when that
+  rate had no plan when the test ran. Clearing the plan later keeps these
+  comparisons. The newest 30 rows are shown first. Below 720 px wide each test
+  is a stacked block: time, result and source, then the labelled rates.
+- The Dashboard's **Speed test history** link lands on this section's heading
+  at once, even before the history has loaded.
+
+The comparison is right only when the controller host uses the same internet
+connection as the network. A controller on Wi-Fi, behind a VPN, or tested
+while the network is busy reports less than the line delivers.
+
 ## Read device history
 
 Choose an adopted managed or monitor-only device in **Device detail**. The

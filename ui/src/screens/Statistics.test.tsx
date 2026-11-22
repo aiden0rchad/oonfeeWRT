@@ -9,6 +9,7 @@ const apiMocks = vi.hoisted(() => ({
   devices: vi.fn(),
   deviceSeries: vi.fn(),
   stats: vi.fn(),
+  speedTests: vi.fn(),
 }))
 
 vi.mock('../lib/api', async (importOriginal) => {
@@ -127,6 +128,10 @@ describe('Statistics', () => {
     apiMocks.devices.mockResolvedValue({ devices: [device] })
     apiMocks.deviceSeries.mockResolvedValue({ series: { sys_load1: [''] } })
     apiMocks.stats.mockImplementation(storedSeries)
+    apiMocks.speedTests.mockResolvedValue({
+      jobs: [], active: null, limits: { max_history: 500 },
+      contracted_plan: { download_mbps: null, upload_mbps: null, updated_at: 0, updated_by: '' },
+    })
   })
 
   it('requests WAN traffic only with the server-proved series key', async () => {

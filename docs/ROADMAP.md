@@ -556,16 +556,33 @@ run, keep provider, vantage point, estimated data use, timeout, privacy and
 temporary WAN-saturation impact visible; exact endpoints and method remain
 available from the keyboard/touch-accessible impact popover.
 
-- Persist the three newest terminal attempts with download/upload throughput,
-  idle/loaded latency, jitter, method, provider, timestamp and provenance.
-  Unknown fields stay null; the separate active job never crowds out history.
+- Persist the newest 500 terminal attempts (owner decision D21, Phase 4 of the
+  2026 redesign) with download/upload throughput, idle/loaded latency, jitter,
+  method, provider, timestamp, provenance and the contracted plan in force
+  when the attempt was created. Unknown fields stay null; the separate active
+  job never crowds out history. **This reverses the earlier rule of three
+  retained attempts on purpose:** a speed trend over weeks, read against the
+  plan, needs the results. The store prunes the oldest terminal attempt, with
+  its plan record, in the same transaction as every write.
+- Keep an owner-set contracted plan (download and upload in Mbit/s, either
+  optional) as controller data with an audited change. It is never rendered or
+  sent to a router. Print "Measured from the controller host" beside every
+  result and every comparison with the plan: where the controller does not
+  share the network's internet connection the comparison is wrong, and the UI
+  can only warn.
 - Use server-side `queued`, `running`, `cancelling`, `completed` and `failed`
   jobs; allow one active controller test, hard-limit time and bytes, expose
   progress/cancel, and audit start/cancel/complete/failure.
-- Never run a test automatically or on a schedule by default. An integration
-  test must prove controller mode makes zero router management/API/SSH calls and
-  zero router writes/installs. Its test traffic still follows the controller
-  host's normal route and may saturate the gateway/WAN.
+- Never run a test automatically or on a schedule. The owner declined
+  scheduled tests and a standing consent (D22); every run keeps its fresh,
+  plan-bound acknowledgement. An integration test must prove controller mode
+  makes zero router management/API/SSH calls and zero router writes/installs.
+  Its test traffic still follows the controller host's normal route and may
+  saturate the gateway/WAN.
+- The optional **speed below plan** alert rule is evaluated only on the newest
+  manually acknowledged test. A failed or cancelled test, a test older than 24
+  hours, or one that ran under a plan no longer in force is not evidence and
+  never opens or resolves an incident.
 - Treat a future **gateway-run test** as a separate, default-off capability,
   never as part of adoption or the Dashboard button. Only official OpenWrt-feed
   packages are eligible. Package-index refresh, exact plan, installation, test

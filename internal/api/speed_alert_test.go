@@ -1,0 +1,279 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
+	"github.com/aiden0rchad/oonfeewrt/internal/speedtest"
+)
+
+// The below-plan rule reads only the newest finished test. It fires on a
+// fresh, completed test below its share of the plan that test ran under, and
+// on nothing else: a failed test, a test older than a day, a test whose plan
+// has since changed, or a test with no comparable rate leaves it unknown,
+// which neither opens nor resolves an incident.
+func TestSpeedBelowPlanAlertNeverFiresFromStaleOrFailedTests(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	ctx := context.Background()
+	runner := &controlledSpeedRunner{started: make(chan struct{}), release: make(chan struct{})}
+	installSpeedRunner(h, runner)
+	now := time.Unix(1_800_000_000, 0)
+	h.srv.Alerts.Now = func() time.Time { return now }
+
+	seq := 0
+	begin := func(createdAt time.Time) string {
+		t.Helper()
+		seq++
+		id := fmt.Sprintf("speed-%02d", seq)
+		job := speedtest.Job{ID: id, State: "queued", Phase: "queued", Provider: "local-test",
+			Method: "controller-http-single-stream-v1", Provenance: "controller-host",
+			Endpoint: "http://127.0.0.1", EstimatedBytes: 3000, PlanID: runner.Descriptor().PlanID(),
+			ActorAdminID: 1, ActorUsername: "admin", CreatedAt: createdAt.UnixMilli()}
+		if _, err := h.db.CreateSpeedTest(ctx, job, speedtest.MaxHistory); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	end := func(id, state string, down, up *float64, finishedAt time.Time) {
+		t.Helper()
+		detail := ""
+		if state == "failed" {
+			detail = "provider unreachable"
+		}
+		if err := h.db.FinishSpeedTest(ctx, id, state, speedtest.Measurement{DownloadMbps: down, UploadMbps: up},
+			detail, finishedAt.UnixMilli(), speedtest.MaxHistory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finish := func(state string, down, up *float64, finishedAt time.Time) {
+		t.Helper()
+		end(begin(finishedAt.Add(-30*time.Second)), state, down, up, finishedAt)
+	}
+	setPlan := func(down, up float64) {
+		t.Helper()
+		if res := h.do(http.MethodPost, "/api/v1/site/internet-plan",
+			map[string]any{"download_mbps": down, "upload_mbps": up}); res.Code != http.StatusOK {
+			t.Fatalf("plan: %d %s", res.Code, res.Body.String())
+		}
+	}
+	tick := func() (alerts.Rule, []alerts.Incident) {
+		t.Helper()
+		if err := h.srv.Alerts.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		list, err := h.srv.Alerts.List(ctx)
+		if err != nil || len(list.Rules) != 1 {
+			t.Fatalf("list=%+v err=%v", list, err)
+		}
+		return list.Rules[0], list.Incidents
+	}
+	mbps := func(v float64) *float64 { return &v }
+
+	created := h.do(http.MethodPost, "/api/v1/alerts/rules", map[string]any{
+		"name": "Below plan", "condition": "speed_below_plan", "device_id": 0,
+		"threshold": 80, "hold_seconds": 0, "cooldown_seconds": 600, "enabled": true})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("rule: %d %s", created.Code, created.Body.String())
+	}
+
+	// No plan yet: a slow test is not compared with anything, and the rule
+	// names setting a plan, not another test, as the next step.
+	finish("completed", mbps(10), mbps(1), now.Add(-time.Minute))
+	if rule, incidents := tick(); rule.State != "unknown" || len(incidents) != 0 || rule.Reason != speedNoPlanReason {
+		t.Fatalf("no plan: %+v %+v", rule, incidents)
+	}
+	setPlan(500, 50)
+	// The slow test ran under no plan; it is still not evidence.
+	if rule, incidents := tick(); rule.State != "unknown" || len(incidents) != 0 {
+		t.Fatalf("test before plan: %+v %+v", rule, incidents)
+	}
+	// Two days on, mid-second: below plan, but half a second past a day old.
+	// Whole-second arithmetic would round it back inside the window.
+	now = now.Add(48*time.Hour + 700*time.Millisecond)
+	finish("completed", mbps(100), mbps(40), now.Add(-25*time.Hour+time.Second))
+	finish("completed", mbps(100), mbps(40), now.Add(-24*time.Hour-500*time.Millisecond))
+	if rule, incidents := tick(); rule.State != "unknown" || len(incidents) != 0 {
+		t.Fatalf("stale test fired: %+v %+v", rule, incidents)
+	}
+	// A failed test after a fresh below-plan one: the newest is what counts.
+	now = now.Add(time.Minute)
+	finish("completed", mbps(100), mbps(40), now.Add(-2*time.Minute))
+	// It measured a download before the upload failed; still not evidence.
+	finish("failed", mbps(100), nil, now.Add(-time.Minute))
+	if rule, incidents := tick(); rule.State != "unknown" || len(incidents) != 0 {
+		t.Fatalf("failed test fired: %+v %+v", rule, incidents)
+	}
+	// Fresh and completed, upload at 40 of 50 (80 %) and download at 300 of
+	// 500 (60 %): the lower share decides.
+	now = now.Add(time.Minute)
+	finish("completed", mbps(300), mbps(40), now.Add(-time.Second))
+	rule, incidents := tick()
+	if rule.State != "firing" || len(incidents) != 1 || incidents[0].DeviceID != 0 ||
+		incidents[0].DeviceName != "Measured from the controller host" || incidents[0].Value == nil || *incidents[0].Value != 60 {
+		t.Fatalf("fresh below-plan test: %+v %+v", rule, incidents)
+	}
+	// A newer attempt under way: the last result no longer speaks for the line.
+	now = now.Add(time.Minute)
+	running := begin(now.Add(-10 * time.Second))
+	if rule, incidents := tick(); rule.State != "unknown" || incidents[0].State != "firing" || len(incidents) != 1 {
+		t.Fatalf("result used while a newer attempt ran: %+v %+v", rule, incidents)
+	}
+	// It fails after a fast download: neither resolves nor re-fires.
+	now = now.Add(time.Minute)
+	end(running, "failed", mbps(490), nil, now.Add(-time.Second))
+	if rule, incidents := tick(); rule.State != "unknown" || incidents[0].State != "firing" || len(incidents) != 1 {
+		t.Fatalf("failed test resolved or re-fired: %+v %+v", rule, incidents)
+	}
+	// A plan change makes the last result incomparable; still unresolved.
+	now = now.Add(time.Minute)
+	finish("completed", mbps(480), mbps(49), now.Add(-time.Second))
+	setPlan(1000, 50)
+	if rule, incidents := tick(); rule.State != "unknown" || incidents[0].State != "firing" {
+		t.Fatalf("result under an old plan was used: %+v %+v", rule, incidents)
+	}
+	// Changed back to the plan it ran under: a new plan revision, still not evidence.
+	setPlan(500, 50)
+	if rule, incidents := tick(); rule.State != "unknown" || incidents[0].State != "firing" {
+		t.Fatalf("result revived by a plan changed back: %+v %+v", rule, incidents)
+	}
+	setPlan(1000, 50)
+	// A fresh test at or above the share under the plan in force resolves.
+	now = now.Add(time.Minute)
+	finish("completed", mbps(900), mbps(45), now.Add(-time.Second))
+	if rule, incidents := tick(); rule.State != "clear" || incidents[0].State != "resolved" {
+		t.Fatalf("recovery: %+v %+v", rule, incidents)
+	}
+	// A slow result stamped later in the current second is in the future: not evidence.
+	now = now.Add(time.Minute)
+	finish("completed", mbps(100), mbps(10), now.Add(200*time.Millisecond))
+	if rule, incidents := tick(); rule.State != "unknown" || len(incidents) != 1 {
+		t.Fatalf("future result: %+v %+v", rule, incidents)
+	}
+	// Ticks without a new test do not re-open it, and a day later it goes unknown.
+	now = now.Add(24*time.Hour + time.Minute)
+	if rule, incidents := tick(); rule.State != "unknown" || len(incidents) != 1 {
+		t.Fatalf("aged result: %+v %+v", rule, incidents)
+	}
+	// A test whose finish the store lifted to its creation time because the
+	// clock stepped back during it is aged from its measured finish, 25 hours
+	// ago, not from the lifted one an hour ago: stale, so a slow result opens
+	// nothing.
+	steppedBack := begin(now.Add(-time.Hour))
+	end(steppedBack, "completed", mbps(100), mbps(10), now.Add(-25*time.Hour))
+	if rule, incidents := tick(); rule.State != "unknown" || len(incidents) != 1 {
+		t.Fatalf("lifted finish used as evidence: %+v %+v", rule, incidents)
+	}
+}
+
+// A speed test started through the API cannot commit between a below-plan
+// evaluation reading the newest attempt and saving what it decided: the start
+// waits for the save, and the next evaluation sees the attempt under way.
+func TestSpeedTestStartWaitsForTheBelowPlanEvaluation(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	ctx := context.Background()
+	runner := &controlledSpeedRunner{started: make(chan struct{}), release: make(chan struct{})}
+	installSpeedRunner(h, runner)
+	now := time.Now()
+	h.srv.Alerts.Now = func() time.Time { return now }
+	if res := h.do(http.MethodPost, "/api/v1/site/internet-plan",
+		map[string]any{"download_mbps": 500, "upload_mbps": 50}); res.Code != http.StatusOK {
+		t.Fatalf("plan: %d %s", res.Code, res.Body.String())
+	}
+	if res := h.do(http.MethodPost, "/api/v1/alerts/rules", map[string]any{
+		"name": "Below plan", "condition": "speed_below_plan", "device_id": 0,
+		"threshold": 80, "hold_seconds": 0, "cooldown_seconds": 600, "enabled": true}); res.Code != http.StatusCreated {
+		t.Fatalf("rule: %d %s", res.Code, res.Body.String())
+	}
+	slow := 100.0
+	job := speedtest.Job{ID: "slow", State: "queued", Phase: "queued", Provider: "local-test",
+		Method: "controller-http-single-stream-v1", Provenance: "controller-host",
+		Endpoint: "http://127.0.0.1", EstimatedBytes: 3000, PlanID: runner.Descriptor().PlanID(),
+		ActorAdminID: 1, ActorUsername: "admin", CreatedAt: now.Add(-time.Minute).UnixMilli()}
+	if _, err := h.db.CreateSpeedTest(ctx, job, speedtest.MaxHistory); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.FinishSpeedTest(ctx, job.ID, "completed", speedtest.Measurement{DownloadMbps: &slow, UploadMbps: &slow},
+		"", now.Add(-time.Second).UnixMilli(), speedtest.MaxHistory); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan int, 1)
+	source := h.srv.Alerts.Source
+	h.srv.Alerts.Source = func(ctx context.Context, rules []alerts.RuleRecord, at time.Time) (map[int64]alerts.Evidence, error) {
+		evidence, err := source(ctx, rules, at)
+		if started == nil {
+			return evidence, err
+		}
+		go func(started chan int) {
+			started <- h.do(http.MethodPost, "/api/v1/speedtests", map[string]any{
+				"acknowledge_data_use": true, "plan_id": runner.Descriptor().PlanID()}).Code
+		}(started)
+		started = nil
+		time.Sleep(100 * time.Millisecond)
+		if latest, _ := h.db.LatestSpeedTest(ctx); latest == nil || latest.ID != "slow" {
+			t.Errorf("a new attempt committed during the evaluation: %+v", latest)
+		}
+		return evidence, err
+	}
+	wait := started
+	if err := h.srv.Alerts.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-wait; code != http.StatusAccepted {
+		t.Fatalf("start: %d", code)
+	}
+	if err := h.srv.Alerts.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, err := h.srv.Alerts.List(ctx)
+	if err != nil || len(list.Incidents) != 1 || list.Incidents[0].State != "firing" || list.Rules[0].State != "unknown" {
+		t.Fatalf("after the start: %+v %v", list, err)
+	}
+	close(runner.release)
+}
+
+// The below-plan rule targets the controller host, never a device; the plan is
+// an Admin write, validated, and audited with the change.
+func TestSpeedBelowPlanRuleTargetAndPlanWrites(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	for _, body := range []map[string]any{
+		{"name": "x", "condition": "speed_below_plan", "device_id": 1, "threshold": 80, "hold_seconds": 0, "cooldown_seconds": 600, "enabled": true},
+		{"name": "x", "condition": "speed_below_plan", "device_id": 0, "threshold": 80, "hold_seconds": 60, "cooldown_seconds": 600, "enabled": true},
+		{"name": "x", "condition": "speed_below_plan", "device_id": 0, "threshold": 101, "hold_seconds": 0, "cooldown_seconds": 600, "enabled": true},
+		{"name": "x", "condition": "speed_below_plan", "device_id": 0, "threshold": 0.5, "hold_seconds": 0, "cooldown_seconds": 600, "enabled": true},
+		{"name": "x", "condition": "wan_loss", "device_id": 0, "threshold": 5, "hold_seconds": 60, "cooldown_seconds": 600, "enabled": true},
+	} {
+		if res := h.do(http.MethodPost, "/api/v1/alerts/rules", body); res.Code != http.StatusBadRequest {
+			t.Fatalf("%v: %d %s", body, res.Code, res.Body.String())
+		}
+	}
+	for _, body := range []map[string]any{
+		{"download_mbps": 0},
+		{"upload_mbps": -5},
+		{"download_mbps": 100001},
+	} {
+		if res := h.do(http.MethodPost, "/api/v1/site/internet-plan", body); res.Code != http.StatusBadRequest {
+			t.Fatalf("%v: %d %s", body, res.Code, res.Body.String())
+		}
+	}
+	res := h.do(http.MethodPost, "/api/v1/site/internet-plan", map[string]any{"download_mbps": 250.5, "upload_mbps": nil})
+	if res.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", res.Code, res.Body.String())
+	}
+	if plan := h.json(res); plan["download_mbps"] != 250.5 || plan["upload_mbps"] != nil || plan["updated_by"] != "admin" {
+		t.Fatalf("plan=%v", plan)
+	}
+	list := h.json(h.do(http.MethodGet, "/api/v1/speedtests", nil))
+	if plan := list["contracted_plan"].(map[string]any); plan["download_mbps"] != 250.5 {
+		t.Fatalf("listed plan=%v", plan)
+	}
+	if n := h.auditCount("internet_plan.update"); n != 1 {
+		t.Fatalf("audit events=%d", n)
+	}
+}

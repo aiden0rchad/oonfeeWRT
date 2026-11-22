@@ -217,7 +217,8 @@ describe('Alerts', () => {
     expect(within(table).getByText('> 3%').textContent).toBe('>\u00a03%')
     fireEvent.click(within(table).getByText('Slow WAN'))
     await screen.findByRole('heading', { name: 'What to check' })
-    expect(screen.getByRole('button', { name: 'Unknown: No measurement is recorded for this rule' })).toBeTruthy()
+    // In a panel row a missing value is said inline, not behind a small popover target.
+    expect(screen.getByText('No measurement is recorded for this rule')).toBeTruthy()
     expect(document.body.textContent).not.toMatch(/\b0(\.0)?\s?ms/)
     // Device offline measures nothing: no value row at all.
     fireEvent.click(within(table).getByText('Gateway offline'))
@@ -236,9 +237,25 @@ describe('Alerts', () => {
     const panel = document.querySelector('.property-panel') as HTMLElement
     expect(within(panel).getAllByText('Firing').length).toBeGreaterThan(0)
     expect(within(panel).getByText('webhook returned 502')).toBeTruthy()
-    expect(within(panel).getByRole('button', { name: 'Unknown: No measurement was recorded for this incident' })).toBeTruthy()
+    expect(within(panel).getByText('No measurement was recorded for this incident')).toBeTruthy()
     fireEvent.click(within(panel).getByRole('button', { name: 'Open rule' }))
     await waitFor(() => expect(window.location.search).toBe('?tab=rules&rule=1'))
+  })
+  it('names the next step of an open below-plan incident whose plan was cleared, and keeps the vantage point beside its value', async () => {
+    const reason = 'No internet plan is set. Set one in Settings → Site, then run a new speed test'
+    mocks.alerts.mockResolvedValue({ ...response(), evaluated_at: Date.now() / 1000,
+      rules: [rule({ id: 1, name: 'Slow line', condition: 'speed_below_plan', device_id: 0, threshold: 80, state: 'unknown', reason })],
+      incidents: [{ id: 9, rule_id: 1, rule_name: 'Slow line', device_id: 0, device_name: '', condition: 'speed_below_plan', state: 'firing',
+        started_at: Date.now() / 1000 - 600, resolved_at: null, value: 42, delivery_state: 'sent', delivery_error: '' }] })
+    render(<Alerts devices={devices} session={session('viewer')} />)
+    const table = await screen.findByRole('table', { name: 'Open incidents' })
+    expect(within(table).getByText(/42\.0% of plan, measured from the controller host/)).toBeTruthy()
+    fireEvent.click(within(table).getByText('Slow line'))
+    await screen.findByRole('heading', { name: 'What to check' })
+    const panel = document.querySelector('.property-panel') as HTMLElement
+    expect(within(panel).getByText(reason, { exact: false })).toBeTruthy()
+    expect(within(panel).queryByText(/run another test/)).toBeNull()
+    expect(within(panel).getAllByText(/of plan, measured from the controller host/).length).toBeGreaterThan(0)
   })
   it('preserves omitted delivery secrets and requires explicit removal', async () => {
     mocks.alerts.mockResolvedValue({ ...response(), delivery: { ...response().delivery, configured: true, enabled: true, host: 'notify.example' } })

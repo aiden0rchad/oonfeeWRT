@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -68,6 +69,7 @@ func installSpeedRunner(h *harness, runner speedtest.Runner) {
 			return h.db.LogEvent(ctx, store.Event{Category: "audit", Severity: severity,
 				Event: event, Detail: map[string]any{"job_id": job.ID}})
 		}, quiet())
+	h.srv.SpeedTests.Serialize = h.srv.Alerts.Exclusive
 	h.mux = h.srv.Routes()
 }
 
@@ -154,6 +156,10 @@ func TestSpeedTestAPIRequiresConsentAndNeverTouchesFleet(t *testing.T) {
 	if freshPlanID == planID {
 		t.Fatal("descriptor change did not invalidate plan_id")
 	}
+	if res := h.do(http.MethodPost, "/api/v1/site/internet-plan",
+		map[string]any{"download_mbps": 500, "upload_mbps": 50}); res.Code != http.StatusOK {
+		t.Fatalf("plan: %d %s", res.Code, res.Body.String())
+	}
 	started := h.do(http.MethodPost, "/api/v1/speedtests",
 		map[string]any{"acknowledge_data_use": true, "plan_id": freshPlanID})
 	if started.Code != http.StatusAccepted {
@@ -163,6 +169,13 @@ func TestSpeedTestAPIRequiresConsentAndNeverTouchesFleet(t *testing.T) {
 	id, _ := job["id"].(string)
 	if id == "" || job["state"] != "running" {
 		t.Fatalf("job=%v", job)
+	}
+	// The 202 carries the plan snapshot and times as stored, as GET does.
+	stored := h.json(h.do(http.MethodGet, "/api/v1/speedtests/"+id, nil))
+	for _, key := range []string{"created_at", "contracted_download_mbps", "contracted_upload_mbps"} {
+		if job[key] == nil || job[key] != stored[key] {
+			t.Fatalf("%s: accepted=%v stored=%v", key, job[key], stored[key])
+		}
 	}
 	<-runner.started
 	conflict := h.do(http.MethodPost, "/api/v1/speedtests",
@@ -205,23 +218,27 @@ func TestSpeedTestAPIRequiresConsentAndNeverTouchesFleet(t *testing.T) {
 	}
 }
 
-func TestSpeedTestAPIKeepsActiveSeparateFromThreeResultHistory(t *testing.T) {
+// D21: the controller keeps the newest 500 finished tests. Starting one more
+// from a full history drops the oldest; the running test is not history and
+// does not take a place in it.
+func TestSpeedTestAPIKeepsActiveSeparateFromBoundedHistory(t *testing.T) {
 	h := newHarness(t)
 	h.setup()
 	runner := &controlledSpeedRunner{started: make(chan struct{}), release: make(chan struct{})}
 	installSpeedRunner(h, runner)
 	ctx := context.Background()
-	for i, id := range []string{"one", "two", "three", "four"} {
+	for i := 0; i <= speedtest.MaxHistory; i++ {
+		id := fmt.Sprintf("t-%04d", i)
 		job := speedtest.Job{ID: id, State: "queued", Phase: "queued",
 			Provider: "local-test", Method: "controller-http-single-stream-v1",
 			Provenance: "controller-host", Endpoint: "http://127.0.0.1",
 			EstimatedBytes: 3000, PlanID: runner.Descriptor().PlanID(),
 			ActorAdminID: 1, ActorUsername: "admin", CreatedAt: int64(i + 1)}
-		if err := h.db.CreateSpeedTest(ctx, job, speedtest.MaxListLimit); err != nil {
+		if _, err := h.db.CreateSpeedTest(ctx, job, speedtest.MaxHistory+1); err != nil {
 			t.Fatal(err)
 		}
 		if err := h.db.FinishSpeedTest(ctx, id, "completed", speedtest.Measurement{}, "",
-			job.CreatedAt+1, speedtest.MaxListLimit); err != nil {
+			job.CreatedAt+1, speedtest.MaxHistory+1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -234,14 +251,17 @@ func TestSpeedTestAPIKeepsActiveSeparateFromThreeResultHistory(t *testing.T) {
 	activeID := h.json(started)["id"].(string)
 	<-runner.started
 
-	list := h.do(http.MethodGet, "/api/v1/speedtests?limit=50", nil)
+	list := h.do(http.MethodGet, fmt.Sprintf("/api/v1/speedtests?limit=%d", speedtest.MaxListLimit), nil)
 	if list.Code != http.StatusOK {
 		t.Fatalf("list: %d %s", list.Code, list.Body.String())
 	}
 	body := h.json(list)
 	jobs, ok := body["jobs"].([]any)
-	if !ok || len(jobs) != 3 {
-		t.Fatalf("jobs=%v", body["jobs"])
+	if !ok || len(jobs) != 500 {
+		t.Fatalf("jobs=%d", len(jobs))
+	}
+	if newest := jobs[0].(map[string]any)["id"]; newest != fmt.Sprintf("t-%04d", speedtest.MaxHistory) {
+		t.Fatalf("newest=%v", newest)
 	}
 	for _, item := range jobs {
 		job := item.(map[string]any)
@@ -254,15 +274,18 @@ func TestSpeedTestAPIKeepsActiveSeparateFromThreeResultHistory(t *testing.T) {
 		t.Fatalf("active=%v", body["active"])
 	}
 	limits := body["limits"].(map[string]any)
-	if limits["max_history"] != float64(3) {
+	if limits["max_history"] != float64(500) {
 		t.Fatalf("limits=%v", limits)
 	}
-	if oldest := h.do(http.MethodGet, "/api/v1/speedtests/one", nil); oldest.Code != http.StatusNotFound {
+	if oldest := h.do(http.MethodGet, "/api/v1/speedtests/t-0000", nil); oldest.Code != http.StatusNotFound {
 		t.Fatalf("oldest: %d %s", oldest.Code, oldest.Body.String())
 	}
-	overLimit := h.do(http.MethodGet, "/api/v1/speedtests?limit=51", nil)
+	if kept := h.do(http.MethodGet, "/api/v1/speedtests/t-0001", nil); kept.Code != http.StatusOK {
+		t.Fatalf("second oldest: %d %s", kept.Code, kept.Body.String())
+	}
+	overLimit := h.do(http.MethodGet, "/api/v1/speedtests?limit=501", nil)
 	if overLimit.Code != http.StatusBadRequest ||
-		h.json(overLimit)["error"] != "limit must be between 1 and 50" {
+		h.json(overLimit)["error"] != "limit must be between 1 and 500" {
 		t.Fatalf("over limit: %d %s", overLimit.Code, overLimit.Body.String())
 	}
 
@@ -424,21 +447,26 @@ func TestImmediateCancelCannotLeaveQueuedJobActive(t *testing.T) {
 	if err := <-cancelDone; err != nil {
 		t.Fatalf("cancel error=%v", err)
 	}
+	// The operator's cancellation was accepted before the start: it is the
+	// outcome, not a start failure.
 	got := waitSpeedJob(t, h.db, active.ID, "failed")
-	if got.Error == nil || !strings.Contains(*got.Error, "could not begin speed test") {
+	if got.Error == nil || *got.Error != speedtest.CancelledByOperator {
 		t.Fatalf("terminal job=%+v", got)
 	}
 	if active, err := h.db.ActiveSpeedTest(context.Background()); err != nil || active != nil {
 		t.Fatalf("active after race=%+v err=%v", active, err)
 	}
-	foundFailure := false
+	foundCancelled := false
 	for len(audits) > 0 {
-		if <-audits == "speedtest.failure" {
-			foundFailure = true
+		switch <-audits {
+		case "speedtest.cancelled":
+			foundCancelled = true
+		case "speedtest.failure", "speedtest.complete":
+			t.Fatal("cancel/start race was audited as something other than a cancellation")
 		}
 	}
-	if !foundFailure {
-		t.Fatal("cancel/start race was not audited as a failed start")
+	if !foundCancelled {
+		t.Fatal("cancel/start race was not audited as a cancellation")
 	}
 }
 

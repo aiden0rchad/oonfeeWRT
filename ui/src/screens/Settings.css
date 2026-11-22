@@ -105,6 +105,10 @@
 .settings-row-help { margin-top: var(--space-2); color: var(--text-muted); font-size: var(--text-xs); line-height: calc(16 / 12); }
 
 .settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.settings-plan-form { display: grid; gap: var(--space-3); }
+.settings-plan-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 220px)); gap: var(--space-3) var(--space-4); margin: 0; padding: 0; border: 0; min-width: 0; }
+/* min-height overrides the field's inline 36 px height. */
+@media (pointer: coarse) { .settings-plan-fields input { min-height: 44px; } }
 .settings-readonly, .settings-readonly-inline { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: calc(16 / 12); }
 .settings-readonly-inline { flex-basis: 100%; }
 .settings-note, .settings-muted { color: var(--text-muted); font-size: var(--text-xs); line-height: calc(16 / 12); }

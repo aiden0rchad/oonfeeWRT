@@ -507,20 +507,40 @@ export const alerts: AlertResponse = {
       state: 'clear', since: demoSeconds - 3600, value: 18.4, observed_at: demoSeconds, reason: 'Below the configured threshold.' },
     { id: 3, name: 'WAN packet loss', condition: 'wan_loss', device_id: 1, threshold: 3, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
       state: 'clear', since: demoSeconds - day, value: 0, observed_at: demoSeconds, reason: 'No sustained synthetic packet loss.' },
+    // The demo's newest speed test is a day old: stale, so the rule awaits evidence rather than reading as clear.
+    { id: 4, name: 'Speed test below plan', condition: 'speed_below_plan', device_id: 0, threshold: 80, hold_seconds: 0, cooldown_seconds: 86400, enabled: true,
+      state: 'unknown', since: null, value: null, observed_at: null,
+      reason: 'The latest speed test is more than 24 hours old; a stale test is never evidence. Run a new test' },
   ],
   incidents: [{ id: 1, rule_id: 2, rule_name: 'Sustained WAN latency', device_id: 1, device_name: devices[0].name, condition: 'wan_latency',
     state: 'resolved', started_at: demoSeconds - 3900, resolved_at: demoSeconds - 3600, value: 86, delivery_state: 'not_configured', delivery_error: '' }],
   delivery: { configured: false, host: '', enabled: false, last_attempt_at: null, last_success_at: null, last_error: '' },
 }
 
+// Six weeks of occasional manual tests under a 600/200 Mbit/s plan, raised to
+// 1000/200 two weeks ago, with one failed attempt: enough to read a trend
+// against the plan in force at each test.
+const demoSpeed = [
+  [1, 912, 204], [3, 948, 211], [6, 871, 198], [9, 0, 0], [12, 934, 207], [15, 602, 188],
+  [19, 588, 196], [23, 541, 201], [27, 612, 199], [31, 579, 192], [36, 604, 210], [41, 596, 205],
+] as const
 export const speedTests: SpeedTestCollection = {
-  jobs: [0, 1, 2].map((index) => ({ id: `demo-speed-${index}`, plan_id: 'demo-read-only', state: 'completed', phase: 'complete', progress_percent: 100,
-    provider: 'Synthetic example', method: 'illustrative result', provenance: 'controller-host', endpoint: 'speed.example.invalid', estimated_bytes: 0,
-    created_at: demoNow - (index + 1) * day * 1000, finished_at: demoNow - (index + 1) * day * 1000 + 30_000,
-    download_mbps: [642, 618, 631][index], upload_mbps: [216, 208, 212][index], idle_latency_ms: 16 + index, idle_jitter_ms: 1.8 + index * .2,
-    loaded_latency_ms: null, loaded_jitter_ms: null, bytes_downloaded: 0, bytes_uploaded: 0,
-  })), active: null,
+  jobs: demoSpeed.map(([daysAgo, down, up], index) => {
+    const failed = down === 0
+    const created = demoNow - daysAgo * day * 1000 - index * 3_600_000
+    return { id: `demo-speed-${index}`, plan_id: 'demo-read-only', state: failed ? 'failed' : 'completed', phase: failed ? 'failed' : 'complete',
+      progress_percent: failed ? 40 : 100,
+      provider: 'Synthetic example', method: 'illustrative result', provenance: 'controller-host', endpoint: 'speed.example.invalid', estimated_bytes: 0,
+      created_at: created, finished_at: created + 30_000,
+      download_mbps: failed ? null : down, upload_mbps: failed ? null : up, idle_latency_ms: failed ? null : 16 + (index % 3),
+      idle_jitter_ms: failed ? null : 1.8 + (index % 3) * .2,
+      loaded_latency_ms: null, loaded_jitter_ms: null, bytes_downloaded: 0, bytes_uploaded: 0,
+      error: failed ? 'Synthetic example: the provider did not answer within 30 seconds.' : null,
+      contracted_download_mbps: daysAgo < 14 ? 1000 : 600, contracted_upload_mbps: 200,
+    }
+  }), active: null,
   test: { plan_id: 'demo-read-only', provider: 'Synthetic example', method: 'illustrative result', provenance: 'controller-host', endpoint: 'speed.example.invalid',
-    download_endpoint: '', upload_endpoint: '', estimated_bytes: 0, max_duration_seconds: 0 }, limits: { max_history: 3 },
+    download_endpoint: '', upload_endpoint: '', estimated_bytes: 0, max_duration_seconds: 0 }, limits: { max_history: 500 },
   disclosure: { vantage_point: 'demo', router_management_calls: false, router_changes: false, saturation_warning: 'Speed tests cannot run in the isolated demo.', privacy: 'All results are generated locally; nothing is sent to a provider.' },
+  contracted_plan: { download_mbps: 1000, upload_mbps: 200, updated_at: demoNow - 14 * day * 1000, updated_by: 'demo-owner' },
 }

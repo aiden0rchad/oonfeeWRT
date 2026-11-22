@@ -407,6 +407,8 @@ export function DataGrid<T>({
   })
 
   // Measure the header labels: a column is never narrower than its header.
+  // Bumped to render again, and so measure again, when a label resizes on its own.
+  const [, setLabelResized] = useState(0)
   useLayoutEffect(() => {
     const next: Record<string, number> = {}
     let changed = false
@@ -419,6 +421,21 @@ export function DataGrid<T>({
     })
     if (changed) setLabelWidths((current) => ({ ...current, ...next }))
   })
+  // A label also grows without a render, when the reader enlarges the text:
+  // measure again then, so the enlarged header still fits its column.
+  const shownKeys = shown.map((c) => c.key).join('\u0000')
+  useEffect(() => {
+    const labels = head.current?.querySelectorAll<HTMLElement>('[data-label]')
+    if (!labels?.length || typeof ResizeObserver !== 'function') return
+    let first = true
+    const observer = new ResizeObserver(() => {
+      // The first callback reports the sizes already measured above.
+      if (first) { first = false; return }
+      setLabelResized((n) => n + 1)
+    })
+    labels.forEach((label) => observer.observe(label))
+    return () => observer.disconnect()
+  }, [shownKeys, narrow])
 
   // Keep React's idea of the scroll position tied to the DOM's when the row set changes underneath it.
   useEffect(() => {

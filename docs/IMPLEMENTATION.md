@@ -96,7 +96,8 @@ match exactly. The React Dashboard renders these semantics.
 The authenticated `/api/v1/speedtests` start/status/cancel/history surface uses
 a bounded controller-host runner: Cloudflare direct endpoints, method
 `controller-http-single-stream-v1`, 10 MiB download, 5 MiB upload, five idle
-latency probes, 30-second timeout, one active job and three terminal rows.
+latency probes, 30-second timeout, one active job and 500 terminal rows (D21),
+each carrying the contracted plan in force when it was created.
 The descriptor exposes endpoint/provenance/data estimate/privacy/saturation and
 a deterministic `plan_id` before acknowledgement. Material impact stays beside
 the Run action and exact details remain available in a nonmodal popover.

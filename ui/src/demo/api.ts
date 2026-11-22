@@ -149,7 +149,7 @@ const readers = {
   },
   alerts: (signal?: AbortSignal) => reply(alerts, signal),
   adguard: () => reply({ configured: false, url: '', username: '', has_password: false, tls_fingerprint: '' }),
-  speedTests: (limit = 3) => reply({ ...speedTests, jobs: speedTests.jobs.slice(0, boundedInteger(limit, 3, 1, 3)) }),
+  speedTests: (limit = 500) => reply({ ...speedTests, jobs: speedTests.jobs.slice(0, boundedInteger(limit, 500, 1, 500)) }),
   firmware: () => reply({ devices: devices.map((device) => ({ device_id: device.id, name: device.name, status: device.status, management_mode: 'managed',
     identity: { board_name: 'demo-reference', target: 'demo/generic', rootfs_type: 'squashfs', release: '25.12.0' }, identity_source: 'stored_capability_probe' as const })),
     checking: { source_url: '', scope: 'Synthetic fixture only', note: 'Release checks and downloads cannot run in this demonstration.' },

@@ -73,7 +73,7 @@ describe('dashboard speed-test history chart', () => {
     expect(tooltip?.getAttribute('role')).toBe('tooltip')
     expect(tooltip?.textContent).toContain('Download 125\u00a0Mbps')
     expect(tooltip?.textContent).toContain(dateTime(finished / 1000, { seconds: true }))
-    expect(tooltip?.textContent).toContain('Controller host/container')
+    expect(tooltip?.textContent).toContain('Measured from the controller host')
   })
 
   it('keeps every exact result and unavailable field in the table view', () => {
@@ -92,7 +92,12 @@ describe('dashboard speed-test history chart', () => {
     expect(within(table).getAllByRole('row')).toHaveLength(3)
     expect(within(table).getByText('provider request failed')).toBeTruthy()
     expect(within(table).getAllByText('—').length).toBeGreaterThanOrEqual(6)
-    expect(within(table).getAllByText(/Controller host\/container/)).toHaveLength(2)
+    expect(within(table).getAllByText('Measured from the controller host')).toHaveLength(2)
+    // In the chart view too, every attempt, the failed one included, names where it was measured.
+    const { container } = render(<SpeedTestHistory jobs={[job(), failed]} />)
+    const attempts = [...container.querySelectorAll('.speedtest-chart-run, .speedtest-uncharted')]
+    expect(attempts).toHaveLength(2)
+    for (const attempt of attempts) expect(attempt.textContent).toContain('Measured from the controller host')
   })
 
   it('keeps a finite scale for zero-only and empty histories', () => {

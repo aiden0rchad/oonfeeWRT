@@ -209,7 +209,7 @@ The controller holds raw telemetry in memory temporarily and stores completed ro
 | One event's encoded text/detail | 64 KiB aggregate limit |
 | Closed topology intervals | 31 days; active intervals remain |
 | RF scans | newest terminal run per device/radio; active work preserved |
-| Speed tests | newest three terminal attempts, plus any active test |
+| Speed tests | newest 500 terminal attempts, plus any active test |
 | Diagnostic downloads | 15 minutes; up to 20 job records |
 | Backup downloads | 15 minutes; up to five job records |
 | Restore upload/preview state | 30 minutes; up to five uploads and five previews |

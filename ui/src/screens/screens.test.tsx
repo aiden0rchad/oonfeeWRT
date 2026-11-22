@@ -59,6 +59,8 @@ const api = {
   inspectDevice: vi.fn(),
   adopt: vi.fn(),
   topology: vi.fn(),
+  // Settings → Site also shows the internet plan; these tests never look at it.
+  speedTests: vi.fn(() => new Promise(() => {})),
 }
 
 vi.mock('../lib/api', () => ({

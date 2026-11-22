@@ -1,4 +1,4 @@
-export type AlertCondition = 'device_offline' | 'wan_latency' | 'wan_loss'
+export type AlertCondition = 'device_offline' | 'wan_latency' | 'wan_loss' | 'speed_below_plan'
 export interface AlertRuleInput {
   name: string; condition: AlertCondition; device_id: number; threshold: number
   hold_seconds: number; cooldown_seconds: number; enabled: boolean

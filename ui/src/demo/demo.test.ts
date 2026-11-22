@@ -33,7 +33,7 @@ describe('isolated demo', () => {
     expect(results[1].devices).toHaveLength(4)
     expect(results[4].clients).toHaveLength(8)
     expect(results[5].devices).toHaveLength(2)
-    expect(results[6].rules).toHaveLength(3)
+    expect(results[6].rules).toHaveLength(4)
     expect(results[7].installation.enabled).toBe(false)
     // The one policy master feeds both endpoints, as on the controller, so Policy's tabs never disagree.
     expect(results[12].rows.map((row) => row.kind)).toEqual(['firewall_rule', 'port_forward', 'static_route', 'zone_forward'])

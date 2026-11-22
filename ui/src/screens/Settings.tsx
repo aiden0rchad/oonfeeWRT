@@ -3,6 +3,7 @@ import type React from 'react'
 import { api } from '../lib/api'
 import type {
   APGroup,
+  ContractedPlan,
   ControllerUpdateStatus,
   Device,
   Mesh,
@@ -30,7 +31,7 @@ import type { Column, ListCell } from '../components/DataGrid'
 import { PanelSection, PropList, PropRow, PropertyPanel, usePanelMode } from '../components/PropertyPanel'
 import { useUrlFilters } from '../components/gridHooks'
 import { Age } from '../components/Quantity'
-import { timeOfDay } from '../lib/format'
+import { dateTimeMs, timeOfDay } from '../lib/format'
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { SETTINGS_SECTIONS, searchSettings } from '../lib/settingsIndex'
 import { settingsWriteAccess } from '../lib/writeAccess'
@@ -555,6 +556,7 @@ function SiteSection({ site }: { site: Site }) {
           </Why>
         </Row>
       </Group>
+      <InternetPlan readOnly={flow.canWrite ? '' : flow.readOnlyReason} />
       {/* The pending-changes flow. Preview is a read; apply is the only thing
           that writes, and it is deliberately unreachable without previewing
           first — reading what a change does to each device is the point. The
@@ -575,6 +577,99 @@ function SiteSection({ site }: { site: Site }) {
         </div>
       </Group>
     </>
+  )
+}
+
+/**
+ * The contracted internet plan, in Mbit/s. Controller data only: it is never
+ * rendered or sent to a router, so it saves directly, with no Preview or Apply,
+ * and the controller audits every change. Speed tests record the plan in force
+ * when they ran, so a change here never rewrites an old comparison.
+ */
+function InternetPlan({ readOnly }: { readOnly: string }) {
+  const [plan, setPlan] = useState<ContractedPlan | null>(null)
+  const [download, setDownload] = useState('')
+  const [upload, setUpload] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const show = (next: ContractedPlan) => {
+    setPlan(next)
+    setDownload(next.download_mbps == null ? '' : String(next.download_mbps))
+    setUpload(next.upload_mbps == null ? '' : String(next.upload_mbps))
+  }
+
+  useEffect(() => {
+    let active = true
+    api.speedTests(1).then((collection) => {
+      if (active) show(collection.contracted_plan)
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : String(reason))
+    })
+    return () => { active = false }
+  }, [])
+
+  // An empty field clears that rate. NaN must never reach the request: JSON
+  // writes it as null, which would clear the rate the owner meant to set.
+  // The range is the controller's: above 0, at most 100,000 Mbps.
+  const parse = (text: string) => (text.trim() === '' ? null : Number(text))
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault()
+    const next = { download_mbps: parse(download), upload_mbps: parse(upload) }
+    if ([next.download_mbps, next.upload_mbps].some((value) => value != null && !(Number.isFinite(value) && value > 0 && value <= 100000))) {
+      setError('Enter each rate as a number of Mbps above 0 and up to 100,000, or leave it empty.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      show(await api.setInternetPlan(next))
+      setNotice('Saved. Results are compared with this plan from the next speed test on.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const rateText = (value: number | null | undefined) => (value == null ? 'Not set' : `${value} Mbps`)
+  const changed = plan && plan.updated_at > 0
+    ? `Last changed ${dateTimeMs(plan.updated_at)}${plan.updated_by ? ` by ${plan.updated_by}` : ''}.`
+    : 'Never set.'
+
+  return (
+    <Group
+      title="Internet plan"
+      anchor="internet-plan"
+      description="What you pay your provider for. Speed test results are compared with it. Saving it changes no router, so it needs no Preview or Apply."
+    >
+      {error && <div role="alert"><Banner tone="critical">{error}</Banner></div>}
+      {!plan && !error && <p className="settings-readonly" role="status">Loading the plan…</p>}
+      {plan && (readOnly ? <>
+        <Row label="Download">{rateText(plan.download_mbps)}</Row>
+        <Row label="Upload">{rateText(plan.upload_mbps)}</Row>
+        <ReadOnlyLine reason={readOnly} />
+      </> : (
+        <form className="settings-plan-form" onSubmit={save}>
+          <fieldset disabled={busy} className="settings-plan-fields">
+            <Field label="Download (Mbps), optional" type="number" inputMode="decimal" max={100000} step="any"
+              value={download} onChange={(event) => { setDownload(event.target.value); setNotice('') }} />
+            <Field label="Upload (Mbps), optional" type="number" inputMode="decimal" max={100000} step="any"
+              value={upload} onChange={(event) => { setUpload(event.target.value); setNotice('') }} />
+          </fieldset>
+          <p className="settings-row-help">Leave either rate blank to skip that comparison on future tests.</p>
+          <div className="settings-actions">
+            <Button type="submit" kind="primary" disabled={busy}>{busy ? 'Saving…' : 'Save plan'}</Button>
+            {notice && <span className="settings-readonly-inline" role="status">{notice}</span>}
+          </div>
+        </form>
+      ))}
+      {plan && <p className="settings-row-help">
+        {changed} Tests are measured from the controller host, so a comparison holds only when the controller uses
+        this internet connection.
+      </p>}
+    </Group>
   )
 }
 

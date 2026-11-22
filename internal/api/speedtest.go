@@ -46,6 +46,13 @@ type speedTestsResponse struct {
 	Test       speedTestDescriptor `json:"test"`
 	Limits     speedTestLimits     `json:"limits"`
 	Disclosure speedTestDisclosure `json:"disclosure"`
+	// The contracted plan in force now. Each job carries the plan it ran under.
+	ContractedPlan speedtest.ContractedPlan `json:"contracted_plan"`
+}
+
+type internetPlanRequest struct {
+	DownloadMbps *float64 `json:"download_mbps"`
+	UploadMbps   *float64 `json:"upload_mbps"`
 }
 
 func (s *Server) handleSpeedTests(w http.ResponseWriter, r *http.Request) {
@@ -64,9 +71,14 @@ func (s *Server) handleSpeedTests(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not read speed tests")
 		return
 	}
+	plan, err := s.Store.InternetPlan(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not read the contracted plan")
+		return
+	}
 	d := s.SpeedTests.Descriptor()
 	writeJSON(w, http.StatusOK, speedTestsResponse{
-		Jobs: jobs, Active: active,
+		Jobs: jobs, Active: active, ContractedPlan: plan,
 		Test: speedTestDescriptor{Provider: d.Provider, Method: d.Method,
 			PlanID:     d.PlanID(),
 			Provenance: d.Provenance, Endpoint: d.Endpoint, EstimatedBytes: d.EstimatedBytes,
@@ -79,6 +91,38 @@ func (s *Server) handleSpeedTests(w http.ResponseWriter, r *http.Request) {
 			Privacy:           "Test requests and the controller host's public IP are visible to the provider; measurements remain in the controller database and are not submitted to a results endpoint.",
 		},
 	})
+}
+
+// handleSetInternetPlan stores the contracted download and upload rates. It is
+// controller data: nothing is rendered or sent to a router, and no Preview or
+// Apply is involved. The store audits the change with the write. The write
+// waits for any alert evaluation in progress, so a below-plan transition is
+// never saved from evidence read against the plan this write replaces.
+func (s *Server) handleSetInternetPlan(w http.ResponseWriter, r *http.Request) {
+	var req internetPlanRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if err := (speedtest.ContractedPlan{DownloadMbps: req.DownloadMbps, UploadMbps: req.UploadMbps}).Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sess, ok := sessionFrom(r.Context())
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "not signed in")
+		return
+	}
+	var plan speedtest.ContractedPlan
+	err := s.Alerts.Exclusive(func() (err error) {
+		plan, _, err = s.Store.SetInternetPlan(r.Context(), req.DownloadMbps, req.UploadMbps,
+			sess.adminID, sess.username, s.now().UnixMilli())
+		return err
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not save the contracted plan")
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
 }
 
 func (s *Server) handleStartSpeedTest(w http.ResponseWriter, r *http.Request) {

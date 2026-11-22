@@ -21,7 +21,8 @@ func ValidatePersistentState(s PersistentState) error {
 	}
 	ruleIDs := map[int64]bool{}
 	for _, r := range s.Rules {
-		if r.Config.Validate() != nil || r.ID <= 0 || r.ID > s.NextRuleID || ruleIDs[r.ID] || r.TargetIdentity == "" || len(r.TargetIdentity) > 128 || len(r.Reason) > 512 {
+		if r.Config.Validate() != nil || r.ID <= 0 || r.ID > s.NextRuleID || ruleIDs[r.ID] || r.TargetIdentity == "" || len(r.TargetIdentity) > 128 || len(r.Reason) > 512 ||
+			(r.Condition == SpeedBelowPlan) != (r.TargetIdentity == ControllerHostIdentity) {
 			return invalid
 		}
 		ruleIDs[r.ID] = true
@@ -36,7 +37,11 @@ func ValidatePersistentState(s PersistentState) error {
 	}
 	incidentIDs := map[int64]bool{}
 	for _, incident := range s.Incidents {
-		if incident.ID <= 0 || incident.ID > s.NextIncidentID || incidentIDs[incident.ID] || incident.RuleID <= 0 || incident.RuleID > s.NextRuleID || incident.DeviceID <= 0 || len(incident.RuleName) > 320 || len(incident.DeviceName) > 1024 || len(incident.DeliveryError) > 512 || incident.StartedAt <= 0 {
+		deviceOK := incident.DeviceID > 0
+		if incident.Condition == SpeedBelowPlan {
+			deviceOK = incident.DeviceID == 0
+		}
+		if incident.ID <= 0 || incident.ID > s.NextIncidentID || incidentIDs[incident.ID] || incident.RuleID <= 0 || incident.RuleID > s.NextRuleID || !deviceOK || len(incident.RuleName) > 320 || len(incident.DeviceName) > 1024 || len(incident.DeliveryError) > 512 || incident.StartedAt <= 0 {
 			return invalid
 		}
 		incidentIDs[incident.ID] = true
@@ -60,7 +65,18 @@ func ValidatePersistentState(s PersistentState) error {
 	}
 	for _, q := range s.Queue {
 		n := q.Notification
-		if !incidentIDs[n.Incident.ID] || (n.Event != "firing" && n.Event != "resolved") || n.EventID != fmt.Sprintf("oonfeewrt-alert-%d-%s", n.Incident.ID, n.Event) || q.Attempts < 0 || q.Attempts > 3 || q.NextAttempt < 0 || q.ExpiresAt < n.At || n.At <= 0 {
+		if !incidentIDs[n.Incident.ID] || (n.Event != "firing" && n.Event != "resolved") || q.Attempts < 0 || q.Attempts > 3 || q.NextAttempt < 0 || q.ExpiresAt < n.At || n.At <= 0 ||
+			len(q.Claim) > 64 || q.ClaimedAt < 0 || (q.Claim != "" && q.ClaimedAt == 0) {
+			return invalid
+		}
+		// A below-plan firing notice names the test it rests on, in its event
+		// ID and its provenance; every other notice has neither.
+		if n.Event == "firing" && n.Incident.Condition == SpeedBelowPlan {
+			if q.Speed == nil || q.Speed.JobID == "" || len(q.Speed.JobID) > 64 || q.Speed.Sequence <= 0 ||
+				q.Speed.ValidUntilMS <= 0 || n.EventID != speedEventID(n.Incident.ID, q.Speed.Sequence) {
+				return invalid
+			}
+		} else if q.Speed != nil || n.EventID != fmt.Sprintf("oonfeewrt-alert-%d-%s", n.Incident.ID, n.Event) {
 			return invalid
 		}
 	}

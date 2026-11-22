@@ -442,3 +442,34 @@ CREATE UNIQUE INDEX IF NOT EXISTS speed_tests_one_active
   ON speed_tests (provenance) WHERE state IN ('queued','running','cancelling');
 CREATE INDEX IF NOT EXISTS speed_tests_history
   ON speed_tests (created_at DESC, id DESC);
+
+-- ===== contracted internet plan (migration v30) =====
+-- One row; either rate may be unset. Controller data only, never rendered to
+-- a router. Keep in step with internetPlanTableSQL.
+CREATE TABLE IF NOT EXISTS internet_plan (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  download_mbps REAL CHECK (download_mbps IS NULL OR (download_mbps > 0 AND download_mbps <= 100000)),
+  upload_mbps REAL CHECK (upload_mbps IS NULL OR (upload_mbps > 0 AND upload_mbps <= 100000)),
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT NOT NULL
+);
+-- The plan in force when each speed test was created, with the plan's
+-- updated_at as its revision; pruned with its test.
+-- Keep in step with speedTestContractsTableSQL.
+CREATE TABLE IF NOT EXISTS speed_test_contracts (
+  job_id TEXT PRIMARY KEY REFERENCES speed_tests(id) ON DELETE CASCADE,
+  download_mbps REAL CHECK (download_mbps IS NULL OR download_mbps > 0),
+  upload_mbps REAL CHECK (upload_mbps IS NULL OR upload_mbps > 0),
+  plan_updated_at INTEGER NOT NULL,
+  CHECK (download_mbps IS NOT NULL OR upload_mbps IS NOT NULL)
+) WITHOUT ROWID;
+-- The order speed tests were created in and each test's measured finish (the
+-- clock as read, never lifted to created_at); history, pruning and the
+-- below-plan alert read newest first by seq, not by created_at, and the alert
+-- ages a result from measured_finished_at. Keep in step with
+-- speedTestAttemptsTableSQL.
+CREATE TABLE IF NOT EXISTS speed_test_attempts (
+  job_id TEXT PRIMARY KEY REFERENCES speed_tests(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL UNIQUE CHECK (seq > 0),
+  measured_finished_at INTEGER
+) WITHOUT ROWID;

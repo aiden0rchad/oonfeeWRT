@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
+	"github.com/aiden0rchad/oonfeewrt/internal/speedtest"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
 )
 
@@ -38,15 +39,19 @@ func (s *Server) handleSaveAlertRule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	device, err := s.Store.DeviceByID(r.Context(), config.DeviceID)
-	if handleStoreErr(w, err, "device") {
-		return
+	identity := alerts.ControllerHostIdentity
+	if config.Condition != alerts.SpeedBelowPlan {
+		device, err := s.Store.DeviceByID(r.Context(), config.DeviceID)
+		if handleStoreErr(w, err, "device") {
+			return
+		}
+		if !device.Adopted() {
+			writeErr(w, http.StatusBadRequest, "alert targets must be adopted devices")
+			return
+		}
+		identity = strings.ToLower(device.MAC)
 	}
-	if !device.Adopted() {
-		writeErr(w, http.StatusBadRequest, "alert targets must be adopted devices")
-		return
-	}
-	rule, err := s.Alerts.SaveRule(r.Context(), id, config, strings.ToLower(device.MAC))
+	rule, err := s.Alerts.SaveRule(r.Context(), id, config, identity)
 	if errors.Is(err, alerts.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
@@ -123,7 +128,19 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 	}
 	_, gateway := s.dashboardGatewayTopology(ctx, devices, now)
 	wan := s.dashboardWANTelemetry(ctx, gateway, now)
+	var speed *alerts.Evidence
 	for _, rule := range rules {
+		if rule.Condition == alerts.SpeedBelowPlan {
+			if speed == nil {
+				e, err := s.speedBelowPlanEvidence(ctx, now)
+				if err != nil {
+					return nil, err
+				}
+				speed = &e
+			}
+			out[rule.ID] = *speed
+			continue
+		}
 		evidence := alerts.Evidence{Reason: "Device or current observation is unavailable"}
 		device := byID[rule.DeviceID]
 		if device == nil || !device.Adopted() || !strings.EqualFold(device.MAC, rule.TargetIdentity) {
@@ -180,3 +197,93 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 	}
 	return out, nil
 }
+
+// speedBelowPlanEvidence reads the newest speed-test attempt against the
+// contracted plan it ran under. Only a completed, recent test whose plan is
+// still the plan in force is evidence; anything else leaves the rule unknown,
+// which never opens an incident and never resolves one. Its value is the
+// lower of the download and upload shares of the plan, in percent.
+func (s *Server) speedBelowPlanEvidence(ctx context.Context, now time.Time) (alerts.Evidence, error) {
+	// The incident's target names the vantage point, so the Alerts screen and
+	// a webhook notification both say where the comparison was measured.
+	e := alerts.Evidence{DeviceName: "Measured from the controller host"}
+	if s.SpeedTests == nil {
+		e.Reason = "Speed tests are unavailable on this controller"
+		return e, nil
+	}
+	// One read of the newest attempt in any state: a test that starts or
+	// finishes meanwhile can never slip between a history and an active read.
+	job, err := s.SpeedTests.Latest(ctx)
+	if err != nil {
+		return e, err
+	}
+	plan, err := s.Store.InternetPlan(ctx)
+	if err != nil {
+		return e, err
+	}
+	// Without a plan in force no test can be compared, so a new test alone is
+	// not the next step.
+	if plan.DownloadMbps == nil && plan.UploadMbps == nil {
+		e.Reason = speedNoPlanReason
+		return e, nil
+	}
+	if job == nil {
+		e.Reason = "No speed test has finished yet; run one to compare with the plan"
+		return e, nil
+	}
+	// A newer attempt is under way: the last result is no longer the latest
+	// word on the line, and this one has not given its own yet.
+	if job.State != "completed" && job.State != "failed" {
+		e.Reason = "A speed test is running; the rule waits for its result"
+		return e, nil
+	}
+	if job.State != "completed" {
+		e.Reason = "The latest speed test did not complete; a failed test is never evidence, and no incident is opened or resolved from it. Run a new test"
+		return e, nil
+	}
+	// Milliseconds, and the measured finish, never the finished_at lifted to
+	// the creation time after a clock step: a finish later than now is in the
+	// future, and a result one millisecond past 24 hours is stale.
+	nowMS := now.UnixMilli()
+	finished := job.MeasuredFinishedAt
+	if finished == nil || *finished > nowMS {
+		e.Reason = "The latest speed test has no usable finish time; check the controller clock"
+		return e, nil
+	}
+	if nowMS-*finished > alerts.SpeedEvidenceMaxAge*1000 {
+		e.Reason = "The latest speed test is more than 24 hours old; a stale test is never evidence. Run a new test"
+		return e, nil
+	}
+	if job.ContractedDownloadMbps == nil && job.ContractedUploadMbps == nil {
+		e.Reason = "No contracted plan was set when the latest test ran; run a new test to compare with the plan in force"
+		return e, nil
+	}
+	// The revision, not only the rates: a plan changed and changed back is a
+	// new plan, and a result from before the change does not speak for it.
+	if job.ContractedPlanRevision != plan.UpdatedAt ||
+		!speedtest.SameRates(job.ContractedDownloadMbps, job.ContractedUploadMbps, plan.DownloadMbps, plan.UploadMbps) {
+		e.Reason = "The contracted plan changed after the latest test; run a new test to compare with the plan in force"
+		return e, nil
+	}
+	down, downOK := speedtest.Share(job.DownloadMbps, job.ContractedDownloadMbps)
+	up, upOK := speedtest.Share(job.UploadMbps, job.ContractedUploadMbps)
+	switch {
+	case downOK && upOK:
+		e.Value = min(down, up)
+	case downOK:
+		e.Value = down
+	case upOK:
+		e.Value = up
+	default:
+		e.Reason = "The latest test measured no rate the plan sets. Run a new test"
+		return e, nil
+	}
+	e.Known, e.ObservedAt, e.MaxGap = true, *finished/1000, alerts.SpeedEvidenceMaxAge
+	e.ValidUntilMS = *finished + alerts.SpeedEvidenceMaxAge*1000
+	e.Source, e.Sequence, e.PlanRevision = job.ID, job.Sequence, job.ContractedPlanRevision
+	return e, nil
+}
+
+// speedNoPlanReason is the below-plan rule's reason while no contracted plan
+// is set; the Dashboard and Alerts screens name the same next step.
+const speedNoPlanReason = "No internet plan is set. Set one in Settings → Site, then run a new speed test"

@@ -28,7 +28,9 @@ and not confirmation that an existing incident recovered.
 
 1. Sign in as an **Owner** and open **Insights → Alerts** in the sidebar
    (direct route: `/alerts`).
-2. Choose an adopted device and one of the conditions below.
+2. Choose one of the conditions below and, for a device condition, an adopted
+   device. **Speed below plan** has no device: it is measured from the
+   controller host.
 3. Give the rule a short, recognizable name.
 4. Set its threshold, sustained duration, and notification cooldown.
 5. Enable and save the rule. Allow the next one-minute evaluation to run.
@@ -44,6 +46,7 @@ retain the controller's normal session and CSRF protections.
 | Device offline | Not applicable | An adopted device that has answered before, has active polling, and has exceeded its effective offline timeout |
 | WAN latency | Greater than the configured milliseconds | Fresh, consecutive five-minute ICMP latency rollups from the currently observed managed gateway |
 | WAN loss | Greater than the configured percentage | Fresh, consecutive five-minute ICMP loss rollups from the currently observed managed gateway |
+| Speed below plan | Below the configured percentage of the [internet plan](./dashboard.md#set-the-internet-plan) | The newest finished speed test, which must have completed, finished within the last 24 hours, and run under the plan still in force |
 
 The offline timeout follows the device's effective polling interval, including
 an intentionally widened interval. Pending adoption, never-observed devices,
@@ -55,10 +58,34 @@ availability of every Internet service, DNS resolution, or complete ISP uptime.
 A monitor-only router or a device without proved current managed-gateway
 placement cannot provide these WAN rule inputs.
 
+**Speed below plan** is evaluated only on speed tests someone started and
+acknowledged; the controller never runs a test on its own. Its value is the
+lower of the download and upload shares of the plan; a rate the plan leaves
+empty is ignored. A failed or cancelled test, a test older than 24 hours, or a
+test that ran under a different plan is not evidence: the rule shows why and
+no incident is opened or resolved from it. Because each test is one
+measurement, the sustained duration is fixed at zero and an incident opens on
+the first qualifying result. The rule, its incidents, and the notification say
+**Measured from the controller host**; the result reflects the plan only when
+the controller uses the network's internet connection. While a newer test is
+running the rule waits for its result, and tests are ordered by when they were
+started, so two finishing in the same second still count in order. A firing
+notice is checked against the newest test immediately before every send: if
+its test stopped being evidence (it turned 24 hours old, a newer test failed,
+or the plan changed, even back to the same rates) it is cancelled rather than
+sent late, and the incident stays open until a fresh test confirms recovery.
+If a newer test confirms the breach before the notice is delivered, the notice
+carries that newer result instead. An open incident whose rule is waiting for
+evidence names the rule's next step in its panel: a new test, or, when the plan
+was cleared, "Set one in Settings → Site, then run a new speed test". Freshness
+is counted from the test's measured finish, so a clock stepped back during a
+test cannot make it look newer than it is.
+
 ### Sustained duration and cooldown are different
 
 - **Sustained duration** is how long recurring evidence must show the condition
-  before an incident opens. The allowed range is 60 seconds to 24 hours.
+  before an incident opens. For device and WAN rules the allowed range is
+  60 seconds to 24 hours; a speed-below-plan rule has none (above).
 - **Cooldown** limits new firing notifications from a rule after a previous
   firing notification was queued. The allowed range is 60 seconds to seven days.
 - A continuing incident is not sent repeatedly every minute. A fresh recovery

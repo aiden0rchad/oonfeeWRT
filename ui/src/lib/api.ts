@@ -1052,6 +1052,8 @@ export interface SpeedTestJob {
   created_at: number
   started_at?: number | null
   finished_at?: number | null
+  /** The finish as the controller clock read it; finished_at is lifted to created_at after a clock step back. */
+  measured_finished_at?: number | null
   download_mbps?: number | null
   upload_mbps?: number | null
   idle_latency_ms?: number | null
@@ -1061,6 +1063,18 @@ export interface SpeedTestJob {
   bytes_downloaded: number
   bytes_uploaded: number
   error?: string | null
+  /** The contracted plan in force when this test was created; null where no rate was set. */
+  contracted_download_mbps?: number | null
+  contracted_upload_mbps?: number | null
+}
+
+/** The owner's internet plan in Mbit/s. Controller data only; never sent to a router. */
+export interface ContractedPlan {
+  download_mbps: number | null
+  upload_mbps: number | null
+  /** Unix milliseconds; 0 when the plan was never set. */
+  updated_at: number
+  updated_by: string
 }
 
 export interface SpeedTestCollection {
@@ -1087,6 +1101,8 @@ export interface SpeedTestCollection {
     saturation_warning: string
     privacy: string
   }
+  /** The plan in force now. Each job carries the plan it ran under. */
+  contracted_plan: ContractedPlan
 }
 
 /** What a device is for. A closed vocabulary — the API refuses anything else
@@ -2289,8 +2305,11 @@ export const api = {
     }),
 
   dashboard: (signal?: AbortSignal) => get<Dashboard>('/dashboard', { signal }),
-  speedTests: (limit = 3) =>
+  /** Up to 500 finished tests, newest first (D21), with the plan in force. */
+  speedTests: (limit = 500) =>
     get<SpeedTestCollection>(`/speedtests?limit=${encodeURIComponent(limit)}`),
+  setInternetPlan: (plan: { download_mbps: number | null; upload_mbps: number | null }) =>
+    post<ContractedPlan>('/site/internet-plan', plan),
   speedTest: (id: string) => get<SpeedTestJob>(`/speedtests/${encodeURIComponent(id)}`),
   startSpeedTest: (planID: string, acknowledgeDataUse: boolean) =>
     post<SpeedTestJob>('/speedtests', {

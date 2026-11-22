@@ -11,15 +11,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"time"
 )
 
 const (
-	// MaxHistory is the number of terminal results retained in the controller store.
-	MaxHistory = 3
-	// MaxListLimit preserves the public list endpoint's accepted query range.
-	MaxListLimit = 50
+	// MaxHistory is the number of terminal results retained in the controller
+	// store (owner decision D21). It was three until the speed trend was built;
+	// a trend over weeks needs the results, so the cap was raised on purpose.
+	MaxHistory = 500
+	// MaxListLimit is the most results one list request returns: all of them.
+	MaxListLimit = MaxHistory
+	// MaxContractedMbps bounds a contracted rate: 100 Gbit/s.
+	MaxContractedMbps = 100_000
 )
 
 var (
@@ -28,6 +33,11 @@ var (
 	ErrTerminal    = errors.New("speed test is already finished")
 	ErrPlanChanged = errors.New("speed test plan changed; refresh the plan and run again")
 )
+
+// CancelledByOperator is the error of a test an operator cancelled. Once the
+// store has accepted the cancellation it is the outcome, even when the runner
+// finished first.
+const CancelledByOperator = "cancelled by operator"
 
 type Descriptor struct {
 	Provider         string        `json:"provider"`
@@ -69,36 +79,104 @@ type Progress struct {
 }
 
 type Job struct {
-	ID              string   `json:"id"`
-	State           string   `json:"state"`
-	Phase           string   `json:"phase"`
-	ProgressPercent int      `json:"progress_percent"`
-	Provider        string   `json:"provider"`
-	Method          string   `json:"method"`
-	Provenance      string   `json:"provenance"`
-	Endpoint        string   `json:"endpoint"`
-	EstimatedBytes  int64    `json:"estimated_bytes"`
-	PlanID          string   `json:"plan_id"`
-	ActorAdminID    int64    `json:"-"`
-	ActorUsername   string   `json:"-"`
-	CreatedAt       int64    `json:"created_at"`
-	StartedAt       *int64   `json:"started_at"`
-	FinishedAt      *int64   `json:"finished_at"`
-	DownloadMbps    *float64 `json:"download_mbps"`
-	UploadMbps      *float64 `json:"upload_mbps"`
-	IdleLatencyMS   *float64 `json:"idle_latency_ms"`
-	IdleJitterMS    *float64 `json:"idle_jitter_ms"`
-	LoadedLatencyMS *float64 `json:"loaded_latency_ms"`
-	LoadedJitterMS  *float64 `json:"loaded_jitter_ms"`
-	BytesDownloaded int64    `json:"bytes_downloaded"`
-	BytesUploaded   int64    `json:"bytes_uploaded"`
-	Error           *string  `json:"error"`
+	ID              string `json:"id"`
+	State           string `json:"state"`
+	Phase           string `json:"phase"`
+	ProgressPercent int    `json:"progress_percent"`
+	Provider        string `json:"provider"`
+	Method          string `json:"method"`
+	Provenance      string `json:"provenance"`
+	Endpoint        string `json:"endpoint"`
+	EstimatedBytes  int64  `json:"estimated_bytes"`
+	PlanID          string `json:"plan_id"`
+	ActorAdminID    int64  `json:"-"`
+	ActorUsername   string `json:"-"`
+	CreatedAt       int64  `json:"created_at"`
+	StartedAt       *int64 `json:"started_at"`
+	// FinishedAt is never earlier than CreatedAt (a schema rule), so a clock
+	// stepped back during a test lifts it to the creation time.
+	// MeasuredFinishedAt is the finish as the controller clock read it, never
+	// moved: it is the time shown and the time the below-plan alert ages, so
+	// a test that ran before a clock correction never looks newer than it is.
+	FinishedAt         *int64   `json:"finished_at"`
+	MeasuredFinishedAt *int64   `json:"measured_finished_at"`
+	DownloadMbps       *float64 `json:"download_mbps"`
+	UploadMbps         *float64 `json:"upload_mbps"`
+	IdleLatencyMS      *float64 `json:"idle_latency_ms"`
+	IdleJitterMS       *float64 `json:"idle_jitter_ms"`
+	LoadedLatencyMS    *float64 `json:"loaded_latency_ms"`
+	LoadedJitterMS     *float64 `json:"loaded_jitter_ms"`
+	BytesDownloaded    int64    `json:"bytes_downloaded"`
+	BytesUploaded      int64    `json:"bytes_uploaded"`
+	Error              *string  `json:"error"`
+	// The contracted plan in force when the test was created, so each result is
+	// read against what was paid for then, not against a later plan. Nil where
+	// no rate was set.
+	ContractedDownloadMbps *float64 `json:"contracted_download_mbps"`
+	ContractedUploadMbps   *float64 `json:"contracted_upload_mbps"`
+	// ContractedPlanRevision is the plan's UpdatedAt at creation; zero where no
+	// rate was set. Evidence for the below-plan alert requires it to equal the
+	// plan in force, so a plan changed and changed back never revives a result.
+	ContractedPlanRevision int64 `json:"-"`
+	// Sequence orders attempts by creation, unaffected by the clock; the
+	// below-plan alert uses it to tell one test's evidence from another's.
+	Sequence int64 `json:"-"`
+}
+
+// ContractedPlan is the owner's internet plan: the download and upload rates
+// paid for, in Mbit/s. Either may be unset. It is controller data only; it is
+// never rendered to a router.
+type ContractedPlan struct {
+	DownloadMbps *float64 `json:"download_mbps"`
+	UploadMbps   *float64 `json:"upload_mbps"`
+	// UpdatedAt is unix milliseconds; zero means the plan was never set.
+	UpdatedAt int64  `json:"updated_at"`
+	UpdatedBy string `json:"updated_by"`
+}
+
+// Validate accepts an unset rate or one in (0, MaxContractedMbps].
+func (p ContractedPlan) Validate() error {
+	for _, rate := range []struct {
+		name  string
+		value *float64
+	}{{"download_mbps", p.DownloadMbps}, {"upload_mbps", p.UploadMbps}} {
+		if rate.value == nil {
+			continue
+		}
+		v := *rate.value
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > MaxContractedMbps {
+			return fmt.Errorf("%s must be empty or greater than 0 and at most %d", rate.name, MaxContractedMbps)
+		}
+	}
+	return nil
+}
+
+// SameRates reports whether two plans hold the same download and upload rates.
+func SameRates(aDown, aUp, bDown, bUp *float64) bool {
+	same := func(a, b *float64) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
+	return same(aDown, bDown) && same(aUp, bUp)
+}
+
+// Share is a measured rate as a percentage of a contracted one. It is false
+// when either is missing or not a usable number.
+func Share(measured, contracted *float64) (float64, bool) {
+	if measured == nil || contracted == nil {
+		return 0, false
+	}
+	m, c := *measured, *contracted
+	if math.IsNaN(m) || math.IsInf(m, 0) || m < 0 || math.IsNaN(c) || math.IsInf(c, 0) || c <= 0 {
+		return 0, false
+	}
+	return m / c * 100, true
 }
 
 type Repository interface {
-	CreateSpeedTest(context.Context, Job, int) error
+	// CreateSpeedTest returns the job as stored, with the plan snapshot and
+	// sequence the creating transaction gave it.
+	CreateSpeedTest(context.Context, Job, int) (Job, error)
 	SpeedTest(context.Context, string) (*Job, error)
 	SpeedTests(context.Context, int) ([]Job, error)
+	LatestSpeedTest(context.Context) (*Job, error)
 	ActiveSpeedTest(context.Context) (*Job, error)
 	StartSpeedTest(context.Context, string, int64) error
 	UpdateSpeedTestProgress(context.Context, string, Progress) error
@@ -119,6 +197,12 @@ type Manager struct {
 	audit  AuditFunc
 	log    *slog.Logger
 	now    func() time.Time
+	// Serialize, when set, runs each write that changes which attempt is
+	// newest or how it ended: creating a test and recording its outcome. The
+	// API sets it to the alert manager's Exclusive, so neither can commit
+	// between a below-plan evaluation reading the newest attempt and saving
+	// what it decided. Set it before the first Start.
+	Serialize func(func() error) error
 
 	mu            sync.Mutex
 	cancels       map[string]context.CancelFunc
@@ -180,10 +264,19 @@ func (m *Manager) start(ctx context.Context, acknowledged bool, reviewedPlanID s
 		Method: d.Method, Provenance: d.Provenance, Endpoint: d.Endpoint,
 		EstimatedBytes: d.EstimatedBytes, PlanID: planID, ActorAdminID: actorID,
 		ActorUsername: username, CreatedAt: m.now().UnixMilli()}
-	if err := m.repo.CreateSpeedTest(ctx, job, MaxHistory); err != nil {
+	// The store snapshots the plan in force in the creating transaction and
+	// gives the test its place in the attempt order; the response carries what
+	// was stored, as every later read does.
+	var stored Job
+	err = m.serialize(func() (err error) {
+		stored, err = m.repo.CreateSpeedTest(ctx, job, MaxHistory)
+		return err
+	})
+	if err != nil {
 		m.mu.Unlock()
 		return nil, err
 	}
+	job = stored
 	runCtx, cancel := context.WithTimeout(context.Background(), d.MaxDuration)
 	m.cancels[id] = cancel
 	started := atLeast(m.now().UnixMilli(), job.CreatedAt)
@@ -191,12 +284,11 @@ func (m *Manager) start(ctx context.Context, acknowledged bool, reviewedPlanID s
 		cancel()
 		delete(m.cancels, id)
 		m.mu.Unlock()
-		if finishErr := m.repo.FinishSpeedTest(context.Background(), id, "failed", Measurement{},
-			"could not begin speed test: "+err.Error(),
-			atLeast(m.now().UnixMilli(), job.CreatedAt), MaxHistory); finishErr == nil {
-			if stored, readErr := m.repo.SpeedTest(context.Background(), id); readErr == nil {
-				m.emitBackground("speedtest.failure", "error", *stored)
-			}
+		if finishErr := m.serialize(func() error {
+			return m.repo.FinishSpeedTest(context.Background(), id, "failed", Measurement{},
+				"could not begin speed test: "+err.Error(), m.now().UnixMilli(), MaxHistory)
+		}); finishErr == nil {
+			m.emitOutcome(id)
 		}
 		return nil, err
 	}
@@ -253,26 +345,46 @@ func (m *Manager) run(ctx context.Context, job Job, complete func()) {
 }
 
 func (m *Manager) finish(job Job, result Measurement, runErr error) {
-	state, detail, severity, event := "completed", "", "info", "speedtest.complete"
+	state, detail := "completed", ""
 	if runErr != nil {
-		state, detail, severity, event = "failed", runErr.Error(), "error", "speedtest.failure"
-		if detail == "cancelled by operator" {
-			severity, event = "warning", "speedtest.cancelled"
-		}
+		state, detail = "failed", runErr.Error()
 	}
-	floors := []int64{job.CreatedAt}
-	if job.StartedAt != nil {
-		floors = append(floors, *job.StartedAt)
-	}
-	finished := atLeast(m.now().UnixMilli(), floors...)
-	if err := m.repo.FinishSpeedTest(context.Background(), job.ID, state, result, detail,
-		finished, MaxHistory); err != nil {
+	// The clock as read: the store keeps it as the measured finish and lifts
+	// only the schema's finished_at to the creation time if the clock stepped
+	// back during the test.
+	if err := m.serialize(func() error {
+		return m.repo.FinishSpeedTest(context.Background(), job.ID, state, result, detail,
+			m.now().UnixMilli(), MaxHistory)
+	}); err != nil {
 		m.log.Error("could not persist speed-test outcome", "job", job.ID, "err", err)
 		return
 	}
-	if stored, err := m.repo.SpeedTest(context.Background(), job.ID); err == nil && stored != nil {
-		m.emitBackground(event, severity, *stored)
+	m.emitOutcome(job.ID)
+}
+
+func (m *Manager) serialize(fn func() error) error {
+	if m.Serialize == nil {
+		return fn()
 	}
+	return m.Serialize(fn)
+}
+
+// emitOutcome audits a test's committed outcome. The store decides it: a
+// cancellation it accepted wins over a runner that finished or failed
+// meanwhile, so the event is read back rather than assumed.
+func (m *Manager) emitOutcome(id string) {
+	stored, err := m.repo.SpeedTest(context.Background(), id)
+	if err != nil || stored == nil {
+		return
+	}
+	severity, event := "info", "speedtest.complete"
+	if stored.State == "failed" {
+		severity, event = "error", "speedtest.failure"
+		if stored.Error != nil && *stored.Error == CancelledByOperator {
+			severity, event = "warning", "speedtest.cancelled"
+		}
+	}
+	m.emitBackground(event, severity, *stored)
 }
 
 func (m *Manager) Cancel(ctx context.Context, id string) (*Job, error) {
@@ -282,7 +394,7 @@ func (m *Manager) Cancel(ctx context.Context, id string) (*Job, error) {
 	m.mu.Lock()
 	cancel := m.cancels[id]
 	if cancel != nil {
-		m.cancelReasons[id] = "cancelled by operator"
+		m.cancelReasons[id] = CancelledByOperator
 	}
 	m.mu.Unlock()
 	if cancel != nil {
@@ -308,6 +420,12 @@ func (m *Manager) List(ctx context.Context, limit int) ([]Job, *Job, error) {
 	}
 	active, err := m.repo.ActiveSpeedTest(ctx)
 	return jobs, active, err
+}
+
+// Latest returns the newest attempt in any state, read at once; nil when no
+// test exists. The below-plan alert uses it so no attempt is skipped.
+func (m *Manager) Latest(ctx context.Context) (*Job, error) {
+	return m.repo.LatestSpeedTest(ctx)
 }
 
 // Close cancels all active work and waits up to timeout. A false result means
