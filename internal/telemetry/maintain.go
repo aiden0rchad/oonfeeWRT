@@ -78,7 +78,8 @@ func NewMaintainer(db *store.DB, samples *Store, log *slog.Logger) *Maintainer {
 }
 
 // Run ticks until the context is cancelled, then performs one final flush of
-// every completed window. The window still in progress stays in memory and is
+// every completed window, plus the poll outcomes of the window in progress
+// (Store.FlushAtExit). The rest of that window stays in memory and is
 // discarded with the process: persisting it under the canonical bucket key
 // would let the next process overwrite it with a different partial aggregate.
 func (m *Maintainer) Run(ctx context.Context) {
@@ -105,7 +106,7 @@ func (m *Maintainer) Tick(ctx context.Context) { m.tick(ctx, false) }
 
 func (m *Maintainer) tick(ctx context.Context, final bool) {
 	now := m.now()
-	rows := m.flush(ctx, now)
+	rows := m.flush(ctx, now, final)
 	if final {
 		if lost := m.pendingRows(); lost > 0 {
 			m.Log.Error("telemetry rollups that could not be written are lost with the process", "rows", lost)
@@ -156,12 +157,17 @@ func (m *Maintainer) tick(ctx context.Context, final bool) {
 	}
 }
 
-func (m *Maintainer) flush(ctx context.Context, at time.Time) []Rollup {
+func (m *Maintainer) flush(ctx context.Context, at time.Time, final bool) []Rollup {
 	if m.Lifecycle != nil {
 		m.Lifecycle.Lock()
 		defer m.Lifecycle.Unlock()
 	}
-	rows := m.Samples.Flush(at)
+	var rows []Rollup
+	if final {
+		rows = m.Samples.FlushAtExit(at)
+	} else {
+		rows = m.Samples.Flush(at)
+	}
 	if len(rows) > 0 {
 		m.pending = append(m.pending, unwrittenFlush{rows: toStoreRows(rows)})
 	}
@@ -253,7 +259,7 @@ func toStoreRows(rows []Rollup) []store.RollupRow {
 		out = append(out, store.RollupRow{
 			DeviceID: r.DeviceID, Kind: string(r.Kind), Key: r.Key,
 			TS: r.TS, Avg: r.Avg, Min: r.Min, Max: r.Max, Cnt: r.Cnt,
-			PollFirst: r.PollFirst, PollLast: r.PollLast,
+			PollFirst: r.PollFirst, PollLast: r.PollLast, RunStart: r.RunStart,
 		})
 	}
 	return out

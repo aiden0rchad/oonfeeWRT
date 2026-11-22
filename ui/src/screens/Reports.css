@@ -1,20 +1,70 @@
 /* Reports (design direction section 2): no hero and no cards. The period and
    its caveats in two lines, then the five metrics on the shared table. */
 .reports-context { display: grid; gap: var(--space-1); min-width: 0; margin-top: calc(var(--space-3) * -1); }
-.reports-period { min-width: 0; margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-medium); line-height: var(--leading-sm); overflow-wrap: anywhere; }
+/* Font-relative leading (20 px at 13 px), so enlarged text keeps its line spacing instead of overlapping. */
+.reports-period { min-width: 0; margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-medium); line-height: calc(20 / 13); overflow-wrap: anywhere; }
 /* Two separate caveats: a wider gap rather than a separator that could end a line on its own. */
-.reports-page .reports-context .insights-caveat { margin-top: 0; column-gap: var(--space-4); }
+.reports-page .reports-context .insights-caveat { margin-top: 0; column-gap: var(--space-4); line-height: calc(20 / 13); }
+/* Each caveat phrase moves whole to the next line, and wraps inside itself only when it is wider than a line
+ * (320 px at 200 % text). */
+.reports-page .reports-context .insights-caveat > .reports-nowrap { white-space: normal; }
+/* Phone lists: a peak's number keeps the primary tone, its unit the secondary one, as in the table. */
+.reports-routers .dg[data-mode='list'] td[data-slot='fact'] .quantity-value { color: var(--text-primary); }
 
 .reports-page { max-width: 880px; }
-.reports-value, .reports-coverage, .reports-prior-coverage { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.reports-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.reports-coverage, .reports-prior-coverage { font-variant-numeric: tabular-nums; }
+.reports-interval { color: var(--text-secondary); }
+.reports-detail { white-space: normal; }
 .reports-muted { color: var(--text-muted); }
 .reports-nowrap { white-space: nowrap; }
 
-/* Five rows, not a long list: line two may wrap, so both periods' coverage stays whole at 320 px. */
-.reports-page .dg[data-mode='list'] .dg-table tr[data-row] { height: auto; grid-template-rows: 20px auto; }
+/* Line one may grow too: with enlarged text its lines keep font-relative leading instead of overlapping. */
+.reports-page .dg[data-mode='list'] .dg-table tr[data-row] { height: auto; min-height: 56px; grid-template-rows: auto auto; }
+.reports-page .dg[data-mode='list'] td > .dg-cell { height: auto; line-height: calc(20 / 13); }
+.reports-page .dg[data-mode='list'] td[data-slot='face'] > .dg-cell { white-space: normal; overflow-wrap: anywhere; }
 .reports-page .dg[data-mode='list'] td[data-slot='fact'] { max-width: none; }
-.reports-page .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { height: auto; white-space: normal; }
+.reports-page .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { height: auto; white-space: normal; line-height: calc(16 / 12); }
 .reports-page .dg[data-mode='list'] td[data-slot='fact']:last-child { grid-column: 2 / 4; }
 .reports-failed { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-secondary); }
-/* A narrow cell beside a long Change label: wrap the coverage words rather than clip them. */
+/* A narrow cell beside a long Change label, or a table cell at 200 % text: wrap the coverage words, the count pair
+ * included, rather than clip them. */
+.reports-page .dg td .reports-coverage .reports-nowrap, .reports-page .dg td .reports-prior-coverage .reports-nowrap,
 .reports-page .dg[data-mode='list'] td[data-slot='fact'] .reports-nowrap { white-space: normal; }
+/* A value and its unit stay joined by a no-break space, but in a fixed-width table cell at 200 % text the unit may
+ * drop below the value rather than be clipped. At normal size both fit on one line. */
+.reports-page .dg[data-mode='table'] .reports-value .quantity { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; }
+
+/* Table rows (720 px and wider), for the same reason: cells keep font-relative leading and wrap rather than clip,
+ * so no figure, coverage count or interval length is cut short at 200 % text. Rows wrap to their own heights
+ * (rowsWrap on the router grid). Group headers grow with their text. */
+.reports-page .dg[data-mode='table'] td { line-height: calc(20 / 13); white-space: normal; }
+.reports-page .dg[data-mode='table'] td > .dg-cell { height: auto; white-space: normal; text-overflow: clip; overflow-wrap: anywhere; }
+.reports-page .dg .dg-table tr.dg-group > td { height: auto; }
+.reports-page .dg .dg-table tr.dg-group .dg-cell { height: auto; line-height: calc(16 / 12); white-space: normal; }
+
+/* Router list rows: the detail and the coverage each take a whole line of their own, so a long availability detail
+ * never squeezes the coverage into fragments beside it. */
+.reports-routers .dg[data-mode='list'] .dg-table tr[data-row] { grid-template-rows: auto auto auto; }
+.reports-routers .dg[data-mode='list'] td[data-slot='fact'] { grid-column: 1 / -1; max-width: none; }
+.reports-routers .dg[data-mode='list'] td[data-slot='fact']:last-child { grid-row: 3; grid-column: 1 / -1; }
+
+/* Routers: the same table, one group per router, under a section heading like the Statistics sections. */
+.reports-routers { display: grid; gap: var(--space-3); min-width: 0; margin-top: var(--space-3); }
+.reports-routers h2 { margin: 0; color: var(--text-primary); font-size: var(--text-md); font-weight: var(--weight-semibold); line-height: var(--leading-md); }
+.reports-page .reports-routers .insights-caveat { margin-top: 0; line-height: calc(20 / 13); }
+.reports-router-notes { display: grid; gap: var(--space-1); min-width: 0; }
+.reports-router-notes p { margin: 0; }
+.reports-select-control { display: grid; gap: var(--space-2); justify-self: start; width: min(100%, 280px); min-width: 0; }
+.reports-select-control > span { color: var(--text-secondary); font-size: var(--text-xs); font-weight: var(--weight-medium); }
+.reports-select-control select {
+  width: 100%; min-height: 32px; padding: 0 28px 0 var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-2);
+  background: var(--surface-0); color: var(--text-primary); font: inherit; font-size: var(--text-sm);
+}
+.reports-select-control select:disabled { color: var(--text-muted); }
+@media (pointer: coarse) {
+  .reports-select-control select { min-height: 44px; }
+}
+/* The WAN table's empty state is one sentence: it does not keep the shared 144 px block and push the router
+ * figures below the first screen. The router grid's own states are untouched. */
+.reports-page > .dg .dg-state { min-height: 0; padding-block: var(--space-3); }

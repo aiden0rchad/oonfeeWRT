@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 	"github.com/aiden0rchad/oonfeewrt/internal/discovery"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
 	"github.com/aiden0rchad/oonfeewrt/internal/ubus"
@@ -20,16 +21,18 @@ import (
 // credential to unseal, and a trust-on-first-use certificate pin that is not
 // written back is not a pin at all.
 func (d *Daemon) Connect(ctx context.Context, dev *store.Device) (*ubus.Client, error) {
+	// Every failure before the login request is the controller's own: the
+	// router was not asked, so a poll it ends records no availability.
 	if dev == nil {
-		return nil, fmt.Errorf("daemon: no device")
+		return nil, collector.NotAsked(fmt.Errorf("daemon: no device"))
 	}
 	if !dev.Adopted() {
-		return nil, fmt.Errorf("daemon: device %s (%s) is not adopted; there is no "+
-			"controller credential for it yet", dev.Name, dev.MAC)
+		return nil, collector.NotAsked(fmt.Errorf("daemon: device %s (%s) is not adopted; there is no "+
+			"controller credential for it yet", dev.Name, dev.MAC))
 	}
 	user, pass, err := d.Keys.OpenCredential(dev.MAC, dev.CredEnc)
 	if err != nil {
-		return nil, err
+		return nil, collector.NotAsked(err)
 	}
 
 	https := dev.Scheme == "https"

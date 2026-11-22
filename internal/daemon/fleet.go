@@ -90,9 +90,11 @@ func (d *Daemon) target(dev *store.Device) collector.Target {
 			// Re-read the row each time: the address, the certificate pin and
 			// the credential can all have changed since the collector started,
 			// and a stale copy would keep dialling somewhere that has moved.
+			// A failure here, before anything is sent, is the controller's
+			// own and says nothing about the router (collector.NotAsked).
 			fresh, err := d.Store.DeviceByMAC(ctx, mac)
 			if err != nil {
-				return nil, err
+				return nil, collector.NotAsked(err)
 			}
 			return d.Connect(ctx, fresh)
 		},
@@ -302,10 +304,9 @@ func (d *Daemon) sink() collector.Sink {
 	return collector.SinkFunc(func(ctx context.Context, s collector.Snapshot) {
 		if s.WANOnly || s.LogOnly {
 			// A minute auxiliary poll carries no fresh uptime, load, clients or
-			// topology. Consume only the payloads explicitly marked present.
-			if s.WANOnly {
-				d.Samples.Observe(ctx, s)
-			}
+			// topology. Consume only the payloads explicitly marked present;
+			// telemetry also records whether the router answered it.
+			d.Samples.Observe(ctx, s)
 			if s.LogOnly && s.LogsFresh {
 				if err := logs.record(ctx, s.DeviceID, s.At, s.LogEpoch, s.Logs); err != nil {
 					d.Log.Error("could not ingest auxiliary OpenWrt log page", "device", s.MAC, "err", err)
@@ -349,6 +350,8 @@ func (d *Daemon) sink() collector.Sink {
 				}
 				_ = d.Store.SetLastSeen(ctx, id, s.At.Unix(), "backoff")
 			}
+			// Telemetry records only that the router did not answer.
+			d.Samples.Observe(ctx, s)
 			// The station cache and the vitals are not replaced by a failed
 			// poll, so their radio claims would otherwise outlive the evidence.
 			// The live channel is told too: an open panel otherwise keeps its

@@ -1,6 +1,6 @@
 import type {
   Client, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow,
-  PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadiosResponse, RadioScanBSS, Series, Site, SpeedTestCollection,
+  PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadiosResponse, RadioScanBSS, ReportFigure, RouterReport, Series, Site, SpeedTestCollection,
   RoamingAP, RoamingStatusResult, TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
 } from '../lib/api'
 import demoScans from './radioScans.json'
@@ -111,6 +111,56 @@ export function series(kind: string, deviceID: number, key: string, from: number
     points.push({ ts, avg, min: avg < 0 ? avg - spread : Math.max(0, avg - spread), max: avg + spread, cnt: hourly ? 360 : 30 })
   }
   return { device_id: deviceID, kind, key, resolution: hourly ? '1h' : '5m', points }
+}
+
+/** When the demo controller began recording polls: earlier periods show the start of history, not an outage. */
+export const demoPollHistoryStart = Math.floor((demoSeconds - 20 * day) / 3600) * 3600
+
+function reportFigure(kind: string, deviceID: number, key: string, from: number, to: number, step: number): ReportFigure {
+  const start = Math.ceil(from / step) * step
+  const end = Math.floor(to / step) * step
+  let observed = 0, samples = 0, weighted = 0, peak: number | null = null
+  for (let ts = start; ts + step <= end; ts += step) {
+    if (Math.floor(ts / step) % 211 === 0) continue
+    if (deviceID === 4 && ts + step > demoSeconds - offlineFor) continue
+    const cnt = step === 3600 ? 60 : 5
+    const avg = kind === 'poll_round_trip_ms' ? 38 + deviceID * 9 + Math.sin(ts / 3600 + deviceID) * 6 : metricValue(kind, ts, deviceID, key)
+    observed++
+    samples += cnt
+    weighted += avg * cnt
+    peak = Math.max(peak ?? avg, avg * 1.06)
+  }
+  return { average: samples ? weighted / samples : null, peak, observed, expected: Math.max(0, (end - start) / step), samples, interval_seconds: step }
+}
+
+/** GET /reports/routers for the demo: the Lab switch stopped answering `offlineFor` ago, and one five-minute window
+ *  in 211 is a controller gap (no poll), which lowers coverage and never availability. Availability counts five-minute
+ *  windows at either resolution, as the controller does. */
+export function routerReport(from: number, to: number): RouterReport {
+  assertRange(from, to)
+  const step = to - from > 7 * day ? 3600 : 300
+  const window = 300
+  const end = Math.floor(to / step) * step
+  return { from, to, resolution: step === 3600 ? '1h' : '5m', bucket_seconds: step, history_start: demoPollHistoryStart,
+    routers: [...devices].sort((a, b) => a.name.localeCompare(b.name)).map((device) => {
+      const since = Math.max(Math.ceil(from / step) * step, Math.floor(demoPollHistoryStart / step) * step)
+      const windowsSince = Math.max(Math.ceil(from / step) * step, Math.floor(demoPollHistoryStart / window) * window)
+      let observed = 0, silent = 0, polls = 0
+      for (let ts = windowsSince; ts + window <= end; ts += window) {
+        if (Math.floor(ts / window) % 211 === 0) continue
+        observed++
+        polls += 5
+        if (device.id === 4 && ts + window > demoSeconds - offlineFor) silent++
+      }
+      return { device_id: device.id, name: device.name, adopted_at: device.adopted_at!, paused_at: null,
+        availability: { value: observed ? (observed - silent) / observed : null, observed, expected: Math.max(0, (end - windowsSince) / window),
+          interval_seconds: window, polls, answered: polls - silent * 5, silent: step === window ? silent : null },
+        poll_round_trip_ms: reportFigure('poll_round_trip_ms', device.id, '', since, to, step),
+        memory_pct: reportFigure('sys_mem_pct', device.id, '', from, to, step),
+        interfaces: catalog(device.id).series.iface_rx_bps.map((key) => ({ key,
+          rx_bps: reportFigure('iface_rx_bps', device.id, key, from, to, step), tx_bps: reportFigure('iface_tx_bps', device.id, key, from, to, step) })),
+      }
+    }) }
 }
 
 export function catalog(id: number): { series: Record<string, string[]> } {

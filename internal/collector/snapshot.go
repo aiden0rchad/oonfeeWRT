@@ -1,6 +1,8 @@
 package collector
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -72,6 +74,14 @@ type Snapshot struct {
 	// Duration above remains the complete externally visible diagnostic.
 	busyDuration      time.Duration
 	busyDurationKnown bool
+	// pacedWait is the deliberate wait asked for in the batch (the gateway
+	// WAN probe's ping spacing) and completedWait the part of it whose call
+	// decoded; PollRoundTrip takes them out.
+	pacedWait     time.Duration
+	completedWait time.Duration
+	// replied is set when the router returned the poll's batch, whatever each
+	// call inside it said. Outcome reads it.
+	replied bool
 
 	// Err is set when the poll as a whole failed — unreachable, not logged in,
 	// transport error. Every other field is then meaningless.
@@ -316,6 +326,94 @@ func (s *Snapshot) OK() bool { return s.Err == nil }
 
 // Complete reports a poll where every call also succeeded.
 func (s *Snapshot) Complete() bool { return s.Err == nil && len(s.Degraded) == 0 }
+
+// PollOutcome says what one poll tells about the router's availability.
+type PollOutcome int
+
+const (
+	// PollNotMade: the controller never put the question to the router (it
+	// could not prepare the poll, or cut it short itself). It says nothing
+	// about the router and is recorded as no poll at all.
+	PollNotMade PollOutcome = iota
+	// PollUnanswered: the controller asked and the router did not return the
+	// batch (no connection, TLS or login failure, timeout, transport error).
+	PollUnanswered
+	// PollAnswered: the router returned the batch, full or auxiliary, even
+	// when calls inside it were refused or unreadable. That is a router that
+	// is up; Devices may still call it unreachable for a refused system.info,
+	// which is a different question (can the controller read it).
+	PollAnswered
+)
+
+// ErrNotAsked marks a failure before anything was sent to the router: a
+// database read, a credential that would not unseal. Wrap with NotAsked.
+var ErrNotAsked = errors.New("collector: the router was not asked")
+
+// NotAsked marks err as a failure of the controller's own preparation, so
+// the poll it ended counts as PollNotMade. The message is err's unchanged.
+func NotAsked(err error) error { return notAsked{err} }
+
+type notAsked struct{ err error }
+
+func (e notAsked) Error() string   { return e.err.Error() }
+func (e notAsked) Unwrap() []error { return []error{ErrNotAsked, e.err} }
+
+// Outcome classifies the poll for availability. A poll the controller cut
+// short itself (its poller stopping, pausing or removing the device) failed
+// with context.Canceled, which the transport attaches when the request or
+// its response read fails under a cancelled context (ubus.Client). The cause
+// is judged where the poll failed, never from the poller's state afterwards,
+// so a refusal that completed just before a shutdown is still unanswered.
+func (s *Snapshot) Outcome() PollOutcome {
+	switch {
+	case s.Err == nil || s.replied:
+		return PollAnswered
+	case errors.Is(s.Err, context.Canceled) || errors.Is(s.Err, ErrNotAsked):
+		return PollNotMade
+	}
+	return PollUnanswered
+}
+
+// wanSpreadLimit bounds how far apart the WAN probe's replies may be for
+// PollRoundTrip to take the probe out of a batch's duration.
+const wanSpreadLimit = 2 * time.Millisecond
+
+// PollRoundTrip is the controller-to-router poll round trip of a full poll
+// the router answered: from sending the batch to its answer, on the
+// controller's clock. It is the network both ways plus the router's work on
+// the batch, so it is never called latency (D26): that word belongs to the
+// gateway's WAN probe alone. A failed or auxiliary poll (a different,
+// smaller request) has none.
+//
+// A gateway's full poll may carry the WAN probe. BusyBox ping sends at a
+// fixed spacing and ends when the last outstanding reply arrives, so the
+// probe took the spacing plus somewhere between its fastest and slowest
+// reply; which one, the summary does not say. The round trip takes out the
+// spacing and the midpoint of the two, so it is off by at most half their
+// spread, and only when the probe decoded, lost nothing and its replies lay
+// within wanSpreadLimit: a lost reply makes ping wait out its timeout, and a
+// wide spread leaves too much of the WAN in the figure.
+func (s *Snapshot) PollRoundTrip() (time.Duration, bool) {
+	if s.Err != nil || s.WANOnly || s.LogOnly || s.AnsweredBy.IsZero() || s.Duration < 0 {
+		return 0, false
+	}
+	if s.pacedWait == 0 {
+		return s.Duration, true
+	}
+	w := s.WAN
+	if s.completedWait != s.pacedWait || w == nil || w.LossPct != 0 || w.LatencyMS == nil || !w.spreadKnown {
+		return 0, false
+	}
+	ms := func(v float64) time.Duration { return time.Duration(v * float64(time.Millisecond)) }
+	if ms(w.maxMS-w.minMS) > wanSpreadLimit {
+		return 0, false
+	}
+	rtt := s.Duration - s.pacedWait - ms((w.minMS+w.maxMS)/2)
+	if rtt <= 0 {
+		return 0, false
+	}
+	return rtt, true
+}
 
 // Degradation is one call that failed within a poll.
 //

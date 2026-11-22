@@ -38,6 +38,10 @@ type WANProbe struct {
 	Up        bool
 	LossPct   float64
 	LatencyMS *float64
+	// The fastest and slowest reply, when spreadKnown; the poll round trip
+	// of a batch carrying the probe needs them (Snapshot.PollRoundTrip).
+	minMS, maxMS float64
+	spreadKnown  bool
 }
 
 // takeWANProbe is both the gateway/cadence gate and the attempt stamp. Stamping
@@ -92,6 +96,7 @@ func (p *poller) pollWAN(ctx context.Context, client *ubus.Client, target Target
 		snap.Err = err
 		return snap
 	}
+	snap.replied = true
 	if len(results) != 1 {
 		snap.Err = fmt.Errorf("collector: WAN probe returned %d results for 1 call", len(results))
 		return snap
@@ -214,6 +219,7 @@ func parseWANProbe(raw json.RawMessage) (WANProbe, error) {
 		return WANProbe{}, fmt.Errorf("wan probe: invalid timing summary")
 	}
 	probe.LatencyMS = &average
+	probe.minMS, probe.maxMS, probe.spreadKnown = minimum, maximum, true
 	return probe, nil
 }
 

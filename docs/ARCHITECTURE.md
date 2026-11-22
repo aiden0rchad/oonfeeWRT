@@ -569,6 +569,41 @@ acknowledgement and rollback boundary as controller-owned sections.
   first deletes any rollups left under its reused id. A device's removal
   deletes its rollups in the inventory transaction and its waiting rows with
   it. Hourly rows carry no span.
+- **Poll outcome and round trip (two telemetry kinds, no schema change):** every poll the collector
+  put to the router, full or auxiliary, writes one `poll_answered` point: 1
+  when the router returned the batch (even if calls inside it were refused
+  or unreadable), 0 when it did not (no connection, TLS or login failure,
+  timeout). A full answered poll also writes `poll_round_trip_ms`, the
+  batch's controller-to-router round trip, less the WAN probe's ping spacing
+  and the midpoint of its fastest and slowest reply when the probe rode in
+  the batch, decoded, lost nothing and its replies lay within 2 ms of each
+  other; otherwise none. It is never called latency: that word is the
+  gateway WAN probe's alone. A poll the controller never made writes nothing:
+  one it could not prepare (a database read or a credential that would not
+  unseal, marked `collector.NotAsked`) or cut short itself (its poller's
+  context cancelled by shutdown, pause or removal, judged when the poll
+  failed). So a window with no `poll_answered` row is one in which the
+  controller made no poll: a gap, never router downtime. Each flush also
+  writes `poll_window_answered`, one row per window holding that window's
+  answered share, so the hourly fold averages windows, not polls. The final
+  flush at shutdown also writes the open window's `poll_answered`, which the
+  next process's row for that window merges with by poll span. A device's
+  first window in a process (`RunStart`, per device, so another router's
+  earlier outcome cannot hide it) is kept only to merge into the previous
+  run's row; after a crash, which lost the earlier polls, the window stays a
+  gap rather than being scored on the polls after the crash alone.
+  `GET /api/v1/reports/routers` reads availability in five-minute windows at
+  either resolution, only from windows that have a row, each weighted once
+  (backoff polls an unanswering router less often, and poll weighting would
+  shrink its outage), and expects windows only from the router's adoption,
+  up to the controller's clock, and from `history_start`
+  (`store.PollHistoryStart`): the earliest poll outcome window still stored
+  for any device, the day the kind shipped on a controller that has kept its
+  routers. It is read from the rollups, so it needs no schema change: to the
+  minute while the five-minute row is retained (14 days), then the hour that
+  held it, which counts that hour's earlier windows as unpolled. Removing
+  every router polled on the first day moves it to the earliest window of a
+  router still adopted.
 - **Time series**: a dedicated rollup schema in the same SQLite file for v1
   (see §5). Graduate to VictoriaMetrics only if you exceed ~50 devices.
 - **Secrets**: Argon2id derives a key-encryption key from the operator
@@ -1317,6 +1352,7 @@ GET    /api/v1/devices/:id/capabilities/lldp ← durable install/configuration s
 POST   /api/v1/devices/:id/capabilities/lldp ← plan, diagnose, install, configure or remove under action-specific acknowledgements
 GET    /api/v1/clients                     ?presence=&connection=&band=2g|5g|6g|unknown&scope=&mac=  ← each wireless row may carry `band`: the one BSS reporting it in the current poll, joined interface → radio inventory; when an online client has none, `band_unknown` says why (`no_live_association`, `incomplete_read`, `ambiguous`, `unjoined`, `expired`); facets include `band`. `mac` scopes rows, facets and total to that one client (any other value than a 48-bit MAC is a 400)
 GET    /api/v1/clients/:mac/observability  ?from=<ms>&to=<ms>
+GET    /api/v1/reports/routers             ?from=<s>&to=<s>  ← per adopted router over complete intervals up to the controller's clock: availability (mean answered share of the five-minute windows the controller polled it in, at either resolution, with the raw poll tally beside it), poll round trip, memory and per-interface traffic (every interface with history retained from before the period's end), each with observed/expected intervals and their length; `history_start` = earliest poll outcome window still stored (`store.PollHistoryStart`). Unpolled windows lower coverage, never availability
 GET    /api/v1/site                        ← desired state + effective zones[]
 POST   /api/v1/site/networks[/{id}]        ← desired state only
 POST   /api/v1/site/zones/{name}           ← {"forward_to":[...]}; desired state only

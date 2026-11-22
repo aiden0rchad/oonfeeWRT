@@ -349,6 +349,15 @@ for (const width of [320, 1280]) {
     await page.getByRole('button', { name: '30 days', exact: true }).click()
     await expect(page).toHaveURL(/\/reports\?range=30d$/)
     for (const name of metrics) await expect(row(name)).toContainText('719 / 720 intervals')
+    // Every router figure carries its own coverage; the polling gap lowers coverage, not availability. Availability
+    // counts five-minute windows at either resolution; the other figures use the period's (1 h at 30 days).
+    const routers = page.getByRole('region', { name: 'Routers' })
+    await expect(routers.getByRole('row', { name: /^Availability\b/ })).toContainText('8,638 / 8,640 × 5\u00a0min')
+    for (const name of ['Poll round trip', 'Memory in use', 'Receive on wan', 'Send on wan']) {
+      await expect(routers.getByRole('row', { name: new RegExp(`^${name}\\b`) })).toContainText('718 / 720 × 1\u00a0h')
+    }
+    await expect(routers.getByRole('row', { name: /^Availability\b/ }).locator('.reports-value')).toHaveText('99.99%')
+    await expect(routers).not.toContainText(/latency/i)
     const exportButton = page.getByRole('button', { name: 'Export CSV' })
     await expect(exportButton).toBeEnabled()
     const downloadPromise = page.waitForEvent('download')
@@ -999,6 +1008,28 @@ function statisticsSeries(url: URL) {
   return { device_id: deviceID, kind, key, resolution, points }
 }
 
+/** GET /reports/routers: one router whose controller had a two-interval polling gap and one interval the router
+ *  did not answer, so coverage and availability differ. */
+function routerReportFixture(url: URL) {
+  const from = Number(url.searchParams.get('from'))
+  const to = Number(url.searchParams.get('to'))
+  const step = to - from > 7 * 24 * 60 * 60 ? 3600 : 300
+  const expected = Math.floor(to / step) - Math.ceil(from / step)
+  const observed = expected - 2
+  const figure = (average: number, peak: number) => ({ average, peak, observed, expected, samples: observed * 5, interval_seconds: step })
+  const windows = Math.floor(to / 300) - Math.ceil(from / 300)
+  return {
+    from, to, resolution: step === 3600 ? '1h' : '5m', bucket_seconds: step, history_start: from - 86_400,
+    routers: [{
+      device_id: 1, name: 'Gateway', adopted_at: from - 86_400, paused_at: null,
+      availability: { value: (windows - 3) / (windows - 2), observed: windows - 2, expected: windows, interval_seconds: 300,
+        polls: (windows - 2) * 5, answered: (windows - 3) * 5, silent: step === 300 ? 1 : null },
+      poll_round_trip_ms: figure(41.5, 230), memory_pct: figure(61.2, 64),
+      interfaces: [{ key: 'wan', rx_bps: figure(1_250_000, 1_500_000), tx_bps: figure(340_000, 420_000) }],
+    }],
+  }
+}
+
 async function installControllerFixture(
   page: Page,
   topologyResponse: unknown = topology,
@@ -1133,7 +1164,7 @@ async function installControllerFixture(
       ? options.statistics
         ? statisticsSeries(url)
         : { device_id: 7, kind: path.split('/').at(-1), key: 'radio0', resolution: '5m', points: [] }
-      : responses[path]
+      : path === '/api/v1/reports/routers' ? routerReportFixture(url) : responses[path]
     if (route.request().method() !== 'GET' || body === undefined) {
       unexpectedRequests.push(`${route.request().method()} ${path}`)
       await route.fulfill({ status: 500, json: { error: `unmocked fixture route: ${path}` } })

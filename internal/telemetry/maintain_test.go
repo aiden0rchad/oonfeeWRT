@@ -97,6 +97,89 @@ func TestFinalFlushPersistsCompletedBucketsWithoutWritingCurrentPartial(t *testi
 	}
 }
 
+// A restart inside a window. Graceful: four answered polls, the restart, then
+// one unanswered poll in the same window is 4 of 5 answered, not 0 of 1, and
+// the window, written by two flushes, is still one window with one share, so
+// the hourly fold neither counts it twice nor weights it by flushes; the rest
+// of the open window is still not written early. Abrupt (the process killed
+// before its final flush): the four answers are lost, and the window is a
+// gap, never 0 of 1 scored on the poll after the restart alone.
+func TestARestartInsideAWindowKeepsThePollOutcomesBeforeIt(t *testing.T) {
+	const bucket = int64(1_787_000_100) // a five-minute boundary
+	for name, graceful := range map[string]bool{"graceful": true, "abrupt": false} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			db, deviceID := openMaintainerDB(t)
+			quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+			before := New(Options{Window: 5 * time.Minute})
+			if err := before.SetPollGeneration(1); err != nil {
+				t.Fatal(err)
+			}
+			// Running since the window before, so this window is not its first.
+			before.Observe(ctx, snapshot(deviceID, bucket-200, 900))
+			for i := int64(0); i < 4; i++ {
+				before.Observe(ctx, snapshot(deviceID, bucket+10+30*i, 1_000+30*i))
+			}
+			if graceful {
+				m := NewMaintainer(db, before, quiet)
+				m.Now = func() time.Time { return time.Unix(bucket+130, 0) }
+				m.tick(ctx, true)
+			}
+
+			after := New(Options{Window: 5 * time.Minute})
+			if err := after.SetPollGeneration(2); err != nil {
+				t.Fatal(err)
+			}
+			unanswered := snapshot(deviceID, bucket+200, 0)
+			unanswered.Err = errors.New("dial tcp: connection refused")
+			after.Observe(ctx, unanswered)
+			after.Observe(ctx, snapshot(deviceID, bucket+320, 0))
+			m := NewMaintainer(db, after, quiet)
+			m.Now = func() time.Time { return time.Unix(bucket+610, 0) }
+			m.Tick(ctx)
+
+			window := func(start int64) map[Kind]store.ObservabilityRollup {
+				rows, _, _, err := db.QueryObservabilityRollups(ctx, store.ObservabilityRollupQuery{
+					DeviceIDs: []int64{deviceID},
+					Kinds:     []string{string(KindPollAnswered), string(KindPollWindowAnswered), string(KindMemPct)},
+					From:      start * 1000, To: (start + 300) * 1000,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := map[Kind]store.ObservabilityRollup{}
+				for _, row := range rows {
+					got[Kind(row.Kind)] = row
+				}
+				return got
+			}
+			got := window(bucket)
+			if !graceful {
+				if r, ok := got[KindPollAnswered]; ok {
+					t.Fatalf("window cut by a crash was scored: %+v, want a gap", r)
+				}
+				if r, ok := got[KindPollWindowAnswered]; ok {
+					t.Fatalf("window cut by a crash was counted: %+v, want a gap", r)
+				}
+				if r := window(bucket + 300)[KindPollAnswered]; r.Cnt != 1 || r.Avg != 1 {
+					t.Fatalf("the window after the restart = %+v, want its one answered poll", r)
+				}
+				return
+			}
+			if r := got[KindPollAnswered]; r.Cnt != 5 || r.Avg != 0.8 || r.Min != 0 || r.Max != 1 {
+				t.Fatalf("poll outcomes across the restart = %+v, want 4 of 5 answered", r)
+			}
+			if r := got[KindPollWindowAnswered]; r.Cnt != 1 || r.Avg != 0.8 || r.Min != 0.8 || r.Max != 0.8 {
+				t.Fatalf("window row across the restart = %+v, want one window, 4 of 5 answered", r)
+			}
+			if r, ok := got[KindMemPct]; ok {
+				t.Fatalf("memory of the open window was written at exit: %+v", r)
+			}
+		})
+	}
+}
+
 // bucketRecords reads the device's stored poll record and memory row for the
 // bucket starting at bucket (Unix seconds), by kind.
 func bucketRecords(t *testing.T, db *store.DB, deviceID, bucket int64) map[Kind]store.ObservabilityRollup {

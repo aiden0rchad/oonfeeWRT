@@ -6,8 +6,9 @@ Reports was introduced in v0.1.6. The screenshot was captured on 12 September
 from a development network.
 :::
 
-Reports turns retained WAN observations into a readable review. Use it to
-compare recent conditions, share a CSV summary, and see whether enough evidence
+Reports turns retained WAN observations and per-router poll records into a
+readable review. Use it to compare recent conditions, see how often each router
+answered the controller, share a CSV summary, and see whether enough evidence
 exists to support a conclusion. Use [Statistics](./statistics.md) for detailed
 time-series exploration.
 
@@ -76,16 +77,80 @@ two differently named interfaces are the same WAN. A gateway or route change
 can therefore produce a gap in the prior period. If an interface key cannot be
 proved, throughput is unavailable even when ICMP history exists.
 
+## Routers
+
+Below the WAN summaries, **Routers** lists every adopted router with these
+figures, each beside its own observed / expected intervals:
+
+| Figure | Meaning | Does not prove |
+| --- | --- | --- |
+| Availability | The average answered share of the five-minute windows in which the controller polled the router; each polled window counts once, however many polls it held, at every period length | That the router stayed up between polls, or that its clients had service |
+| Poll round trip | Time from the controller sending a poll to the router's answer: the network both ways plus the router's own work | Internet latency; only the gateway's WAN probe is called latency |
+| Memory in use | Sample-weighted memory use the router reported | Memory pressure between polls |
+| Receive / Send on an interface | Observed rate on each stored interface, never summed (a bridge and its members carry the same bytes) | Billed usage or per-client totals |
+
+**What counts as an answer.** A poll is answered when the router returns it,
+even if it refuses or garbles some of the questions inside (the router is up;
+what it let the controller read is a separate question). It is unanswered when
+no reply came back: no connection, a failed login, a reset connection or a
+timeout. A poll the controller could not prepare (a database or credential
+failure on its own side) or cut short itself is not counted at all.
+
+**Time the controller did not poll is a gap, not an outage.** When the
+controller was stopped or restarting, or polling of a router was paused, it
+recorded nothing for that time. Those intervals lower coverage and never lower
+availability. Only a poll the router failed to answer counts against it. A
+window split by a controller restart still counts once, with the polls from
+both sides of the restart. The window in which the controller came back from a
+crash, whose earlier polls were lost with the process, is left as a gap rather
+than scored on the polls after the crash alone.
+
+Availability shows 100.00% only when every poll was answered and 0% only when
+none was; a share that would round onto either shows as `>99.99%` or `<0.01%`.
+
+Availability and poll round trip are recorded from the version that added them
+onward, and count from the earliest poll record kept, which the section shows;
+time in the selected period before it is not counted. On a controller that has
+kept its routers that is the day recording began: after 14 days it is shown to
+the hour, and if every router polled on the first day has since been removed it
+moves to the first poll of a router still adopted. A router adopted during the
+period is counted from its adoption. Every interface with history retained from
+before the end of the period is listed, observed or not; one first seen after
+the period is not.
+
+With two or more routers, the **Router** picker shows one router at a time. The
+choice is kept in the page link, and the export then writes only that router's
+figures beside the WAN summaries.
+
 ## Export and sharing
 
-CSV contains metric names, units, gateway name, UTC window boundaries,
-sample-weighted averages, sample counts, and coverage for both periods. It does
-not export router credentials or client MAC lists. Gateway names may still
-identify your environment, so review the file before sharing it publicly.
+CSV contains metric names, units, the gateway or router name (`source`), UTC
+window boundaries, the value, how it was aggregated, sample counts and
+coverage, for both periods of the WAN summaries and for the selected period of
+each router figure. The columns:
+
+- `value`: the figure in `unit`. Its `aggregation` column says how it was
+  averaged: `sample-weighted mean` for the WAN summaries, memory, traffic and
+  poll round trip; `mean of the answered share of each polled 5-minute window`
+  for availability.
+- `observed_intervals` / `expected_intervals`: the coverage, counted in
+  intervals of `interval_seconds` (300 for availability at every period length;
+  the report's own resolution, 300 or 3600, for the other figures). The
+  `previous_` columns hold the same for the prior period of the WAN summaries.
+- `samples`: the stored samples behind the value; for availability, the polls.
+- `interface`: the interface of a traffic figure.
+
+It does not export router credentials or client MAC lists. Gateway and router
+names may still identify your environment, so review the file before sharing it
+publicly. A text value starting with `=`, `+`, `-` or `@` is prefixed with `'`
+so a spreadsheet does not run it as a formula.
 
 Blank CSV values mean unavailable. They must not be imported as zero when
 building a spreadsheet or downstream dashboard. Export is disabled when no
-usable metric is present or the requested period/refresh has not finished.
+usable metric is present or the requested period/refresh has not finished. The
+button names what the file will hold: **Export CSV** for both parts, **Export
+WAN CSV** or **Export router CSV** when only one part has rows (no adopted
+router, a failed router report, or every WAN request failed).
 
 ## If the report is empty
 

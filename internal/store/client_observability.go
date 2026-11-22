@@ -40,6 +40,9 @@ type ObservabilityRollupQuery struct {
 	Key       *string
 	From      int64 // Unix milliseconds, inclusive.
 	To        int64 // Unix milliseconds, exclusive.
+	// Hourly forces the hourly table: for a range that begins before
+	// five-minute retention ends, where that table can no longer answer whole.
+	Hourly bool
 }
 
 // ClientIncidentWindow says one device was on a client's observed topology
@@ -77,7 +80,7 @@ func (db *DB) QueryObservabilityRollups(ctx context.Context, q ObservabilityRoll
 
 	table := "rollup_5m"
 	resolution, bucketMS = "5m", observabilityFiveMinuteMS
-	if q.To-q.From > 7*24*60*60*1000 {
+	if q.Hourly || q.To-q.From > 7*24*60*60*1000 {
 		table, resolution, bucketMS = "rollup_1h", "1h", observabilityHourlyMS
 	}
 	// The response timeline begins at the first complete stored bucket start in

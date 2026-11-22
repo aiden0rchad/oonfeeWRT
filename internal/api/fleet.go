@@ -530,6 +530,7 @@ func (s *Server) handleDeviceSeries(w http.ResponseWriter, r *http.Request) {
 		telemetry.KindRadioNoise, telemetry.KindRadioRetryDelta,
 		telemetry.KindRadioTXFailDelta, telemetry.KindRadioSignalAvg, telemetry.KindRadioClients,
 		telemetry.KindSiteWANLatency, telemetry.KindSiteWANLoss, telemetry.KindSiteWANUp,
+		telemetry.KindPollAnswered, telemetry.KindPollRoundTrip,
 	}
 	out := map[string][]string{}
 	for _, k := range kinds {
@@ -596,7 +597,7 @@ func knownKind(k string) bool {
 		telemetry.KindRadioNoise, telemetry.KindRadioRetryDelta,
 		telemetry.KindRadioTXFailDelta, telemetry.KindRadioSignalAvg, telemetry.KindRadioClients,
 		telemetry.KindSiteWANLatency, telemetry.KindSiteWANLoss,
-		telemetry.KindSiteWANUp:
+		telemetry.KindSiteWANUp, telemetry.KindPollAnswered, telemetry.KindPollRoundTrip:
 		return true
 	}
 	return false

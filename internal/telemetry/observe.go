@@ -11,13 +11,23 @@ import (
 // the controller keeps is produced here and nowhere else, so "where does this
 // number come from" has exactly one answer.
 //
-// A failed poll contributes nothing and — importantly — does NOT reset any
-// counter baseline. A missed poll is a gap, not a restart: the next successful
-// poll computes its rate over the longer interval, which is the correct average
-// for the time that actually passed. Rebasing on every hiccup would silently
-// drop a sample each time the network stuttered.
+// Every poll the controller put to the router, full or auxiliary, first
+// records whether the router answered it (poll_answered, from
+// collector.Snapshot.Outcome: a returned batch is an answer even when calls
+// in it were refused), and a full answered poll its round trip. That is the
+// whole of what a failed poll contributes, and — importantly — it does NOT
+// reset any counter baseline. A missed poll is a gap, not a restart: the
+// next successful poll computes its rate over the longer interval, which is
+// the correct average for the time that actually passed. Rebasing on every
+// hiccup would silently drop a sample each time the network stuttered.
+//
+// A poll the controller never made records nothing at all: one it could not
+// prepare (a database or credential failure before anything was sent), or
+// cut short itself by stopping, restarting or pausing the device. Counting
+// it as unanswered would turn a controller event into router downtime.
 func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
-	if !snap.OK() {
+	outcome := snap.Outcome()
+	if outcome == collector.PollNotMade {
 		return
 	}
 	ts := snap.At.Unix()
@@ -32,9 +42,24 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 	// marker's span covers every poll behind the inputs written with it.
 	s.beginPollLocked()
 	defer func() { s.poll = 0 }()
+	if _, seen := s.firstWindow[dev]; !seen {
+		window := int64(s.opts.Window.Seconds())
+		s.firstWindow[dev] = ts - ((ts%window)+window)%window
+	}
 
 	gauge := func(kind Kind, key string, v float64) {
 		s.appendLocked(SeriesKey{DeviceID: dev, Kind: kind, Key: key}, ts, v)
+	}
+	answered := 0.0
+	if outcome == collector.PollAnswered {
+		answered = 1
+	}
+	gauge(KindPollAnswered, "", answered)
+	if rtt, ok := snap.PollRoundTrip(); ok {
+		gauge(KindPollRoundTrip, "", float64(rtt.Microseconds())/1000)
+	}
+	if !snap.OK() {
+		return
 	}
 	observeWAN := func() {
 		if snap.WAN == nil {
@@ -50,7 +75,9 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 			gauge(KindSiteWANLatency, "", *snap.WAN.LatencyMS)
 		}
 	}
-	if snap.WANOnly {
+	// An auxiliary poll carries no full-poll state: only its WAN probe, when
+	// it ran one, is a measurement (collector.Snapshot.WANOnly).
+	if snap.WANOnly || snap.LogOnly {
 		observeWAN()
 		return
 	}

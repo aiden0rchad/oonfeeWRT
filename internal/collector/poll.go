@@ -68,6 +68,7 @@ func (snap *Snapshot) setBusyDuration(completedWait time.Duration) {
 	}
 	snap.busyDuration = busy
 	snap.busyDurationKnown = true
+	snap.completedWait = completedWait
 }
 
 func degradationCause(err error, status ubus.Status) DegradationCause {
@@ -133,6 +134,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 	}
 	calls := p.buildCalls(tier, ifaces, modes)
 	for _, spec := range calls {
+		snap.pacedWait += spec.adaptiveWait
 		if spec.radioInventory {
 			snap.radioInventoryAsked = true
 		}
@@ -166,6 +168,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 	snap.Duration = end.Sub(start)
 	if err == nil {
 		snap.AnsweredBy = end
+		snap.replied = true
 	}
 	if !end.Before(start) {
 		snap.RouterClockAt = start.Add(end.Sub(start) / 2)
@@ -313,6 +316,7 @@ func (p *poller) pollAux(ctx context.Context, c *ubus.Client, target Target,
 		snap.Err = err
 		return snap
 	}
+	snap.replied = true
 	if len(results) != len(calls) {
 		snap.Err = fmt.Errorf("collector: auxiliary poll returned %d results for %d calls",
 			len(results), len(calls))

@@ -91,15 +91,16 @@ func TestAPollThatLostAReadingIsDroppedWhole(t *testing.T) {
 	s.Observe(ctx, noMemory(30, 120))
 	s.Observe(ctx, noMemory(40, 130))
 	s.Observe(ctx, noMemory(70, 160))
-	// Device 2: a WAN-only poll that a full ring evicts, beside a full poll
-	// in the same window that loses nothing.
+	// Device 2: WAN-only polls that a full ring evicts, beside a later full
+	// poll in the same window that loses nothing. Every poll writes
+	// poll_answered, so the evicted ones are the oldest of all five.
 	wan := func(ts int64) collector.Snapshot {
 		return collector.Snapshot{DeviceID: 2, At: at(ts), WANOnly: true, WAN: &collector.WANProbe{Up: true}}
 	}
-	s.Observe(ctx, snapshot(2, 15, 100))
-	for _, ts := range []int64{16, 17, 18, 19} {
+	for _, ts := range []int64{15, 16, 17, 18} {
 		s.Observe(ctx, wan(ts))
 	}
+	s.Observe(ctx, snapshot(2, 19, 100))
 	rows := s.Flush(at(130))
 	byKind := map[Kind]Rollup{}
 	for _, row := range rows {

@@ -433,6 +433,57 @@ export interface Series {
   points: Point[]
 }
 
+/** One stored series over a report period (GET /reports/routers). Average and peak are null, never 0, when no
+ *  interval was observed; observed and expected count intervals of `interval_seconds`, the report's resolution. */
+export interface ReportFigure {
+  average: number | null
+  peak: number | null
+  observed: number
+  expected: number
+  samples: number
+  interval_seconds: number
+}
+
+/** The router's availability: the mean, five-minute window by window, of the share of that window's polls the router
+ *  answered, over the windows the controller polled it in. A window with no poll is not expected-and-missed downtime: it
+ *  lowers `observed` and leaves `value` alone. Observed and expected count five-minute windows at either resolution. */
+export interface ReportAvailability {
+  /** 0..1, each observed window weighted once; null when none was observed. */
+  value: number | null
+  observed: number
+  expected: number
+  interval_seconds: number
+  /** The raw tally beside it. */
+  polls: number
+  answered: number
+  /** Observed windows in which no poll was answered; null at the hourly resolution. */
+  silent: number | null
+}
+
+export interface RouterReportRow {
+  device_id: number
+  name: string
+  adopted_at: number
+  paused_at: number | null
+  availability: ReportAvailability
+  /** The controller-to-router poll round trip, in milliseconds. Never called latency. */
+  poll_round_trip_ms: ReportFigure
+  memory_pct: ReportFigure
+  /** One entry per interface with retained history, never summed (a bridge and its members carry the same bytes). */
+  interfaces: Array<{ key: string; rx_bps: ReportFigure; tx_bps: ReportFigure }>
+}
+
+export interface RouterReport {
+  from: number
+  to: number
+  resolution: '5m' | '1h'
+  bucket_seconds: number
+  /** Start of the earliest poll record still stored, the day recording began on a controller that has kept its
+   *  routers: availability and round trip begin here. Null when none is stored. */
+  history_start: number | null
+  routers: RouterReportRow[]
+}
+
 export interface EventRow {
   /** Stable database identity used by keyset paging and detail lookup. */
   ID: number
@@ -2558,6 +2609,7 @@ export const api = {
     return get<EventPage>(`/events?${q}`)
   },
   eventDetail: (id: number) => get<EventRow>(`/events/${id}`),
+  routerReport: (from: number, to: number) => get<RouterReport>(`/reports/routers?from=${from}&to=${to}`),
   stats: (kind: string, deviceID: number, key: string, from: number, to: number) =>
     get<Series>(
       `/stats/${kind}?device_id=${deviceID}&key=${encodeURIComponent(key)}` +

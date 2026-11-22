@@ -82,6 +82,29 @@ const (
 	// recorded a different series would pass as one poll that recorded both.
 	KindPollRadioSplit Kind = "poll_radio_split"
 
+	// One point per poll the controller put to the device, full or
+	// auxiliary: 1 when the router returned the batch, 0 when it did not.
+	// Key empty. A bucket's count is the polls the controller made in it; a
+	// bucket with no row is one in which the controller made none (stopped,
+	// restarting, paused, quiesced for an apply), which is a gap and never
+	// downtime. A poll the controller never made writes nothing
+	// (collector.PollNotMade, Store.Observe).
+	KindPollAnswered Kind = "poll_answered"
+	// Derived by the store (store.DB.WriteRollups), one row per five-minute
+	// window with a poll_answered row: the share of that window's polls
+	// answered, count 1, taken from the stored row after every flush into the
+	// window has merged, so a restart inside a window still makes one window.
+	// The hourly fold then averages windows, not polls, and counts the
+	// windows the controller polled in; folding poll_answered itself would
+	// weight by polls, and backoff polls a router that stopped answering less
+	// often, which would shrink its outage. Never produced in this package.
+	KindPollWindowAnswered Kind = "poll_window_answered"
+	// The controller-to-router poll round trip of each full poll the router
+	// answered, in milliseconds (collector.Snapshot.PollRoundTrip). It is
+	// the network both ways plus the router's work on the batch: never
+	// "latency", a word kept for the gateway's WAN probe (D26).
+	KindPollRoundTrip Kind = "poll_round_trip_ms"
+
 	// Site-wide WAN health. Key is empty; the selected gateway is provenance in
 	// the sample/query response rather than an interface-name identity.
 	KindSiteWANLatency Kind = "site_wan_latency_ms"
@@ -137,6 +160,13 @@ type Rollup struct {
 	// part: one that lost a reading to a full ring is dropped whole (Flush).
 	PollFirst int64
 	PollLast  int64
+	// RunStart marks a poll_answered window this process began polling in
+	// part-way through: the polls before its first one may be a previous
+	// run's, and a run that crashed never stored them. store.WriteRollups
+	// keeps such a row only to merge it into the previous run's (a graceful
+	// exit writes its open window, FlushAtExit); with none stored the window
+	// would be scored on this run's polls alone, so it stays a gap.
+	RunStart bool
 }
 
 // Options tune the store.
@@ -211,18 +241,25 @@ type Store struct {
 	// only while a reading of it is still in a ring (Flush), so the list is
 	// bounded by the rings, even with a clock that never reaches its window.
 	evicted map[uint32]struct{}
+
+	// firstWindow is, per device, the start of the window this process
+	// observed that device's first poll outcome in (Rollup.RunStart). Per
+	// device, not per process: one router's slow first poll can finish after
+	// another's outcome has already opened the next window.
+	firstWindow map[int64]int64
 }
 
 // New returns an empty Store.
 func New(opts Options) *Store {
 	return &Store{
-		opts:     opts.withDefaults(),
-		series:   map[SeriesKey]*ring{},
-		counters: map[SeriesKey]*counterState{},
-		ratios:   map[SeriesKey]*ratioState{},
-		quality:  map[stationQualityKey]stationQualityState{},
-		reboots:  map[int64]*rebootState{},
-		evicted:  map[uint32]struct{}{},
+		opts:        opts.withDefaults(),
+		series:      map[SeriesKey]*ring{},
+		counters:    map[SeriesKey]*counterState{},
+		firstWindow: map[int64]int64{},
+		ratios:      map[SeriesKey]*ratioState{},
+		quality:     map[stationQualityKey]stationQualityState{},
+		reboots:     map[int64]*rebootState{},
+		evicted:     map[uint32]struct{}{},
 	}
 }
 
@@ -309,8 +346,21 @@ func (s *Store) ForgetDevice(deviceID int64) {
 // Only completed windows: the one `now` falls inside is still filling, and
 // emitting it would write a partial average that a later flush could not
 // correct without a read-modify-write on every tick.
-func (s *Store) Flush(now time.Time) []Rollup {
+func (s *Store) Flush(now time.Time) []Rollup { return s.flush(now, false) }
+
+// FlushAtExit is the final flush of a process that is stopping. It drains
+// what Flush does and also the poll outcomes (poll_answered) of the window
+// still filling, so a restart inside a window does not leave that window
+// scored on the polls after the restart alone. Those rows carry their poll
+// span, so the next process's row for the window merges with them
+// (store.WriteRollups). Every other series' open window is still discarded:
+// a reading without a poll identity (a bare Gauge) would be replaced, not
+// merged.
+func (s *Store) FlushAtExit(now time.Time) []Rollup { return s.flush(now, true) }
+
+func (s *Store) flush(now time.Time, exiting bool) []Rollup {
 	cutoff := now.Truncate(s.opts.Window).Unix()
+	window := int64(s.opts.Window.Seconds())
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -322,9 +372,16 @@ func (s *Store) Flush(now time.Time) []Rollup {
 
 	var out []Rollup
 	for k, r := range s.series {
-		rolled := r.drain(cutoff, int64(s.opts.Window.Seconds()), s.pollBase, s.evicted)
+		until := cutoff
+		if exiting && k.Kind == KindPollAnswered {
+			until = cutoff + window
+		}
+		rolled := r.drain(until, window, s.pollBase, s.evicted)
 		for _, w := range rolled {
 			w.SeriesKey = k
+			if first, seen := s.firstWindow[k.DeviceID]; seen {
+				w.RunStart = k.Kind == KindPollAnswered && w.TS == first
+			}
 			out = append(out, w)
 		}
 		if len(rolled) > 0 {

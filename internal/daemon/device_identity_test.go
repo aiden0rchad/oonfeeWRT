@@ -40,12 +40,12 @@ func TestWANOnlySnapshotDoesNotMutateFullPollState(t *testing.T) {
 		t.Fatal("WAN-only probe changed live client state")
 	}
 	rows := d.Samples.Flush(time.Unix(600, 0))
-	if len(rows) != 3 {
+	if len(rows) != 4 {
 		t.Fatalf("WAN-only daemon path emitted non-WAN telemetry: %+v", rows)
 	}
 	for _, row := range rows {
 		switch row.Kind {
-		case telemetry.KindSiteWANUp, telemetry.KindSiteWANLoss, telemetry.KindSiteWANLatency:
+		case telemetry.KindSiteWANUp, telemetry.KindSiteWANLoss, telemetry.KindSiteWANLatency, telemetry.KindPollAnswered:
 		default:
 			t.Fatalf("WAN-only daemon path emitted %s", row.Kind)
 		}
