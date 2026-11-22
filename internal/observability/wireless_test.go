@@ -14,6 +14,8 @@ func TestParseWirelessLog(t *testing.T) {
 		{"phy0-ap1: AP-STA-CONNECTED AA:BB:CC:11:22:33", WirelessConnect, "phy0-ap1"},
 		{"phy0-ap1: STA aa:bb:cc:11:22:33 IEEE 802.11: disassociated", WirelessDisconnect, "phy0-ap1"},
 		{"phy1-ap1: FT authentication completed for STA aa:bb:cc:11:22:33", WirelessFT, "phy1-ap1"},
+		{"hostapd: phy0-ap1: AP-STA-CONNECTED aa:bb:cc:11:22:33 auth_alg=ft", WirelessConnect, "phy0-ap1"},
+		{"hostapd: AP-STA-DISCONNECTED aa:bb:cc:11:22:33", WirelessDisconnect, ""},
 	}
 	for _, tc := range tests {
 		got, ok := ParseWirelessLog(tc.message)
@@ -21,8 +23,17 @@ func TestParseWirelessLog(t *testing.T) {
 			t.Fatalf("%q => %+v,%v", tc.message, got, ok)
 		}
 	}
-	if _, ok := ParseWirelessLog("hostapd: driver initialized"); ok {
-		t.Fatal("unrelated line parsed as a station event")
+	for _, message := range []string{
+		"hostapd: driver initialized",
+		// Another producer quoting a station line is not hostapd's evidence.
+		"dnsmasq: AP-STA-DISCONNECTED aa:bb:cc:11:22:33",
+		"logger: hostapd: phy0-ap1: AP-STA-CONNECTED aa:bb:cc:11:22:33",
+		"netifd: phy0-ap1: STA aa:bb:cc:11:22:33 IEEE 802.11: associated",
+		"dropbear: left session for aa:bb:cc:11:22:33 after FT",
+	} {
+		if got, ok := ParseWirelessLog(message); ok {
+			t.Fatalf("%q parsed as a station event: %+v", message, got)
+		}
 	}
 }
 
@@ -45,21 +56,171 @@ func TestAssociationCorrelatorConnectDisconnectRoam(t *testing.T) {
 	}
 }
 
+// Followed live, a client that joins another access point while still
+// associated to the first roamed, however long it stayed: the first one's
+// departure is logged only later, on inactivity, and is then ignored.
+func TestAssociationCorrelatorTakesMakeBeforeBreakAsARoam(t *testing.T) {
+	c := NewAssociationCorrelator()
+	mac := "aa:bb:cc:11:22:33"
+	c.Observe(1, 1_000, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy0-ap0"})
+	roam, ok := c.Observe(2, 1_000+3_600_000, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy1-ap0"})
+	if !ok || roam.Action != WirelessRoam || roam.From.DeviceID != 1 || roam.To.DeviceID != 2 {
+		t.Fatalf("roam=%+v,%v", roam, ok)
+	}
+	if late, ok := c.Observe(1, 1_000+3_900_000, WirelessLog{Action: WirelessDisconnect, MAC: mac, Iface: "phy0-ap0"}); ok || late.IgnoredReason == "" {
+		t.Fatalf("late disconnect=%+v,%v", late, ok)
+	}
+	// Away for longer than the window after a logged disconnect: a new connection.
+	c.Observe(2, 1_000+4_000_000, WirelessLog{Action: WirelessDisconnect, MAC: mac, Iface: "phy1-ap0"})
+	back, _ := c.Observe(1, 1_000+4_000_000+DefaultRoamWindowMS+1, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy0-ap0"})
+	if back.Action != WirelessConnect {
+		t.Fatalf("back=%+v", back)
+	}
+}
+
+// A real 802.11r roam (docs/evidence) logs "associated" and then
+// AP-STA-CONNECTED auth_alg=ft: the first line is the roam, the second a
+// repeat that says the roam was fast, once. The paired departure lines leave
+// one disconnect.
+func TestAssociationCorrelatorRepeatsAndLateFastTransition(t *testing.T) {
+	c := NewAssociationCorrelator()
+	mac := "aa:bb:cc:11:22:33"
+	line := func(device int64, at uint64, message string) (AssociationEvent, bool) {
+		parsed, ok := ParseWirelessLog(message)
+		if !ok {
+			t.Fatalf("unparsed %q", message)
+		}
+		return c.Observe(device, at, parsed)
+	}
+	line(1, 1_000, "hostapd: phy0-ap0: AP-STA-CONNECTED "+mac)
+	roam, _ := line(2, 10_000, "hostapd: phy1-ap0: STA "+mac+" IEEE 802.11: associated (aid 2)")
+	if roam.Action != WirelessRoam || roam.Repeat || roam.To.FastTransition {
+		t.Fatalf("roam=%+v", roam)
+	}
+	ft, _ := line(2, 10_050, "hostapd: phy1-ap0: AP-STA-CONNECTED "+mac+" auth_alg=ft")
+	if !ft.Repeat || !ft.AmendFast || ft.To.AtMS != 10_000 || !ft.To.FastTransition {
+		t.Fatalf("ft=%+v", ft)
+	}
+	again, _ := line(2, 10_100, "hostapd: phy1-ap0: AP-STA-CONNECTED "+mac+" auth_alg=ft")
+	if !again.Repeat || again.AmendFast {
+		t.Fatalf("again=%+v", again)
+	}
+	left, _ := line(2, 20_000, "hostapd: phy1-ap0: AP-STA-DISCONNECTED "+mac)
+	echo, _ := line(2, 20_001, "hostapd: phy1-ap0: STA "+mac+" IEEE 802.11: disassociated due to inactivity")
+	if left.Action != WirelessDisconnect || left.Repeat || !echo.Repeat {
+		t.Fatalf("left=%+v echo=%+v", left, echo)
+	}
+}
+
+// An attachment rebuilt after a controller restart is linked to a connect
+// elsewhere only within the roam window: the controller may not have run in
+// between, so a later join is a fresh connect.
 func TestAssociationCorrelatorDoesNotInventARoamAfterLongGap(t *testing.T) {
 	c := NewAssociationCorrelator()
 	mac := "aa:bb:cc:11:22:33"
-	c.Restore(mac, Association{DeviceID: 1, Iface: "phy0-ap0", AtMS: 1, Connected: true})
+	c.Observe(1, 1, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy0-ap0"})
+	c.MarkRestored()
 	got, ok := c.Observe(2, c.RoamWindowMS+2, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy1-ap0"})
 	if !ok || got.Action != WirelessConnect || got.From != nil {
 		t.Fatalf("got=%+v,%v", got, ok)
 	}
 }
 
+// A join at the same millisecond as a departure from another access point is
+// the roam whichever router's page is read first.
+func TestAssociationCorrelatorSameMillisecondDepartureAndJoinIsARoam(t *testing.T) {
+	mac := "aa:bb:cc:11:22:33"
+	for _, joinFirst := range []bool{false, true} {
+		c := NewAssociationCorrelator()
+		c.Observe(1, 1_000, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy0-ap0"})
+		leave := func() { c.Observe(1, 5_000, WirelessLog{Action: WirelessDisconnect, MAC: mac, Iface: "phy0-ap0"}) }
+		join := func() (AssociationEvent, bool) {
+			return c.Observe(2, 5_000, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy1-ap0"})
+		}
+		var got AssociationEvent
+		var ok bool
+		if joinFirst {
+			got, ok = join()
+			leave()
+		} else {
+			leave()
+			got, ok = join()
+		}
+		if !ok || got.Action != WirelessRoam || got.From == nil || got.From.DeviceID != 1 {
+			t.Fatalf("joinFirst=%v: got=%+v,%v", joinFirst, got, ok)
+		}
+	}
+}
+
+// Pages arrive one router at a time, so the old access point's disconnect
+// can be read before the new one's earlier connect. Within the roam window
+// that connect is the roam, from its own time; before the old attachment
+// began, or on the same router, it stays older evidence and is ignored.
+func TestAssociationCorrelatorTakesAnOvertakenConnectAsTheRoam(t *testing.T) {
+	mac := "aa:bb:cc:11:22:33"
+	setup := func() *AssociationCorrelator {
+		c := NewAssociationCorrelator()
+		c.Observe(1, 100_000, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy0-ap0"})
+		if _, ok := c.Observe(1, 130_000, WirelessLog{Action: WirelessDisconnect, MAC: mac, Iface: "phy0-ap0"}); !ok {
+			t.Fatal("disconnect not accepted")
+		}
+		return c
+	}
+	c := setup()
+	roam, ok := c.Observe(2, 125_000, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy1-ap0"})
+	if !ok || roam.Action != WirelessRoam || roam.From.DeviceID != 1 || roam.To.DeviceID != 2 || roam.To.AtMS != 125_000 {
+		t.Fatalf("overtaken connect=%+v,%v", roam, ok)
+	}
+	if c.current[mac].DeviceID != 2 || !c.current[mac].Connected {
+		t.Fatalf("current=%+v", c.current[mac])
+	}
+	for _, tc := range []struct {
+		device int64
+		at     uint64
+	}{{2, 130_000 - DefaultRoamWindowMS - 1}, {1, 125_000}} {
+		c := setup()
+		if got, ok := c.Observe(tc.device, tc.at, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy1-ap0"}); ok || got.IgnoredReason == "" {
+			t.Fatalf("device %d at %d: %+v,%v", tc.device, tc.at, got, ok)
+		}
+	}
+}
+
+// Make before break: the client joins B at 200 s while still on A, and A
+// logs its inactivity departure at 300 s. Whichever router's page is read
+// first, the join is the roam from A at 200 s.
+func TestAssociationCorrelatorMakeBeforeBreakInEitherPageOrder(t *testing.T) {
+	mac := "aa:bb:cc:11:22:33"
+	join := WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy1-ap0"}
+	leave := WirelessLog{Action: WirelessDisconnect, MAC: mac, Iface: "phy0-ap0"}
+	for _, departureFirst := range []bool{false, true} {
+		c := NewAssociationCorrelator()
+		c.Observe(1, 100_000, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy0-ap0"})
+		var roam AssociationEvent
+		if departureFirst {
+			if got, ok := c.Observe(1, 300_000, leave); !ok || got.Action != WirelessDisconnect {
+				t.Fatalf("departure=%+v,%v", got, ok)
+			}
+			roam, _ = c.Observe(2, 200_000, join)
+		} else {
+			roam, _ = c.Observe(2, 200_000, join)
+			if got, ok := c.Observe(1, 300_000, leave); ok || got.IgnoredReason == "" {
+				t.Fatalf("late departure=%+v,%v", got, ok)
+			}
+		}
+		if roam.Action != WirelessRoam || roam.From.DeviceID != 1 || roam.To.DeviceID != 2 || roam.To.AtMS != 200_000 {
+			t.Fatalf("departureFirst=%v roam=%+v", departureFirst, roam)
+		}
+		if got := c.current[mac]; got.DeviceID != 2 || !got.Connected {
+			t.Fatalf("departureFirst=%v current=%+v", departureFirst, got)
+		}
+	}
+}
+
 func TestAssociationCorrelatorCloneIsIndependent(t *testing.T) {
 	original := NewAssociationCorrelator()
-	original.Restore("aa:bb:cc:11:22:33", Association{DeviceID: 1, Connected: true})
+	original.Observe(1, 100, WirelessLog{Action: WirelessConnect, MAC: "aa:bb:cc:11:22:33", Iface: "phy0-ap0"})
 	clone := original.Clone()
-	clone.Restore("aa:bb:cc:11:22:33", Association{DeviceID: 2, Connected: true})
+	clone.Observe(2, 200, WirelessLog{Action: WirelessConnect, MAC: "aa:bb:cc:11:22:33", Iface: "phy1-ap0"})
 	if original.current["aa:bb:cc:11:22:33"].DeviceID != 1 {
 		t.Fatal("clone mutated original")
 	}
@@ -92,7 +253,7 @@ func TestAssociationCorrelatorIgnoresLateRowsWithoutRewindingState(t *testing.T)
 func TestAssociationCorrelatorDoesNotBreakEqualTimestampTiesByArrival(t *testing.T) {
 	c := NewAssociationCorrelator()
 	mac := "aa:bb:cc:11:22:33"
-	c.Restore(mac, Association{DeviceID: 2, Iface: "phy1-ap0", AtMS: 110_500, Connected: true})
+	c.Observe(2, 110_500, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy1-ap0"})
 	event, ok := c.Observe(1, 110_500, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy0-ap0"})
 	if ok || event.IgnoredReason == "" {
 		t.Fatalf("equal-timestamp conflict=%+v,%v", event, ok)
@@ -105,7 +266,7 @@ func TestAssociationCorrelatorDoesNotBreakEqualTimestampTiesByArrival(t *testing
 func TestAssociationCorrelatorIgnoresLateOldAPDisconnectAfterRoam(t *testing.T) {
 	c := NewAssociationCorrelator()
 	mac := "aa:bb:cc:11:22:33"
-	c.Restore(mac, Association{DeviceID: 2, Iface: "phy1-ap0", AtMS: 110, Connected: true})
+	c.Observe(2, 110, WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy1-ap0"})
 	event, ok := c.Observe(1, 120, WirelessLog{Action: WirelessDisconnect, MAC: mac, Iface: "phy0-ap0"})
 	if ok || event.IgnoredReason == "" {
 		t.Fatalf("old-AP disconnect=%+v,%v", event, ok)

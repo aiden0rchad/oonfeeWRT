@@ -1001,6 +1001,91 @@ func TestUrgencyAndMemoryThresholdBounds(t *testing.T) {
 	}
 }
 
+// A roam rule is filed under Wi-Fi, fires on a count above its threshold,
+// and neither missing, stale nor impossible evidence opens or resolves its
+// incident: only a fresh count back at or below the threshold does.
+func TestRoamRateRuleIsWiFiAndOnlyFreshCountsDecideIt(t *testing.T) {
+	m, _, e, now := testManager(t)
+	ctx := context.Background()
+	config := Config{Name: "Roaming", Condition: RoamRate, DeviceID: 1, Threshold: 20, HoldSeconds: 120, CooldownSeconds: 600, Urgency: DefaultUrgency(RoamRate), Enabled: true}
+	rule, err := m.SaveRule(ctx, 0, config, identityOf("fixture"))
+	if err != nil || rule.Category != CategoryWiFi || rule.Urgency != UrgencyWarning {
+		t.Fatalf("saved rule: %+v %v", rule, err)
+	}
+	// The router log is read about once a minute; each read is a new count.
+	read := func(minutes int) {
+		for range minutes {
+			*now += 60
+			e.ObservedAt = *now
+			mustTick(t, m)
+		}
+	}
+	state := func() (string, []Incident) {
+		list, _ := m.List(ctx)
+		return list.Rules[0].State, list.Incidents
+	}
+	e.MaxGap, e.MaxAge = 300, 300
+	// Missing evidence never opens an incident, however high the value.
+	e.Known, e.Value = false, 500
+	read(5)
+	if s, incidents := state(); s != "unknown" || len(incidents) != 0 {
+		t.Fatalf("missing evidence: %s %+v", s, incidents)
+	}
+	e.Known, e.Value = true, 20
+	read(3)
+	if s, _ := state(); s != "clear" {
+		t.Fatalf("a count at the threshold is not above it: %s", s)
+	}
+	e.Value = 21
+	read(3)
+	if s, incidents := state(); s != "firing" || len(incidents) != 1 || incidents[0].Category != CategoryWiFi {
+		t.Fatalf("count above the threshold for the hold: %s %+v", s, incidents)
+	}
+	// Missing, stale or negative evidence leaves the incident open. A low
+	// count from a read more than five minutes old is stale.
+	e.Known, e.Value = false, 0
+	read(2)
+	e.Known, e.ObservedAt = true, *now-roamStaleBy
+	for range 3 {
+		*now += 60
+		mustTick(t, m)
+	}
+	if s, incidents := state(); s != "unknown" || incidents[0].State != "firing" {
+		t.Fatalf("missing or stale count resolved the incident: %s %+v", s, incidents)
+	}
+	e.Value = -1
+	read(1)
+	if s, incidents := state(); s != "unknown" || incidents[0].State != "firing" {
+		t.Fatalf("negative count resolved the incident: %s %+v", s, incidents)
+	}
+	e.Value = 4
+	read(1)
+	if _, incidents := state(); incidents[0].State != "resolved" {
+		t.Fatalf("fresh low count: %+v", incidents)
+	}
+}
+
+// roamStaleBy is older than the roam rule's five-minute MaxAge.
+const roamStaleBy = 301
+
+func TestRoamRateThresholdIsAWholeCount(t *testing.T) {
+	roam := Config{Name: "Roaming", Condition: RoamRate, DeviceID: 1, Threshold: 1, HoldSeconds: 300, CooldownSeconds: 600, Urgency: UrgencyInfo}
+	for _, threshold := range []float64{1, RoamRateMax} {
+		c := roam
+		c.Threshold = threshold
+		if err := c.Validate(); err != nil {
+			t.Fatalf("%v rejected: %v", threshold, err)
+		}
+	}
+	for _, threshold := range []float64{0, 0.5, 2.5, RoamRateMax + 1} {
+		c := roam
+		c.Threshold = threshold
+		if err := c.Validate(); err == nil {
+			t.Fatalf("%v accepted", threshold)
+		}
+	}
+}
+
 // Stored five-minute buckets are published a little after they end, while
 // evaluation runs on its own minute timer. An evaluation in between still
 // sees the previous bucket, which must neither restart the hold nor bridge a

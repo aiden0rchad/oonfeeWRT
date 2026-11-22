@@ -596,6 +596,11 @@ UPDATE topology_edges
 			return fmt.Errorf("daemon: delete device %d %s: %w", id, table, err)
 		}
 	}
+	// The router's log took part in the association history up to now; the
+	// history keeps that, so removing it never turns a past gap into time away.
+	if err := store.RemoveAssociationReaderOn(ctx, tx, id, closedAt); err != nil {
+		return fmt.Errorf("daemon: end device %d log reader: %w", id, err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM devices WHERE id=?`, id); err != nil {
 		return fmt.Errorf("daemon: delete device %d: %w", id, err)
 	}

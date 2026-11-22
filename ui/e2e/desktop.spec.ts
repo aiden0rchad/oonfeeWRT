@@ -358,6 +358,16 @@ for (const width of [320, 1280]) {
     }
     await expect(routers.getByRole('row', { name: /^Availability\b/ }).locator('.reports-value')).toHaveText('99.99%')
     await expect(routers).not.toContainText(/latency/i)
+    // Availability per client: the Wi-Fi client is measured, the wired one reads Unknown and never 0 %.
+    const clients = page.getByRole('region', { name: 'Clients' })
+    await expect(clients).toContainText('90.00%')
+    await expect(clients).toContainText('Wired clients read Unknown, never away.')
+    await expectWithinMain(page, clients.getByRole('row', { name: /Desk PC/ }))
+    await expect(clients.getByText('Unknown', { exact: true })).toBeVisible()
+    const roaming = page.getByRole('region', { name: 'Roaming' })
+    await expect(roaming).toContainText('Gateway → Hall AP')
+    await expect(roaming).toContainText('3\u00a0roams')
+    await expect(roaming).not.toContainText('Retention has removed')
     const exportButton = page.getByRole('button', { name: 'Export CSV' })
     await expect(exportButton).toBeEnabled()
     const downloadPromise = page.waitForEvent('download')
@@ -1030,6 +1040,37 @@ function routerReportFixture(url: URL) {
   }
 }
 
+/** GET /reports/clients: one Wi-Fi client with a log gap (observed less than expected) and one wired client, unknown. */
+function clientReportFixture(url: URL) {
+  const from = Number(url.searchParams.get('from'))
+  const to = Number(url.searchParams.get('to'))
+  const expected = (to - from) * 1000
+  const observed = expected - 3_600_000
+  return {
+    from, to, history_start_ms: (from - 86_400) * 1000, pruned_through_ms: null, truncated: false, clients_truncated: false,
+    clients: [
+      { mac: 'aa:bb:cc:dd:ee:01', name: 'Phone', state: 'measured', availability: { value: 0.9, present_ms: observed * 0.9, absent_ms: observed * 0.1, observed_ms: observed, expected_ms: expected },
+        roams: 3, fast_roams: 1, disconnects: 2 },
+      { mac: 'aa:bb:cc:dd:ee:02', name: 'Desk PC', state: 'unknown', reason: 'No Wi-Fi association line is retained for this client',
+        availability: { value: null, present_ms: 0, absent_ms: 0, observed_ms: 0, expected_ms: expected }, roams: 0, fast_roams: 0, disconnects: 0 },
+    ],
+  }
+}
+
+/** GET /reports/roams: three roams of the one Wi-Fi client between two access points. */
+function roamReportFixture(url: URL) {
+  const from = Number(url.searchParams.get('from'))
+  const to = Number(url.searchParams.get('to'))
+  const roam = (ago: number, a: number, b: number, fast: boolean) => ({ at_ms: (to - ago) * 1000, client_mac: 'aa:bb:cc:dd:ee:01', client_name: 'Phone',
+    from_device_id: a, from_name: a === 1 ? 'Gateway' : 'Hall AP', from_iface: 'phy1-ap0', to_device_id: b, to_name: b === 1 ? 'Gateway' : 'Hall AP', to_iface: 'phy1-ap0', fast_transition: fast })
+  return {
+    from, to, history_start_ms: (from - 86_400) * 1000, pruned_through_ms: null, truncated: false, total: 3, limit: 200,
+    roams: [roam(600, 1, 2, true), roam(4_000, 2, 1, false), roam(9_000, 1, 2, false)],
+    pairs: [{ from_device_id: 1, from_name: 'Gateway', to_device_id: 2, to_name: 'Hall AP', roams: 2, fast: 1 },
+      { from_device_id: 2, from_name: 'Hall AP', to_device_id: 1, to_name: 'Gateway', roams: 1, fast: 0 }],
+  }
+}
+
 async function installControllerFixture(
   page: Page,
   topologyResponse: unknown = topology,
@@ -1164,7 +1205,9 @@ async function installControllerFixture(
       ? options.statistics
         ? statisticsSeries(url)
         : { device_id: 7, kind: path.split('/').at(-1), key: 'radio0', resolution: '5m', points: [] }
-      : path === '/api/v1/reports/routers' ? routerReportFixture(url) : responses[path]
+      : path === '/api/v1/reports/routers' ? routerReportFixture(url)
+      : path === '/api/v1/reports/clients' ? clientReportFixture(url)
+      : path === '/api/v1/reports/roams' ? roamReportFixture(url) : responses[path]
     if (route.request().method() !== 'GET' || body === undefined) {
       unexpectedRequests.push(`${route.request().method()} ${path}`)
       await route.fulfill({ status: 500, json: { error: `unmocked fixture route: ${path}` } })

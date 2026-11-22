@@ -12,6 +12,8 @@ import { useUrlFilters } from '../components/gridHooks'
 import type { RangeOption } from '../components/RangeControl'
 import { dateTime, decimal } from '../lib/format'
 import { StateLine } from './InsightsState'
+import { ClientAvailabilitySection, RoamingSection } from './ReportsClients'
+import type { ClientReportState } from './ReportsClients'
 import './Reports.css'
 
 type PeriodID = '24h' | '7d' | '30d'
@@ -64,6 +66,25 @@ export function Reports() {
     })
     return () => { active = false }
   }, [period, days, revision, end])
+
+  // Availability per client, for the same period; its rows also feed the roaming client picker.
+  const clientKey = `${period}|${revision}|${end}`
+  const [loadedClients, setClients] = useState<ClientReportState | null>(null)
+  const clients = loadedClients?.key === clientKey ? loadedClients : null
+  useEffect(() => {
+    let active = true
+    const to = end
+    const from = to - days * 86400
+    Promise.resolve().then(() => api.clientReport(from, to)).then((report) => {
+      if (report.from !== from || report.to !== to || !Array.isArray(report.clients)) {
+        throw new Error('The controller returned a different report')
+      }
+      if (active) setClients({ key: clientKey, report })
+    }).catch((e: unknown) => {
+      if (active) setClients({ key: clientKey, error: e instanceof Error ? e.message : String(e) })
+    })
+    return () => { active = false }
+  }, [days, end, clientKey])
 
   useEffect(() => {
     let active = true
@@ -269,6 +290,15 @@ export function Reports() {
             router&apos;s adoption.
           </p>
           <p>
+            <strong>Client availability is presence on Wi-Fi, read from the routers&apos; logs.</strong> A client is present from
+            the moment an access point logs it joining until one logs it leaving; a roam from one access point to another
+            is presence throughout. After a disconnect, time counts as away until the first break in any monitored
+            router&apos;s log; a fresh client event is needed after that. A log the controller could not read (the router
+            was unreachable, its log ring overflowed between reads, or it restarted) is a gap, not absence. A client with no
+            Wi-Fi association line (wired, or behind a router whose log carries none) reads Unknown. Association history is
+            kept for 30 days, at most 200,000 events, oldest removed first; a period reaching past what was removed says so.
+          </p>
+          <p>
             <strong>Traffic stays attached to its source.</strong> Download and upload use the current gateway&apos;s verified
             interface key, including for the prior period. Route or gateway changes can reduce coverage. These are observed
             rates, not billed usage or per-client totals.
@@ -343,6 +373,10 @@ export function Reports() {
         rowsWrap={(row) => `${row.router}|${row.label}|${row.shown}|${row.detail}|${row.observed}|${row.expected}|${row.intervalSeconds}`}
       />
     </section>
+
+    <ClientAvailabilitySection state={clients} from={end - days * 86400} onRetry={() => setRevision((n) => n + 1)} />
+    <RoamingSection from={end - days * 86400} to={end} revision={revision} clients={clients?.report?.clients ?? []}
+      onRetry={() => setRevision((n) => n + 1)} />
   </div>
 }
 

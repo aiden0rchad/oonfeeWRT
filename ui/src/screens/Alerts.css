@@ -55,7 +55,14 @@
  * under itself rather than being cut, so the urgency is always readable. */
 .alerts-page .dg[data-mode='list'] .dg-table tr[data-row] { grid-template-rows: auto auto; height: auto; min-height: 56px; }
 .alerts-page .dg[data-mode='list'] td > .dg-cell { height: auto; line-height: calc(20 / 13); }
-.alerts-page .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { white-space: nowrap; line-height: calc(16 / 12); }
+/* The name and the device-and-start line wrap rather than clip: on a phone with enlarged text the start time and
+ * the end of a long rule name are what tell two incidents apart. The state cell already says "awaiting evidence",
+ * so the name's own copy of it is for table rows only. */
+.alerts-page .dg[data-mode='list'] td[data-slot='face'] > .dg-cell,
+.alerts-page .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { white-space: normal; overflow-wrap: anywhere; }
+.alerts-page .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { line-height: calc(16 / 12); }
+.alerts-page .dg[data-mode='list'] td[data-slot='fact'] { max-width: none; }
+.alerts-page .dg[data-mode='list'] .alerts-name-awaiting { display: none; }
 .alerts-page .dg[data-mode='list'] td[data-slot='state'] { max-width: 45vw; white-space: normal; }
 .alerts-page .dg[data-mode='list'] td[data-slot='state'] > .dg-cell { overflow: visible; }
 .alerts-page .dg[data-mode='list'] td[data-slot='state'] .ui-status { align-items: baseline; }

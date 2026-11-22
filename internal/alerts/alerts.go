@@ -34,6 +34,18 @@ const (
 // (telemetry sys_mem_pct) with a threshold in percent.
 const MemoryUse = "memory_use"
 
+// RoamRate counts the roams to or from one access point in the last hour of
+// its router log (RoamRateWindow), read from the retained association
+// history, against a threshold in roams. The hour must lie wholly inside one
+// stretch of that log read without a break, and the access point must have
+// logged an association transition at all, or the rule is unknown.
+const (
+	RoamRate       = "roam_rate"
+	RoamRateWindow = time.Hour
+	// RoamRateMax bounds the threshold: one roam every 36 ms for an hour.
+	RoamRateMax = 100_000
+)
+
 // Urgency ranks a rule and every incident it opens (owner decision D23).
 // It changes how an incident is drawn and ordered, never the hold, cooldown
 // or evidence rules.
@@ -43,9 +55,9 @@ const (
 	UrgencyInfo     = "info"
 )
 
-// The six categories of D23. Wi-Fi, client and port have no condition yet;
-// a rule's category follows from its condition and is never chosen apart
-// from it, so a rule cannot be filed where its evidence does not come from.
+// The six categories of D23. Client and port have no condition yet; a rule's
+// category follows from its condition and is never chosen apart from it, so
+// a rule cannot be filed where its evidence does not come from.
 const (
 	CategoryDevice   = "device"
 	CategoryInternet = "internet"
@@ -59,12 +71,16 @@ const (
 // gets when it was stored before urgency existed. Speed below plan is
 // internet: it judges the line against the plan bought from the provider,
 // and the controller host is only where the test runs from, not the subject.
+// Roam rate is Wi-Fi: its subject is one access point, its evidence that
+// access point's hostapd log, and what changes it is the radio side (cell
+// overlap, transmit power, 802.11r/k/v), not any one client.
 var conditionClasses = map[string]struct{ category, urgency string }{
 	"device_offline": {CategoryDevice, UrgencyCritical},
 	"wan_latency":    {CategoryInternet, UrgencyWarning},
 	"wan_loss":       {CategoryInternet, UrgencyWarning},
 	SpeedBelowPlan:   {CategoryInternet, UrgencyWarning},
 	MemoryUse:        {CategorySystem, UrgencyWarning},
+	RoamRate:         {CategoryWiFi, UrgencyWarning},
 }
 
 // CategoryOf is the category of a condition, empty for an unknown one.
@@ -155,8 +171,13 @@ func (c Config) Validate() error {
 		if c.Threshold < 1 || c.Threshold > 100 {
 			return errors.New("below-plan threshold must be between 1 and 100 percent of the plan")
 		}
+	case RoamRate:
+		// A count fires above the threshold, so a fraction would round up.
+		if c.Threshold < 1 || c.Threshold > RoamRateMax || c.Threshold != math.Trunc(c.Threshold) {
+			return fmt.Errorf("roam threshold must be a whole number of roams from 1 to %d", RoamRateMax)
+		}
 	default:
-		return errors.New("condition must be device_offline, wan_latency, wan_loss, memory_use, or speed_below_plan")
+		return errors.New("condition must be device_offline, wan_latency, wan_loss, memory_use, roam_rate, or speed_below_plan")
 	}
 	return nil
 }
@@ -917,7 +938,7 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 		return
 	}
 	percentOnly := r.Condition == "wan_loss" || r.Condition == MemoryUse
-	if r.Condition == "device_offline" && e.Value != 0 && e.Value != 1 || (percentOnly || r.Condition == SpeedBelowPlan) && (e.Value < 0 || percentOnly && e.Value > 100) {
+	if r.Condition == "device_offline" && e.Value != 0 && e.Value != 1 || (percentOnly || r.Condition == SpeedBelowPlan || r.Condition == RoamRate) && (e.Value < 0 || percentOnly && e.Value > 100) {
 		e.Known, e.Reason = false, "The observed value is outside the condition's valid range"
 	}
 	gap := e.MaxGap

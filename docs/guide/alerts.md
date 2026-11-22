@@ -47,13 +47,14 @@ retain the controller's normal session and CSRF protections.
 | WAN latency | Internet | Warning | Greater than the configured milliseconds | Fresh, consecutive five-minute ICMP latency rollups from the currently observed managed gateway |
 | WAN loss | Internet | Warning | Greater than the configured percentage | Fresh, consecutive five-minute ICMP loss rollups from the currently observed managed gateway |
 | Memory use | System | Warning | Greater than the configured percentage of the device's memory | Fresh, consecutive, complete five-minute memory-share rollups (`sys_mem_pct`) from the selected device |
+| Frequent roaming | Wi-Fi | Warning | More than the configured whole number of roams to or from the access point in an hour | The last hour of every Wi-Fi router's log, read without a break and freshly, with no association history removed by retention inside it, from an access point that logs Wi-Fi associations |
 | Speed below plan | Internet | Warning | Below the configured percentage of the [internet plan](./dashboard.md#set-the-internet-plan) | The newest finished speed test, which must have completed, finished within the last 24 hours, and run under the plan still in force |
 
 ### Category and urgency
 
 Every rule belongs to one **category**, which follows from its condition:
-**Device**, **Internet**, **Wi-Fi**, **Client**, **Port**, or **System**. Wi-Fi,
-Client, and Port have no condition yet, so no rule is filed under them. The
+**Device**, **Internet**, **Wi-Fi**, **Client**, **Port**, or **System**. Client
+and Port have no condition yet, so no rule is filed under them. The
 Rules list is grouped by category, and both the Rules list and the open
 incidents can be filtered by category and by urgency (the filters are kept in
 the page address, for example `/alerts?urgency=critical`).
@@ -77,6 +78,11 @@ default urgency when the controller upgraded; their open incidents too.
 **Speed below plan** is filed under Internet rather than System: it is a
 measurement of the internet connection against what you pay for, even though
 the test runs from the controller host.
+
+**Frequent roaming** is filed under Wi-Fi rather than Client or Device: its subject is
+one access point, its evidence is that access point's hostapd log, and what
+changes the count is the radio side (cell overlap, transmit power, 802.11r/k/v)
+rather than any one client or the router's health.
 
 The offline timeout follows the device's effective polling interval, including
 an intentionally widened interval. Pending adoption, never-observed devices,
@@ -141,6 +147,26 @@ stored bucket that ended within the last ten minutes is read. It counts when it
 is complete, holds at least one sample and a share between 0 and 100%; when it
 does not, the rule is unknown rather than answered by an older bucket. An
 unknown reading never opens or resolves an incident.
+
+**Frequent roaming** counts the roams to or from the selected access point in the
+last hour, from the stored association history; no new router read is added. A
+roam is recorded by the access point the client joined, so the count needs the
+log of every router that logs Wi-Fi associations, not only the selected one's.
+The rule is unknown, and never opens or resolves an incident, while any of
+those logs has not been read without a break for that whole hour (it resumes an
+hour after a gap), while a newer read of one of them found its log broken or
+empty, while the newest read is more than five minutes old, for an hour after a
+Wi-Fi router is removed (its last minutes before the removal were never read),
+when retention has removed history inside the hour, or when the device has
+never logged a Wi-Fi association (a wired router, or hostapd not logging),
+since a count of zero there would prove nothing. The hour is counted in the
+controller's time, by when each roam was read, so a router clock that is off
+cannot hide a roam from it. The threshold is a whole number of roams from 1 to
+100,000.
+
+An open incident whose rule has lost its evidence stays open and reads
+**Firing, … · awaiting evidence**; its value is the one it opened with, not a
+measurement taken now.
 
 ## Understand a rule's state
 

@@ -293,6 +293,51 @@ CREATE TABLE IF NOT EXISTS ingest_cursors (
   PRIMARY KEY (device_id, source)
 ) WITHOUT ROWID;
 
+-- Association and roaming history (migration v32), kept 30 days and capped at
+-- 200,000 rows apart from the 24-hour router-log rows above. Keep in step with
+-- the table constants in schema_v32.go.
+CREATE TABLE IF NOT EXISTS association_readers (
+  id INTEGER PRIMARY KEY,
+  device_id INTEGER NOT NULL,
+  since_ms INTEGER NOT NULL,
+  wireless INTEGER NOT NULL DEFAULT 0 CHECK (wireless IN (0,1)),
+  removed_ms INTEGER,
+  CHECK (since_ms > 0 AND (removed_ms IS NULL OR removed_ms >= since_ms))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS association_readers_current ON association_readers(device_id) WHERE removed_ms IS NULL;
+CREATE TABLE IF NOT EXISTS association_coverage (
+  id INTEGER PRIMARY KEY,
+  reader_id INTEGER NOT NULL REFERENCES association_readers(id) ON DELETE CASCADE,
+  start_ms INTEGER NOT NULL,
+  end_ms INTEGER NOT NULL,
+  CHECK (start_ms > 0 AND end_ms >= start_ms)
+);
+CREATE INDEX IF NOT EXISTS association_coverage_reader ON association_coverage(reader_id, end_ms);
+CREATE TABLE IF NOT EXISTS association_events (
+  id INTEGER PRIMARY KEY,
+  at_ms INTEGER NOT NULL,
+  ingested_at INTEGER NOT NULL,
+  client_mac TEXT NOT NULL,
+  action TEXT NOT NULL CHECK (action IN ('connect','disconnect','roam')),
+  device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+  iface TEXT NOT NULL DEFAULT '',
+  from_device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+  from_iface TEXT NOT NULL DEFAULT '',
+  fast_transition INTEGER NOT NULL DEFAULT 0 CHECK (fast_transition IN (0,1)),
+  coverage_id INTEGER REFERENCES association_coverage(id) ON DELETE SET NULL,
+  from_reader_id INTEGER REFERENCES association_readers(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS association_events_time ON association_events(at_ms, id);
+CREATE INDEX IF NOT EXISTS association_events_client ON association_events(client_mac, at_ms);
+CREATE INDEX IF NOT EXISTS association_events_device ON association_events(device_id, at_ms);
+CREATE INDEX IF NOT EXISTS association_events_coverage ON association_events(coverage_id);
+CREATE INDEX IF NOT EXISTS association_events_ingested ON association_events(ingested_at);
+CREATE TABLE IF NOT EXISTS association_retention (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  pruned_through_ms INTEGER NOT NULL,
+  pruned_ingested_through_ms INTEGER NOT NULL
+);
+
 -- ===== topology history =====
 -- Stable refs, not observed interface aliases, are node identity. Managed
 -- devices use device:<inventory-mac>, which survives unadopt/re-adopt; aliases

@@ -122,6 +122,60 @@ With two or more routers, the **Router** picker shows one router at a time. The
 choice is kept in the page link, and the export then writes only that router's
 figures beside the WAN summaries.
 
+## Clients
+
+**Clients** gives each client its **availability**: the share of its coverage
+it was associated to Wi-Fi. **Coverage** is the time its presence could be read
+from the routers' logs, out of the whole period (for example
+`4 h observed of 7 d`); the rest of the period is unobserved and left out of
+availability. Beside them are its recorded roams (and how many were 802.11r
+fast transitions) and its disconnects; **Columns** adds the MAC address. On a
+phone each row says both counts, and its **Details** button shows the MAC
+address. It is
+read from the hostapd connect, disconnect and roam lines in the routers' logs,
+which the controller already reads about once a minute; nothing new is asked of
+a router.
+
+- **A roam is never time away.** A client that joins another access point, or
+  another radio of the same one, while still associated or within 30 seconds of
+  leaving the last, was present throughout. Routers' logs are read one at a
+  time, so a line one access point logged before the client's newer lines on
+  another can arrive a page later; it is kept as logged and read in time order
+  with the rest. A departure followed within 30 seconds by a join elsewhere
+  that is not a recorded roam is neither time away nor a disconnect, and the
+  seconds between are a gap; a departure followed by a return to the same
+  access point is one disconnect.
+- **A gap in the router log is a gap.** Presence counts only while that access
+  point's log was read without a break. Time away counts after a disconnect
+  only until the first break in any read router's log; after that the client's
+  whereabouts are unknown until a fresh line places it. Time when the log ring
+  overflowed between reads, a router restarted or its clock stepped back, or
+  the controller was not reading is left out of the coverage: it is never
+  counted as present or as away.
+- **Removing a router changes no past report.** Each line is tied to the log
+  that recorded it, not to the device's ID, so a removed router's part in past
+  periods stays as it was and a device later given the same ID starts afresh.
+- **Wired clients read Unknown.** A client with no Wi-Fi association line
+  retained (wired, behind a router whose log is not read, or one that has not
+  joined or left since the history began) shows **Unknown**, never 0%.
+
+Association history is kept for 30 days and at most 200,000 events, oldest
+removed first. The section says where its history starts, and when retention
+has removed history inside the selected period it says up to when; that time is
+a gap. One report lists at most 2,000 clients, those with association history
+first.
+
+## Roaming
+
+**Roaming** counts the recorded roams in the period per access-point pair and
+lists the newest 200 one by one, each with its time, the access point and
+interface left and joined, and whether hostapd logged it as a fast transition
+(a roam without that mark reads "No fast transition logged", which is not proof
+that none happened). The **Client** picker narrows both to one client that
+roamed in the period; the choice is kept in the page link. Roams arrive on the
+log-read cadence, about a minute, not the moment they happen, and a roam inside
+a break in the router log is not recorded.
+
 ## Export and sharing
 
 CSV contains metric names, units, the gateway or router name (`source`), UTC

@@ -128,6 +128,9 @@ func (m *Maintainer) tick(ctx context.Context, final bool) {
 	retention.MaxOpenWRTEventsPerDevice = 0
 	retention.MaxEvents = 0
 	retention.MaxAPITokenRequestEvents = 0
+	// PruneEvents above already applied the association bounds.
+	retention.AssociationEvents = 0
+	retention.MaxAssociationEvents = 0
 	if err := m.Store.FoldHourly(ctx, now); err != nil {
 		m.Log.Error("could not fold hourly rollups", "err", err)
 		// Pruning 5-minute rows now would delete ones that never got folded;

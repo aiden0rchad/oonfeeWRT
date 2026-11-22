@@ -4,7 +4,6 @@ import (
 	"math"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -102,14 +101,8 @@ type routerReport struct {
 // seconds). Only complete intervals inside [from, to) count, at the
 // resolution GET /api/v1/stats would answer the same range with.
 func (s *Server) handleRouterReport(w http.ResponseWriter, r *http.Request) {
-	from, fromErr := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
-	to, toErr := strconv.ParseInt(r.URL.Query().Get("to"), 10, 64)
-	if fromErr != nil || toErr != nil || from <= 0 || to <= from || to > routerReportLatest {
-		writeErr(w, http.StatusBadRequest, "from and to are required, in Unix seconds, with from before to")
-		return
-	}
-	if to-from > int64(routerReportMaxRange/time.Second) {
-		writeErr(w, http.StatusBadRequest, "range exceeds the retention window")
+	from, to, ok := reportRange(w, r, routerReportMaxRange)
+	if !ok {
 		return
 	}
 	ctx := r.Context()

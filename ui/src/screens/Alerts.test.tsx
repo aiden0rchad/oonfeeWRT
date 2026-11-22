@@ -86,6 +86,25 @@ describe('Alerts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
     await waitFor(() => expect(mocks.saveAlertRule).toHaveBeenCalledWith(expect.objectContaining({ condition: 'memory_use', threshold: 95, urgency: 'critical' }), undefined))
   })
+  it('files a roaming rule under Wi-Fi on an access point and takes only a whole number of roams', async () => {
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Rules')
+    fireEvent.click(await screen.findByRole('button', { name: 'Create rule' }))
+    fireEvent.change(await screen.findByLabelText('Rule name'), { target: { value: 'Hall roaming' } })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Condition' }), { target: { value: 'roam_rate' } })
+    expect(screen.getByText('Category: Wi-Fi, set by the condition.')).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: 'Access point' })).toBeTruthy()
+    const above = screen.getByLabelText('Above (roams in an hour)') as HTMLInputElement
+    fireEvent.change(above, { target: { value: '2.5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
+    // The field itself refuses a fraction (step 1), so the form never submits it.
+    expect(above.validity.stepMismatch).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(mocks.saveAlertRule).not.toHaveBeenCalled()
+    fireEvent.change(above, { target: { value: '40' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save rule' }))
+    await waitFor(() => expect(mocks.saveAlertRule).toHaveBeenCalledWith(expect.objectContaining({ condition: 'roam_rate', threshold: 40, urgency: 'warning', device_id: 7 }), undefined))
+  })
   it('locks every setting but Enabled while the rule has an open incident, and links to it', async () => {
     mocks.alerts.mockResolvedValue({ ...response(), evaluated_at: Date.now() / 1000, rules: [rule({ id: 1, name: 'Gateway offline', state: 'firing' })],
       incidents: [{ id: 9, rule_id: 1, rule_name: 'Gateway offline', device_id: 7, device_name: 'Gateway', condition: 'device_offline', category: 'device', urgency: 'critical', state: 'firing',
@@ -339,6 +358,46 @@ describe('Alerts', () => {
     expect(within(panel).getByText('No measurement was recorded for this incident')).toBeTruthy()
     fireEvent.click(within(panel).getByRole('button', { name: 'Open rule' }))
     await waitFor(() => expect(window.location.search).toBe('?tab=rules&rule=1'))
+  })
+  it('says an open incident whose rule lost its evidence is awaiting it, and never reads its value as measured now', async () => {
+    const reason = 'Not every Wi-Fi router\u2019s log has been read without a break for the whole last hour; existing incidents are not resolved'
+    mocks.alerts.mockResolvedValue({ ...response(), evaluated_at: Date.now() / 1000,
+      rules: [rule({ id: 1, name: 'Office roaming', condition: 'roam_rate', category: 'wifi', threshold: 5, state: 'unknown', value: null, observed_at: null, reason, open_incident_id: 9 })],
+      incidents: [{ id: 9, rule_id: 1, rule_name: 'Office roaming', device_id: 7, device_name: 'Office AP', condition: 'roam_rate', category: 'wifi', urgency: 'warning', state: 'firing',
+        started_at: Date.now() / 1000 - 3600, resolved_at: null, value: 6, delivery_state: 'sent', delivery_error: '' }] })
+    render(<Alerts devices={devices} session={session('viewer')} />)
+    const table = await screen.findByRole('table', { name: 'Open incidents' })
+    const row = within(table).getByRole('row', { name: /^Office roaming/ })
+    expect(row.textContent).toContain('awaiting evidence')
+    expect(row.textContent).toContain('6\u00a0roams/h')
+    fireEvent.click(within(table).getByText('Office roaming'))
+    await screen.findByRole('heading', { name: 'What to check' })
+    const panel = document.querySelector('.property-panel') as HTMLElement
+    expect(within(panel).getAllByText('Firing, warning · awaiting evidence').length).toBeGreaterThan(0)
+    expect(within(panel).getByText('Value when opened')).toBeTruthy()
+    expect(within(panel).getByText(`${reason}.`, { exact: false })).toBeTruthy()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Open rule' }))
+    await screen.findByText('Last evidence')
+    expect(screen.getByText('None current')).toBeTruthy()
+    expect(screen.queryByText('Not yet')).toBeNull()
+    // The incident still holds the value it opened on, so the rule says what is missing now, not "never measured".
+    expect(screen.getByText('Current value')).toBeTruthy()
+    expect(screen.getByText('Awaiting fresh evidence')).toBeTruthy()
+    expect(screen.queryByText('No measurement is recorded for this rule')).toBeNull()
+  })
+  it('says a rule that lost its evidence with no incident open is awaiting it, not that nothing was measured', async () => {
+    mocks.alerts.mockResolvedValue({ ...response(), evaluated_at: Date.now() / 1000, rules: [
+      rule({ id: 1, name: 'Office roaming', condition: 'roam_rate', category: 'wifi', threshold: 5, state: 'unknown', value: null, observed_at: null,
+        reason: 'Not every Wi-Fi router\u2019s log has been read without a break for the whole last hour', open_incident_id: null }),
+    ] })
+    render(<Alerts devices={devices} session={session()} />)
+    await openTab('Rules')
+    const table = await screen.findByRole('table', { name: 'Alert rules' })
+    fireEvent.click(within(table).getByText('Office roaming'))
+    await screen.findByText('Last evidence')
+    expect(screen.getByText('Current value')).toBeTruthy()
+    expect(screen.getByText('Awaiting fresh evidence')).toBeTruthy()
+    expect(screen.queryByText('No measurement is recorded for this rule')).toBeNull()
   })
   it('ranks open incidents by urgency in its colour, filters by urgency from the URL, and groups rules by category', async () => {
     const open = (id: number, name: string, urgency: 'critical' | 'warning' | 'info', category: 'device' | 'internet' | 'system') => ({

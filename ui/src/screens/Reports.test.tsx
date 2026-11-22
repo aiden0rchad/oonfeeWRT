@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Reports } from './Reports'
 
-const mocks = vi.hoisted(() => ({ dashboard: vi.fn(), stats: vi.fn(), routerReport: vi.fn() }))
+const mocks = vi.hoisted(() => ({ dashboard: vi.fn(), stats: vi.fn(), routerReport: vi.fn(), clientReport: vi.fn(), roamReport: vi.fn() }))
 vi.mock('../lib/api', () => ({ api: mocks }))
 
 function dashboard(key: string | null = 'observed-wan') {
@@ -42,6 +42,32 @@ async function routerRow(label: string) {
   return within(found).getAllByRole('cell').map((cell) => cell.textContent)
 }
 
+const laptop = 'aa:bb:cc:00:00:0a'
+const desk = 'aa:bb:cc:00:00:0b'
+function clientReport(from: number, to: number, overrides: Record<string, unknown> = {}) {
+  const hour = 3_600_000
+  return {
+    from, to, history_start_ms: (from - 86_400) * 1000, pruned_through_ms: null, truncated: false, clients_truncated: false,
+    clients: [
+      { mac: laptop, name: 'Laptop', state: 'measured', availability: { value: 0.75, present_ms: 3 * hour, absent_ms: hour, observed_ms: 4 * hour, expected_ms: 6 * hour },
+        roams: 5, fast_roams: 2, disconnects: 1 },
+      { mac: desk, name: 'Desk PC', state: 'unknown', reason: 'No Wi-Fi association line is retained for this client',
+        availability: { value: null, present_ms: 0, absent_ms: 0, observed_ms: 0, expected_ms: 6 * hour }, roams: 0, fast_roams: 0, disconnects: 0 },
+    ],
+    ...overrides,
+  }
+}
+function roamReport(from: number, to: number, overrides: Record<string, unknown> = {}) {
+  const roam = (at: number, fast: boolean) => ({ at_ms: at, client_mac: laptop, client_name: 'Laptop', from_device_id: 2, from_name: 'Hall AP', from_iface: 'phy1-ap0',
+    to_device_id: 3, to_name: 'Office AP', to_iface: 'phy1-ap0', fast_transition: fast })
+  return {
+    from, to, history_start_ms: (from - 86_400) * 1000, pruned_through_ms: null, truncated: false, total: 2, limit: 200,
+    roams: [roam((to - 60) * 1000, true), roam((to - 7200) * 1000, false)],
+    pairs: [{ from_device_id: 2, from_name: 'Hall AP', to_device_id: 3, to_name: 'Office AP', roams: 2, fast: 1 }],
+    ...overrides,
+  }
+}
+
 describe('Reports', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -51,6 +77,75 @@ describe('Reports', () => {
       kind, device_id, key, resolution: '5m', points: [{ ts: from, avg: 1, min: 1, max: 1, cnt: 2 }],
     }))
     mocks.routerReport.mockImplementation((from: number, to: number) => Promise.resolve(routerReport(from, to, { routers: [] })))
+    mocks.clientReport.mockImplementation((from: number, to: number) => Promise.resolve(clientReport(from, to)))
+    mocks.roamReport.mockImplementation((from: number, to: number) => Promise.resolve(roamReport(from, to)))
+  })
+  it('reads a wired client as unknown, never away, and gives each measured client its observed time', async () => {
+    render(<Reports />)
+    const table = await screen.findByRole('table', { name: 'Client availability' })
+    const cells = (name: RegExp) => within(within(table).getByRole('row', { name })).getAllByRole('cell').map((cell) => cell.textContent)
+    expect((await within(table).findAllByRole('row')).length).toBe(3)
+    expect(cells(/^Laptop/).slice(0, 5)).toEqual([`Laptop, ${laptop}`, '75.00%', '4 h observed of 7 d', '5 (2 fast)', '1'])
+    const wired = cells(/^Desk PC/)
+    expect(wired.slice(1, 4)).toEqual(['Unknown', '—', '—'])
+    expect(wired.join(' ')).not.toMatch(/0%|0\.00%/)
+    expect(screen.getByRole('region', { name: 'Clients' }).textContent).toMatch(/Wired clients read Unknown, never away/)
+    expect(screen.getByRole('region', { name: 'Clients' }).textContent).not.toMatch(/Retention has removed/)
+  })
+  it('keeps both counts on a phone row and the MAC address behind its Details disclosure', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width'), media: query, addEventListener: () => {}, removeEventListener: () => {},
+    }))
+    try {
+      render(<Reports />)
+      const table = await screen.findByRole('table', { name: 'Client availability' })
+      const laptopEl = within(table).getByRole('row', { name: /^Laptop/ })
+      const laptopRow = within(laptopEl)
+      expect(laptopEl.textContent).toMatch(/5\u00a0recorded roams \(2 fast\) · 1\u00a0disconnect/)
+      fireEvent.click(laptopRow.getByRole('button', { name: 'Details of Laptop' }))
+      const details = await screen.findByRole('dialog', { name: /Details · Laptop/ })
+      expect(within(details).getByText(laptop)).toBeTruthy()
+      // A wired client has no counts but still offers its MAC address.
+      const deskRow = within(within(table).getByRole('row', { name: /^Desk PC/ }))
+      expect(deskRow.queryByText(/recorded roam/)).toBeNull()
+      expect(deskRow.getByRole('button', { name: 'Details of Desk PC' })).toBeTruthy()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+  it('says when retention reaches into the period, and that the removed time is a gap', async () => {
+    mocks.clientReport.mockImplementation((from: number, to: number) => Promise.resolve(clientReport(from, to, { truncated: true, pruned_through_ms: (from + 3600) * 1000 })))
+    mocks.roamReport.mockImplementation((from: number, to: number) => Promise.resolve(roamReport(from, to, { truncated: true, pruned_through_ms: (from + 3600) * 1000 })))
+    render(<Reports />)
+    for (const name of ['Clients', 'Roaming']) {
+      const region = screen.getByRole('region', { name })
+      await waitFor(() => expect(region.textContent).toMatch(/Retention has removed association history up to .*; time before it is a gap, not counted as present or away\./))
+    }
+  })
+  it('lists roams per access-point pair and one by one, and narrows both to one client', async () => {
+    mocks.roamReport.mockImplementation((from: number, to: number, client: string) => Promise.resolve(roamReport(from, to, client ? {} : { total: 350 })))
+    render(<Reports />)
+    const pairs = await screen.findByRole('table', { name: 'Roams by access-point pair' })
+    expect(within(within(pairs).getByRole('row', { name: /^Hall AP → Office AP/ })).getAllByRole('cell').map((cell) => cell.textContent))
+      .toEqual(['Hall AP → Office AP', '2', '1'])
+    const timeline = screen.getByRole('table', { name: 'Roaming timeline' })
+    const kinds = within(timeline).getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell').at(-1)?.textContent)
+    expect(kinds).toEqual(['Fast transition', 'No fast transition logged'])
+    expect(screen.getByText('Newest 2 of 350')).toBeTruthy()
+    // Only clients that roamed in the period are offered.
+    const picker = await screen.findByRole('combobox', { name: 'Client' }) as HTMLSelectElement
+    await waitFor(() => expect([...picker.options].map((option) => option.textContent)).toEqual(['All clients', 'Laptop']))
+    fireEvent.change(picker, { target: { value: laptop } })
+    await waitFor(() => expect(mocks.roamReport).toHaveBeenLastCalledWith(expect.any(Number), expect.any(Number), laptop))
+    expect(window.location.search).toContain(`roamer=${encodeURIComponent(laptop)}`)
+    await waitFor(() => expect(screen.queryByText('Newest 2 of 350')).toBeNull())
+    expect(screen.getAllByText('2 roams').length).toBe(2)
+  })
+  it('reports a client report failure on its own, leaving the WAN report standing', async () => {
+    mocks.clientReport.mockRejectedValue(new Error('association history unavailable'))
+    render(<Reports />)
+    expect((await row('Average latency'))[1]).toBe('1.0\u00a0ms')
+    expect(await screen.findByText(/association history unavailable/)).toBeTruthy()
   })
   it('compares stored observations from the proven gateway without guessing an interface', async () => {
     render(<Reports />)

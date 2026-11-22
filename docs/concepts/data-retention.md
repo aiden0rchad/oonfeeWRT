@@ -158,6 +158,8 @@ evidence before MAC-targeted Preview can pass.
 | Encoded event text/detail | 64 KiB per row |
 | Closed topology intervals | 31 days |
 | Current topology intervals | Kept while active; they have no expiry timestamp |
+| Wi-Fi association and roaming transitions | 30 days, and at most 200,000 rows across the controller, oldest first |
+| Router-log read coverage (spans read without a break) | Until the span ends more than 30 days ago |
 
 When per-device or global row-count caps truncate router-log evidence, the
 controller records a continuity gap rather than making the remaining history
@@ -170,6 +172,24 @@ first/latest source evidence; similar or unrelated warnings remain individual
 rows. This bounds controller SQLite rows, not the router's own `logd` output.
 Correct the upstream IPv6/prefix-delegation configuration or disable IPv6
 service on the affected LAN to stop the message at its source.
+
+Association and roaming transitions (schema 32) are copied out of the router
+log as it is read, so they outlive the 24-hour router-log rows. Either bound
+removes the oldest router time first, and the controller records how far it has
+removed: a client or roaming report that reaches back to that point says so and
+treats the time before it as a gap, never as present or away.
+
+The 200,000-row cap has not been checked against a busy real fleet. Over 30
+days it allows about 6,667 transitions a day across the controller. The only
+real event rate measured is one six-minute router capture
+(`docs/evidence/2026-08-17-pmf-wedge.log`): 12 hostapd station lines, which
+become 7 stored transitions because hostapd logs most changes twice. The mock
+router used in development emits no hostapd events, so it sized storage, not
+the rate: on the final schema 32, 200,000 synthetic rows take about 34 MB with
+all five of their indexes (about 172 bytes a row), and pruning 10,000 rows past
+the cap took about 80 ms on a development machine.
+A fleet that roams heavily reaches the cap before 30 days, and the reports
+then say where their history starts.
 
 Also since v0.1.1, startup condenses exact matching legacy raw rows in one
 transaction before the API serves requests. It retains their original

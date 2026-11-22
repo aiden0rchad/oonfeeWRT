@@ -28,7 +28,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the migration level this build expects.
-const schemaVersion = 31
+const schemaVersion = 32
 
 // secretSchemaVersion is the one-time plaintext-to-ciphertext migration. Keep
 // it explicit: a future schema bump must never re-run it against already
@@ -53,6 +53,8 @@ var migrations = map[int][]string{
 	30: contractedPlanMigration,
 	// Headroom in the alert-state bound for categories and urgency.
 	31: alertStateHeadroomMigration,
+	// Association and roaming history kept for 30 days, with its log coverage.
+	32: associationHistoryMigration,
 	2: {
 		// The address a client was last seen at, as observed. Distinct from
 		// fixed_ip, which is a reservation an operator asked for — conflating
@@ -1678,6 +1680,14 @@ func eventInsertResult(res sql.Result) (bool, error) {
 // cursor never advances if validation or insertion of any event fails.
 func (db *DB) AppendEventsAndCursor(ctx context.Context, events []Event,
 	cursor IngestCursor) (inserted int, err error) {
+	return db.appendEventsAndCursor(ctx, events, cursor, nil)
+}
+
+// appendEventsAndCursor is AppendEventsAndCursor with a step run inside the
+// transaction before the cursor is saved; added[i] reports whether event i
+// was stored rather than ignored as replay or merged into a condition row.
+func (db *DB) appendEventsAndCursor(ctx context.Context, events []Event, cursor IngestCursor,
+	also func(context.Context, *sql.Tx, IngestCursor, []bool) error) (inserted int, err error) {
 	if len(events) > 512 {
 		return 0, errors.New("store: an ingest batch cannot exceed 512 events")
 	}
@@ -1712,6 +1722,7 @@ func (db *DB) AppendEventsAndCursor(ctx context.Context, events []Event,
 		return 0, err
 	}
 	defer stmt.Close()
+	stored := make([]bool, len(prepared))
 	for i, event := range prepared {
 		condition := event.event.Source == "openwrt-logd" && event.event.Severity == "warning" &&
 			event.event.Event == EventOpenWRTIPv6RANoDefaultRoute &&
@@ -1745,6 +1756,12 @@ func (db *DB) AppendEventsAndCursor(ctx context.Context, events []Event,
 		}
 		if added {
 			inserted++
+			stored[i] = true
+		}
+	}
+	if also != nil {
+		if err := also(ctx, tx, cursor, stored); err != nil {
+			return 0, err
 		}
 	}
 	if err := saveIngestCursorOn(ctx, tx, cursor); err != nil {
@@ -1789,35 +1806,6 @@ func (db *DB) DeviceEvents(ctx context.Context, deviceID int64, event string, li
 		  ORDER BY ts DESC, id DESC LIMIT ?`, deviceID, event, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: device events: %w", err)
-	}
-	return scanEvents(rows)
-}
-
-// LatestClientAssociationEvents returns the newest durable producer event for
-// every client that has an association-state transition. Disconnect rows are
-// deliberately returned: the restart seed must suppress a stale earlier
-// connect rather than resurrecting an association that has already ended.
-func (db *DB) LatestClientAssociationEvents(ctx context.Context) ([]Event, error) {
-	rows, err := db.sql.QueryContext(ctx, `SELECT `+eventColumns+`
-  FROM events AS current
- WHERE current.client_mac IS NOT NULL AND trim(current.client_mac) <> ''
-   AND current.source_id IS NOT NULL AND trim(current.source_id) <> ''
-   AND current.action IN ('connect','disconnect','roam')
-   AND NOT EXISTS (
-     SELECT 1 FROM ingest_cursors AS cursor
-      WHERE cursor.source = current.source
-        AND cursor.continuity_gap_at > COALESCE(current.ingested_at, current.ts * 1000)
-   )
-   AND current.id = (
-     SELECT candidate.id FROM events AS candidate
-      WHERE candidate.client_mac = current.client_mac
-        AND candidate.source_id IS NOT NULL AND trim(candidate.source_id) <> ''
-        AND candidate.action IN ('connect','disconnect','roam')
-      ORDER BY candidate.ts DESC, candidate.id DESC LIMIT 1
-   )
- ORDER BY current.client_mac, current.ts DESC, current.id DESC`)
-	if err != nil {
-		return nil, fmt.Errorf("store: latest client association events: %w", err)
 	}
 	return scanEvents(rows)
 }

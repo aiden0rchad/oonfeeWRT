@@ -1,4 +1,4 @@
-export type AlertCondition = 'device_offline' | 'wan_latency' | 'wan_loss' | 'memory_use' | 'speed_below_plan'
+export type AlertCondition = 'device_offline' | 'wan_latency' | 'wan_loss' | 'memory_use' | 'roam_rate' | 'speed_below_plan'
 /** Owner decision D23. Urgency colours and orders an incident; it never changes the hold, cooldown or evidence rules. */
 export type AlertUrgency = 'critical' | 'warning' | 'info'
 /** Owner decision D23. A rule's category follows from its condition; the server sets it. */
@@ -57,15 +57,15 @@ export function urgencyRank(value: string): number {
 
 /** The urgency a new rule starts with for each condition: what a rule stored before urgency existed migrated to. */
 export const DEFAULT_URGENCY: Record<AlertCondition, AlertUrgency> = {
-  device_offline: 'critical', wan_latency: 'warning', wan_loss: 'warning', memory_use: 'warning', speed_below_plan: 'warning',
+  device_offline: 'critical', wan_latency: 'warning', wan_loss: 'warning', memory_use: 'warning', roam_rate: 'warning', speed_below_plan: 'warning',
 }
 
 /** The category the server files each condition under; shown in a new rule's form before it is saved. */
 export const CATEGORY_OF: Record<AlertCondition, AlertCategory> = {
-  device_offline: 'device', wan_latency: 'internet', wan_loss: 'internet', memory_use: 'system', speed_below_plan: 'internet',
+  device_offline: 'device', wan_latency: 'internet', wan_loss: 'internet', memory_use: 'system', roam_rate: 'wifi', speed_below_plan: 'internet',
 }
 
-/** In D23's order. Wi-Fi, client and port have no condition yet, so no rule is filed under them. */
+/** In D23's order. Client and port have no condition yet, so no rule is filed under them. */
 export const CATEGORIES: { value: AlertCategory; label: string }[] = [
   { value: 'device', label: 'Device' }, { value: 'internet', label: 'Internet' }, { value: 'wifi', label: 'Wi-Fi' },
   { value: 'client', label: 'Client' }, { value: 'port', label: 'Port' }, { value: 'system', label: 'System' },

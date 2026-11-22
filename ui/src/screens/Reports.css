@@ -18,6 +18,9 @@
 .reports-detail { white-space: normal; }
 .reports-muted { color: var(--text-muted); }
 .reports-nowrap { white-space: nowrap; }
+.reports-client-details { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+.reports-client-details dt { color: var(--text-secondary); }
+.reports-client-details dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
 /* Line one may grow too: with enlarged text its lines keep font-relative leading instead of overlapping. */
 .reports-page .dg[data-mode='list'] .dg-table tr[data-row] { height: auto; min-height: 56px; grid-template-rows: auto auto; }
@@ -43,16 +46,26 @@
 .reports-page .dg .dg-table tr.dg-group > td { height: auto; }
 .reports-page .dg .dg-table tr.dg-group .dg-cell { height: auto; line-height: calc(16 / 12); white-space: normal; }
 
-/* Router list rows: the detail and the coverage each take a whole line of their own, so a long availability detail
- * never squeezes the coverage into fragments beside it. */
-.reports-routers .dg[data-mode='list'] .dg-table tr[data-row] { grid-template-rows: auto auto auto; }
-.reports-routers .dg[data-mode='list'] td[data-slot='fact'] { grid-column: 1 / -1; max-width: none; }
-.reports-routers .dg[data-mode='list'] td[data-slot='fact']:last-child { grid-row: 3; grid-column: 1 / -1; }
+/* Router, client and roaming-timeline list rows: each fact takes a whole line of its own, so a long availability
+ * detail never squeezes the coverage into fragments beside it, a client's counts and Details button are never cut
+ * short at 320 px with 200 % text, and a roam's access-point route takes line two whole, its time line three. */
+.reports-routers .dg[data-mode='list'] .dg-table tr[data-row],
+.reports-clients .dg[data-mode='list'] .dg-table tr[data-row],
+.reports-roaming .dg[data-mode='list'] .dg-table tr[data-row] { grid-template-rows: auto auto auto; }
+.reports-routers .dg[data-mode='list'] td[data-slot='fact'],
+.reports-clients .dg[data-mode='list'] td[data-slot='fact'],
+.reports-roaming .dg[data-mode='list'] td[data-slot='fact'] { grid-column: 1 / -1; max-width: none; }
+.reports-routers .dg[data-mode='list'] td[data-slot='fact']:last-child,
+.reports-clients .dg[data-mode='list'] td[data-slot='fact']:last-child,
+.reports-roaming .dg[data-mode='list'] td[data-slot='fact']:last-child { grid-row: 3; grid-column: 1 / -1; }
 
-/* Routers: the same table, one group per router, under a section heading like the Statistics sections. */
-.reports-routers { display: grid; gap: var(--space-3); min-width: 0; margin-top: var(--space-3); }
-.reports-routers h2 { margin: 0; color: var(--text-primary); font-size: var(--text-md); font-weight: var(--weight-semibold); line-height: var(--leading-md); }
-.reports-page .reports-routers .insights-caveat { margin-top: 0; line-height: calc(20 / 13); }
+/* Routers, clients and roaming: the same table under a section heading like the Statistics sections. */
+.reports-routers, .reports-section { display: grid; gap: var(--space-3); min-width: 0; margin-top: var(--space-3); }
+.reports-routers h2, .reports-section h2 { margin: 0; color: var(--text-primary); font-size: var(--text-md); font-weight: var(--weight-semibold); line-height: var(--leading-md); }
+/* The two roaming tables each name what they count, so a phone never shows two bare totals one after the other. */
+.reports-section .reports-subheading { margin: var(--space-2) 0 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-semibold); line-height: var(--leading-sm); }
+.reports-page .reports-routers .insights-caveat, .reports-page .reports-section .insights-caveat { margin-top: 0; line-height: calc(20 / 13); }
+.reports-page .reports-section .insights-state { margin: 0; }
 .reports-router-notes { display: grid; gap: var(--space-1); min-width: 0; }
 .reports-router-notes p { margin: 0; }
 .reports-select-control { display: grid; gap: var(--space-2); justify-self: start; width: min(100%, 280px); min-width: 0; }
@@ -64,6 +77,8 @@
 .reports-select-control select:disabled { color: var(--text-muted); }
 @media (pointer: coarse) {
   .reports-select-control select { min-height: 44px; }
+  /* A real 44 px target: the shared trigger's enlarged hit area would be clipped by the report's cells. */
+  .reports-clients .details-popover-trigger { min-width: 44px; min-height: 44px; }
 }
 /* The WAN table's empty state is one sentence: it does not keep the shared 144 px block and push the router
  * figures below the first screen. The router grid's own states are untouched. */

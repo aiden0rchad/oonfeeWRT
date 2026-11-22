@@ -1,5 +1,5 @@
 import type { api as ControllerAPI, AccountSession, Client, ClientObservability, EventPage, SessionInfo } from '../lib/api'
-import { alerts, assertRange, catalog, clients, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, policyMaster, radios, roamingStatus, routerReport, series, site, speedTests, topology, wifiQuality } from './fixtures'
+import { alerts, assertRange, catalog, clientReport, clients, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, policyMaster, radios, roamingStatus, roamReport, routerReport, series, site, speedTests, topology, wifiQuality } from './fixtures'
 
 export type * from '../lib/api'
 export const isDemo = true
@@ -125,6 +125,8 @@ const readers = {
   device: (id: number) => reply(deviceDetail(id)), deviceSeries: (id: number) => reply(catalog(id)),
   stats: (kind: string, id: number, key: string, from: number, to: number) => reply(series(kind, id, key, from, to)),
   routerReport: (from: number, to: number) => reply(routerReport(from, to)),
+  clientReport: (from: number, to: number) => reply(clientReport(from, to)),
+  roamReport: (from: number, to: number, client = '') => reply(roamReport(from, to, client)),
   clients: (q?: Parameters<typeof ControllerAPI.clients>[0]) => reply(clientPage(q)),
   clientObservability: (mac: string, from: number, to: number) => reply(clientObservability(mac, from, to)),
   topology: (at?: number, signal?: AbortSignal) => reply(topology(undefined, at ?? demoNow), signal),

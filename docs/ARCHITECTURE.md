@@ -1353,6 +1353,8 @@ POST   /api/v1/devices/:id/capabilities/lldp ← plan, diagnose, install, config
 GET    /api/v1/clients                     ?presence=&connection=&band=2g|5g|6g|unknown&scope=&type=<kind>|unknown&mac=  ← each wireless row may carry `band`: the one BSS reporting it in the current poll, joined interface → radio inventory; when an online client has none, `band_unknown` says why (`no_live_association`, `incomplete_read`, `ambiguous`, `unjoined`, `expired`); facets include `band`. Every row carries `inferred_type` (`internal/clienttype`), computed on read from the stored name and MAC: `kind` (`phone`, `tablet`, `computer`, `tv`, `speaker`, `printer`, `camera`, `console`, `smart_home` or `unknown`), `evidence` (`hostname_rule`, `oui_vendor`, `none`), the matched `rule` or the `oui`/`vendor`/`vendor_note`, and for unknown an `unknown_reason` (`locally_administered`, `no_match`, `unreadable_mac`, `conflict` with `rule_kind`/`vendor_kind`); `type` filters on it before paging and facets include `type`; any other `type` value is a 400. `mac` scopes rows, facets and total to that one client (any other value than a 48-bit MAC is a 400)
 GET    /api/v1/clients/:mac/observability  ?from=<ms>&to=<ms>
 GET    /api/v1/reports/routers             ?from=<s>&to=<s>  ← per adopted router over complete intervals up to the controller's clock: availability (mean answered share of the five-minute windows the controller polled it in, at either resolution, with the raw poll tally beside it), poll round trip, memory and per-interface traffic (every interface with history retained from before the period's end), each with observed/expected intervals and their length; `history_start` = earliest poll outcome window still stored (`store.PollHistoryStart`). Unpolled windows lower coverage, never availability
+GET    /api/v1/reports/clients             ?from=<s>&to=<s>  ← availability per client from the retained association history (schema 32): `present_ms`/`absent_ms`/`observed_ms`/`expected_ms` and `value` = present / observed (null when nothing was observed). Present from a connect or roam while that access point's log was read without a break (`association_coverage`); absent after a disconnect only while every read router's log was unbroken; a roam is never time away; anything else is a gap. A client with no retained association line is `state: "unknown"`, never absent. `history_start_ms`, `pruned_through_ms` and `truncated` (retention reaches into the period) as in Reports; at most 2,000 clients, `clients_truncated` past that
+GET    /api/v1/reports/roams               ?from=<s>&to=<s>&client=<mac>&device=<id>&limit=1..1000  ← newest `limit` (200) roams, `total` matching, and every access-point `pairs` count among them, with the same retention marks
 GET    /api/v1/site                        ← desired state + effective zones[]
 POST   /api/v1/site/networks[/{id}]        ← desired state only
 POST   /api/v1/site/zones/{name}           ← {"forward_to":[...]}; desired state only
@@ -1458,6 +1460,39 @@ evidence with a longer reason), so a state the controller saved always fits once
 restored. Restore preview applies the same rewrite and refuses a backup whose
 rewritten state would not fit, so preview never accepts what preparation then
 rejects.
+
+Schema 32 adds the association history of Phase 13 (owner decision D21):
+`association_events` keeps hostapd connect, disconnect and roam transitions
+(router log time, client, access point and interface, the access point left
+and whether hostapd logged 802.11r) for 30 days and at most 200,000 rows,
+pruned oldest router time first, apart from the 24-hour router-log rows they
+are copied from and in the same transaction as those rows, so a replayed page
+adds nothing twice. `association_readers` holds each router log the controller
+has read: its device, the controller time of its first read, whether it has
+ever carried a Wi-Fi association line, and when its device was removed, so a
+removed router keeps the part it played in past periods and a device later
+given the same ID starts a new reader. `association_coverage` holds, per
+reader, the stretches of controller time over which its log was read without
+a break: a page that joins the last one extends the newest span (a page
+delivered again, recognised by the committed cursor, too), a ring gap,
+producer restart or clock step starts a new one, and an empty ring extends
+nothing. Retention keeps each current reader's newest span however old, so a
+later page never joins two spans across a gap. `association_retention` records
+the newest router time retention deleted a row from, so a report reaching back
+to it is marked truncated and treats the time up to it as a gap, and the
+newest controller time such a row was read, which the alert uses. Each
+event names its log through its span's reader, and a roam the log it left
+(`from_reader_id`), so reports never depend on device IDs. A connect or
+disconnect from one access point stamped before the client's newer lines from
+another, on a page read later, is stored as logged rather than dropped, and the
+report reads all lines in time order; rows logged before a clock step on their
+page carry no span and place nothing. The `roam_rate` alert counts the roams to
+or from one access point whose page was read in the last hour every Wi-Fi
+router's log was read, and is unknown unless that hour lies inside each such
+router's newest span, after the controller-time retention mark, with no Wi-Fi
+router removed inside it, on a device that has logged a station line. After a
+controller restart the correlator is rebuilt by replaying each client's newest
+stored transitions in stored order, leaving out rows with no span.
 
 Schema 19 implements account storage, atomic audited mutations, role-bearing
 sessions, exhaustive route/live authorization, My Account and owner account/

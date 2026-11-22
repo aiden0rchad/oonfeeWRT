@@ -436,6 +436,8 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"POST /api/v1/discovery/scan", store.RoleAdmin, s.handleScan},
 		{"GET /api/v1/stats/{kind}", store.RoleViewer, s.handleStats},
 		{"GET /api/v1/reports/routers", store.RoleViewer, s.handleRouterReport},
+		{"GET /api/v1/reports/clients", store.RoleViewer, s.handleClientReport},
+		{"GET /api/v1/reports/roams", store.RoleViewer, s.handleRoamReport},
 		{"GET /api/v1/clients", store.RoleViewer, s.handleClients},
 		{"GET /api/v1/clients/{mac}/observability", store.RoleViewer, s.handleClientObservability},
 		{"GET /api/v1/events", store.RoleViewer, s.handleEvents},

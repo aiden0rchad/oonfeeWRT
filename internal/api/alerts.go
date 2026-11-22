@@ -163,6 +163,7 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 	_, gateway := s.dashboardGatewayTopology(ctx, devices, now)
 	wan := s.dashboardWANTelemetry(ctx, gateway, now)
 	memory, memoryErr := s.memoryReadings(ctx, rules, now)
+	roams, roamErr := s.roamRates(ctx, rules)
 	var speed *alerts.Evidence
 	for _, rule := range rules {
 		if rule.Condition == alerts.SpeedBelowPlan {
@@ -245,10 +246,73 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 			// the moment before the next one is published breaks nothing.
 			evidence.Known, evidence.Value, evidence.ObservedAt = true, reading.value, reading.asOf/1000
 			evidence.MaxGap, evidence.MaxAge = 300, int64(dashboardWANFreshness/time.Second)
+		case alerts.RoamRate:
+			evidence.Reason, evidence.Known, evidence.Value, evidence.ObservedAt = roamRateEvidence(roams, roamErr, device.ID, byID)
+			// The router log is read about once a minute. A log read more
+			// than five minutes ago is stale, and a longer step between two
+			// reads restarts a hold rather than being bridged.
+			evidence.MaxGap, evidence.MaxAge = roamEvidenceMaxAge, roamEvidenceMaxAge
 		}
 		out[rule.ID] = evidence
 	}
 	return out, nil
+}
+
+// roamEvidenceMaxAge is the oldest a router-log read may be and still carry
+// the roam count, in seconds.
+const roamEvidenceMaxAge = 300
+
+// roamRates reads the roam evidence of every device a roam_rate rule targets,
+// in one store transaction.
+func (s *Server) roamRates(ctx context.Context, rules []alerts.RuleRecord) (store.RoamEvidence, error) {
+	var ids []int64
+	for _, rule := range rules {
+		if rule.Condition == alerts.RoamRate && !slices.Contains(ids, rule.DeviceID) {
+			ids = append(ids, rule.DeviceID)
+		}
+	}
+	return s.Store.RoamRates(ctx, ids, alerts.RoamRateWindow)
+}
+
+// roamRateEvidence turns one access point's roam count into evidence, or into
+// the reason it is none. A roam is recorded by the access point the client
+// roamed to, so the count needs every Wi-Fi router's log read without a break
+// over the whole hour. Missing, partial, truncated or silent history never
+// opens or resolves an incident: each of those leaves the rule unknown.
+func roamRateEvidence(rates store.RoamEvidence, err error, deviceID int64,
+	devices map[int64]*store.Device) (reason string, known bool, value float64, observedAt int64) {
+	if err != nil {
+		return "Stored roaming history could not be read; existing incidents are not resolved", false, 0, 0
+	}
+	if !rates.Read[deviceID] {
+		return "This access point's router log has not been read yet, so no roam count is known; existing incidents are not resolved", false, 0, 0
+	}
+	if !rates.Wireless[deviceID] {
+		return "No Wi-Fi association line from this device is retained (a wired router, or hostapd not logging), so a count of zero would prove nothing; existing incidents are not resolved", false, 0, 0
+	}
+	if rates.Unread != 0 {
+		name := "Device " + itoa(int(rates.Unread))
+		if d := devices[rates.Unread]; d != nil && d.Name != "" {
+			name = d.Name
+		}
+		return "The router log of " + name + ", a Wi-Fi router a client can roam to or from, has not been read without a break since its last read, so a roam may be missing from the count; existing incidents are not resolved", false, 0, 0
+	}
+	windowStart := rates.EndMS - alerts.RoamRateWindow.Milliseconds()
+	if rates.StartMS > windowStart {
+		return "Not every Wi-Fi router's log has been read without a break for the whole last hour; the count resumes an hour after the gap. Existing incidents are not resolved", false, 0, 0
+	}
+	// A Wi-Fi router removed inside the hour stops counting as unread, but
+	// its last minutes before the removal were never read.
+	if rates.RemovedMS > windowStart {
+		return "A Wi-Fi router was removed less than an hour ago, so a roam to or from it in its last minutes may be missing from the count; the count resumes an hour after the removal. Existing incidents are not resolved", false, 0, 0
+	}
+	// Roams count by the controller time their page was read, so retention
+	// is measured on that clock too: a row stamped long ago by a router with
+	// a wrong clock but read inside the hour still empties the count.
+	if rates.PrunedReadThroughMS > windowStart {
+		return "Retention has removed roaming history inside the last hour, so the count is incomplete; existing incidents are not resolved", false, 0, 0
+	}
+	return "", true, float64(rates.Roams[deviceID]), rates.EndMS / 1000
 }
 
 type memoryReading struct {

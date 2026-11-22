@@ -1,6 +1,6 @@
 import type {
-  Client, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow, InferredType,
-  PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadiosResponse, RadioScanBSS, ReportFigure, RouterReport, Series, Site, SpeedTestCollection,
+  Client, ClientReport, ClientReportRow, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow, InferredType,
+  PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadiosResponse, RadioScanBSS, ReportFigure, RoamPair, RoamReport, RoamRow, RouterReport, Series, Site, SpeedTestCollection,
   RoamingAP, RoamingStatusResult, TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
 } from '../lib/api'
 import demoScans from './radioScans.json'
@@ -175,6 +175,74 @@ export function routerReport(from: number, to: number): RouterReport {
           rx_bps: reportFigure('iface_rx_bps', device.id, key, from, to, step), tx_bps: reportFigure('iface_tx_bps', device.id, key, from, to, step) })),
       }
     }) }
+}
+
+/** Association history in the demo begins 12 days ago, so the 30-day report shows where its history starts. */
+const demoAssociationStart = demoSeconds - 12 * day
+/** Share of each wireless client's observed time it was present; the wired ones (5, 6) have no Wi-Fi history. */
+const demoPresence: Record<number, number> = { 0: 0.995, 1: 0.62, 2: 0.88, 3: 0.41, 4: 0.97, 7: 0.12 }
+
+/** Every demo roam in [from, to): each wireless client roams between the two access points every 3 + i hours,
+ *  newest first; even-numbered clients use 802.11r. */
+function demoRoams(from: number, to: number, client = '') {
+  const roams: RoamRow[] = []
+  const ap = (id: number) => devices[id - 1]
+  for (const index of Object.keys(demoPresence).map(Number)) {
+    const owner = clients[index]
+    if (client && owner.mac !== client) continue
+    const every = (3 + index) * 3600
+    for (let n = Math.floor(demoSeconds / every); n * every >= Math.max(from, demoAssociationStart); n--) {
+      const at = n * every + index * 97
+      if (at >= to || at >= demoSeconds) continue
+      if (at < from) break
+      const [a, b] = n % 2 === 0 ? [2, 3] : [3, 2]
+      roams.push({ at_ms: at * 1000, client_mac: owner.mac, client_name: owner.name, from_device_id: a, from_name: ap(a).name,
+        from_iface: 'phy1-ap0', to_device_id: b, to_name: ap(b).name, to_iface: 'phy1-ap0', fast_transition: index % 2 === 0 })
+    }
+  }
+  return roams.sort((x, y) => y.at_ms - x.at_ms)
+}
+
+/** GET /reports/clients for the demo: presence over the observed time, 3 % of it a log gap; the wired clients read unknown. */
+export function clientReport(from: number, to: number): ClientReport {
+  assertRange(from, to)
+  const roams = demoRoams(from, to)
+  const lo = Math.max(from, demoAssociationStart) * 1000
+  const hi = Math.min(to, demoSeconds) * 1000
+  // Observations come only from the time association history covers; the denominator is the whole elapsed period,
+  // as the live API returns it.
+  const readable = Math.max(0, hi - lo)
+  const expected = Math.max(0, hi - from * 1000)
+  const rows: ClientReportRow[] = clients.map((client, index) => {
+    const share = demoPresence[index]
+    if (share == null) return { mac: client.mac, name: client.name, state: 'unknown',
+      reason: 'No Wi-Fi association line is retained for this client: it is wired, on a router whose log the controller does not read, or has not joined or left since the history began',
+      availability: { value: null, present_ms: 0, absent_ms: 0, observed_ms: 0, expected_ms: expected }, roams: 0, fast_roams: 0, disconnects: 0 }
+    const observed = Math.round(readable * 0.97)
+    const present = Math.round(observed * share)
+    const own = roams.filter((roam) => roam.client_mac === client.mac)
+    return { mac: client.mac, name: client.name, state: 'measured',
+      availability: { value: observed ? present / observed : null, present_ms: present, absent_ms: observed - present, observed_ms: observed, expected_ms: expected },
+      roams: own.length, fast_roams: own.filter((roam) => roam.fast_transition).length, disconnects: Math.round((1 - share) * readable / 3_600_000 / 6) }
+  })
+  rows.sort((a, b) => Number(b.state === 'measured') - Number(a.state === 'measured') || a.name.localeCompare(b.name))
+  return { from, to, history_start_ms: demoAssociationStart * 1000, pruned_through_ms: null, truncated: false, clients_truncated: false, clients: rows }
+}
+
+/** GET /reports/roams for the demo: the newest 200, and every access-point pair among all of them. */
+export function roamReport(from: number, to: number, client = ''): RoamReport {
+  assertRange(from, to)
+  const all = demoRoams(from, to, client)
+  const pairs = new Map<string, RoamPair>()
+  for (const roam of all) {
+    const key = `${roam.from_device_id}>${roam.to_device_id}`
+    const pair = pairs.get(key) ?? { from_device_id: roam.from_device_id, from_name: roam.from_name, to_device_id: roam.to_device_id, to_name: roam.to_name, roams: 0, fast: 0 }
+    pair.roams++
+    if (roam.fast_transition) pair.fast++
+    pairs.set(key, pair)
+  }
+  return { from, to, history_start_ms: demoAssociationStart * 1000, pruned_through_ms: null, truncated: false, total: all.length, limit: 200,
+    roams: all.slice(0, 200), pairs: [...pairs.values()].sort((a, b) => b.roams - a.roams) }
 }
 
 export function catalog(id: number): { series: Record<string, string[]> } {
@@ -577,6 +645,8 @@ export const alerts: AlertResponse = {
       reason: 'The latest speed test is more than 24 hours old; a stale test is never evidence. Run a new test' },
     { id: 5, name: 'Gateway memory', condition: 'memory_use', category: 'system', urgency: 'info', device_id: 1, threshold: 90, hold_seconds: 900, cooldown_seconds: 3600, enabled: true,
       state: 'clear', since: demoSeconds - day, value: 41.2, observed_at: demoSeconds, reason: 'Below the configured threshold.' },
+    { id: 6, name: 'Lounge roaming', condition: 'roam_rate', category: 'wifi', urgency: 'warning', device_id: 3, threshold: 30, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
+      state: 'clear', since: demoSeconds - day, value: 2, observed_at: demoSeconds, reason: 'Below the configured threshold.' },
   ],
   incidents: [{ id: 1, rule_id: 2, rule_name: 'Sustained WAN latency', device_id: 1, device_name: devices[0].name, condition: 'wan_latency', category: 'internet', urgency: 'warning',
     state: 'resolved', started_at: demoSeconds - 3900, resolved_at: demoSeconds - 3600, value: 86, delivery_state: 'not_configured', delivery_error: '' }],

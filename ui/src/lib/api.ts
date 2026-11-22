@@ -509,6 +509,80 @@ export interface RouterReport {
   routers: RouterReportRow[]
 }
 
+/** A client's presence over a report period (GET /reports/clients), in milliseconds of router-log time. Present is
+ *  associated to any access point, a roam included; absent is time after a disconnect while some access point's log was
+ *  read without a break; every other moment is a gap, counted in neither. `value` is present / observed, null when
+ *  nothing was observed. */
+export interface ClientAvailability {
+  value: number | null
+  present_ms: number
+  absent_ms: number
+  observed_ms: number
+  expected_ms: number
+}
+
+export interface ClientReportRow {
+  mac: string
+  name: string
+  /** "unknown" for a client with no retained Wi-Fi association line (wired, or behind a router whose log is not read):
+   *  never read as absent. */
+  state: 'measured' | 'unknown'
+  reason?: string
+  availability: ClientAvailability
+  roams: number
+  fast_roams: number
+  disconnects: number
+}
+
+export interface ClientReport {
+  from: number
+  to: number
+  /** Start of the earliest retained router-log coverage, null when none is stored; time before it is not expected. */
+  history_start_ms: number | null
+  /** The newest router time retention has deleted an association row from, null when it has deleted none. */
+  pruned_through_ms: number | null
+  /** Retention reaches into the period: time up to `pruned_through_ms` is a gap. */
+  truncated: boolean
+  /** More clients than one report holds; those with association history come first. */
+  clients_truncated: boolean
+  clients: ClientReportRow[]
+}
+
+export interface RoamRow {
+  at_ms: number
+  client_mac: string
+  client_name: string
+  from_device_id: number
+  from_name: string
+  from_iface: string
+  to_device_id: number
+  to_name: string
+  to_iface: string
+  fast_transition: boolean
+}
+
+export interface RoamPair {
+  from_device_id: number
+  from_name: string
+  to_device_id: number
+  to_name: string
+  roams: number
+  fast: number
+}
+
+/** GET /reports/roams: `roams` holds the newest `limit` of `total`; `pairs` counts every one of them. */
+export interface RoamReport {
+  from: number
+  to: number
+  history_start_ms: number | null
+  pruned_through_ms: number | null
+  truncated: boolean
+  total: number
+  limit: number
+  roams: RoamRow[]
+  pairs: RoamPair[]
+}
+
 export interface EventRow {
   /** Stable database identity used by keyset paging and detail lookup. */
   ID: number
@@ -2637,6 +2711,9 @@ export const api = {
   },
   eventDetail: (id: number) => get<EventRow>(`/events/${id}`),
   routerReport: (from: number, to: number) => get<RouterReport>(`/reports/routers?from=${from}&to=${to}`),
+  clientReport: (from: number, to: number) => get<ClientReport>(`/reports/clients?from=${from}&to=${to}`),
+  roamReport: (from: number, to: number, client = '') =>
+    get<RoamReport>(`/reports/roams?from=${from}&to=${to}${client ? `&client=${encodeURIComponent(client)}` : ''}`),
   stats: (kind: string, deviceID: number, key: string, from: number, to: number) =>
     get<Series>(
       `/stats/${kind}?device_id=${deviceID}&key=${encodeURIComponent(key)}` +

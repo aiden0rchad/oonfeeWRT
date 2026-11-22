@@ -11,7 +11,8 @@ import (
 // 5-minute rollups for 14 days, hourly for 13 months, controller/audit events
 // capped by row count, OpenWrt logd events kept for 24 hours, closed topology
 // intervals kept for the API's 31-day history window, and explicit RF scans
-// capped per stable radio identity.
+// capped per stable radio identity. Association transitions are decision
+// D21's: 30 days and at most 200,000 rows, oldest first.
 type Retention struct {
 	FiveMinute      time.Duration
 	Hourly          time.Duration
@@ -26,6 +27,10 @@ type Retention struct {
 	// with API tokens separately from MaxEvents, so request telemetry cannot
 	// evict account, token or apply lifecycle records.
 	MaxAPITokenRequestEvents int
+	// AssociationEvents and MaxAssociationEvents bound the association
+	// history by router log time; zero leaves that bound off.
+	AssociationEvents    time.Duration
+	MaxAssociationEvents int
 }
 
 // DefaultRetention returns the shipped policy.
@@ -40,6 +45,8 @@ func DefaultRetention() Retention {
 		MaxOpenWRTEventsPerDevice: 50_000,
 		MaxEvents:                 100_000,
 		MaxAPITokenRequestEvents:  20_000,
+		AssociationEvents:         DefaultAssociationRetention,
+		MaxAssociationEvents:      DefaultMaxAssociationEvents,
 	}
 }
 
@@ -613,7 +620,11 @@ DELETE FROM events WHERE event = ? AND id NOT IN (
 		n, _ := res.RowsAffected()
 		pruned += n
 	}
-	return pruned, nil
+	associations, err := pruneAssociationsOn(ctx, exec, now, r)
+	if err != nil {
+		return 0, err
+	}
+	return pruned + associations, nil
 }
 
 // SweepOrphans deletes rollups whose series row is gone, and any series row
