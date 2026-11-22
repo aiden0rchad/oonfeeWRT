@@ -30,7 +30,9 @@ Filters operate on the complete matching result before pagination:
 
 - network scope (**This network**, **Upstream**, **Unknown**, or all);
 - presence (**Online**, **Offline**, or all);
-- connection evidence (**Wireless**, **Unknown**, or all).
+- connection evidence (**Wireless**, **Unknown**, or all);
+- band of the current association (**2.4 GHz**, **5 GHz**, **6 GHz**, or **No current band**);
+- inferred type (**Likely phone**, **Likely computer**, **Likely speaker** and so on, or **Unknown**, which gathers every reason there is no guess; each row and the client panel say which).
 
 Applied filters appear as chips above the table (a new visit starts with **Network: local** and **Presence: online**): press a chip's × to remove it or **Add filter** to change one, and the choice stays in the page address, so a reload or the back button returns to the same list. The **Columns** button in the table toolbar shows, hides and reorders columns, and this browser remembers the choice; on a phone the chips become one **Filter** button and the table becomes two-line rows.
 
@@ -49,9 +51,44 @@ selection. The client workspace remains a paginated table. Devices, the
 infrastructure inventory, is a separate single table with its own search and
 status filter; it has no Cards or List switch.
 
-Client illustrations are generic identity aids. They do not prove that an
-endpoint is a laptop, phone, virtual machine, manufacturer, or operating system.
-Names and vendor hints are not authentication.
+Client illustrations in the name column are generic identity aids. They do not
+prove that an endpoint is a laptop, phone, virtual machine, manufacturer, or
+operating system. Names and vendor hints are not authentication.
+
+### Read the inferred type
+
+The **Inferred type** column is a guess at what kind of device a client is,
+and reads as one: "Likely phone, by name" or "Likely speaker, by vendor". The
+client panel's Identity section repeats it with the full evidence.
+
+- **By name**: the name the client reported matched a hostname rule, such as
+  `name contains "iphone"`. Anyone can name a device anything.
+- **By vendor**: the client's MAC prefix is registered to one of a small,
+  curated set of IEEE registrants chosen because what they register is mostly
+  one kind of device. Some are component suppliers (Espressif's Wi-Fi chips
+  are in many smart-home devices), so a vendor's part can sit in something
+  else.
+- **Unknown**: no guess, with the reason. A locally administered MAC, which
+  is what a randomised (private) address is, is never looked up by vendor, so
+  a phone that sends no recognisable name stays unknown. A name and a vendor
+  that disagree also give unknown, never one of the two.
+
+A name with an accessory word ("iPad-Charger", "TV-Backlight") names the
+accessory, not the device, unless a device word comes after the last
+accessory word: "Wall-Mount-IPCam" is still read as a camera. Otherwise the
+name is not used and the client panel says so, naming the last accessory
+word; the MAC prefix then decides alone, which on a randomised MAC means
+unknown. A model name that happens to carry such a word ("IPCam-Light-Pro")
+is set aside too: unknown is the safe side of a guess. A smart-home name is
+the exception, because a plug or a bulb on the network is the smart-home
+device itself ("shelly-plug").
+
+The type is worked out on each read from the stored name and MAC, so renaming a
+device changes it on the next refresh. Policy, scope and blocking never use
+it, and the dashboard's client counts ignore it. On the Clients page the
+**Inferred type** filter narrows the list, its total and the other filters'
+counts like any other filter. Sorting by the column puts unknown last in
+either direction.
 
 ### Read presence carefully
 

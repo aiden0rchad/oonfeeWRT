@@ -2,12 +2,13 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from '../lib/api'
 import type { Client, ClientPage, Device, PolicyClient } from '../lib/api'
-import { Banner, Button, Status, Unknown } from '../components/ui'
+import { Banner, Button, Explained, Status, Unknown } from '../components/ui'
 import { PanelSection, PropertyPanel, PropList, PropRow, useWidePanelMode } from '../components/PropertyPanel'
 import { DataGrid } from '../components/DataGrid'
 import { useColumnPrefs, useUrlFilters } from '../components/gridHooks'
 import type { Column } from '../components/DataGrid'
 import { bandName, dateTime, dbm, decimal, percent } from '../lib/format'
+import { evidenceSentence, evidenceShort, likely, typeOption, whyUnknownType } from '../lib/clientType'
 import { Age, Quantity } from '../components/Quantity'
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { ClientObservability } from './ClientObservability'
@@ -19,8 +20,8 @@ import './Inventory.css'
  * The list's filters, the open client (by MAC) and its tab, with their value on
  * a bare URL (`/clients`). `wide=1` shows the Insights tab full width.
  */
-const CLIENT_QUERY = { presence: 'online', connection: '', band: '', scope: 'local', open: '', tab: '', wide: '' }
-type FilterKey = 'presence' | 'connection' | 'band' | 'scope'
+const CLIENT_QUERY = { presence: 'online', connection: '', band: '', scope: 'local', type: '', open: '', tab: '', wide: '' }
+type FilterKey = 'presence' | 'connection' | 'band' | 'scope' | 'type'
 const REFRESH_SECONDS = 30
 /** How current an open client's live fields are: read from a current page or lookup, being read, or the latest read failed. */
 type LiveState = 'current' | 'checking' | 'failed'
@@ -33,6 +34,11 @@ const CLIENT_TABS: { id: ClientTab; label: string }[] = [
 ]
 const isClientTab = (value: string): value is ClientTab => CLIENT_TABS.some((t) => t.id === value)
 const sameMAC = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+/** The panel's client is the exact stored MAC. Old databases can hold two rows whose MACs differ only in case, each
+ *  with its own name and so its own inferred type, so a page or a lookup is matched by the exact spelling: a filtered
+ *  page that holds only the sibling must not stand in for the open client. A spelling typed by hand is resolved once
+ *  by the lookup (`lookUp`), which then rewrites the address to the stored spelling. */
+const findClient = (rows: Client[], mac: string) => rows.find((c) => c.mac === mac)
 
 /** What happens to a client nobody sees (`store.DefaultClientTTL`, `PruneClients`). */
 const RETENTION_NOTE =
@@ -71,7 +77,7 @@ export function Clients({
   // router itself. Those are not this network's clients by any definition a
   // user has. They stay reachable through the filter rather than being dropped,
   // because "where did my device go" needs an answer that is not silence.
-  const [{ presence, connection, band, scope, open, tab, wide }, setQuery] = useUrlFilters(CLIENT_QUERY)
+  const [{ presence, connection, band, scope, type, open, tab, wide }, setQuery] = useUrlFilters(CLIENT_QUERY)
   const [limit, setLimit] = useState(500)
   const [offset, setOffset] = useState(0)
   const [loaded, setLoaded] = useState<{ query: string; page: ClientPage; at: number; stamp: number } | null>(null)
@@ -89,7 +95,7 @@ export function Clients({
   // record, so a client that drops off the loaded page (it went offline, a
   // filter changed) keeps its panel, degraded to what is still known.
   const requestedAtMount = useRef(openClient)
-  const openMAC = (open || requestedAtMount.current?.mac || '').toLowerCase()
+  const openMAC = open || requestedAtMount.current?.mac || ''
   const [subject, setSubject] = useState<Client | null>(openClient)
   const panelTab: ClientTab = isClientTab(tab) ? tab : 'overview'
   const panelWide = wide === '1' && panelTab === 'insights'
@@ -107,7 +113,7 @@ export function Clients({
   const show = useCallback((mac: string | null, nextTab: ClientTab | '' = '', nextWide = false) => {
     requestedAtMount.current = null
     setQuery({
-      open: mac === null ? '' : mac.toLowerCase(),
+      open: mac === null ? '' : mac,
       tab: mac === null || nextTab === 'overview' ? '' : nextTab,
       wide: mac !== null && nextTab === 'insights' && nextWide ? '1' : '',
     })
@@ -129,7 +135,7 @@ export function Clients({
       // A search result, not a current record: who the client is, while its
       // own record is read (as for a row kept after a failed refresh). The
       // client already open keeps its record, which is at least as new.
-      if (!subjectRef.current || !sameMAC(subjectRef.current.mac, openClient.mac)) {
+      if (!subjectRef.current || subjectRef.current.mac !== openClient.mac) {
         setSubject(openClient)
         setChecking(openClient.mac)
       }
@@ -150,10 +156,10 @@ export function Clients({
 
   // Bind every response to the exact page and filters that started it. A slow
   // periodic refresh must not replace a newer filtered page when it completes.
-  const query = JSON.stringify([limit, offset, presence, connection, band, scope])
+  const query = JSON.stringify([limit, offset, presence, connection, band, scope, type])
   // The open client, for the refresh below; and whether it has already left the page.
   const subjectRef = useRef<Client | null>(null)
-  subjectRef.current = openMAC && subject && sameMAC(subject.mac, openMAC) ? subject : null
+  subjectRef.current = openMAC && subject && subject.mac === openMAC ? subject : null
   // The open client whose own record could not be read on the latest refresh;
   // '' when it was read. Its panel then says so instead of a reason for no band.
   const [bandRefreshFailed, setBandRefreshFailed] = useState('')
@@ -174,11 +180,11 @@ export function Clients({
   // by MAC again. A palette request at mount starts that way, so its first
   // paint is not current. The ref is the same value, for responses that
   // arrive before the next render.
-  const initialCheck = useRef(openClient ? { mac: openClient.mac.toLowerCase(), after: 0 } : null).current
+  const initialCheck = useRef(openClient ? { mac: openClient.mac, after: 0 } : null).current
   const [checking, setCheckingState] = useState<{ mac: string; after: number } | null>(initialCheck)
   const checkingRef = useRef(initialCheck)
   const setChecking = useCallback((mac: string | null) => {
-    const next = mac ? { mac: mac.toLowerCase(), after: requestStamp.current } : null
+    const next = mac ? { mac, after: requestStamp.current } : null
     checkingRef.current = next
     setCheckingState(next)
   }, [])
@@ -196,8 +202,8 @@ export function Clients({
   const openRef = useRef(openMAC)
   openRef.current = openMAC
   const takeAnswer = useCallback((mac: string, stamp: number) => {
-    if (!sameMAC(openRef.current, mac)) return false
-    const key = mac.toLowerCase()
+    if (openRef.current !== mac) return false
+    const key = mac
     const check = checkingRef.current
     if (check && check.mac === key && stamp <= check.after) return false
     if (stamp <= (answers.current.get(key) ?? 0)) return false
@@ -211,19 +217,23 @@ export function Clients({
   const lookUp = useCallback((mac: string, mode: 'open' | 'recheck' | 'refresh') => {
     const stamp = ++requestStamp.current
     // The row is still who the client is; only what it said live is gone.
-    const withdraw = () => setSubject((c) => (c && sameMAC(c.mac, mac) ? withoutLiveEvidence(c) : c))
+    const withdraw = () => setSubject((c) => (c && c.mac === mac ? withoutLiveEvidence(c) : c))
     api.clients({ all: true, mac })
       .then((all) => {
         if (!takeAnswer(mac, stamp)) return
-        const found = (all.clients ?? []).find((c) => sameMAC(c.mac, mac))
+        // A spelling typed by hand names the one stored row it matches regardless of case; the address then takes
+        // the stored spelling, which every later page and lookup matches exactly. Two such rows name neither.
+        const loose = (all.clients ?? []).filter((c) => sameMAC(c.mac, mac))
+        const found = findClient(all.clients ?? [], mac) ?? (loose.length === 1 ? loose[0] : undefined)
         setChecking(null)
         setBandRefreshFailed('')
         setLookupFailed('')
+        if (found && found.mac !== mac) { setSubject(found); setQuery({ open: found.mac }); return }
         if (found) { setSubject(found); return }
         // The controller holds no such client any more (forgotten): say so, never a cleared row as current.
         lookedUp.current = mac
         setMissing(mac)
-        setSubject((c) => (c && sameMAC(c.mac, mac) ? null : c))
+        setSubject((c) => (c && c.mac === mac ? null : c))
       })
       .catch(() => {
         if (!takeAnswer(mac, stamp)) return
@@ -232,19 +242,19 @@ export function Clients({
         setBandRefreshFailed(mac)
         withdraw()
       })
-  }, [takeAnswer, setChecking])
+  }, [takeAnswer, setChecking, setQuery])
   const load = useCallback(async () => {
     if (inFlight.current?.query === query) return
     const generation = ++requestGeneration.current
     inFlight.current = { query, generation }
     const stamp = ++requestStamp.current
     try {
-      const next = await api.clients({ limit, offset, presence, connection, band, scope })
+      const next = await api.clients({ limit, offset, presence, connection, band, scope, type })
       if (generation !== requestGeneration.current) return
       setLoaded({ query, page: next, at: Math.floor(Date.now() / 1000), stamp })
       const mac = openRef.current
-      const row = mac ? (next.clients ?? []).find((candidate) => sameMAC(candidate.mac, mac)) : undefined
-      const wasOnPage = mac !== '' && sameMAC(onPage.current, mac)
+      const row = mac ? findClient(next.clients ?? [], mac) : undefined
+      const wasOnPage = mac !== '' && onPage.current === mac
       onPage.current = row ? mac : ''
       if (row) {
         if (takeAnswer(mac, stamp)) {
@@ -274,7 +284,7 @@ export function Clients({
     } finally {
       if (inFlight.current?.generation === generation) inFlight.current = null
     }
-  }, [limit, offset, presence, connection, band, scope, query, lookUp, takeAnswer, setChecking])
+  }, [limit, offset, presence, connection, band, scope, type, query, lookUp, takeAnswer, setChecking])
 
   // Bumped after a save, so the list is fetched again for the filters in force then.
   const [reload, setReload] = useState(0)
@@ -315,11 +325,11 @@ export function Clients({
   // The open client's record: the newest answer the panel took (a page or a
   // lookup by MAC, in the order they started), else what is still known.
   // `listed` is only the grid's selected row.
-  const listed = openMAC && err === '' ? rows.find((c) => sameMAC(c.mac, openMAC)) : undefined
-  const record = subject && openMAC && sameMAC(subject.mac, openMAC) ? subject : null
-  const recheck = checking !== null && sameMAC(checking.mac, openMAC)
+  const listed = openMAC && err === '' ? findClient(rows, openMAC) : undefined
+  const record = subject && openMAC && subject.mac === openMAC ? subject : null
+  const recheck = checking !== null && checking.mac === openMAC
   useEffect(() => {
-    if (checking && sameMAC(checking.mac, openMAC)) lookUp(openMAC, 'recheck')
+    if (checking && checking.mac === openMAC) lookUp(openMAC, 'recheck')
   }, [checking, openMAC, lookUp])
   useEffect(() => {
     if (!openMAC || (!page && err === '') || record || lookedUp.current === openMAC) return
@@ -327,7 +337,7 @@ export function Clients({
   }, [openMAC, record, page, err, lookupAttempt, lookUp])
   // How current the open record's live fields are: from a current page or
   // lookup, being read, or unread because the latest read failed.
-  const live: LiveState = recheck ? 'checking' : sameMAC(bandRefreshFailed, openMAC) ? 'failed' : 'current'
+  const live: LiveState = recheck ? 'checking' : bandRefreshFailed !== '' && bandRefreshFailed === openMAC ? 'failed' : 'current'
 
   // Every way of opening a row (click, keyboard, stepping, following) comes
   // through here. A row is as current as its page: after a failed refresh the
@@ -338,8 +348,8 @@ export function Clients({
   // record already open for the same client is kept.
   const adopt = (c: Client | null) => {
     if (c == null) { setSubject(null); return }
-    if (sameMAC(c.mac, openMAC) && subject && sameMAC(subject.mac, c.mac)) return
-    const mac = c.mac.toLowerCase()
+    if (subject && subject.mac === c.mac && c.mac === openMAC) return
+    const mac = c.mac
     const pageStamp = loaded?.stamp ?? 0
     setSubject(c)
     onPage.current = mac
@@ -350,13 +360,13 @@ export function Clients({
   }
 
   const [order, setOrder] = useState<string[]>([])
-  const onOrder = useCallback((drawn: Client[]) => setOrder(drawn.map((c) => c.mac.toLowerCase())), [])
+  const onOrder = useCallback((drawn: Client[]) => setOrder(drawn.map((c) => c.mac)), [])
   const at = openMAC ? order.indexOf(openMAC) : -1
   const step = (delta: -1 | 1) => {
     const target = order[at + delta]
     return at < 0 || target === undefined ? undefined : () => {
       if (pinned.current) return
-      adopt(rows.find((c) => sameMAC(c.mac, target)) ?? null)
+      adopt(rows.find((c) => c.mac === target) ?? null)
       show(target, panelTab, panelWide)
     }
   }
@@ -415,6 +425,17 @@ export function Clients({
       sortBy: (c) => c.last_seen ?? 0,
     },
     {
+      key: 'type',
+      header: 'Inferred type',
+      // The longest face, "Likely smart-home device, by vendor", whole at default text size: 240 px plus the padding.
+      width: 264,
+      priority: 2,
+      render: (c) => <TypeValue client={c} />,
+      // Guesses by kind; unknown last in either direction.
+      sortBy: (c) => c.inferred_type?.kind ?? 'unknown',
+      sortLast: (c) => !c.inferred_type || c.inferred_type.kind === 'unknown',
+    },
+    {
       key: 'first',
       header: 'First seen',
       kind: 'age',
@@ -446,9 +467,9 @@ export function Clients({
         onPrefsChange={setColPrefs}
         rowKey={(c) => c.mac}
         onRowClick={(c) => {
-          if (pinned.current && !sameMAC(c.mac, openMAC)) return
+          if (pinned.current && c.mac !== openMAC) return
           adopt(c)
-          show(c.mac, sameMAC(c.mac, openMAC) ? panelTab : '', sameMAC(c.mac, openMAC) && panelWide)
+          show(c.mac, c.mac === openMAC ? panelTab : '', c.mac === openMAC && panelWide)
           setFocusRequest((n) => n + 1)
         }}
         // The counts come from an aggregate over the whole filtered
@@ -460,6 +481,7 @@ export function Clients({
             { key: 'presence', label: 'Presence', options: page?.facets.presence ?? [], selected: presence, onChange: setFilter('presence') },
             { key: 'connection', label: 'Connection', options: page?.facets.connection ?? [], selected: connection, onChange: setFilter('connection') },
             { key: 'band', label: 'Band', options: page?.facets.band ?? [], selected: band, onChange: setFilter('band'), optionLabel: bandOption },
+            { key: 'type', label: 'Inferred type', options: page?.facets.type ?? [], selected: type, onChange: setFilter('type'), optionLabel: typeOption },
           ],
         }}
         status={{
@@ -608,10 +630,42 @@ function BandValue({ client: c, inline = false }: { client: Client; inline?: boo
   return <Unknown why={whyNoBand(c)} inline={inline} />
 }
 
+/**
+ * The inferred type: a glyph, "Likely …" and the evidence it came from, never
+ * the kind alone. Unknown is the hollow unknown mark and the word, never a
+ * guess. In the table the full evidence, or the reason, opens on hover, focus
+ * or a tap, as an unknown's reason does; `inline` (the panel) prints it.
+ */
+function TypeValue({ client: c, inline = false }: { client: Client; inline?: boolean }) {
+  const t = c.inferred_type
+  if (!t || t.kind === 'unknown') {
+    const why = whyUnknownType(t)
+    const face = (
+      <span className="client-type" data-evidence="none">
+        <span className="client-type-glyph"><i className="client-type-hollow" /></span>
+        <span className="client-type-kind">Unknown</span>
+      </span>
+    )
+    return inline
+      ? <span className="client-type-detail">{face}<Unknown why={why} inline /></span>
+      : <Explained label="Unknown" why={why}>{face}</Explained>
+  }
+  const why = evidenceSentence(t)
+  const face = (
+    <span className="client-type" data-evidence={t.evidence}>
+      <span className="client-type-glyph"><DeviceGlyph kind={t.kind} size={16} strokeWidth={6} /></span>
+      <span className="client-type-kind">{likely(t.kind)}</span>
+      <span className="client-type-evidence"><span className="dg-sr-only">, </span>{evidenceShort(t)}</span>
+    </span>
+  )
+  if (!inline) return <Explained label={`${likely(t.kind)}, ${evidenceShort(t)}`} why={why} inferred>{face}</Explained>
+  return <span className="client-type-detail">{face}<span className="unknown-inline">{why}</span></span>
+}
+
 /** The subject cell: state dot, 16 px glyph, name; the state word while offline; Blocked when it is. */
 function ClientFace({ client: c }: { client: Client }) {
   return (
-    <span className="device-face" data-client={c.mac.toLowerCase()}>
+    <span className="device-face" data-client={c.mac}>
       <span className="ui-status device-face-dot" data-tone={c.online ? 'neutral' : 'critical'}><span className="ui-status-dot" aria-hidden /></span>
       <span className="device-face-glyph"><DeviceGlyph kind={c.connection === 'wireless' ? 'wireless' : 'client'} size={16} /></span>
       <strong className="device-face-name">{c.name || c.mac}</strong>
@@ -778,6 +832,7 @@ function ClientPanel({
             {client.name || <span style={{ color: 'var(--text-secondary)' }}>Unnamed client</span>}
           </PropRow>
           <PropRow label="MAC" copy>{client.mac}</PropRow>
+          <PropRow label="Inferred type"><TypeValue client={client} inline /></PropRow>
           {client.ipv4 ? <PropRow label="IPv4" copy>{client.ipv4}</PropRow> : <PropRow label="IPv4"><Unknown why={WHY.ip} /></PropRow>}
           {client.fixed_ip && <PropRow label="Fixed IPv4" copy>{client.fixed_ip}</PropRow>}
           {client.group && <PropRow label="Group">{client.group}</PropRow>}

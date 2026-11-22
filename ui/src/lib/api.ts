@@ -415,6 +415,31 @@ export interface Client {
    *  uplink, or not established. "unknown" is a real answer — a host with no
    *  observed address has not been shown to be either. */
   scope: 'local' | 'upstream' | 'unknown'
+  /** A guess at what kind of device this is, with its evidence; never identity.
+   *  Absent from controllers older than Phase 11. */
+  inferred_type?: InferredType
+}
+
+export type ClientKind = 'phone' | 'tablet' | 'computer' | 'tv' | 'speaker' | 'printer' | 'camera' | 'console' | 'smart_home'
+
+/** The controller's guess at a client's type (internal/clienttype). Every
+ *  guess names its evidence: a hostname rule, or the vendor its MAC prefix is
+ *  registered to. "unknown" is an answer with a reason, not a missing guess. */
+export interface InferredType {
+  kind: ClientKind | 'unknown'
+  evidence: 'hostname_rule' | 'oui_vendor' | 'none'
+  /** The hostname rule that matched, in words: `name contains "iphone"`. */
+  rule?: string
+  /** Why the reported name was not used although rules matched it: `name has the accessory word "charger"`. */
+  name_ignored?: string
+  /** The vendor match: prefix "AA:BB:CC", the IEEE organisation, and why it suggests the kind. */
+  oui?: string
+  vendor?: string
+  vendor_note?: string
+  unknown_reason?: 'locally_administered' | 'no_match' | 'unreadable_mac' | 'conflict'
+  /** Set only for a conflict: what each source suggested. */
+  rule_kind?: ClientKind
+  vendor_kind?: ClientKind
 }
 
 export interface Point {
@@ -913,8 +938,8 @@ export interface ClientPage {
   total: number
   limit: number
   offset: number
-  /** `band` is absent from controllers older than Phase 27. */
-  facets: { presence: Facet[]; connection: Facet[]; band?: Facet[]; scope: Facet[] }
+  /** `band` is absent from controllers older than Phase 27, `type` from those older than Phase 11. */
+  facets: { presence: Facet[]; connection: Facet[]; band?: Facet[]; scope: Facet[]; type?: Facet[] }
   note: string
   scope_note: string
 }
@@ -2447,6 +2472,7 @@ export const api = {
     connection?: string
     band?: string
     scope?: string
+    type?: string
     all?: boolean
     /** One client's own record, whatever page it would fall on. */
     mac?: string
@@ -2458,6 +2484,7 @@ export const api = {
     if (q.connection) p.set('connection', q.connection)
     if (q.band) p.set('band', q.band)
     if (q.scope) p.set('scope', q.scope)
+    if (q.type) p.set('type', q.type)
     if (q.all) p.set('all', '1')
     if (q.mac) p.set('mac', q.mac)
     const qs = p.toString()

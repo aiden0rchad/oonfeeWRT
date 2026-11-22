@@ -43,6 +43,35 @@
 .inventory-signal-bars > i { width: 3px; border-radius: 1px; background: var(--text-muted); opacity: .3; }
 .inventory-signal-bars > i[data-active='true'] { background: currentColor; opacity: 1; }
 
+/* The inferred type: glyph, "Likely …", then the evidence in a quieter word, so the kind never stands alone.
+ * Unknown takes the glyph's place with the hollow unknown mark. In the panel the full evidence sentence follows. */
+.client-type { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; white-space: nowrap; }
+.client-type-glyph { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--text-secondary); }
+.client-type-glyph svg { width: 16px; height: 16px; }
+.client-type-hollow { width: 8px; height: 8px; border: 1.5px solid currentColor; border-radius: 50%; }
+/* In a tight cell (200% text in a fixed-width column) the evidence word gives way before "Likely …", so the
+ * qualifier is the last thing cut; the evidence stays in the accessible name and one focus or tap away. */
+.client-type-kind { flex: 0 1 auto; min-width: 7ch; overflow: hidden; text-overflow: ellipsis; }
+.client-type-evidence { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); font-size: var(--text-xs); }
+.client-type[data-evidence='none'] .client-type-kind { color: var(--text-secondary); }
+
+/* In the table the value opens its explanation like an unknown's reason. A guess keeps the primary text and is
+ * underlined dashed, the inferred line of design direction 1.3; the unknown keeps the muted dotted one. */
+.unknown-value:has(> .unknown-value-trigger > .client-type) { min-width: 0; max-width: 100%; }
+.unknown-value-trigger:has(> .client-type) { display: inline-flex; min-width: 0; max-width: 100%; padding: 0; text-decoration: none; }
+.unknown-value[data-inferred] { color: var(--text-primary); }
+.unknown-value[data-inferred] .client-type-kind { text-decoration: underline dashed var(--text-muted); text-underline-offset: 3px; }
+.unknown-value:not([data-inferred]) .client-type-kind { text-decoration: underline dotted; text-underline-offset: 3px; }
+
+/* The panel wraps by word, never by letter (the row's dd breaks anywhere), and the glyph stays on the first word's
+ * line: the face flows as inline text rather than as flex items that wrap one by one. */
+.client-type-detail { display: grid; gap: var(--space-1); justify-items: start; overflow-wrap: break-word; }
+.client-type-detail .client-type { display: block; white-space: normal; }
+.client-type-detail .client-type-glyph { display: inline-grid; margin-right: 6px; vertical-align: -3px; }
+.client-type-detail .client-type-kind { overflow: visible; }
+.client-type-detail .client-type-evidence { margin-left: 6px; white-space: nowrap; }
+.client-type-detail .client-type[data-evidence='none'] .client-type-kind { color: var(--text-primary); font-weight: var(--weight-medium); }
+
 /* The client panel's Overview: the retention sentence, in flow below First seen and Last seen. */
 .client-prop-note { margin: var(--space-2) 0 0; color: var(--text-secondary); font-size: var(--text-xs); }
 .client-saved { display: grid; gap: var(--space-3); justify-items: start; }

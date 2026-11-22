@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/aiden0rchad/oonfeewrt/internal/clienttype"
 	"github.com/aiden0rchad/oonfeewrt/internal/model"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
 	"github.com/aiden0rchad/oonfeewrt/internal/telemetry"
@@ -54,6 +56,11 @@ type clientView struct {
 	// were reconfigured since). Absent when Band is present or the client is
 	// offline.
 	BandUnknown string `json:"band_unknown,omitempty"`
+
+	// InferredType is a guess at what kind of device this is, from a hostname
+	// rule or the OUI vendor, with that evidence; never identity. Kind
+	// "unknown" carries the reason no guess was made (internal/clienttype).
+	InferredType clienttype.Guess `json:"inferred_type"`
 }
 
 // clientActiveWindow is how far back a client counts as current. Longer than
@@ -274,6 +281,10 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "band must be 2g, 5g, 6g or unknown")
 		return
 	}
+	if t := r.URL.Query().Get("type"); t != "" && !slices.Contains(clienttype.Kinds, clienttype.Kind(t)) {
+		writeErr(w, http.StatusBadRequest, "type must be one of the inferred client types or unknown")
+		return
+	}
 	// One client's own record, so a panel can follow a client that is on no
 	// page of the current filters. Anything but a 48-bit MAC is a 400, not an
 	// empty answer that would read as "this client is gone".
@@ -317,6 +328,13 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 	}
 	infrastructure := s.infrastructureMACs(devices)
 
+	// The inferred type is computed on read, from the stored name and MAC, so
+	// it follows the rules and the vendor table of the running build and never
+	// goes stale in the database. The store classifies inside the snapshot it
+	// pages from, like Band before paging, so the Type filter, its facet and
+	// the rows agree; each returned row is classified again below from that
+	// same snapshot's name and MAC, which gives the same answer.
+	//
 	// Filters, paging and facet counts all go to the database. The grid used to
 	// receive every client and narrow them in the browser, which is correct
 	// only while the page is the whole table — and the rail counted the page it
@@ -329,12 +347,14 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 		WirelessKinds: wirelessKinds,
 		LiveWireless:  liveMACs,
 		LiveBands:     liveBands,
+		TypeOf:        typeOf,
 		ExcludeMACs:   infrastructure,
 		MAC:           macScope,
 		Presence:      r.URL.Query().Get("presence"),
 		Connection:    r.URL.Query().Get("connection"),
 		Band:          r.URL.Query().Get("band"),
 		Scope:         r.URL.Query().Get("scope"),
+		Type:          r.URL.Query().Get("type"),
 		Limit:         limit,
 		Offset:        offset,
 	})
@@ -380,7 +400,7 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 		} else {
 			c.LastSeen = nil
 		}
-		v := clientView{Client: c, Connection: "unknown"}
+		v := clientView{Client: c, Connection: "unknown", InferredType: clienttype.Classify(c.Name, c.MAC)}
 		// Use the exact same authoritative active set that selected and faceted
 		// this row in ClientsPage. Durable rollups and retained LastSeen values
 		// can enrich history, but neither can turn a filtered row online.
@@ -425,6 +445,7 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 			"connection": page.Connection,
 			"band":       page.Band,
 			"scope":      page.Scope,
+			"type":       page.Type,
 		},
 		// Says plainly why most rows have no RF data, so the UI can explain it
 		// rather than leaving a column mysteriously empty.
@@ -445,6 +466,9 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 			"failures, and re-adopt only when it reports a permanent permission gap",
 	})
 }
+
+// typeOf is the store's view of the inferred type: the kind alone.
+func typeOf(mac, name string) string { return string(clienttype.Classify(name, mac).Kind) }
 
 // rfNote explains why the radio columns are empty, from the reason they
 // actually are.

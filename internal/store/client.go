@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -272,6 +273,14 @@ type ClientFilter struct {
 	// LiveBands maps a MAC to the band ("2g", "5g", "6g") its single current
 	// association is on. Like LiveWireless it must enter the SQL before paging.
 	LiveBands map[string]string
+	// TypeOf infers a client's type from its stored MAC and name
+	// (internal/clienttype), returning "" or "unknown" for no guess. The store
+	// calls it inside the same read snapshot that selects the page, counts the
+	// total and the facets, so the Type filter, its facet and every row agree
+	// even while clients are written: a client inserted or renamed meanwhile is
+	// either wholly in that snapshot or wholly absent. Nil means every client
+	// is "unknown".
+	TypeOf func(mac, name string) string
 	// ExcludeMACs are managed infrastructure identities. They stay in inventory
 	// history but cannot enter a client page, facet, or dashboard count.
 	ExcludeMACs []string
@@ -283,6 +292,7 @@ type ClientFilter struct {
 	Connection string // "", "wireless", "unknown"
 	Band       string // "", "2g", "5g", "6g", "unknown"
 	Scope      string // "", "local", "upstream", "unknown"
+	Type       string // "", a value TypeOf returns, or "unknown"
 
 	Limit, Offset int
 }
@@ -296,6 +306,7 @@ type ClientPage struct {
 	Connection []Facet  `json:"connection"`
 	Band       []Facet  `json:"band"`
 	Scope      []Facet  `json:"scope"`
+	Type       []Facet  `json:"type"`
 }
 
 // clientDim is one facetable dimension: an expression that yields its value for
@@ -314,12 +325,13 @@ func (d clientDim) pred() (string, []any) {
 	return d.expr + " = ?", append(append([]any{}, d.args...), d.sel)
 }
 
-// dims builds the four facetable dimensions as SQL expressions.
+// dims builds the five facetable dimensions as SQL expressions. types maps an
+// inferred type to the exact stored MACs that have it (clientTypes).
 //
 // Writing them as expressions rather than as bespoke queries is what makes
 // the faceting rule enforceable in one place: every facet is "group by my
 // expression, filter by everybody else's".
-func (f ClientFilter) dims() (presence, connection, band, scope clientDim) {
+func (f ClientFilter) dims(types map[string][]string) (presence, connection, band, scope, clientType clientDim) {
 	presence = clientDim{
 		expr: `CASE WHEN ` + f.activeExists() + ` THEN 'online' ELSE 'offline' END`,
 		args: f.activeArgs(),
@@ -363,7 +375,67 @@ func (f ClientFilter) dims() (presence, connection, band, scope clientDim) {
 		expr: `COALESCE(NULLIF(scope,''), '` + ScopeUnknown + `')`,
 		sel:  f.Scope,
 	}
-	return presence, connection, band, scope
+	clientType = typeDim(types, f.Type)
+	return presence, connection, band, scope, clientType
+}
+
+// typeDim renders the inferred type as one CASE over a JSON array of MACs per
+// type. Each IN (SELECT ... FROM json_each(?)) is uncorrelated, so SQLite
+// reads each array once per statement rather than once per row, which a
+// per-row lookup into one MAC-to-type object would not do. MACs match the
+// stored key exactly, not case-folded: SQLite keeps case-only duplicates of a
+// MAC as separate rows, and each row has its own name and so its own guess.
+func typeDim(byType map[string][]string, sel string) clientDim {
+	types := make([]string, 0, len(byType))
+	for t := range byType {
+		types = append(types, t)
+	}
+	sort.Strings(types)
+	expr := `'unknown'`
+	var args []any
+	if len(types) > 0 {
+		var b strings.Builder
+		b.WriteString(`CASE`)
+		for _, t := range types {
+			raw, _ := json.Marshal(byType[t]) // []string cannot fail to marshal
+			b.WriteString(` WHEN clients.mac IN (SELECT value FROM json_each(?)) THEN ?`)
+			args = append(args, string(raw), t)
+		}
+		b.WriteString(` ELSE 'unknown' END`)
+		expr = b.String()
+	}
+	return clientDim{expr: expr, args: args, sel: sel}
+}
+
+// queryer is what ClientsPage reads through: the snapshot transaction.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// clientTypes classifies every client in the page's base scope with TypeOf
+// and groups the stored MACs by the type it returned. Unknown is left out:
+// it is the CASE's ELSE.
+func (f ClientFilter) clientTypes(ctx context.Context, q queryer, base string, baseArgs []any) (map[string][]string, error) {
+	byType := map[string][]string{}
+	if f.TypeOf == nil {
+		return byType, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT mac, COALESCE(name,'') FROM clients WHERE `+base, baseArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list client identities: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var mac, name string
+		if err := rows.Scan(&mac, &name); err != nil {
+			return nil, err
+		}
+		if t := f.TypeOf(mac, name); t != "" && t != "unknown" {
+			byType[t] = append(byType[t], mac)
+		}
+	}
+	return byType, rows.Err()
 }
 
 func (f ClientFilter) activeExists() string {
@@ -439,7 +511,7 @@ func (f ClientFilter) basePredicate() (string, []any) {
 	return base, args
 }
 
-// ClientsPage returns one page of clients and the counts for all four rails.
+// ClientsPage returns one page of clients and the counts for all five rails.
 //
 // Filters go to the database, not to the page it returned. Filtering a fetched
 // page selects from the newest N clients overall rather than the newest N
@@ -450,15 +522,27 @@ func (f ClientFilter) basePredicate() (string, []any) {
 // every option answers "how many would I get if I clicked that instead?".
 // Counting each with its own filter applied would show its selected value and
 // zero beside everything else, which is a rail that can only ever narrow.
-func (db *DB) ClientsPage(ctx context.Context, f ClientFilter) (ClientPage, error) {
+//
+// Everything is read in one read-only transaction, one snapshot: the inferred
+// types (TypeOf), the page, the total and the facets.
+func (db *DB) ClientsPage(ctx context.Context, f ClientFilter) (page ClientPage, retErr error) {
 	if f.Limit <= 0 {
 		f.Limit = 500
 	}
-	presence, connection, band, scope := f.dims()
+	tx, err := db.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return page, fmt.Errorf("store: begin client page snapshot: %w", err)
+	}
+	defer func() { retErr = errors.Join(retErr, tx.Rollback()) }()
 
 	// The base predicate applies to everything, facets included: it is the
 	// list's scope, not one of its rails.
 	base, baseArgs := f.basePredicate()
+	types, err := f.clientTypes(ctx, tx, base, baseArgs)
+	if err != nil {
+		return page, err
+	}
+	presence, connection, band, scope, clientType := f.dims(types)
 
 	where := func(dims ...clientDim) (string, []any) {
 		sql := base
@@ -474,10 +558,8 @@ func (db *DB) ClientsPage(ctx context.Context, f ClientFilter) (ClientPage, erro
 		return sql, args
 	}
 
-	var page ClientPage
-
-	sel, args := where(presence, connection, band, scope)
-	rows, err := db.sql.QueryContext(ctx, `
+	sel, args := where(presence, connection, band, scope, clientType)
+	rows, err := tx.QueryContext(ctx, `
 SELECT mac, COALESCE(name,''), COALESCE(note,''), COALESCE(fixed_ip,''),
        COALESCE(ip,''), blocked, COALESCE(grp,''), first_seen, last_seen,
        COALESCE(scope,'')
@@ -493,7 +575,7 @@ SELECT mac, COALESCE(name,''), COALESCE(note,''), COALESCE(fixed_ip,''),
 		return page, err
 	}
 
-	if err := db.sql.QueryRowContext(ctx,
+	if err := tx.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM clients WHERE `+sel, args...).Scan(&page.Total); err != nil {
 		return page, fmt.Errorf("store: count clients: %w", err)
 	}
@@ -503,13 +585,14 @@ SELECT mac, COALESCE(name,''), COALESCE(note,''), COALESCE(fixed_ip,''),
 		other []clientDim
 		out   *[]Facet
 	}{
-		{presence, []clientDim{connection, band, scope}, &page.Presence},
-		{connection, []clientDim{presence, band, scope}, &page.Connection},
-		{band, []clientDim{presence, connection, scope}, &page.Band},
-		{scope, []clientDim{presence, connection, band}, &page.Scope},
+		{presence, []clientDim{connection, band, scope, clientType}, &page.Presence},
+		{connection, []clientDim{presence, band, scope, clientType}, &page.Connection},
+		{band, []clientDim{presence, connection, scope, clientType}, &page.Band},
+		{scope, []clientDim{presence, connection, band, clientType}, &page.Scope},
+		{clientType, []clientDim{presence, connection, band, scope}, &page.Type},
 	} {
 		w, wargs := where(d.other...)
-		facets, err := db.clientFacet(ctx, d.dim, w, wargs)
+		facets, err := clientFacet(ctx, tx, d.dim, w, wargs)
 		if err != nil {
 			return page, err
 		}
@@ -518,11 +601,11 @@ SELECT mac, COALESCE(name,''), COALESCE(note,''), COALESCE(fixed_ip,''),
 	return page, nil
 }
 
-func (db *DB) clientFacet(ctx context.Context, d clientDim, where string, whereArgs []any) ([]Facet, error) {
+func clientFacet(ctx context.Context, q queryer, d clientDim, where string, whereArgs []any) ([]Facet, error) {
 	// The dimension's own arguments come first: it appears in the SELECT list
 	// and the GROUP BY, both ahead of the WHERE clause.
 	args := append(append([]any{}, d.args...), whereArgs...)
-	rows, err := db.sql.QueryContext(ctx,
+	rows, err := q.QueryContext(ctx,
 		`SELECT `+d.expr+` AS v, COUNT(*) FROM clients
 		  WHERE `+where+`
 		  GROUP BY v ORDER BY COUNT(*) DESC, v`, args...)

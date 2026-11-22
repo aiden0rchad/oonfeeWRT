@@ -39,13 +39,15 @@ function facets<T>(rows: T[], select: (row: T) => string) {
 
 function clientPage(query: Parameters<typeof ControllerAPI.clients>[0] = {}) {
   const q = query ?? {}
-  // Band is the controller's closed set, with no "all": empty is unfiltered,
-  // and anything else is a 400 there as here.
-  const options = { presence: ['all', 'online', 'offline'], connection: ['all', 'wireless', 'unknown'], band: ['2g', '5g', '6g', 'unknown'], scope: ['all', 'local', 'upstream', 'unknown'] }
-  for (const name of ['presence', 'connection', 'band', 'scope'] as const) {
+  // Band and type are the controller's closed sets, with no "all": empty is
+  // unfiltered, and anything else is a 400 there as here.
+  const options = { presence: ['all', 'online', 'offline'], connection: ['all', 'wireless', 'unknown'], band: ['2g', '5g', '6g', 'unknown'], scope: ['all', 'local', 'upstream', 'unknown'],
+    type: ['phone', 'tablet', 'computer', 'tv', 'speaker', 'printer', 'camera', 'console', 'smart_home', 'unknown'] }
+  for (const name of ['presence', 'connection', 'band', 'scope', 'type'] as const) {
     if (q[name] && !options[name].includes(q[name]!)) throw new ApiError(400, 'Unknown demo client filter.')
   }
-  const value = (client: Client, name: keyof typeof options) => name === 'presence' ? client.online ? 'online' : 'offline' : name === 'band' ? client.band ?? 'unknown' : client[name]
+  const value = (client: Client, name: keyof typeof options) => name === 'presence' ? client.online ? 'online' : 'offline'
+    : name === 'band' ? client.band ?? 'unknown' : name === 'type' ? client.inferred_type?.kind ?? 'unknown' : client[name]
   const matches = (client: Client, excluding?: keyof typeof options) => (Object.keys(options) as Array<keyof typeof options>)
     .every((name) => name === excluding || !q[name] || q[name] === 'all' || value(client, name) === q[name])
   // The controller's MAC scope applies to everything, facets and total included.
@@ -59,6 +61,7 @@ function clientPage(query: Parameters<typeof ControllerAPI.clients>[0] = {}) {
       connection: facets(scoped.filter((client) => matches(client, 'connection')), (client) => client.connection),
       band: facets(scoped.filter((client) => matches(client, 'band')), (client) => value(client, 'band')),
       scope: facets(scoped.filter((client) => matches(client, 'scope')), (client) => client.scope),
+      type: facets(scoped.filter((client) => matches(client, 'type')), (client) => value(client, 'type')),
     }, note: 'Synthetic demonstration clients; no devices were discovered or contacted.', scope_note: 'Documentation addresses and locally administered MAC addresses only.',
   }
 }

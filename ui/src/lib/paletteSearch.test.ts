@@ -143,7 +143,8 @@ describe('palette entries', () => {
     const row = client('02:AA:00:00:00:01', '', { online: false })
     const [entry] = clientEntries([row])
     expect(entry.label).toBe('02:AA:00:00:00:01')
-    expect(entry.key).toBe('client:02:aa:00:00:00:01')
+    // Keyed by the stored spelling: an old database's case-only duplicate is a second entry, not a collision.
+    expect(clientEntries([row, client('02:aa:00:00:00:01', 'Sibling')]).map((e) => e.key)).toEqual(['client:02:AA:00:00:00:01', 'client:02:aa:00:00:00:01'])
     expect(entry.detail).toBe('Offline')
     expect(entry.target).toEqual({ type: 'client', client: row })
   })

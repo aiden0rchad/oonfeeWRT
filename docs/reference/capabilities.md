@@ -71,7 +71,7 @@ beyond the evidence stated in their guides.
 | Optional router helper | Manually built/installed, narrow on-demand rpcd helper source | Ordinary adoption remains agent-free; no automatic install, daemon, listener, arbitrary-command channel, or firmware-write method |
 | [Integrations](../guide/integrations.md) | Explicit AdGuard Home aggregate checks and helper-backed WireGuard peer/counter reads | No DNS changes, tunnel creation, key export, query-log ingestion, automatic polling, or SNMP integration |
 | [Editable topology](../guide/clients-topology.md#arrange-the-map) | Illustrated nodes, drag/keyboard arrangement, reset, per-account browser persistence | Cosmetic only; no invented connections or VM nesting, no account-to-account layout reuse |
-| [Inventory presentation](../guide/devices.md#find-your-way-around-the-inventory) | Devices Cards/List, search/status filters; clearer paginated client summaries | Generic illustrations do not infer manufacturers or client types; page-scoped counts remain labeled |
+| [Inventory presentation](../guide/devices.md#find-your-way-around-the-inventory) | Devices Cards/List, search/status filters; clearer paginated client summaries | Device illustrations do not infer manufacturers; client kinds are drawn only beside an inferred type labelled as a guess (see [Clients and observability](#clients-and-observability)); page-scoped counts remain labeled |
 | [Mobile and installed app](../operations/mobile-app.md) | Responsive navigation, browser theme preference, installable metadata | Secure-context/browser requirements apply; no service-worker API cache, offline controller operation, or native app parity |
 | [Isolated demo](../guide/demo.md) | Separate populated synthetic read-only build | No controller calls, sockets, real credentials, router changes, or public deployment implied |
 | Schema 25 | Schema 23 → 24 alert state → 25 encrypted integration settings | Requires the matching pre-upgrade schema-23 recovery unit to return to v0.1.5 |
@@ -171,7 +171,33 @@ The baseline 15-minute collection cadence is not rapid failover detection.
 | Client observability timeline | **Shipped, hardware-verified** | Joins bounded exact events, topology intervals, AP/radio/path evidence, and rollups at one cursor |
 | Wi-Fi experience score | **Shipped, capability-dependent** | Requires RSSI, retry delta, and TX-failure delta in one sample; missing inputs do not get reweighted |
 | Private-MAC indication | **Shipped** | Warning from the locally administered MAC bit, not identity proof |
+| [Inferred client type](../guide/clients-topology.md#read-the-inferred-type) | **Shipped, source-tested only** | A guess labelled **Inferred type**, shown with its evidence: a hostname rule or the vendor of the MAC prefix. Not checked against a real client list |
 | Durable per-client application usage | **Unavailable** | Requires optional accounting/DPI not shipped as a v0.1.8 controller capability; see the gated [flow-visibility feasibility review](./flows-feasibility.md) |
+
+The controller now infers a client's type, which earlier releases did not.
+It reads two things it already holds: the name the client reported and the
+first three bytes of its MAC. A name is matched against a fixed list of
+hostname rules ("iPhone", "Galaxy-S23", "BRW…" printer defaults and the like).
+The MAC prefix is looked up in a small curated table of 64 IEEE registrants
+chosen because what they register is mostly one kind of device, some of them
+component suppliers (Intel, Espressif) whose chips sit in other products,
+generated from the IEEE MA-L public listing
+(`third_party/ieee-oui/PROVENANCE`). Every guess says which of the two it came
+from. What it does not do:
+
+- It does not treat a guess as identity. Policy, scope, blocking and the
+  dashboard's client counts ignore it, and the wording is always "Likely
+  phone, by name", never "Phone".
+- It does not look up the vendor of a locally administered MAC, which is what
+  a randomised (private) address is.
+  Current iOS and Android versions use one by default on each Wi-Fi network,
+  so a phone that sends no recognisable name stays **Unknown**.
+- It does not guess when the name and the vendor disagree, or when neither
+  says anything. Those clients show **Unknown** with the reason.
+- It does not fingerprint DHCP options, open ports, traffic or mDNS, and it
+  collects nothing new from routers.
+- It does not list vendors that make many kinds of device (Apple, Samsung,
+  Google, Amazon and others), so their devices are typed only by name.
 
 ## Radios and RF
 

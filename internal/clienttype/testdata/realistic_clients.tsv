@@ -1,0 +1,128 @@
+# A realistic home and small-office client list, for checking the inferred type's
+# false-positive rate. Synthetic: written for this test, not captured from a network.
+# MAC prefixes of globally unique addresses are real IEEE MA-L assignments of the
+# named vendor with random low bytes; randomised (private) addresses have the locally
+# administered bit set. The hostnames follow the defaults and naming habits of the
+# devices named in the note.
+#
+# Columns: mac, hostname, truth (what the device is), want (what the classifier must
+# answer: a kind with its evidence, or unknown with its reason), note.
+# A row whose truth differs from a non-unknown want is a known false positive.
+e6:ee:e7:61:5e:f3	Robins-iPhone	phone	phone/hostname_rule	iOS private address, default name
+5e:30:e4:9b:48:2e	iPhone	phone	phone/hostname_rule	iOS private address, bare name
+16:ca:e7:50:07:20	Emmas-iPhone-2	phone	phone/hostname_rule	
+1e:12:61:7b:0f:ed		phone	unknown/locally_administered	phone on a private address that sent no hostname
+a6:e1:64:77:96:ff		phone	unknown/locally_administered	Android private address, no hostname
+02:2b:ea:8e:d0:2a		phone	unknown/locally_administered	
+82:a1:75:93:0f:23		tablet	unknown/locally_administered	iPad private address, no hostname
+36:cd:37:94:c5:22	Galaxy-S23-Ultra	phone	phone/hostname_rule	Android private address, model name
+0a:00:6d:6b:1a:f0	Galaxy-A54-5G	phone	phone/hostname_rule	
+c2:cb:d6:25:65:8a	Pixel-8-Pro	phone	phone/hostname_rule	
+ae:2c:9f:aa:07:d1	Pixel-7a	phone	phone/hostname_rule	
+3e:44:7e:33:05:1e	OnePlus-Nord-3	phone	phone/hostname_rule	
+ee:f9:5a:60:e5:61	Galaxy-Tab-S9	tablet	tablet/hostname_rule	
+42:d6:c4:3b:ca:d7	Emmas-iPad	tablet	tablet/hostname_rule	
+6e:00:8a:9b:0a:6b	Galaxy-Watch6	watch	unknown/locally_administered	not a type the classifier offers
+5e:c9:33:15:4a:6d	Apple-Watch	watch	unknown/locally_administered	
+e2:84:04:a8:97:c5	android-3f9a2c41d07be615	phone	unknown/locally_administered	old Android default name
+26:26:2e:6a:7c:07	Pixel-Tablet	tablet	tablet/hostname_rule	
+be:be:e8:41:f7:45	MacBook-Air	computer	computer/hostname_rule	macOS private address
+c6:5d:4e:9f:74:7f	Robins-MacBook-Pro	computer	computer/hostname_rule	
+62:51:64:c6:f7:28	DESKTOP-7Q2M4KD	computer	computer/hostname_rule	Windows random hardware address
+d6:18:35:37:13:82	Living-Room	tv	unknown/locally_administered	Apple TV named after its room, private address
+7a:c8:83:d7:fb:96	Kindle	tablet	tablet/hostname_rule	
+5a:23:40:74:f5:25	Nintendo-Switch	console	console/hostname_rule	
+58:7f:57:6c:68:08	Apple-TV	tv	tv/hostname_rule	
+10:9a:dd:89:d2:e4	Kitchen-HomePod	speaker	speaker/hostname_rule	
+4c:82:0c:1e:17:5a	Johns-iMac	computer	computer/hostname_rule	
+58:b9:65:bc:43:2f	Mac-mini	computer	computer/hostname_rule	
+70:ea:5a:46:e6:a9		phone	unknown/no_match	older iPhone, private address off
+d4:57:63:47:11:09		computer	unknown/no_match	Mac, no hostname
+94:b0:1f:b7:9f:11	Office	tv	unknown/no_match	Apple TV named after its room
+00:1e:e2:26:f6:22	Samsung	tv	unknown/no_match	Samsung TV reporting brand only
+cc:b1:1a:9f:a3:45	Galaxy-S10e	phone	phone/hostname_rule	
+08:d4:2b:26:e7:bc		fridge	unknown/no_match	Samsung fridge
+cc:fe:3c:16:42:ae	Samsung-TV	tv	tv/hostname_rule	
+60:70:6c:2b:f2:27	Chromecast	tv	tv/hostname_rule	
+f8:8f:ca:d5:0f:ff	Google-Home-Mini	speaker	speaker/hostname_rule	
+ac:67:84:07:c3:c2	Google-Nest-Mini	speaker	speaker/hostname_rule	
+ac:e6:bb:06:24:29	Nest-Hub	speaker	unknown/no_match	smart display
+1c:53:f9:3b:83:d5		speaker	unknown/no_match	Nest speaker, no hostname
+ec:8a:c4:a9:c6:ea	amazon-4a1c7e02b	speaker	unknown/no_match	Echo, default name
+7c:61:66:ec:2a:0f	Fire-TV-Stick	tv	tv/hostname_rule	
+58:09:87:2c:f6:0b		tablet	unknown/no_match	Fire tablet, no hostname
+44:3d:54:39:fe:f8	Kindle-Paperwhite	tablet	tablet/hostname_rule	e-reader
+40:12:77:05:bc:9a	XBOXONE	console	console/hostname_rule	
+1c:1a:df:67:56:af		computer	unknown/no_match	Surface, no hostname
+a8:23:fe:e2:ff:7b	LGwebOSTV	tv	tv/hostname_rule	
+58:96:0a:cf:80:65	LG_Smart_Laundry2_open	appliance	unknown/no_match	washing machine
+d8:d4:3c:dc:66:6d	BRAVIA-4K-GB	tv	tv/hostname_rule	
+78:e0:4d:70:a2:6b	PS5-123	console	console/hostname_rule	
+00:e4:21:44:fe:b3		console	console/oui_vendor	PlayStation, no hostname
+28:cf:51:20:8d:56		console	console/oui_vendor	Switch, no hostname
+20:1e:88:e6:f1:8c	DESKTOP-K3J9P2A	computer	computer/hostname_rule	Windows default name
+4c:79:ba:d3:c3:fc	LAPTOP-8H2N4QXZ	computer	computer/hostname_rule	Windows default name
+74:d8:3e:e7:a4:26		computer	computer/oui_vendor	laptop, no hostname
+00:23:15:8e:15:8f	ubuntu	computer	computer/oui_vendor	Linux laptop
+e0:72:56:b5:9e:09	nas	nas	computer/oui_vendor	home-built NAS on an Intel NIC
+e0:db:55:45:cf:e8	Gaming-PC	computer	computer/hostname_rule	
+1c:72:1d:0c:88:79		computer	unknown/no_match	desktop, no hostname
+30:13:8b:18:3b:e4	HP-Envy-13	computer	unknown/no_match	HP laptop (not a printer)
+48:c3:5a:bc:27:65	ThinkPad-X1	computer	computer/hostname_rule	
+d8:3a:dd:f3:83:5b	raspberrypi	computer	computer/hostname_rule	
+28:cd:c1:f1:12:5b	homeassistant	hub	computer/oui_vendor	Home Assistant on a Raspberry Pi
+d8:3a:dd:8b:b1:51	pihole	server	computer/oui_vendor	DNS filter on a Raspberry Pi
+90:09:d0:72:2c:d2	DiskStation	nas	unknown/no_match	
+b4:22:00:42:e6:e8	BRW1C5A3E7F09B2	printer	printer/hostname_rule	Brother default name
+94:dd:f8:03:c0:af		printer	printer/oui_vendor	no hostname
+ac:f4:66:a7:68:32	HP3C2A91	printer	printer/hostname_rule	HP default name
+e8:d8:d1:3f:6d:7c	NPI8E21F0	printer	printer/hostname_rule	HP JetDirect default name
+7c:4d:8f:2c:9e:a4		printer	unknown/no_match	no hostname: HP is not in the table
+64:eb:8c:08:b2:2a	EPSON9A41C2	printer	printer/hostname_rule	
+00:26:ab:e1:af:d7		projector	printer/oui_vendor	Epson projector, no hostname
+f8:0d:60:8c:f9:0e	Canon-MF643C	printer	unknown/no_match	
+60:92:c8:20:db:11	Roku-Ultra	tv	tv/hostname_rule	
+54:4e:f0:ab:47:f0		tv	tv/oui_vendor	
+14:c6:7d:e1:fc:2c		tv	tv/oui_vendor	
+90:3c:1d:e0:94:54		tv	tv/oui_vendor	
+80:4a:f2:83:9f:c3	SonosZP	speaker	speaker/hostname_rule	
+94:9f:3e:6a:9b:48		speaker	speaker/oui_vendor	
+68:f2:1f:8b:fe:66	Bose-Smart-Speaker	speaker	speaker/hostname_rule	
+a0:ff:0c:3a:02:c1		camera	camera/oui_vendor	
+08:3b:c1:16:cd:3e		recorder	camera/oui_vendor	Hikvision NVR
+64:9a:63:2f:55:21	RingDoorbell-4a	camera	camera/hostname_rule	
+90:48:6c:ea:d3:ce		camera	camera/oui_vendor	
+50:e4:67:7e:f2:fc		chime	camera/oui_vendor	Ring Chime (a plug-in speaker)
+7c:78:b2:ad:de:f3	WYZEC3	camera	unknown/no_match	Wyze is not in the table
+ec:71:db:37:62:d6		camera	camera/oui_vendor	
+78:c1:ae:0f:85:42		camera	camera/oui_vendor	
+08:d1:f9:12:63:4f	ESP-1A2B3C	smart_home	smart_home/hostname_rule	ESPHome default
+50:02:91:06:91:a4	tasmota-4F2A1C-1234	smart_home	smart_home/hostname_rule	
+84:fc:e6:7d:ff:35		smart_home	smart_home/oui_vendor	smart plug, no hostname
+b4:e6:2d:3e:80:65	TV-Backlight	smart_home	smart_home/oui_vendor	WLED strip named after the TV; "backlight" sets the name aside
+c4:d8:d5:df:0b:c0	wled-Kitchen	smart_home	smart_home/hostname_rule	
+84:00:ec:51:68:6f	shelly1pm-A1B2C3	smart_home	smart_home/hostname_rule	
+d0:82:e8:6e:45:77		smart_home	smart_home/oui_vendor	
+fc:26:8c:5c:a1:a1	Philips-hue	smart_home	smart_home/hostname_rule	
+44:61:32:6f:63:31	ecobee3lite	smart_home	smart_home/hostname_rule	
+24:9e:7d:7a:43:2d	roborock-vacuum-a15	smart_home	smart_home/oui_vendor	
+64:52:99:c6:31:de	MyQ-1A2	smart_home	smart_home/oui_vendor	
+64:16:66:40:66:ce		smart_home	smart_home/oui_vendor	thermostat
+00:14:6c:31:66:b7	Office-Switch	switch	unknown/no_match	managed network switch
+80:ae:54:3b:af:60		plug	unknown/no_match	TP-Link smart plug (TP-Link not in the table)
+18:e8:29:f6:36:0c	UAP-AC-Lite	ap	unknown/no_match	unmanaged access point
+00:05:4f:f6:4b:61		watch	unknown/no_match	
+4c:fc:aa:3a:68:58		car	unknown/no_match	
+34:de:1a:90:30:1f	*	computer	computer/oui_vendor	placeholder name
+46:ec:27:31:a7:c8	localhost	unknown_truth	unknown/locally_administered	
+ee:da:b5:dc:6b:bf	(none)	unknown_truth	unknown/locally_administered	
+06:14:66:5c:d0:e8	Camerons-Laptop	computer	computer/hostname_rule	camera word must not catch a name
+ba:bd:cf:63:54:30	Desk-Phone	phone	phone/hostname_rule	VoIP desk phone
+9a:11:22:33:44:01	PC-LaserJet	printer	printer/hostname_rule	HP printer renamed by its owner, private-range address
+9a:11:22:33:44:02	pc-printer	printer	unknown/locally_administered	printer shared from a PC; the two words disagree
+9a:11:22:33:44:03	CCTV	camera	camera/hostname_rule	recorder named for what it does
+9a:11:22:33:44:04	iPad-Charger	smart_home	unknown/locally_administered	smart plug the iPad charges from
+9a:11:22:33:44:05	shelly-plug-s-A1B2C3	smart_home	smart_home/hostname_rule	Shelly Plug S default name
+9a:11:22:33:44:06	Wall-Mount-IPCam	camera	camera/hostname_rule	camera named for where it hangs, private-range address
+00:4b:12:5c:21:7e	Wall-Mount-IPCam	camera	unknown/conflict	camera on an Espressif Wi-Fi module; name and vendor disagree
+00:70:07:9d:40:13	Kitchen-TV	smart_home	unknown/conflict	smart plug named for the TV it powers, Espressif module

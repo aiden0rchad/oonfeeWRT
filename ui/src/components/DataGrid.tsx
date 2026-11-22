@@ -36,6 +36,8 @@ export interface Column<T> {
   render: (row: T) => ReactNode
   /** Sort value; omit to make the column unsortable. */
   sortBy?: (row: T) => string | number
+  /** Rows that sort after every other row in either direction (a value with no answer). */
+  sortLast?: (row: T) => boolean
   /** Cannot be hidden. */
   required?: boolean
 }
@@ -294,7 +296,12 @@ export function DataGrid<T>({
   const sortColumn = whole && sort ? columns.find((c) => c.key === sort.key) : undefined
   if (sort && sortColumn?.sortBy) {
     const by = sortColumn.sortBy
+    const last = sortColumn.sortLast
     view = [...rows].sort((a, b) => {
+      if (last) {
+        const al = last(a)
+        if (al !== last(b)) return al ? 1 : -1
+      }
       const av = by(a)
       const bv = by(b)
       if (av === bv) return 0

@@ -601,6 +601,143 @@ describe('Client table', () => {
     expect(cell('Old phone').textContent).toBe('')
   })
 
+  it('prints an inferred type only as a guess with its evidence, and draws unknown as unknown with the reason', async () => {
+    const base = { first_seen: 1, last_seen: 2, blocked: false, scope: 'local' as const, online: true, connection: 'unknown' as const }
+    const clients: Client[] = [
+      { ...base, mac: 'e6:ee:e7:61:5e:f3', name: 'Robins-iPhone', inferred_type: { kind: 'phone', evidence: 'hostname_rule', rule: 'name contains "iphone"' } },
+      { ...base, mac: '94:9f:3e:6a:9b:48', name: 'Living-room', inferred_type: { kind: 'speaker', evidence: 'oui_vendor', oui: '94:9F:3E', vendor: 'Sonos, Inc.', vendor_note: 'Sonos makes speakers' } },
+      { ...base, mac: '96:9f:3e:6a:9b:48', name: 'Private', inferred_type: { kind: 'unknown', evidence: 'none', unknown_reason: 'locally_administered' } },
+      { ...base, mac: '00:11:22:33:44:55', name: 'Unlisted', inferred_type: { kind: 'unknown', evidence: 'none', unknown_reason: 'no_match' } },
+      { ...base, mac: '00:00:00:00:00:00', name: 'Zeros', inferred_type: { kind: 'unknown', evidence: 'none', unknown_reason: 'unreadable_mac' } },
+      { ...base, mac: '9a:11:22:33:44:04', name: 'iPad-Charger', inferred_type: {
+        kind: 'unknown', evidence: 'none', unknown_reason: 'locally_administered', name_ignored: 'name has the accessory word "charger"' } },
+      { ...base, mac: 'b4:e6:2d:3e:80:65', name: 'Kitchen-TV', inferred_type: {
+        kind: 'unknown', evidence: 'none', unknown_reason: 'conflict', rule: 'name has the word "tv"',
+        oui: 'B4:E6:2D', vendor: 'Espressif Inc.', rule_kind: 'tv', vendor_kind: 'smart_home' } },
+      // A controller from before Phase 11 sends no field: unknown, not a blank that reads as a missing guess.
+      { ...base, mac: '02:00:00:00:10:09', name: 'Older controller' },
+    ]
+    const kindOf = (c: Client) => c.inferred_type?.kind ?? 'unknown'
+    // The controller filters by type and counts the facet with the type filter left out.
+    apiMocks.clients.mockImplementation(async (q: { type?: string } = {}) => {
+      const rows = clients.filter((c) => !q.type || kindOf(c) === q.type)
+      const counts = new Map<string, number>()
+      for (const c of clients) counts.set(kindOf(c), (counts.get(kindOf(c)) ?? 0) + 1)
+      return {
+        clients: rows, total: rows.length, limit: 500, offset: 0, note: '', scope_note: '',
+        facets: { presence: [], connection: [], scope: [], type: [...counts].map(([value, count]) => ({ value, count })) },
+      } satisfies ClientPage
+    })
+    window.history.replaceState(null, '', '/clients')
+    render(<Clients />)
+    const table = await screen.findByRole('table', { name: 'Client devices' })
+    await waitFor(() => expect(within(table).getByText('Robins-iPhone')).toBeTruthy())
+    const column = within(table).getAllByRole('columnheader').map((th) => th.textContent).indexOf('Inferred type')
+    expect(column).toBeGreaterThan(-1)
+    const cell = (name: string) => within(table).getByText(name).closest('tr')!.querySelectorAll('td')[column]
+    const why = (name: string) => within(cell(name)).getByRole('button').getAttribute('aria-label')
+    expect(cell('Robins-iPhone').textContent).toBe('Likely phone, by name')
+    expect(cell('Living-room').textContent).toBe('Likely speaker, by vendor')
+    // The full evidence opens from the keyboard or a tap, not only on hover.
+    expect(why('Living-room')).toMatch(/^Likely speaker, by vendor: A guess from the OUI vendor: the MAC prefix 94:9F:3E is registered to Sonos, Inc\./)
+    fireEvent.focus(within(cell('Robins-iPhone')).getByRole('button'))
+    // The explanation leads with the value, which a narrow cell can cut short.
+    expect(within(cell('Robins-iPhone')).getByRole('tooltip').textContent).toMatch(/^Likely phone, by name\. A guess from a hostname rule: name contains "iphone"\./)
+    // Escape closes it and leaves the trigger focusable again.
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    expect(within(cell('Robins-iPhone')).queryByRole('tooltip')).toBeNull()
+
+    // Choosing Unknown asks the controller for it and shows only unknowns, each with no glyph and its own reason.
+    fireEvent.click(screen.getByRole('button', { name: 'Add filter' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Unknown\s*6/ }))
+    await waitFor(() => expect(within(table).queryByText('Robins-iPhone')).toBeNull())
+    expect(apiMocks.clients).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'unknown' }))
+    expect(screen.getByRole('button', { name: /^Remove filter Inferred type: Unknown$/ })).toBeTruthy()
+    for (const name of ['Private', 'Unlisted', 'Zeros', 'iPad-Charger', 'Kitchen-TV', 'Older controller']) {
+      expect(cell(name).textContent).toBe('Unknown')
+      expect(cell(name).querySelector('svg')).toBeNull()
+    }
+    expect(why('Private')).toMatch(/^Unknown: No hostname rule matched\. The vendor was not looked up: this MAC is locally administered/)
+    expect(why('Unlisted')).toMatch(/^Unknown: No hostname rule matched\. .*not in the small curated vendor table/)
+    expect(why('Zeros')).toMatch(/^Unknown: No hostname rule matched\. The address is not a MAC address a vendor can be read from/)
+    expect(why('iPad-Charger')).toMatch(/^Unknown: The name was not used: name has the accessory word "charger"\. The vendor was not looked up/)
+    expect(why('Kitchen-TV')).toMatch(/^Unknown: The name and the vendor suggest different kinds, so no guess is made\. The name suggests a TV or streamer .* Espressif Inc\., which suggests a smart-home device\./)
+    expect(why('Older controller')).toMatch(/^Unknown: This controller does not report an inferred type/)
+    // The filter narrows the total; the other kinds stay offered with their counts.
+    expect(screen.getByText(/^6 clients$/)).toBeTruthy()
+    if (!screen.queryByRole('dialog', { name: 'Filters' })) fireEvent.click(screen.getByRole('button', { name: 'Add filter' }))
+    expect(screen.getByRole('button', { name: /^Likely phone\s*1/ })).toBeTruthy()
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    // An unknown's panel says Unknown with the hollow mark and its reason in full, never a kind glyph.
+    fireEvent.click(within(table).getByText('Private'))
+    const unknownPanel = await screen.findByRole('dialog', { name: 'Private' })
+    const unknownRow = within(unknownPanel).getByText('Inferred type').closest('.prop-row')!
+    expect(unknownRow.textContent).toMatch(/^Inferred typeUnknownNo hostname rule matched\. The vendor was not looked up: this MAC is locally administered/)
+    expect(unknownRow.querySelector('.client-type-hollow')).toBeTruthy()
+    expect(unknownRow.querySelector('svg')).toBeNull()
+
+    // The panel names the source of the guess and says it is one.
+    fireEvent.click(screen.getByRole('button', { name: /^Remove filter Inferred type/ }))
+    await waitFor(() => expect(within(table).getByText('Living-room')).toBeTruthy())
+    fireEvent.click(within(table).getByText('Living-room'))
+    await waitFor(() => expect(screen.getAllByRole('dialog').some((d) => d.getAttribute('aria-label') !== 'Filters')).toBe(true))
+    const panel = screen.getAllByRole('dialog').find((d) => d.getAttribute('aria-label') !== 'Filters')!
+    const row = within(panel).getByText('Inferred type').closest('.prop-row')!.textContent ?? ''
+    expect(row).toMatch(/Likely speaker, by vendor/)
+    expect(row).toMatch(/A guess from the OUI vendor: the MAC prefix 94:9F:3E is registered to Sonos, Inc\. Sonos makes speakers\./)
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('keeps the opened row when another row\'s MAC differs only in case: the panel does not take its sibling\'s type', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const base = { first_seen: 1, last_seen: 2, blocked: false, scope: 'local' as const, online: true, connection: 'unknown' as const }
+      // An old database can hold both spellings as separate rows, each classified from its own name.
+      const lower: Client = { ...base, mac: '9a:11:22:33:44:10', name: 'Robins-iPhone', inferred_type: { kind: 'phone', evidence: 'hostname_rule', rule: 'name contains "iphone"' } }
+      const upper: Client = { ...base, mac: '9A:11:22:33:44:10', name: 'Old spelling', inferred_type: { kind: 'unknown', evidence: 'none', unknown_reason: 'locally_administered' } }
+      // The controller filters by type and scopes `mac` case-insensitively, as the real one does.
+      apiMocks.clients.mockImplementation(async (q: { type?: string; mac?: string } = {}) => {
+        const rows = [lower, upper].filter((c) => (!q.type || c.inferred_type?.kind === q.type) && (!q.mac || c.mac.toLowerCase() === q.mac.toLowerCase()))
+        const type = [{ value: 'phone', count: 1 }, { value: 'unknown', count: 1 }]
+        return { clients: rows, total: rows.length, limit: 500, offset: 0, note: '', scope_note: '', facets: { presence: [], connection: [], scope: [], type } } satisfies ClientPage
+      })
+      apiMocks.clientObservability.mockReturnValue(new Promise(() => {}))
+      window.history.replaceState(null, '', '/clients')
+      const view = render(<Clients />)
+      const table = await screen.findByRole('table', { name: 'Client devices' })
+      fireEvent.click(await within(table).findByText('Old spelling'))
+      const typeRow = () => within(screen.getByRole('dialog', { name: 'Old spelling' })).getByText('Inferred type').closest('.prop-row')!.textContent ?? ''
+      expect(typeRow()).toMatch(/^Inferred typeUnknown/)
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(typeRow()).toMatch(/^Inferred typeUnknown/)
+      expect(screen.queryByRole('dialog', { name: 'Robins-iPhone' })).toBeNull()
+
+      // A filtered page that holds only the sibling does not stand in for the open client.
+      fireEvent.click(screen.getByRole('button', { name: 'Add filter' }))
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Filters' })).getByRole('button', { name: /^Likely phone\s*1/ }))
+      await waitFor(() => expect(within(table).queryByText('Old spelling')).toBeNull())
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(typeRow()).toMatch(/^Inferred typeUnknown/)
+      expect(screen.queryByRole('dialog', { name: 'Robins-iPhone' })).toBeNull()
+      expect(new URLSearchParams(window.location.search).get('open')).toBe('9A:11:22:33:44:10')
+      view.unmount()
+
+      // A spelling typed by hand that matches one stored row only by case resolves to that row's spelling.
+      apiMocks.clients.mockImplementation(async (q: { mac?: string } = {}) => {
+        const rows = [lower].filter((c) => !q.mac || c.mac.toLowerCase() === q.mac.toLowerCase())
+        return { clients: q.mac ? rows : [], total: 0, limit: 500, offset: 0, note: '', scope_note: '', facets: { presence: [], connection: [], scope: [] } } satisfies ClientPage
+      })
+      window.history.replaceState(null, '', '/clients?open=9A:11:22:33:44:10')
+      render(<Clients />)
+      await screen.findByRole('dialog', { name: 'Robins-iPhone' })
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get('open')).toBe('9a:11:22:33:44:10'))
+    } finally {
+      vi.useRealTimers()
+      window.history.replaceState(null, '', '/')
+    }
+  })
+
   it('keeps the open panel current while its client is outside the filtered page: band and reason move together', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
@@ -1113,7 +1250,7 @@ describe('Opening an item on request', () => {
       expect(within(panel).getByText('Signal').closest('.prop-row')!.textContent).toMatch(/−61\sdBm/)
     })
 
-    it('follows the loaded page when the requested client is on it, matching MAC case-insensitively', async () => {
+    it('resolves a requested MAC spelled in another case to the one stored row it names', async () => {
       render(<Clients openClient={{ ...found, mac: found.mac.toUpperCase(), name: 'Stale name' }} />)
       expect(clientDialog('Stale name')).toBeTruthy()
       await waitFor(() => expect(clientDialog('Kitchen sensor')).toBeTruthy())

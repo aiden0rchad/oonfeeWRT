@@ -73,7 +73,8 @@ export function deviceEntries(devices: Device[]): PaletteEntry[] {
 
 export function clientEntries(clients: Client[]): PaletteEntry[] {
   return clients.map((client) => ({
-    key: `client:${client.mac.toLowerCase()}`,
+    // The exact stored MAC: rows whose MACs differ only in case are separate clients with their own records.
+    key: `client:${client.mac}`,
     group: 'clients',
     label: client.name || client.mac,
     detail: [client.ipv4 || (client.name ? client.mac : ''), client.group, client.online ? 'Online' : 'Offline'].filter(Boolean).join(' · '),

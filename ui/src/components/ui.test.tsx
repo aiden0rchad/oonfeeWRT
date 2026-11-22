@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { Banner, Button, DetailsPopover, HOVER_DISMISS_GRACE_MS, Notice, Status, Unknown } from './ui'
 import { axisLabels, widenTo } from './Chart'
@@ -304,6 +304,55 @@ describe('Unknown', () => {
     expect(screen.getByRole('tooltip').textContent).toBe('the source did not answer')
     fireEvent.blur(trigger)
     expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('closes one layer per Escape: a focused explanation takes the key, a hovered one yields to the focused layer', () => {
+    const outer = vi.fn()
+    render(
+      <div onKeyDown={(event) => { if (event.key === 'Escape') outer() }}>
+        <input aria-label="Filter" />
+        <Unknown why="no access point reports this client" />
+      </div>,
+    )
+    const trigger = screen.getByRole('button', { name: /^Unknown:/ })
+    act(() => trigger.focus())
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    fireEvent.keyDown(trigger, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(outer).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(trigger)
+    // Closed, the explanation lets the next Escape reach the layer around it.
+    fireEvent.keyDown(trigger, { key: 'Escape' })
+    expect(outer).toHaveBeenCalledTimes(1)
+
+    // Open by hover while another control has focus: that control's layer takes the Escape.
+    const filter = screen.getByRole('textbox', { name: 'Filter' })
+    act(() => filter.focus())
+    fireEvent.mouseEnter(trigger)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    fireEvent.keyDown(filter, { key: 'Escape' })
+    expect(outer).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+  })
+
+  it('keeps a hovered explanation open while the pointer crosses to it, and closes it after the grace', () => {
+    vi.useFakeTimers()
+    try {
+      render(<Unknown why="no access point reports this client" />)
+      const trigger = screen.getByRole('button', { name: /^Unknown:/ })
+      fireEvent.mouseEnter(trigger)
+      fireEvent.pointerLeave(trigger.parentElement!, { pointerType: 'mouse' })
+      vi.advanceTimersByTime(HOVER_DISMISS_GRACE_MS - 50)
+      const bubble = screen.getByRole('tooltip')
+      fireEvent.pointerEnter(bubble.parentElement!, { pointerType: 'mouse' })
+      vi.advanceTimersByTime(HOVER_DISMISS_GRACE_MS * 2)
+      expect(screen.getByRole('tooltip')).toBe(bubble)
+      fireEvent.pointerLeave(trigger.parentElement!, { pointerType: 'mouse' })
+      act(() => { vi.advanceTimersByTime(HOVER_DISMISS_GRACE_MS) })
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

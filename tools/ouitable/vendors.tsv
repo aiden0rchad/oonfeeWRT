@@ -1,0 +1,67 @@
+# The curated input to tools/ouitable: which IEEE MA-L assignees the inferred
+# client type may name, and the one kind each is taken to mean.
+#
+# Kept small on purpose. A vendor is listed only when nearly everything it puts
+# on a home network is one kind of device. Vendors that make several kinds
+# (Apple, Samsung, Google, Amazon, Microsoft, HP, Huawei, Xiaomi, LG, Sony
+# Corporation, Canon, phone makers that also sell tablets and watches) are left
+# out, so their devices stay "unknown" unless a hostname rule says otherwise.
+# No phone or tablet maker is listed: those types come from hostname rules only.
+#
+# Columns, tab-separated:
+#   kind          phone | tablet | computer | tv | speaker | printer | camera |
+#                 console | smart_home
+#   organisations the assignee name exactly as the IEEE listing spells it; several
+#                 spellings of one company are separated by " | "
+#   note          why that vendor suggests that kind; shown beside the guess
+#
+# Every organisation must match at least one MA-L row, so a renamed assignee
+# fails the generator instead of silently dropping out of the table.
+computer	Intel Corporate | Intel Corporation	Intel makes the Wi-Fi and network chips fitted to many laptops and desktops
+computer	Raspberry Pi Trading Ltd | Raspberry Pi (Trading) Ltd | Raspberry Pi Foundation	Raspberry Pi makes single-board computers
+computer	Framework Computer Inc.	Framework makes laptops
+computer	Super Micro Computer, Inc.	Supermicro makes servers and their boards
+tv	Roku, Inc | Roku, Inc.	Roku makes streaming players and TVs
+tv	Vizio, Inc	Vizio makes TVs
+tv	HISENSE VISUAL TECHNOLOGY CO.,LTD	Hisense's display company makes TVs
+tv	TCL King Electrical Appliances(Huizhou)Co.,Ltd | TCL King Electrical Appliances (Huizhou) Co., Ltd	TCL's TV factory makes TVs
+speaker	Sonos, Inc. | Sonos Inc.	Sonos makes speakers
+speaker	Bose Corporation	Bose makes speakers and headphones; its networked products are speakers
+printer	Brother Industries, LTD. | Brother industries, LTD.	Brother's networked products are mostly printers
+printer	Seiko Epson Corporation	Epson's networked products are mostly printers (it also makes projectors)
+printer	LEXMARK INTERNATIONAL, INC.	Lexmark makes printers
+printer	XEROX CORPORATION | Xerox Corporation	Xerox makes printers
+printer	KYOCERA Document Solutions Inc.	Kyocera Document Solutions makes printers
+printer	KONICA MINOLTA HOLDINGS, INC.	Konica Minolta's networked products are mostly printers
+printer	RICOH COMPANY, LTD. | RICOH COMPANY,LTD. | RICOH COMPANY LTD.	Ricoh's networked products are mostly printers
+printer	Zhuhai Pantum Electronics Co., Ltd.	Pantum makes printers
+camera	Hangzhou Hikvision Digital Technology Co.,Ltd.	Hikvision makes security cameras and their recorders
+camera	Zhejiang Dahua Technology Co., Ltd. | ZHEJIANG DAHUA TECHNOLOGYCO.,LTD	Dahua makes security cameras and their recorders
+camera	Axis Communications AB	Axis makes network cameras
+camera	Ring LLC	Ring makes doorbells and security cameras
+camera	Arlo Technology	Arlo makes security cameras
+camera	Amcrest Technologies	Amcrest makes security cameras
+camera	Reolink Innovation Limited	Reolink makes security cameras
+camera	Hangzhou Ezviz Software Co.,Ltd.	Ezviz makes security cameras
+camera	Blink by Amazon	Blink makes security cameras
+console	Nintendo Co.,Ltd | Nintendo Co., Ltd.	Nintendo makes game consoles
+console	Sony Interactive Entertainment Inc.	Sony Interactive Entertainment makes PlayStation consoles
+console	Valve Corporation	Valve makes the Steam Deck
+smart_home	Espressif Inc. | Espressif Systems (Singapore) Pte. Ltd	Espressif makes the Wi-Fi chips in many smart plugs, lights and sensors
+smart_home	Tuya Smart Inc.	Tuya makes the modules in many smart plugs, lights and sensors
+smart_home	Shelly Europe LTD	Shelly makes smart relays and plugs
+smart_home	Signify B.V. | Philips Lighting BV	Signify (Philips Hue) makes smart lighting
+smart_home	WiZ | WiZ Connected Lighting Company Limited	WiZ makes smart lighting
+smart_home	ecobee inc	ecobee makes thermostats
+smart_home	Nest Labs Inc.	Nest makes thermostats, smoke alarms and cameras
+smart_home	tado GmbH	tado makes thermostats
+smart_home	Netatmo	Netatmo makes thermostats, weather stations and cameras
+smart_home	Lumi United Technology Co., Ltd	Lumi (Aqara) makes smart-home hubs and sensors
+smart_home	Hangzhou BroadLink Technology Co.,Ltd | Hangzhou BroadLink Technology Co., Ltd	BroadLink makes smart remotes and plugs
+smart_home	Chengdu Meross Technology Co., Ltd.	Meross makes smart plugs and garage openers
+smart_home	IKEA of Sweden AB	IKEA's own networked products are smart-home hubs
+smart_home	iRobot Corporation	iRobot makes robot vacuums
+smart_home	Beijing Roborock Technology Co., Ltd.	Roborock makes robot vacuums
+smart_home	Lutron Electronics Co., Inc.	Lutron makes lighting controls
+smart_home	Resideo	Resideo (Honeywell Home) makes thermostats and alarms
+smart_home	The Chamberlain Group, Inc	Chamberlain makes garage-door openers

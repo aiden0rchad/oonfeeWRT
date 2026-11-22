@@ -1275,8 +1275,8 @@ describe('Clients', () => {
     expect(screen.queryByText('hallway-ap')).toBeNull()
 
     // The uncovered client gets an explanation, not a blank. Unknown renders a
-    // dash carrying its reason as a title.
-    const why = document.querySelectorAll('[title*="every baseline poll"]')
+    // dash whose accessible name carries its reason.
+    const why = document.querySelectorAll('[aria-label*="every baseline poll"]')
     expect(why.length).toBeGreaterThan(0)
   })
 
@@ -1303,9 +1303,9 @@ describe('Clients', () => {
     render(<Clients />)
     await waitFor(() => expect(screen.getByText('unplaced')).toBeTruthy())
 
-    const rowReason = document.querySelector('[title*="installed-route evidence"]')
+    const rowReason = document.querySelector('[aria-label*="installed-route evidence"]')
     if (!rowReason) throw new Error('the unknown-scope cell omits unreadable subnet data')
-    expect(rowReason.getAttribute('title')).toMatch(/Open Devices/)
+    expect(rowReason.getAttribute('aria-label')).toMatch(/Open Devices/)
     expect(screen.getByRole('note').textContent).toMatch(/What the controller cannot read here/)
   })
 
@@ -2353,7 +2353,7 @@ describe('Devices — re-probe panel', () => {
       }),
     )
     expect(screen.getByText('Associated now')).toBeTruthy()
-    expect(screen.getByTitle('this station did not report signal')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /this station did not report signal/ })).toBeTruthy()
     expect(screen.queryByText('0 dBm')).toBeNull()
   })
 
@@ -3499,9 +3499,9 @@ describe('Devices — the unmeasured class', () => {
   it('distinguishes no class from an unmeasured one', () => {
     const { container } = render(<DeviceClass cls={null} />)
     expect(screen.queryByText(/has not been measured/)).toBeNull()
-    // Unknown carries its reason in a title attribute, not in text — the whole
-    // point being that the em dash is never mistaken for a value.
-    expect(container.querySelector('[title]')?.getAttribute('title')).toMatch(/not classified this device/)
+    // Unknown carries its reason in its accessible name and its explanation, not
+    // in text — the whole point being that the em dash is never mistaken for a value.
+    expect(container.querySelector('[aria-label]')?.getAttribute('aria-label')).toMatch(/not classified this device/)
   })
 })
 
@@ -4407,7 +4407,7 @@ describe('Devices — BSS provenance', () => {
 
     // The unknown one must carry the marker. Without it the row renders exactly
     // like the managed BSS above it, which is the bug.
-    const marks = document.querySelectorAll('[title*="not established"]')
+    const marks = document.querySelectorAll('[aria-label*="not established"]')
     if (marks.length === 0) {
       throw new Error('a BSS with no provenance entry rendered bare, identically to one ' + 'oonfeeWRT manages')
     }

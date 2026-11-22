@@ -1,5 +1,5 @@
 import type {
-  Client, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow,
+  Client, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow, InferredType,
   PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadiosResponse, RadioScanBSS, ReportFigure, RouterReport, Series, Site, SpeedTestCollection,
   RoamingAP, RoamingStatusResult, TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
 } from '../lib/api'
@@ -17,6 +17,20 @@ const clientNames = ['Design laptop', 'Desk workstation', 'Prototype lab', 'Gues
 /** Each associated client's band. Meeting display is heard on two BSSes of its access point at once, so, as the controller does,
  *  it carries no band and no RF reading: the association is ambiguous. */
 const clientBands: Array<Client['band']> = ['5g', '5g', '2g', '2g']
+/** What the controller's classifier answers for each name. Every demo MAC is locally administered, so no vendor is ever
+ *  read: a guess here can only come from a hostname rule, and a name no rule matches is unknown for that reason. */
+const laptopRule = 'name has the word "laptop", "desktop", "notebook", "workstation" or "pc"'
+const unmatched: InferredType = { kind: 'unknown', evidence: 'none', unknown_reason: 'locally_administered' }
+const clientTypes: InferredType[] = [
+  { kind: 'computer', evidence: 'hostname_rule', rule: laptopRule },
+  { kind: 'computer', evidence: 'hostname_rule', rule: laptopRule },
+  unmatched,
+  { kind: 'tablet', evidence: 'hostname_rule', rule: 'name has the word "tablet"' },
+  unmatched,
+  { kind: 'printer', evidence: 'hostname_rule', rule: 'name has the word "printer"' },
+  unmatched,
+  { kind: 'phone', evidence: 'hostname_rule', rule: 'name has the word "phone"' },
+]
 export const clients: Client[] = clientNames.map((name, index) => ({
   mac: demoMAC(index + 32), name, ipv4: `192.0.2.${index + 40}`, first_seen: demoSeconds - (index + 2) * day,
   last_seen: demoSeconds - (index === 7 ? 4 * 3600 : 0), blocked: false,
@@ -25,7 +39,7 @@ export const clients: Client[] = clientNames.map((name, index) => ({
   ...(index === 4 ? { device_id: 3, association_ambiguous: true, band_unknown: 'ambiguous' as const } : {}),
   // Online and reported by no access point: the controller says so rather than leaving the screen to guess.
   ...(index === 5 || index === 6 ? { band_unknown: 'no_live_association' as const } : {}),
-  scope: 'local', group: index === 3 ? 'Guests' : 'Studio',
+  scope: 'local', group: index === 3 ? 'Guests' : 'Studio', inferred_type: clientTypes[index],
 }))
 
 /** Seconds since the poll the offline device last answered. */

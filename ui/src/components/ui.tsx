@@ -205,33 +205,62 @@ export function TextAreaField({
  *  for panels, where there is room and a dash would hide it. `label` replaces
  *  the dash where the words themselves say what is unknown ("Band unknown"). */
 export function Unknown({ why, inline = false, label }: { why: string; inline?: boolean; label?: string }) {
-  const [open, setOpen] = useState(false)
   if (inline) return <span className="unknown-inline">{why}</span>
+  return <Explained label={label ?? 'Unknown'} why={why}>{label ?? '—'}</Explained>
+}
+
+/** A short value whose explanation opens on hover, focus or a tap, as Unknown's reason does. `label` is the value in
+ *  words, for the accessible name "label: why"; `inferred` marks a guess (the controller's inferred client type), which
+ *  keeps the primary text colour and a dashed underline instead of the unknown's muted dotted one, and prints the label
+ *  at the head of the explanation, since in a narrow cell the value itself can be cut short. The explanation is placed
+ *  beside its trigger and stays open while the trigger has focus or the pointer is over the trigger or the explanation
+ *  (with a short grace to cross the gap between them). Escape closes one layer: an explanation open by focus takes the
+ *  key whole, so focus stays on its trigger and nothing around it (a row, a panel, a filter) also closes; one open by
+ *  hover alone takes it only when no other control has focus, else the focused layer closes first. */
+export function Explained({ label, why, inferred = false, children }: { label: string; why: string; inferred?: boolean; children: React.ReactNode }) {
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const [dismissed, setDismissed] = useState(false)
+  const open = (hovered || focused) && !dismissed
+  const trigger = useRef<HTMLButtonElement>(null)
+  const bubble = useRef<HTMLSpanElement>(null)
+  const state = useRef({ hovered, focused })
+  state.current = { hovered, focused }
+  const hover = useHoverDismiss(open, () => state.current.hovered && !state.current.focused, () => setHovered(false))
+  useEffect(() => {
+    if (!open) return
+    // On the document in the capture phase, so it runs before any handler in the page.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      const active = document.activeElement
+      const ownFocus = active === trigger.current
+      if (!ownFocus && active && active !== document.body) return
+      event.preventDefault()
+      event.stopPropagation()
+      setDismissed(true)
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [open])
+  useAnchoredPanel(open, trigger, bubble, () => setDismissed(true))
   return (
-    <span className="unknown-value">
+    <span className="unknown-value" data-inferred={inferred || undefined} onPointerEnter={hover.onPointerEnter} onPointerLeave={hover.onPointerLeave}>
       <button
+        ref={trigger}
         type="button"
         className="unknown-value-trigger"
-        title={why}
-        aria-label={label ? `${label}: ${why}` : `Unknown: ${why}`}
+        aria-label={`${label}: ${why}`}
         aria-expanded={open}
-        onClick={() => setOpen(true)}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
-        onMouseEnter={() => setOpen(true)}
-        onMouseLeave={() => setOpen(false)}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            setOpen(false)
-            event.currentTarget.blur()
-          }
-        }}
+        onClick={() => { setFocused(true); setDismissed(false) }}
+        onFocus={() => { setFocused(true); setDismissed(false) }}
+        onBlur={() => setFocused(false)}
+        onMouseEnter={() => { setHovered(true); setDismissed(false) }}
       >
-        {label ?? '—'}
+        {children}
       </button>
       {open && (
-        <span className="unknown-value-tooltip" role="tooltip">
+        <span ref={bubble} className="unknown-value-tooltip" role="tooltip">
+          {inferred && <strong className="unknown-value-tooltip-label">{label}. </strong>}
           {why}
         </span>
       )}
