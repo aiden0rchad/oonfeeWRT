@@ -78,6 +78,7 @@
 /* The client panel's Overview: the retention sentence, in flow below First seen and Last seen. */
 .client-prop-note { margin: var(--space-2) 0 0; color: var(--text-secondary); font-size: var(--text-xs); }
 .client-saved { display: grid; gap: var(--space-3); justify-items: start; }
+.client-panel-actions { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
 
 /* Help under the Devices grid: what each 24 h trend counts. The trigger reads as a quiet link. */
 .inventory-foot { font-size: var(--text-sm); }

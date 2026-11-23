@@ -66,6 +66,7 @@ export function Clients({
   onReviewChanges,
   owner = false,
   onOpenAlertRule,
+  onShowOnTopology,
   alertFeed = null,
 }: {
   /** A request from outside (the command palette) to open one client's panel. */
@@ -78,6 +79,8 @@ export function Clients({
   owner?: boolean
   /** Opens an alert rule on Insights → Alerts. */
   onOpenAlertRule?: (id: number) => void
+  /** Opens this client on the Topology screen's current map, where it can be pinned even when no router places it. */
+  onShowOnTopology?: (mac: string) => void
   /** The shell's minute-by-minute alert result, which keeps an open panel's offline alert current. */
   alertFeed?: AlertFeed | null
 } = {}) {
@@ -552,6 +555,7 @@ export function Clients({
           onClose={close}
           owner={owner}
           onOpenAlertRule={onOpenAlertRule}
+          onShowOnTopology={onShowOnTopology}
           alertFeed={alertFeed}
           onSaved={(saved) => {
             const apply = (c: Client): Client => sameMAC(c.mac, saved.mac)
@@ -743,7 +747,7 @@ function Presence({ online }: { online: boolean }) {
  */
 function ClientPanel({
   mac, client, missing, lookupFailed, live = 'current', onRetryLookup, apName, tab, onTab, wide, onWide, onPrevious, onNext, onPinned, focusRow, focusRequest,
-  onClose, onSaved, onReviewChanges, owner, onOpenAlertRule, alertFeed,
+  onClose, onSaved, onReviewChanges, owner, onOpenAlertRule, onShowOnTopology, alertFeed,
 }: {
   mac: string
   client: Client | null
@@ -768,6 +772,7 @@ function ClientPanel({
   onReviewChanges?: () => void
   owner: boolean
   onOpenAlertRule?: (id: number) => void
+  onShowOnTopology?: (mac: string) => void
   alertFeed: AlertFeed | null
 }) {
   const name = client ? client.name || client.mac : mac
@@ -857,6 +862,11 @@ function ClientPanel({
           )}
           <PropRow label="Network"><ScopeValue client={client} /></PropRow>
         </PropList>
+        {onShowOnTopology && (
+          <div className="client-panel-actions">
+            <Button onClick={() => onShowOnTopology(canonicalMac(client.mac))}>Show on topology map</Button>
+          </div>
+        )}
       </PanelSection>
       <PanelSection title="Identity">
         <PropList>

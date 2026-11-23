@@ -617,6 +617,13 @@ func edgeHasAssociation(edge model.TopologyEdge) bool {
 }
 
 func edgeEvidenceConfidence(edge model.TopologyEdge) string {
+	// An operator's pin is never measured or inferred, whatever else the
+	// edge carries: it is its own confidence, "pinned".
+	for _, evidence := range edge.Evidence {
+		if evidence.Kind == EvidenceManual {
+			return ConfidencePinned
+		}
+	}
 	if len(edge.Ambiguities) > 0 {
 		return "ambiguous"
 	}

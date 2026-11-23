@@ -32,7 +32,8 @@ const BUS_DROP = 16
 const CORNER = 4
 
 type Confidence = TopologyEdge['confidence']
-const confidenceRank: Record<Confidence, number> = { measured: 0, inferred: 1, ambiguous: 2 }
+// 'pinned' is an operator's statement, not evidence: a summary that contains one claims no observation at all.
+const confidenceRank: Record<Confidence, number> = { measured: 0, inferred: 1, ambiguous: 2, pinned: 3 }
 
 /** The weaker of two kinds of evidence: a summary claims no more than its weakest member. */
 export function weakestConfidence(edges: TopologyEdge[]): Confidence {
@@ -293,13 +294,25 @@ export interface LinkRoute {
   label: Position
 }
 
+/** Whether a straight leg from a to b passes within 4 px of any of the nodes centred at `obstacles`. */
+function legBlocked(a: Position, b: Position, obstacles: readonly Position[]) {
+  return obstacles.some((o) =>
+    Math.max(a.x, b.x) > o.x - NODE_W / 2 - 4 && Math.min(a.x, b.x) < o.x + NODE_W / 2 + 4
+    && Math.max(a.y, b.y) > o.y - NODE_H / 2 - 4 && Math.min(a.y, b.y) < o.y + NODE_H / 2 + 4)
+}
+
+function routeClear(points: Position[], obstacles: readonly Position[]) {
+  return points.every((point, i) => i === 0 || !legBlocked(points[i - 1], point, obstacles))
+}
+
 /**
  * The route of a link from a parent to a child, both given by their centres.
  * A child below its parent is reached down a shared line 16 px under the
  * parent and its own drop, where the label sits. A comb member (`spineX`) is
  * reached along the spine and its own horizontal stub. A child moved level
  * with or above its parent is reached from underneath. `lane` separates a
- * second link into the same child.
+ * second link into the same child. With `obstacles` (a hand-arranged map),
+ * every route keeps clear of those nodes where it can.
  */
 export function topologyLinkRoute(
   parent: Position,
@@ -313,10 +326,8 @@ export function topologyLinkRoute(
   if (options.spineX != null && childLeft > options.spineX && child.y > parentBottom + BUS_DROP) {
     const bus = parentBottom + BUS_DROP
     const spine = options.spineX
-    return {
-      path: roundedPath([{ x: parent.x, y: parentBottom }, { x: parent.x, y: bus }, { x: spine, y: bus }, { x: spine, y: child.y }, { x: childLeft, y: child.y }]),
-      label: { x: (spine + childLeft) / 2, y: child.y },
-    }
+    const points = [{ x: parent.x, y: parentBottom }, { x: parent.x, y: bus }, { x: spine, y: bus }, { x: spine, y: child.y }, { x: childLeft, y: child.y }]
+    if (routeClear(points, options.obstacles ?? [])) return { path: roundedPath(points), label: { x: (spine + childLeft) / 2, y: child.y } }
   }
   const endX = child.x + lane * 24
   if (childTop >= parentBottom + 2 * BUS_DROP) {
@@ -388,10 +399,23 @@ export function topologyLinkRoute(
       label,
     }
   }
-  const under = Math.max(parentBottom, child.y + NODE_H / 2) + BUS_DROP + Math.abs(lane) * 8
+  // Level with or above the parent: underneath both, below any node in the way, else over the top of both.
+  const obstacles = options.obstacles ?? []
+  const startY = Math.max(parentBottom, child.y + NODE_H / 2) + BUS_DROP + Math.abs(lane) * 8
+  const left = Math.min(parent.x, endX)
+  const right = Math.max(parent.x, endX)
+  const inSpan = obstacles.filter((o) => o.x + NODE_W / 2 + 4 > left && o.x - NODE_W / 2 - 4 < right)
+  const unders = [startY, ...inSpan.map((o) => o.y + NODE_H / 2 + 8 + Math.abs(lane) * 8)].filter((y) => y >= startY).sort((p, q) => p - q)
+  for (const under of unders) {
+    const points = [{ x: parent.x, y: parentBottom }, { x: parent.x, y: under }, { x: endX, y: under }, { x: endX, y: child.y + NODE_H / 2 }]
+    if (routeClear(points, obstacles)) return { path: roundedPath(points), label: { x: (parent.x + endX) / 2, y: under } }
+  }
+  const over = Math.min(parent.y, child.y) - NODE_H / 2 - BUS_DROP - Math.abs(lane) * 8
+  const top = [{ x: parent.x, y: parent.y - NODE_H / 2 }, { x: parent.x, y: over }, { x: endX, y: over }, { x: endX, y: childTop }]
+  if (over > 0 && routeClear(top, obstacles)) return { path: roundedPath(top), label: { x: (parent.x + endX) / 2, y: over } }
   return {
-    path: roundedPath([{ x: parent.x, y: parentBottom }, { x: parent.x, y: under }, { x: endX, y: under }, { x: endX, y: child.y + NODE_H / 2 }]),
-    label: { x: (parent.x + endX) / 2, y: under },
+    path: roundedPath([{ x: parent.x, y: parentBottom }, { x: parent.x, y: startY }, { x: endX, y: startY }, { x: endX, y: child.y + NODE_H / 2 }]),
+    label: { x: (parent.x + endX) / 2, y: startY },
   }
 }
 
@@ -402,60 +426,139 @@ export function pathToRoot(map: TopologyMap, id: string): string[] {
   return path
 }
 
-// ---- the arrangement saved in this browser ----
+// ---- the shared layout's bounds, and the arrangements browsers kept before it ----
 
 const maxCoordinate = 20_000
+const maxNodes = 2_000
+const maxIDLength = 512
+const maxJSONBytes = 1_000_000
 
 /**
- * Origin is the controller boundary; a site UUID additionally distinguishes
- * controllers restored or replaced at the same address. Never persist without
- * an authenticated account key. Current and historical arrangements are separate.
- *
- * Version 2: arrangements saved by version 1 were made for 224 by 92 px nodes
- * on a different grid, with unplaced nodes inside the canvas and every client
- * drawn on its own; they are not read, and are removed (`discardLegacyTopologyLayout`).
+ * The layout's size as the controller stores it: JSON.stringify's UTF-8, except that Go writes U+2028 and U+2029 as
+ * six-byte escapes where JSON.stringify writes the three-byte characters.
  */
-export function topologyLayoutKey(userKey?: string, controllerKey?: string, mode = 'current') {
-  return userKey
-    ? `oonfeewrt:topology-layout:v2:${JSON.stringify([window.location.origin, controllerKey ?? '', userKey, mode])}`
-    : null
+export function topologyLayoutBytes(positions: SavedPositions): number {
+  const text = JSON.stringify(positions)
+  return new TextEncoder().encode(text).length + 3 * (text.match(/[\u2028\u2029]/g)?.length ?? 0)
 }
 
-/** Removes the version 1 arrangement of this account, controller and mode. */
-export function discardLegacyTopologyLayout(userKey?: string, controllerKey?: string, mode = 'current') {
-  if (!userKey) return
-  try {
-    localStorage.removeItem(`oonfeewrt:topology-layout:v1:${JSON.stringify([window.location.origin, controllerKey ?? '', userKey, mode])}`)
-  } catch {
-    // Storage denied: there is nothing this view can remove.
+/**
+ * Why the controller would refuse this layout, or null. The same bounds, measured the same way, as
+ * `internal/store.ValidateTopologyLayout` (cases shared in internal/store/testdata/topology_layout_bounds.json):
+ * at most 2,000 nodes; ids of 1 to 512 UTF-16 code units with no control character; coordinates from 0 to 20,000;
+ * at most 1,000,000 bytes as stored (`topologyLayoutBytes`).
+ */
+export function topologyLayoutProblem(positions: SavedPositions): string | null {
+  const entries = Object.entries(positions)
+  if (entries.length > maxNodes) return `The shared layout can hold at most ${maxNodes.toLocaleString('en')} nodes.`
+  for (const [id, { x, y }] of entries) {
+    if (!id || id.length > maxIDLength || /\p{Cc}/u.test(id)) return `A node id must be 1 to ${maxIDLength} printable characters.`
+    if (![x, y].every((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= maxCoordinate)) {
+      return `Positions must be from 0 to ${maxCoordinate.toLocaleString('en')}.`
+    }
   }
+  if (topologyLayoutBytes(positions) > maxJSONBytes) {
+    return 'The shared layout can be at most 1,000,000 bytes.'
+  }
+  return null
 }
 
-export function parseTopologyPositions(raw: string | null): SavedPositions {
-  if (!raw || raw.length > 1_000_000) return {}
-  try {
-    const value: unknown = JSON.parse(raw)
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
-    const entries = Object.entries(value)
-    if (entries.length > 2_000) return {}
-    return Object.fromEntries(entries.filter(([id, position]) => {
-      if (!id || id.length > 512 || !position || typeof position !== 'object' || Array.isArray(position)) return false
-      const { x, y } = position as Position
-      return typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= maxCoordinate
-        && typeof y === 'number' && Number.isFinite(y) && y >= 0 && y <= maxCoordinate
-    }).map(([id, position]) => [id, { x: position.x, y: position.y }]))
-  } catch {
-    return {}
-  }
+/**
+ * Before layouts were shared (owner decision D28: one per site), each browser kept its own arrangement, keyed by
+ * origin, account and mode (the controller slot in the key was always empty: earlier releases never filled it, so a
+ * controller replaced at the same address, with an account of the same id and name, reads the same copy). Version 2
+ * is the arrangement of the current geometry. Version 1 was made for 224 by 92 px nodes: its nodes were larger than
+ * today's, so the same centres never overlap, and its placed nodes are moved over at the same centres (its unplaced
+ * entries, kept beside the canvas, are not). A browser's arrangement becomes the shared one only by the reader's
+ * choice. The copy moved is removed only once the shared layout has been saved from it, or the reader removes it;
+ * and then only if it is still exactly the text that was read. A version 1 copy behind a version 2 one is another
+ * arrangement: it is left alone, and offered once the version 2 copy is gone.
+ */
+export interface BrowserLayout {
+  /** The key the positions were read from, and its exact text. */
+  copy: { key: string; raw: string }
+  version: 1 | 2
+  /** The positions that can be moved over, kept within the drawing. */
+  positions: SavedPositions
+  /** How many entries could not be moved. */
+  skipped: number
+  /** Those entries, as read: once the rest is moved, they are all the browser keeps, so nothing is offered twice. */
+  rest: Record<string, unknown>
 }
 
-export function readTopologyPositions(key: string | null): SavedPositions {
-  if (!key) return {}
+function legacyKey(version: 1 | 2, userKey: string, mode: string) {
+  return `oonfeewrt:topology-layout:v${version}:${JSON.stringify([window.location.origin, '', userKey, mode])}`
+}
+
+function parseLegacyPositions(raw: string, version: 1 | 2): { positions: SavedPositions; skipped: number; rest: Record<string, unknown> } | null {
+  let value: unknown
   try {
-    return parseTopologyPositions(localStorage.getItem(key))
+    value = JSON.parse(raw)
   } catch {
-    return {}
+    return null
   }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const positions: SavedPositions = {}
+  const rest: Record<string, unknown> = {}
+  let skipped = 0
+  for (const [id, item] of Object.entries(value)) {
+    const { x, y, unplaced } = (item && typeof item === 'object' ? item : {}) as Partial<Position> & { unplaced?: unknown }
+    const usable = typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= maxCoordinate
+      && typeof y === 'number' && Number.isFinite(y) && y >= 0 && y <= maxCoordinate
+      && (version === 2 || unplaced === false)
+    if (!usable || !id || id.length > maxIDLength || /\p{Cc}/u.test(id)) {
+      skipped++
+      rest[id] = item
+      continue
+    }
+    positions[id] = constrainTopologyPosition({ x, y })
+  }
+  return { positions, skipped, rest }
+}
+
+/**
+ * The arrangement this browser kept for this account and mode, or null. Never read without an account. A copy with
+ * nothing that can be moved is left as it is and not offered.
+ */
+export function readBrowserLayout(userKey?: string, mode = 'current'): BrowserLayout | null {
+  if (!userKey) return null
+  let found: BrowserLayout | null = null
+  for (const version of [2, 1] as const) {
+    const key = legacyKey(version, userKey, mode)
+    let raw: string | null = null
+    try {
+      raw = localStorage.getItem(key)
+    } catch {
+      return null
+    }
+    if (raw == null) continue
+    if (found) break
+    const parsed = parseLegacyPositions(raw, version)
+    if (parsed && Object.keys(parsed.positions).length > 0) found = { copy: { key, raw }, version, ...parsed }
+  }
+  return found
+}
+
+/** What removing the browser's copy did. */
+export type BrowserLayoutRemoval = 'removed' | 'kept-partial' | 'kept-changed' | 'kept-denied'
+
+/**
+ * Removes the copy a confirmed save (or the reader) moved, but only while it still holds the text that was read: a
+ * copy another tab changed meanwhile is newer than what was saved, and stays whole. After a save, entries that could
+ * not be moved stay, rewritten as the copy's only content; the reader's removal takes them too. Another tab writing
+ * between the comparison and the removal is not excluded: browser storage has no transaction.
+ */
+export function removeBrowserLayout(layout: BrowserLayout, chosen = false): BrowserLayoutRemoval {
+  const keepRest = layout.skipped > 0 && !chosen
+  try {
+    if (localStorage.getItem(layout.copy.key) !== layout.copy.raw) return 'kept-changed'
+    if (keepRest) localStorage.setItem(layout.copy.key, JSON.stringify(layout.rest))
+    else localStorage.removeItem(layout.copy.key)
+    if (!keepRest && localStorage.getItem(layout.copy.key) != null) return 'kept-denied'
+  } catch {
+    return 'kept-denied'
+  }
+  return keepRest ? 'kept-partial' : 'removed'
 }
 
 /** A moved node stays whole inside the drawing's margin; the drawing grows to the right and down to hold it. */

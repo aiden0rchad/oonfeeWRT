@@ -51,6 +51,7 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"GET /api/v1/events/{id}",
 		"GET /api/v1/topology",
 		"GET /api/v1/topology/history",
+		"GET /api/v1/topology/layout",
 		"GET /api/v1/radios",
 		"GET /api/v1/wifi-quality",
 		"GET /api/v1/dashboard",
@@ -67,6 +68,9 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"POST /api/v1/devices/{id}/radios/{radio}/scan",
 		"POST /api/v1/speedtests",
 		"POST /api/v1/speedtests/{id}/cancel",
+		"PUT /api/v1/topology/layout",
+		"POST /api/v1/topology/pins",
+		"DELETE /api/v1/topology/pins/{id}",
 	)
 	add(store.RoleAdmin,
 		"POST /api/v1/updates/check",

@@ -131,6 +131,7 @@ const readers = {
   clientObservability: (mac: string, from: number, to: number) => reply(clientObservability(mac, from, to)),
   topology: (at?: number, signal?: AbortSignal) => reply(topology(undefined, at ?? demoNow), signal),
   topologyHistory: (from: number, to: number, signal?: AbortSignal) => { assertRange(from, to, 1000); return reply(topology(from, to), signal) },
+  topologyLayout: (mode: 'current' | 'history') => reply({ mode, revision: 0, positions: {}, updated_at: 0, updated_by: '' }),
   radios: () => reply(radios), wifiQuality: (id: number, signal?: AbortSignal) => {
     if (!devices.some((device) => device.id === id && device.functions?.includes('ap'))) throw new ApiError(404, 'No demonstration access point has that id.')
     const now = Date.now()

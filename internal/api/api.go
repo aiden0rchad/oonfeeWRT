@@ -453,6 +453,10 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"GET /api/v1/events/{id}", store.RoleViewer, s.handleEventDetail},
 		{"GET /api/v1/topology", store.RoleViewer, s.handleTopology},
 		{"GET /api/v1/topology/history", store.RoleViewer, s.handleTopologyHistory},
+		{"GET /api/v1/topology/layout", store.RoleViewer, s.handleTopologyLayout},
+		{"PUT /api/v1/topology/layout", store.RoleOperator, s.handleSaveTopologyLayout},
+		{"POST /api/v1/topology/pins", store.RoleOperator, s.handleSetTopologyPin},
+		{"DELETE /api/v1/topology/pins/{id}", store.RoleOperator, s.handleRemoveTopologyPin},
 		{"GET /api/v1/radios", store.RoleViewer, s.handleRadios},
 		{"GET /api/v1/wifi-quality", store.RoleViewer, s.handleWiFiQuality},
 		{"POST /api/v1/devices/{id}/radios/{radio}/scan", store.RoleOperator, s.handleRadioScan},
@@ -609,6 +613,12 @@ func writeCodedErr(w http.ResponseWriter, status int, code, msg string) {
 const maxBody = 64 << 10
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeJSONLimit(w, r, v, maxBody)
+}
+
+// decodeJSONLimit is decodeJSON for the few routes whose bounded body is
+// larger than maxBody (the shared topology layout).
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 	// Requiring a JSON content type is complementary CSRF hardening, not
 	// pedantry: an HTML form can only send urlencoded, multipart or text/plain,
 	// so a cross-site form post cannot reach any handler that insists on JSON.
@@ -619,7 +629,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 			return false
 		}
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		writeCodedErr(w, http.StatusBadRequest, "invalid_request", "malformed request body")

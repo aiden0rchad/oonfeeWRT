@@ -31,18 +31,42 @@ type topologyNodeView struct {
 }
 
 type topologyEdgeView struct {
-	ID             int64                    `json:"id"`
-	ChildID        string                   `json:"child_id"`
-	ParentID       string                   `json:"parent_id"`
-	ParentDeviceID *int64                   `json:"parent_device_id,omitempty"`
-	ParentPort     string                   `json:"parent_port,omitempty"`
-	Medium         string                   `json:"medium"`
-	Confidence     string                   `json:"confidence"`
-	ValidFrom      int64                    `json:"valid_from"`
-	ValidTo        *int64                   `json:"valid_to,omitempty"`
-	LastSeen       int64                    `json:"last_seen"`
-	Evidence       []model.TopologyEvidence `json:"evidence"`
-	Ambiguities    []string                 `json:"ambiguities"`
+	ID             int64  `json:"id"`
+	ChildID        string `json:"child_id"`
+	ParentID       string `json:"parent_id"`
+	ParentDeviceID *int64 `json:"parent_device_id,omitempty"`
+	ParentPort     string `json:"parent_port,omitempty"`
+	Medium         string `json:"medium"`
+	Confidence     string `json:"confidence"`
+	ValidFrom      int64  `json:"valid_from"`
+	ValidTo        *int64 `json:"valid_to,omitempty"`
+	// LastSeen is absent on a pinned link: a pin is stated, never seen.
+	LastSeen    *int64                   `json:"last_seen,omitempty"`
+	Evidence    []model.TopologyEvidence `json:"evidence"`
+	Ambiguities []string                 `json:"ambiguities"`
+}
+
+// topologyPinView is one operator pin as the current map applies it: the drawn
+// link is edge_id (confidence "pinned"), and agreeing and contradicting are the
+// child's current observed edges, unchanged, so the screen can say plainly when
+// what routers report disagrees with the pin. stale are placements whose
+// sources stopped answering (last reported, not current); loop are observed
+// links set aside because, with the pin, they would put the child beneath
+// itself. port_unverified: the routers report the pinned parent but no port.
+type topologyPinView struct {
+	ID             int64              `json:"id"`
+	ChildID        string             `json:"child_id"`
+	ParentID       string             `json:"parent_id"`
+	ParentPort     string             `json:"parent_port,omitempty"`
+	CreatedAt      int64              `json:"created_at"`
+	CreatedBy      string             `json:"created_by"`
+	State          string             `json:"state"`
+	PortUnverified bool               `json:"port_unverified"`
+	EdgeID         int64              `json:"edge_id"`
+	Agreeing       []topologyEdgeView `json:"agreeing"`
+	Contradicting  []topologyEdgeView `json:"contradicting"`
+	Stale          []topologyEdgeView `json:"stale"`
+	Loop           []topologyEdgeView `json:"loop"`
 }
 
 type topologyResponse struct {
@@ -53,6 +77,9 @@ type topologyResponse struct {
 	Edges     []topologyEdgeView `json:"edges"`
 	LastKnown []topologyEdgeView `json:"last_known_edges,omitempty"`
 	Gaps      []string           `json:"gaps"`
+	// Pins is present on the current map only: history and ?at= show what
+	// routers reported, never an operator's statement.
+	Pins []topologyPinView `json:"pins,omitempty"`
 }
 
 func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
@@ -77,12 +104,16 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 	var (
 		edges  []model.TopologyEdge
 		states []model.TopologySourceObservation
+		pins   []model.TopologyPin
 		err    error
 	)
 	if exists {
 		edges, err = s.Store.TopologyEdgesAt(r.Context(), at)
 	} else {
 		edges, states, err = s.Store.CurrentTopologySnapshot(r.Context())
+		if err == nil {
+			pins, err = s.Store.TopologyPins(r.Context())
+		}
 	}
 	if handleStoreErr(w, err, "topology") {
 		return
@@ -107,7 +138,7 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	truncated := exists && at < s.now().Add(-maxTopologyHistory).UnixMilli()
-	s.writeTopology(w, r, responseAt, responseAt, !exists, truncated, edges, lastKnown, states)
+	s.writeTopology(w, r, responseAt, responseAt, !exists, truncated, edges, lastKnown, states, pins)
 }
 
 func (s *Server) handleTopologyHistory(w http.ResponseWriter, r *http.Request) {
@@ -139,7 +170,7 @@ func (s *Server) handleTopologyHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	retentionTruncated := from < s.now().Add(-maxTopologyHistory).UnixMilli()
-	s.writeTopology(w, r, to, from, false, queryTruncated || retentionTruncated, edges, nil, nil)
+	s.writeTopology(w, r, to, from, false, queryTruncated || retentionTruncated, edges, nil, nil, nil)
 }
 
 func (s *Server) beginTopologyRead(w http.ResponseWriter) bool {
@@ -163,9 +194,40 @@ func topologyTimeParam(r *http.Request, name string) (int64, bool) {
 
 func (s *Server) writeTopology(w http.ResponseWriter, r *http.Request, at, coverageAt int64,
 	includeLive, truncated bool, edges, lastKnown []model.TopologyEdge,
-	states []model.TopologySourceObservation) {
+	states []model.TopologySourceObservation, pins []model.TopologyPin) {
+	var pinViews []topologyPinView
+	var pinGaps []string
 	if includeLive {
-		edges = topology.CurrentPresentationEdges(edges, states, at, maxCurrentTopologySourceAge.Milliseconds())
+		maxAge := maxCurrentTopologySourceAge.Milliseconds()
+		edges = topology.CurrentPresentationEdges(edges, states, at, maxAge)
+		var outcomes []topology.PinOutcome
+		edges, outcomes = topology.ApplyPins(edges, pins, topology.RecentlyReported(at, maxAge))
+		pinViews = make([]topologyPinView, 0, len(outcomes))
+		viewsOf := func(set []model.TopologyEdge) []topologyEdgeView {
+			out := make([]topologyEdgeView, 0, len(set))
+			for _, edge := range set {
+				out = append(out, topologyEdgeViewFromModel(edge))
+			}
+			return out
+		}
+		for _, outcome := range outcomes {
+			pinViews = append(pinViews, topologyPinView{
+				ID: outcome.Pin.ID, ChildID: outcome.Pin.ChildNode, ParentID: outcome.Pin.ParentNode,
+				ParentPort: outcome.Pin.ParentPort, CreatedAt: outcome.Pin.CreatedAt, CreatedBy: outcome.Pin.CreatedBy,
+				State: outcome.State, PortUnverified: outcome.PortUnverified, EdgeID: outcome.Edge.ID,
+				Agreeing: viewsOf(outcome.Agreeing), Contradicting: viewsOf(outcome.Contradicting),
+				Stale: viewsOf(outcome.Stale), Loop: viewsOf(outcome.Loop),
+			})
+			// A pin replaces the drawing, not the evidence: the ambiguities
+			// of the observed edges it set aside stay coverage gaps.
+			for _, set := range [][]model.TopologyEdge{outcome.Agreeing, outcome.Contradicting, outcome.Stale, outcome.Loop} {
+				for _, edge := range set {
+					for _, ambiguity := range edge.Ambiguities {
+						pinGaps = append(pinGaps, fmt.Sprintf("edge:%d: %s", edge.ID, ambiguity))
+					}
+				}
+			}
+		}
 	}
 	nodes, err := s.topologyNodes(r, edges, includeLive, at)
 	if handleStoreErr(w, err, "topology nodes") {
@@ -173,7 +235,7 @@ func (s *Server) writeTopology(w http.ResponseWriter, r *http.Request, at, cover
 	}
 	views := make([]topologyEdgeView, 0, len(edges))
 	lastKnownViews := make([]topologyEdgeView, 0, len(lastKnown))
-	var gaps []string
+	gaps := pinGaps
 	for _, edge := range edges {
 		views = append(views, topologyEdgeViewFromModel(edge))
 		for _, ambiguity := range edge.Ambiguities {
@@ -220,7 +282,7 @@ func (s *Server) writeTopology(w http.ResponseWriter, r *http.Request, at, cover
 	gaps = uniqueTopologyStrings(gaps)
 	writeJSON(w, http.StatusOK, topologyResponse{
 		At: at, Complete: len(gaps) == 0, Truncated: truncated,
-		Nodes: nodes, Edges: views, LastKnown: lastKnownViews, Gaps: gaps,
+		Nodes: nodes, Edges: views, LastKnown: lastKnownViews, Gaps: gaps, Pins: pinViews,
 	})
 }
 
@@ -233,13 +295,18 @@ func topologyEdgeViewFromModel(edge model.TopologyEdge) topologyEdgeView {
 	if ambiguities == nil {
 		ambiguities = []string{}
 	}
-	return topologyEdgeView{
+	view := topologyEdgeView{
 		ID: edge.ID, ChildID: edge.ChildNode, ParentID: edge.ParentNode,
 		ParentDeviceID: edge.ParentDeviceID, ParentPort: edge.ParentPort,
 		Medium: edge.Medium, Confidence: edge.Confidence,
-		ValidFrom: edge.ValidFrom, ValidTo: edge.ValidTo, LastSeen: edge.LastSeen,
+		ValidFrom: edge.ValidFrom, ValidTo: edge.ValidTo,
 		Evidence: evidence, Ambiguities: ambiguities,
 	}
+	if edge.Confidence != topology.ConfidencePinned {
+		lastSeen := edge.LastSeen
+		view.LastSeen = &lastSeen
+	}
+	return view
 }
 
 func (s *Server) topologyNodes(r *http.Request, edges []model.TopologyEdge, includeLive bool,

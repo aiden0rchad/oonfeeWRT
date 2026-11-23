@@ -18,3 +18,15 @@ export function settingsWriteAccess(session?: SessionInfo): { canWrite: boolean;
   }
   return { canWrite: true, reason: '' }
 }
+
+/**
+ * Who may arrange the shared topology map and pin a placement. Neither touches a router, so an Operator may, as the
+ * server allows; a Viewer sees the shared layout and the pins but cannot change them.
+ */
+export function topologyEditAccess(session?: SessionInfo): { canWrite: boolean; reason: string } {
+  if (isDemo) return { canWrite: false, reason: 'This demo is read-only: it cannot change the shared map.' }
+  if (session && session.role === 'viewer') {
+    return { canWrite: false, reason: 'Your account is read-only. Arranging the shared map and pinning need an Operator, Admin or Owner.' }
+  }
+  return { canWrite: true, reason: '' }
+}

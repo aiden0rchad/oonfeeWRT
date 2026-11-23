@@ -378,6 +378,29 @@ CREATE TABLE IF NOT EXISTS topology_source_states (
   PRIMARY KEY (device_id, source)
 ) WITHOUT ROWID;
 
+-- The shared topology map arrangement per site and mode, and operator pins
+-- (migration v33). Appearance and operator statements only: a pin is never
+-- written into topology_edges. Keep in step with schema_v33.go.
+CREATE TABLE IF NOT EXISTS topology_layouts (
+  site_uuid TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK (mode IN ('current','history')),
+  revision INTEGER NOT NULL CHECK (revision > 0),
+  positions_json TEXT NOT NULL CHECK (json_valid(positions_json) AND length(positions_json) <= 1000000),
+  updated_at INTEGER NOT NULL, -- Unix milliseconds
+  updated_by TEXT NOT NULL,
+  PRIMARY KEY (site_uuid, mode)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS topology_pins (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused: a stale removal cannot reach a later pin
+  child_node TEXT NOT NULL,
+  parent_node TEXT NOT NULL,
+  parent_port TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL, -- Unix milliseconds
+  created_by TEXT NOT NULL,
+  CHECK (child_node <> parent_node)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS topology_pins_child ON topology_pins(child_node);
+
 -- ===== explicit RF scans =====
 -- radio_key is the UCI wifi-device section (radio0, radio1, ...), never a
 -- runtime phy/interface. Scans are operator-triggered; no schedule lives here.

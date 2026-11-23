@@ -130,6 +130,8 @@ const postRaw = <T>(path: string, body: BodyInit, contentType: string) =>
   request<T>(path, { method: 'POST', body, headers: { 'Content-Type': contentType } })
 const patch = <T>(path: string, body: unknown) =>
   request<T>(path, { method: 'PATCH', body: JSON.stringify(body) })
+const put = <T>(path: string, body: unknown) =>
+  request<T>(path, { method: 'PUT', body: JSON.stringify(body) })
 const del = <T>(path: string) => request<T>(path, { method: 'DELETE' })
 
 async function download(
@@ -688,10 +690,12 @@ export interface TopologyEdge {
   parent_device_id?: number
   parent_port?: string
   medium: 'wired' | 'wireless' | 'mesh' | 'uplink' | 'unknown'
-  confidence: 'measured' | 'inferred' | 'ambiguous'
+  /** 'pinned' is an operator's statement (evidence kind 'manual'), never an observation. */
+  confidence: 'measured' | 'inferred' | 'ambiguous' | 'pinned'
   valid_from: number
   valid_to?: number
-  last_seen: number
+  /** Absent on a pinned link: a pin is stated, never seen. */
+  last_seen?: number
   evidence: TopologyEvidence[]
   ambiguities: string[]
 }
@@ -708,6 +712,55 @@ export interface TopologySnapshot {
   last_known_edges?: TopologyEdge[]
   /** Sorted sources the controller could not observe. */
   gaps: string[]
+  /** Operator pins, on the current map only. Each pinned child is drawn by its pin's edge alone. */
+  pins?: TopologyPin[]
+}
+
+/** 'agrees': the routers currently report the same parent (and port where both name one). 'contradicted': at least
+ *  one current observation names another parent or port, or would put the child above its pinned parent.
+ *  'unobserved': no router currently reports where the child is. */
+export type TopologyPinState = 'agrees' | 'contradicted' | 'unobserved'
+
+export interface TopologyPin {
+  id: number
+  child_id: string
+  parent_id: string
+  parent_port?: string
+  created_at: number
+  created_by: string
+  state: TopologyPinState
+  /** The pin names a port; the routers report the pinned parent but no port. */
+  port_unverified: boolean
+  /** The drawn link: confidence 'pinned', a negative id. */
+  edge_id: number
+  /** The child's current observed links the pin set aside, unchanged, split by whether they match it. */
+  agreeing: TopologyEdge[]
+  contradicting: TopologyEdge[]
+  /** Placements whose sources stopped answering: last reported, not current. */
+  stale: TopologyEdge[]
+  /** Observed links set aside because, with the pin, they would put the child beneath itself. */
+  loop: TopologyEdge[]
+}
+
+/** A pin as the write routes return it. */
+export type TopologyPinRecord = Pick<TopologyPin, 'id' | 'child_id' | 'parent_id' | 'parent_port' | 'created_at' | 'created_by'>
+
+export type TopologyLayoutMode = 'current' | 'history'
+
+/** The one shared arrangement of a mode for this site. Revision 0: never saved. */
+export interface TopologyLayout {
+  mode: TopologyLayoutMode
+  revision: number
+  positions: Record<string, { x: number; y: number }>
+  updated_at: number
+  updated_by: string
+}
+
+/** The 409 body of a layout save made over a revision someone else replaced. */
+export interface TopologyLayoutConflict {
+  code: 'layout_changed'
+  error: string
+  layout: TopologyLayout
 }
 
 export type ChannelPlanState = 'in-use' | 'enabled' | 'restricted' | 'unknown'
@@ -2705,6 +2758,16 @@ export const api = {
     })
     return get<TopologySnapshot>(`/topology/history?${q}`, { signal })
   },
+  topologyLayout: (mode: TopologyLayoutMode) =>
+    get<TopologyLayout>(`/topology/layout?mode=${mode}`),
+  /** Rejects with ApiError 409 and a TopologyLayoutConflict body when `revision` is no longer the stored one. */
+  saveTopologyLayout: (mode: TopologyLayoutMode, revision: number, positions: Record<string, { x: number; y: number }>) =>
+    put<TopologyLayout>('/topology/layout', { mode, revision, positions }),
+  setTopologyPin: (child_id: string, parent_id: string, parent_port: string) =>
+    post<{ pin: TopologyPinRecord; changed: boolean }>('/topology/pins', { child_id, parent_id, parent_port }),
+  /** `pinnedAt` is the pin's created_at as read: a pin re-pinned since is not removed (ApiError 409, pin_changed). */
+  removeTopologyPin: (id: number, pinnedAt: number) =>
+    del<{ removed: TopologyPinRecord }>(`/topology/pins/${id}?pinned_at=${Math.trunc(pinnedAt)}`),
 
   radios: () => get<RadiosResponse>('/radios'),
   wifiQuality: (deviceID: number, signal?: AbortSignal) =>

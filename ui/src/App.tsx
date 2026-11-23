@@ -14,7 +14,7 @@ import { Devices } from './screens/Devices'
 import { Clients } from './screens/Clients'
 import { Logs } from './screens/Logs'
 import { Settings } from './screens/Settings'
-import { settingsWriteAccess } from './lib/writeAccess'
+import { settingsWriteAccess, topologyEditAccess } from './lib/writeAccess'
 import type { SettingsTab } from './screens/Settings'
 import { ApplyFlowProvider, ApplyHost, useApplyFlow } from './screens/ApplyFlow'
 import { SETTINGS_SECTIONS, SETTINGS_INDEX } from './lib/settingsIndex'
@@ -496,6 +496,13 @@ export function App() {
     if (heldSheets.current > 0) return
     navigate('alerts')
     window.history.replaceState(null, '', `/alerts?tab=rules&rule=${id}`)
+  }, [navigate])
+
+  // A client's panel opens it on Topology's current map, where it can be pinned: the screen reads it from the address.
+  const showClientOnTopology = useCallback((mac: string) => {
+    if (heldSheets.current > 0) return
+    navigate('topology')
+    window.history.replaceState(null, '', `/topology?open=${encodeURIComponent(`client:${mac}`)}`)
   }, [navigate])
 
   const prepareUpdateDialog = useCallback(() => {
@@ -1171,6 +1178,7 @@ export function App() {
             {screen === 'topology' && (
               <Topology
                 userKey={session ? `${session.admin_id}:${session.username}` : undefined}
+                editAccess={topologyEditAccess(session ?? undefined)}
                 devices={devices}
                 onReviewCapabilities={() => navigate('devices')}
                 onOpenClient={(client) => openPaletteTarget({ type: 'client', client })}
@@ -1194,7 +1202,7 @@ export function App() {
             {screen === 'clients' && (
               <ClientsScreen
                 openClient={itemRequest?.type === 'client' ? itemRequest.client : null} onOpenClientHandled={clearItemRequest}
-                owner={session?.role === 'owner'} onOpenAlertRule={openAlertRule} alertFeed={alertFeed} />
+                owner={session?.role === 'owner'} onOpenAlertRule={openAlertRule} onShowOnTopology={showClientOnTopology} alertFeed={alertFeed} />
             )}
             {screen === 'policy' && (
               <PolicyScreen />

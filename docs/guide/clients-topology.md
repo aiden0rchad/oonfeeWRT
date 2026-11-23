@@ -242,27 +242,127 @@ exist, use the stable device/node identity rather than the label alone.
 3. For keyboard control, focus a node and use the arrow keys. Hold **Shift** for
    a smaller step. Alternatively choose **Node to arrange** and use the four
    labeled direction buttons below it.
-4. Press **Escape** to cancel an unfinished drag. Completed moves save locally
-   when browser storage is available; **Done arranging** returns to inspection.
-5. Use **Reset layout** to discard this account's arrangement for the selected
-   mode and restore the automatic placement.
+4. Press **Escape** to cancel an unfinished drag. Each completed move is saved
+   on the controller; **Done arranging** returns to inspection.
+5. Use **Reset shared layout** to clear the arrangement of the selected mode
+   for everyone on this site and restore the automatic placement.
 
-Positions belong to the authenticated account and controller origin in this
-browser, with separate Current and History arrangements. They are not shared
-with another account, synced between browsers, written to a router, or included
-in a controller backup. Clearing site data removes them. If storage is blocked,
-arranging still works for the current view and the UI explains that it cannot
-save the preference.
+There is one arrangement per site for Current and one for History, shared by
+every account and browser. Viewers see it; arranging and resetting need an
+Operator, Admin or Owner. It is stored in the controller database, so it
+travels with a controller backup. It is never written to a router. The
+controller keeps at most 2,000 positioned nodes per mode, node identifiers of
+1 to 512 UTF-16 code units, coordinates from 0 to 20,000 map pixels and
+1,000,000 bytes of stored positions (UTF-8, as the controller writes them):
+the same limits the screen applies.
+
+**Two people arranging at once.** Every save names the revision of the layout
+it was made from, and one browser sends its own moves one at a time, each from
+the revision its own previous save returned, never from a layout someone else
+saved meanwhile. When someone else saved in between, the controller refuses
+the save and nothing is written; the screen redraws their layout and says,
+just below the toolbar, that your move (or reset) was not saved, who saved
+theirs and when. Make the move again on top of theirs. A move only changes the
+node moved: positions of nodes your view does not show (another history range,
+a collapsed group) stay as others left them. When a save gets no answer, the
+screen says it may not have been saved and reads the shared layout again: the
+map then shows the layout as the controller has it now or, if that read fails
+too, the last layout the controller confirmed, and the notice says which.
+
+**Moving a browser's arrangement over.** Earlier releases kept a separate
+arrangement in each browser. When an Operator, Admin or Owner opens Topology in
+such a browser, a notice offers it: **Replace shared layout** makes it the
+shared arrangement (which changes the map for everyone), **Remove it from this
+browser** discards it. Nothing is moved without that choice, even when the site
+has no shared arrangement yet: the browser copy never recorded which controller
+it was made for, so it may belong to another controller once reached at the
+same address. Arranging waits until the controller confirms the move.
+Arrangements made for the older, larger node sizes are moved over at the same
+centres. The browser copy is removed only once the controller confirms the
+save, and only if no other tab changed it meanwhile; entries that could not be
+moved stay in the browser. A browser holding copies from both older releases
+offers the newer one first and keeps the older one until it is offered in turn.
+A viewer's browser copy is left alone.
 
 Filters hide evidence without inventing a new placement. New nodes receive an
-automatic position; removed nodes are ignored. A saved position is discarded
-when a node changes between placed and unplaced. Unplaced nodes stay in their
-separate lane, even while arranging. Moving a node cannot make an inferred link
+automatic position; removed nodes are ignored. A saved position is not used
+while its node is unplaced, but it stays saved and applies again once the node
+is placed. Unplaced nodes stay in their separate lane, even while arranging.
+Moving a node cannot make an inferred link
 measured, reconnect an offline client, or create a cable or VM relationship.
 
 The confidence legend, source details, interval table, and expired last-known
 placements remain available alongside the graphics. Node status and attachment
 evidence answer different questions: an online device can still be unplaced.
+
+## Pin where a node connects
+
+A pin is an operator stating where a device or client connects, for a placement
+the routers cannot report (an unmanaged switch, a port without LLDP). It is a
+statement, not a measurement, and the controller treats it as one:
+
+- **Its own evidence kind.** The pinned link carries evidence kind `manual`,
+  source `operator_pin`, with who pinned it and when, and confidence
+  **Pinned by operator**. That confidence sits outside the measured, inferred
+  and ambiguous order of observed evidence: a pinned link is never counted or
+  drawn as measured. It is drawn with its own dash-dot line and an italic
+  "pinned" label, and its table row has no "last seen" age.
+- **Precedence.** On the current map, a pin decides its node's parent over every
+  observed placement of that node, whatever their confidence. Where routers
+  report the pinned node above its own pinned parent, that report is set aside,
+  never the pin, and listed. The observed placements are not discarded: the
+  **Where it connects** section says under **Routers report** whether they
+  currently show the same connection, the same device without a port, a
+  different one (each listed, with any that agree), or nothing. A placement
+  that no router has reported in the last 31 minutes (its sources stopped
+  answering, or answer without it) is listed as last reported, never as what
+  the routers report now, and never as a dispute. Where a chain of reports
+  would put the pinned node above its own pinned parent, a link in it that is
+  only last reported is set aside first, and that chain is not called a dispute.
+- **Contradictions are said, not hidden.** When a router reports the node on
+  another parent or another port, the pinned link turns amber and reads
+  "pinned, disputed", the node's description says so, and a notice at the top
+  names the pin and what the routers report instead, with its confidence.
+  Neither side is quietly trusted: check the cabling (or, for a wireless
+  client, where it is associated), then keep or remove the pin. An observation
+  that names no port does not contradict a pinned port; the port stays the
+  pin's alone.
+- **No measurement beside it.** A pinned client shows no signal reading on its
+  link, and a device counts pinned clients apart ("3 clients (1 pinned)").
+- **Current map only.** Pins are never written into the observed intervals.
+  History, reports, alerts and client paths keep only what routers reported.
+- **Audited.** Every pin, re-pin and removal is an audit event
+  (`topology_pin.set`, `topology_pin.remove`) naming the account that made it.
+- **Never sent to a router.** A pin changes only the drawing.
+
+To pin, open a device or client panel, or any link's panel, on the current map
+and use **Where it connects**: choose an adopted device under **Connects to**,
+optionally a **Port (optional)** of up to 32 characters, and select **Pin
+here**. Everyone on the site sees the pin. The confirmation appears once the
+map, read again after the change, draws it; if that read fails, the panel says
+the change was made, that the view still shows the earlier placement, and
+offers **Refresh map**. **Remove pin** deletes it, and its confirmation appears
+once the map read after the removal draws what the routers report. A removal
+names the pin as it was read: if someone re-pinned it since, nothing is
+removed and the screen says so. Pinning from a link's panel asks routers for
+nothing; a device's own panel, as anywhere, asks its router for fresher
+statistics while open. A device under **Not currently placed** has a **Pin**
+button beside it (**View connection** for a viewer), which opens only **Where it
+connects** and asks routers for nothing; closing it returns to that button. A
+client that no router currently places is not on the map: open it on
+**Clients** and select **Show on topology map**, which opens its panel (marked
+**Not currently placed**) with the same form. While the controller looks the
+client up the panel stays open; if the lookup fails it says so there and offers
+**Retry**, and it closes only when the controller holds no such client. Pinning
+needs an
+Operator, Admin or Owner; a viewer sees pins but not the form. The parent must
+be an adopted device, the child an adopted device or a client the controller
+has recorded, a node cannot be pinned under itself or under a node it already
+parents through other pins, and a site keeps at most 1,000 pins.
+
+A stale pin can hide a real change: if a device is moved and the routers can
+report the new place, the screen shows the dispute; if they cannot, the pin
+keeps drawing the old place. Review pins after recabling.
 
 ## Historical topology
 
@@ -323,6 +423,8 @@ each source answers a different question and must still be fresh.
 | Duplicate node names | Devices share display names or defaults | Rename controller display identities and use stable IDs during review |
 | Internet edge is missing | No current main-table IPv4 default, equal-metric distinct defaults, multipath/ECMP, failed composite source, or no unique logical-interface mapping | Expand source coverage, correct the route or interface evidence, and wait for the next network/topology cycle; do not infer an edge from a `wan` name |
 | Uplink port says `pppoe-wan` while the network says `wan` | Topology displays the proved kernel counter device and evidence retains the logical OpenWrt interface | Treat them as one mapped uplink and use `pppoe-wan` when checking runtime counters |
+| "A pin disagrees with what the routers report" | An operator pinned the node to one parent or port and a router currently reports it on another | Open the pinned link, compare the connection listed under **Routers report** with the cabling, then remove the pin or correct the cabling; the pin stays drawn as stated until then |
+| Your arrangement move "was not saved" | Someone else saved the shared layout after your map was read | Their layout is now shown; make the move again on top of it |
 
 ## Related guides
 

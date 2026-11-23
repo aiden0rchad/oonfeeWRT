@@ -183,16 +183,24 @@ func (db *DB) ClearOverride(ctx context.Context, deviceID int64, path string) er
 // mobility domain that changes when someone renames a controller is worse than
 // one that means nothing to a human.
 func (db *DB) createSite(ctx context.Context) (model.Site, error) {
-	var buf [16]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return model.Site{}, fmt.Errorf("store: generate site UUID: %w", err)
+	uuid, err := newSiteUUID()
+	if err != nil {
+		return model.Site{}, err
 	}
-	s := model.Site{UUID: hex.EncodeToString(buf[:]), Name: "Site"}
+	s := model.Site{UUID: uuid, Name: "Site"}
 	if _, err := db.sql.ExecContext(ctx,
 		`INSERT INTO site (id, uuid, name) VALUES (1, ?, ?)`, s.UUID, s.Name); err != nil {
 		return model.Site{}, fmt.Errorf("store: create site: %w", err)
 	}
 	return s, nil
+}
+
+func newSiteUUID() (string, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", fmt.Errorf("store: generate site UUID: %w", err)
+	}
+	return hex.EncodeToString(buf[:]), nil
 }
 
 // SetSiteName renames the site. The UUID is deliberately not settable.

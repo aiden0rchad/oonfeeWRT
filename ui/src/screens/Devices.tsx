@@ -668,6 +668,7 @@ export function DeviceDetailPanel({
   onChanged,
   onRemoved,
   unreachableSince,
+  extra,
 }: {
   id: number
   /** The device's row in the list, if there is one: its name heads the panel while the detail loads. */
@@ -687,6 +688,8 @@ export function DeviceDetailPanel({
   onRemoved: () => void
   /** Failed polls seen while any panel of this list was open: see `UnreachableSince`. */
   unreachableSince: UnreachableSince
+  /** A screen's own section for this device, at the foot of Overview (Topology: where it connects). */
+  extra?: ReactNode
 }) {
   const [ownTab, setOwnTab] = useState<DeviceTab>('overview')
   const tab = tabProp ?? ownTab
@@ -1153,6 +1156,7 @@ export function DeviceDetailPanel({
         </div>
       </PanelSection>
     )}
+    {extra}
   </>
 
   const insights = <>

@@ -248,4 +248,21 @@ describe('competing parents and skipped rows', () => {
       [516, 914], [1556, 914], [1972, 914], [1764, 968], [932, 104], [100, 320], [2388, 104], [100, 536]].map(([x, y]) => ({ x, y }))
     expect(routeCrossings(topologyLinkRoute(parent, child, { lane: 1, obstacles }), obstacles)).toEqual([])
   })
+
+  it('keeps a link to a node moved level with its parent clear of a node arranged between them', () => {
+    // The case the design review measured: Hall AP at (200, 200), Desk switch at (700, 200), Printer at (450, 238).
+    const obstacles = [{ x: 450, y: 238 }]
+    const route = topologyLinkRoute({ x: 200, y: 200 }, { x: 700, y: 200 }, { obstacles })
+    expect(routeCrossings(route, obstacles)).toEqual([])
+    const o = obstacles[0]
+    expect(Math.abs(route.label.x - o.x) < NODE_W / 2 && Math.abs(route.label.y - o.y) < NODE_H / 2).toBe(false)
+  })
+
+  it('leaves a comb for the ordinary route when a node is arranged on the spine', () => {
+    const parent = { x: 300, y: 100 }
+    const child = { x: 400, y: 400 }
+    const spineX = 250
+    const obstacles = [{ x: 250, y: 260 }]
+    expect(routeCrossings(topologyLinkRoute(parent, child, { spineX, obstacles }), obstacles)).toEqual([])
+  })
 })

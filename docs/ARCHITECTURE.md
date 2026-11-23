@@ -1366,6 +1366,10 @@ GET    /api/v1/events                      ← keyset REST pages + General/Audit
 GET    /api/v1/events/:id                  ← exact durable detail
 GET    /api/v1/topology[?at=<ms>]          ← current or historical instant
 GET    /api/v1/topology/history            ?from=<ms>&to=<ms>
+GET    /api/v1/topology/layout             ?mode=current|history ← the one shared arrangement per site
+PUT    /api/v1/topology/layout             ← {mode,revision,positions}; 409 + current layout if revised since
+POST   /api/v1/topology/pins               ← operator-stated parent/port; audited; drawing only
+DELETE /api/v1/topology/pins/{id}          ?pinned_at=<created_at ms, as read> ← audited; 409 if re-pinned since; routers' placement drawn again
 GET    /api/v1/radios                      ← last-known state + freshness/gaps
 GET    /api/v1/wifi-quality                ?device_id=<id> ← ap-wifi-v1 per AP and radio, with components and coverage
 POST   /api/v1/devices/:id/radios/:radio/scan

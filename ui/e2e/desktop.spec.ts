@@ -1208,7 +1208,10 @@ async function installControllerFixture(
         : { device_id: 7, kind: path.split('/').at(-1), key: 'radio0', resolution: '5m', points: [] }
       : path === '/api/v1/reports/routers' ? routerReportFixture(url)
       : path === '/api/v1/reports/clients' ? clientReportFixture(url)
-      : path === '/api/v1/reports/roams' ? roamReportFixture(url) : responses[path]
+      : path === '/api/v1/reports/roams' ? roamReportFixture(url)
+      // No shared layout saved yet for either mode.
+      : path === '/api/v1/topology/layout' ? { mode: url.searchParams.get('mode') ?? 'current', revision: 0, positions: {}, updated_at: 0, updated_by: '' }
+      : responses[path]
     if (route.request().method() !== 'GET' || body === undefined) {
       unexpectedRequests.push(`${route.request().method()} ${path}`)
       await route.fulfill({ status: 500, json: { error: `unmocked fixture route: ${path}` } })

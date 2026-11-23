@@ -1,8 +1,8 @@
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import { api } from '../lib/api'
-import type { Client, Device, TopologyEdge, TopologyNode, TopologySnapshot } from '../lib/api'
-import { Button, Notice, Unknown } from '../components/ui'
+import { api, ApiError } from '../lib/api'
+import type { Client, Device, TopologyEdge, TopologyLayout, TopologyLayoutConflict, TopologyNode, TopologyPin, TopologySnapshot } from '../lib/api'
+import { Banner, Button, Notice, Unknown } from '../components/ui'
 import { Age } from '../components/Quantity'
 import { DataGrid, type Column } from '../components/DataGrid'
 import { GridPopover } from '../components/gridParts'
@@ -15,9 +15,9 @@ import { OpenPanelContext, focusPageHeading } from '../lib/pageHeading'
 import { DeviceDetailPanel, deviceFunctions, deviceGlyph, functionNames } from './Devices'
 import type { UnreachableSince } from './Devices'
 import {
-  MAP_MARGIN, NODE_H, NODE_W, buildTopologyMap, constrainTopologyPosition, discardLegacyTopologyLayout, pathToRoot,
-  readTopologyPositions, topologyLayoutKey, topologyLinkRoute, weakestConfidence,
-  type LinkRoute, type MapNode, type Position, type SavedPositions, type TopologyMap,
+  MAP_MARGIN, NODE_H, NODE_W, buildTopologyMap, constrainTopologyPosition, pathToRoot, readBrowserLayout,
+  removeBrowserLayout, topologyLayoutProblem, topologyLinkRoute, weakestConfidence,
+  type BrowserLayout, type LinkRoute, type MapNode, type Position, type SavedPositions, type TopologyMap,
 } from './Topology.layout'
 import './Topology.css'
 
@@ -38,11 +38,83 @@ const ZOOM_MIN = 0.25
 const ZOOM_MAX = 2
 const ZOOM_STEP = 1.25
 
-const confidenceWords: Record<Confidence, string> = { measured: 'Measured', inferred: 'Inferred', ambiguous: 'Ambiguous' }
+/** One save of a mode's shared layout: a move or reset made here, or a browser's arrangement being moved over. */
+interface LayoutJob {
+  kind: 'move' | 'reset' | 'import' | 'replace'
+  positions: SavedPositions
+  /** The browser arrangement this save moves; removed from the browser only once the controller confirms it. */
+  browser?: BrowserLayout
+  /** The account the save was made for: an answer for another one is ignored. */
+  site: string
+  /**
+   * The revision of the layout this one was drawn on. A move made while this view's own save was in flight is drawn
+   * on that save's result, so it goes from the revision that save returns; any other newer revision is someone
+   * else's, which the controller refuses the save over.
+   */
+  base: number
+}
+/** A pin change the controller confirmed, and how to say it once the map read after it is on screen. */
+interface PinChange {
+  /** What was done, true whatever the map shows. */
+  done: string
+  /** The placement, said only when the map read after the change shows it. */
+  drawn: string
+  /** The pin that map should hold for the node, or null for none. */
+  expect: { parent: string; port: string } | null
+}
+/** What the last pin change for a node did, said once the map read after it is shown. */
+interface PinStatus {
+  child: string
+  text: string
+  /** Offered again when the map could not be read after the change. */
+  retry?: PinChange
+}
+const layoutJobWords: Record<LayoutJob['kind'], { refused: string; unconfirmed: string; conflict: string; retry: string }> = {
+  move: {
+    refused: 'Your move was not saved.',
+    unconfirmed: 'Your move may not have been saved.',
+    conflict: 'Make the move again on their layout if it is still needed.',
+    retry: 'move the node again if needed',
+  },
+  reset: {
+    refused: 'The layout was not reset.',
+    unconfirmed: 'The layout may not have been reset.',
+    conflict: 'Reset it again if that is still wanted.',
+    retry: 'reset it again if needed',
+  },
+  import: {
+    refused: "This browser's arrangement was not moved to the shared layout.",
+    unconfirmed: "This browser's arrangement may not have been moved to the shared layout.",
+    conflict: 'This browser keeps its arrangement; choose Replace shared layout if it should replace theirs.',
+    retry: 'choose Replace shared layout if it is still wanted',
+  },
+  replace: {
+    refused: "This browser's arrangement did not replace the shared layout.",
+    unconfirmed: "This browser's arrangement may not have replaced the shared layout.",
+    conflict: 'This browser keeps its arrangement; choose Replace shared layout if it should replace theirs.',
+    retry: 'choose Replace shared layout if it is still wanted',
+  },
+}
+
+const confidenceWords: Record<Confidence, string> = {
+  measured: 'Measured', inferred: 'Inferred', ambiguous: 'Ambiguous', pinned: 'Pinned by operator',
+}
+/** What the routers currently report about a pinned child, in words that never call the pin confirmed. */
+function pinStateText(pin: TopologyPin): string {
+  if (pin.state === 'contradicted') return 'A different connection'
+  if (pin.state === 'agrees') return pin.port_unverified ? 'The same device, but no port' : 'The same connection'
+  return pin.stale.length > 0 ? 'Nothing now; an earlier report is listed below' : 'Nothing: the pin is the only statement of where it connects'
+}
+const OPEN_ACCESS = { canWrite: true, reason: '' }
 const mediumWords: Record<TopologyEdge['medium'], string> = {
   wired: 'Wired', wireless: 'Wireless', mesh: 'Mesh', uplink: 'Uplink', unknown: 'Unknown',
 }
 const radio = (medium: TopologyEdge['medium']) => medium === 'wireless' || medium === 'mesh'
+/** A client group's medium: what its links say, with an unreported medium named rather than guessed. */
+function groupMediumLine(edges: TopologyEdge[]) {
+  const kinds = new Set(edges.map((edge) => radio(edge.medium) ? 'Wireless' : edge.medium === 'wired' ? 'Wired' : 'Medium not reported'))
+  return (['Wired', 'Wireless', 'Medium not reported'] as const).filter((kind) => kinds.has(kind)).join(' · ')
+}
 
 function datetimeLocalValue(ms: number) {
   const date = new Date(ms)
@@ -70,7 +142,18 @@ function normalizeTopologySnapshot(snapshot: TopologySnapshot): TopologySnapshot
     last_known_edges: edges(snapshot.last_known_edges),
     gaps: (Array.isArray(snapshot.gaps) ? snapshot.gaps : [])
       .filter((gap) => typeof gap === 'string'),
+    pins: (Array.isArray(snapshot.pins) ? snapshot.pins : []).map((pin) => ({
+      ...pin, port_unverified: pin.port_unverified === true,
+      agreeing: edges(pin.agreeing), contradicting: edges(pin.contradicting), stale: edges(pin.stale), loop: edges(pin.loop),
+    })),
   }
+}
+
+/** The layout a 409 returns: the one someone else saved after this browser read it. */
+function layoutConflict(body: unknown): TopologyLayout | null {
+  const conflict = body as Partial<TopologyLayoutConflict> | undefined
+  const layout = conflict?.code === 'layout_changed' ? conflict.layout : undefined
+  return layout && typeof layout.revision === 'number' && layout.positions && typeof layout.positions === 'object' ? layout : null
 }
 
 function detailValue(value: unknown): string {
@@ -160,14 +243,21 @@ interface Subject {
   paused: boolean
 }
 
-function describeNode(node: TopologyNode, device: Device | undefined, clientCount: number, glyphSize: number): Subject {
+/** Clients drawn under a device: those routers report there, and those only a pin places there. */
+interface ClientCount { observed: number; pinned: number }
+
+function describeNode(node: TopologyNode, device: Device | undefined, counts: ClientCount | undefined, glyphSize: number): Subject {
   const offline = node.online === false
   // The state word leads the line: a map node truncates it, and a state cut off by the ellipsis would leave the
   // mark as the only signal.
   if (node.synthetic) return { name: node.name || node.id, glyph: <GlobeGlyph size={glyphSize} />, line: 'Upstream, not managed', offline, paused: false }
   if (node.kind === 'client') return { name: node.name || node.mac || node.id, glyph: <DeviceGlyph kind="client" size={glyphSize} />, line: offline ? 'Offline · Client' : 'Client', offline, paused: false }
   const role = device ? functionNames(deviceFunctions(device)) : 'Device'
-  const clients = clientCount > 0 ? ` · ${plural(clientCount, 'client')}` : ''
+  // Clients placed only by a pin are counted apart: a pin is not a router reporting them there.
+  const observed = counts?.observed ?? 0
+  const pinned = counts?.pinned ?? 0
+  const clients = observed + pinned === 0 ? ''
+    : ` · ${pinned === 0 ? plural(observed, 'client') : observed === 0 ? plural(pinned, 'pinned client') : `${plural(observed + pinned, 'client')} (${decimal(pinned)} pinned)`}`
   const paused = device?.status === 'paused'
   const state = paused ? 'Paused · ' : offline ? 'Offline · ' : ''
   return {
@@ -197,6 +287,8 @@ interface MapLink {
   port: string
   wireless: boolean
   signal: string
+  /** A pinned link the routers' current reports contradict. */
+  disputed: boolean
 }
 
 /**
@@ -207,15 +299,17 @@ interface MapLink {
  * subject and the view live in the URL (`/topology?open=device:3`,
  * `?open=link:7`, `?view=table`).
  */
-export function Topology({ onReviewCapabilities, userKey, controllerKey, devices = [], onOpenClient }: {
+export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenClient, editAccess = OPEN_ACCESS }: {
   onReviewCapabilities?: () => void
   userKey?: string
-  controllerKey?: string
   /** The shell's device list: each device node's role glyph and role line. */
   devices?: Device[]
   /** Opens a client's own panel on the Clients screen. */
   onOpenClient?: (client: Client) => void
+  /** Who may arrange the shared layout and pin: an Operator or above, never the demo. */
+  editAccess?: { canWrite: boolean; reason: string }
 } = {}) {
+  const canEdit = editAccess.canWrite
   const [mode, setMode] = useState<Mode>('current')
   const [historyRange, setHistoryRange] = useState<HistoryRange>({ kind: 'preset', hours: 24 })
   const [rangeChoice, setRangeChoice] = useState<HistoryPreset>('24')
@@ -237,6 +331,8 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
   const [arranging, setArranging] = useState(false)
   const [layoutNodeID, setLayoutNodeID] = useState('')
   const [layoutMessage, setLayoutMessage] = useState('')
+  // What the last pin change did: said in the panel showing that node (on a phone it covers the page), else here.
+  const [pinStatus, setPinStatus] = useState<PinStatus | null>(null)
   const [activeID, setActiveID] = useState('')
   // The tree is being walked from the keyboard (a key pressed in it since the last pointer press). The focused node
   // then draws its ring whether or not the browser's own heuristic would (WebKit, after a pointer press, may not).
@@ -256,12 +352,45 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
   const unreachableSince = useRef<UnreachableSince>(new Map()).current
   const view: 'map' | 'table' = viewParam === 'map' || viewParam === 'table' ? viewParam : narrow ? 'table' : 'map'
 
-  const storageKey = topologyLayoutKey(userKey, controllerKey, mode)
-  const layoutScope = storageKey ?? `temporary:${mode}`
-  const [saved, setSaved] = useState(() => ({ key: layoutScope, positions: readTopologyPositions(storageKey) }))
+  // The arrangement is the site's one shared layout (owner decision D28), one per mode. `shared` is what each mode
+  // draws: the controller's layout, with this view's moves on top while they are being saved. The site is the
+  // signed-in account's: the controller behind a session is the one serving this page.
+  const site = userKey ?? ''
+  const siteRef = useRef(site)
+  const layoutScope = mode
+  const [shared, setShared] = useState<Partial<Record<Mode, TopologyLayout>>>({})
+  const [layoutReadError, setLayoutReadError] = useState('')
+  // The arrangement this browser kept before layouts were shared, per mode: moved onto the shared layout once.
+  const [browserLayout, setBrowserLayout] = useState<Partial<Record<Mode, BrowserLayout>>>({})
+  // The modes whose browser arrangement is being moved: drawn at once, but not arranged until the controller has it,
+  // so no move can be built on the empty layout it replaces. Each mode's move-over is its own.
+  const [importing, setImportingState] = useState<Partial<Record<Mode, true>>>({})
+  const importingRef = useRef<Partial<Record<Mode, true>>>({})
+  const setImporting = useCallback((forMode: Mode, on: boolean) => {
+    const next = { ...importingRef.current }
+    if (on) next[forMode] = true
+    else delete next[forMode]
+    importingRef.current = next
+    setImportingState(next)
+  }, [])
+  // A save the controller refused or did not confirm: said where the move was made, until the next one. `onRead` is
+  // what it says once a later read of the layout succeeds (after an unconfirmed save whose reread failed).
+  const [layoutAlert, setLayoutAlert] = useState<{ id: number; mode: Mode; title: string; text: string; onRead?: string } | null>(null)
+  const layoutAlertID = useRef(0)
+  // The controller's latest layout per mode. Revisions only grow: a read or save answered after a newer one, even
+  // from an earlier visit to the mode, never rolls it back.
+  const server = useRef<Partial<Record<Mode, TopologyLayout>>>({})
+  // Saves go one at a time, with the latest move of each mode queued behind, so quick keyboard moves never conflict
+  // with each other, only with someone else's save. A mode change neither drops nor redirects a queued move.
+  const queued = useRef<Partial<Record<Mode, LayoutJob>>>({})
+  const saving = useRef(false)
+  const modeRef = useRef(mode)
+  modeRef.current = mode
   const [previewPosition, setPreviewPosition] = useState<{ key: string; id: string; position: Position } | null>(null)
   const nodeDrag = useRef<{
     id: string; pointerID: number; x: number; y: number; start: Position; position: Position; moved: boolean; key: string
+    /** The revision of the layout the drag began on: a layout read meanwhile never becomes its base. */
+    base: number
   } | null>(null)
   const draggedRecently = useRef(false)
   const pageRef = useRef<HTMLDivElement>(null)
@@ -280,20 +409,217 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
   // The coverage popover does not reopen on its own after a load.
   useEffect(() => setCoverageOpen(false), [query])
 
-  useEffect(() => {
-    discardLegacyTopologyLayout(userKey, controllerKey, mode)
-    setSaved({ key: layoutScope, positions: readTopologyPositions(storageKey) })
-    setPreviewPosition(null)
+  // A layout is taken only when it is newer than the one held: revisions only grow, so a slow read cannot undo a save.
+  const adoptLayout = useCallback((forMode: Mode, layout: TopologyLayout) => {
+    const known = server.current[forMode]
+    if (known && layout.revision <= known.revision) return false
+    server.current[forMode] = layout
+    setShared((current) => ({ ...current, [forMode]: layout }))
+    return true
+  }, [])
+
+  const cancelDrag = useCallback(() => {
     nodeDrag.current = null
+    setPreviewPosition(null)
+  }, [])
+
+  // A status line belongs to the mode it is about; a save finishing for the other mode says nothing here.
+  const announce = useCallback((forMode: Mode, text: string) => {
+    if (forMode === modeRef.current) setLayoutMessage(text)
+  }, [])
+
+  const finishBrowserLayout = useCallback((forMode: Mode, browser: BrowserLayout) => {
+    const result = removeBrowserLayout(browser)
+    setBrowserLayout((current) => {
+      const next = { ...current }
+      delete next[forMode]
+      return next
+    })
+    const moved = 'The arrangement this browser had saved is now the shared layout: everyone on this site sees it.'
+    announce(forMode, {
+      removed: moved,
+      'kept-partial': `${moved} ${plural(browser.skipped, 'entry', 'entries')} could not be moved and stay in this browser.`,
+      'kept-changed': `${moved} This browser's copy changed in another tab meanwhile, so it was kept.`,
+      'kept-denied': `${moved} This browser's copy could not be removed from its storage, so it is offered again next time.`,
+    }[result])
+  }, [announce])
+
+  // The controller's layout as it is now, drawn whatever this view had on top: after a save with no answer. Resolves
+  // whether the controller answered, so the screen can say which layout it shows.
+  const rereadLayout = useCallback(async (forMode: Mode, forSite: string): Promise<boolean> => {
+    let answered = false
+    try {
+      const layout = await api.topologyLayout(forMode)
+      if (forSite !== siteRef.current) return false
+      const known = server.current[forMode]
+      if (!known || layout.revision >= known.revision) server.current[forMode] = layout
+      answered = true
+    } catch {
+      // The last layout the controller confirmed is drawn instead.
+    }
+    if (forSite !== siteRef.current || queued.current[forMode]) return answered
+    const held = server.current[forMode]
+    if (held) setShared((current) => ({ ...current, [forMode]: held }))
+    return answered
+  }, [])
+
+  const flushLayout = useCallback(async () => {
+    if (saving.current) return
+    saving.current = true
+    // Per mode, the revision this view's last save went from and the one it returned: a move queued behind that save
+    // was drawn on its result, so it goes from the returned revision.
+    const chained: Partial<Record<Mode, { from: number; to: number }>> = {}
+    try {
+      for (;;) {
+        const forMode = (['current', 'history'] as const).find((value) => queued.current[value])
+        if (!forMode) break
+        const job = queued.current[forMode]!
+        delete queued.current[forMode]
+        if (!server.current[forMode] || job.site !== siteRef.current) continue
+        const words = layoutJobWords[job.kind]
+        const problem = topologyLayoutProblem(job.positions)
+        const base = chained[forMode]?.from === job.base ? chained[forMode]!.to : job.base
+        try {
+          if (problem) throw new ApiError(400, problem)
+          const stored = await api.saveTopologyLayout(forMode, base, job.positions)
+          if (job.site !== siteRef.current) continue
+          chained[forMode] = { from: base, to: stored.revision }
+          const known = server.current[forMode]
+          const newest = !known || stored.revision >= known.revision
+          if (newest) server.current[forMode] = stored
+          // A move made while this save was in flight stays drawn; it is saved next, from this revision. A newer
+          // layout read meanwhile (someone else's) stays drawn instead of this older answer.
+          if (newest) {
+            setShared((current) => ({
+              ...current,
+              [forMode]: queued.current[forMode] && current[forMode] ? { ...stored, positions: current[forMode]!.positions } : stored,
+            }))
+          }
+          setLayoutAlert((current) => current?.mode === forMode ? null : current)
+          if (job.browser) {
+            setImporting(forMode, false)
+            finishBrowserLayout(forMode, job.browser)
+          } else {
+            announce(forMode, Object.keys(stored.positions).length
+              ? 'Layout saved for everyone on this site.'
+              : 'Automatic layout restored for everyone on this site.')
+          }
+        } catch (e) {
+          if (job.site !== siteRef.current) continue
+          // Moves made on top of the one that was not saved go with it: they were built from it.
+          delete queued.current[forMode]
+          if (forMode === modeRef.current) cancelDrag()
+          setImporting(forMode, false)
+          const id = ++layoutAlertID.current
+          const theirs = e instanceof ApiError && e.status === 409 ? layoutConflict(e.body) : null
+          if (theirs) {
+            const known = server.current[forMode]
+            if (!known || theirs.revision > known.revision) server.current[forMode] = theirs
+            const held = server.current[forMode]!
+            setShared((current) => ({ ...current, [forMode]: held }))
+            setLayoutAlert({
+              id, mode: forMode, title: words.refused,
+              text: `${theirs.updated_by || 'Someone'} saved the shared layout at ${dateTimeMs(theirs.updated_at)}, after this map was read, and their layout is shown. ${words.conflict}`,
+            })
+          } else if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+            const held = server.current[forMode]!
+            setShared((current) => ({ ...current, [forMode]: held }))
+            setLayoutAlert({ id, mode: forMode, title: words.refused, text: `The controller refused it: ${e.message} The map shows the shared layout as saved.` })
+          } else {
+            const why = `The controller did not confirm it (${e instanceof Error ? e.message : String(e)}).`
+            setLayoutAlert({ id, mode: forMode, title: words.unconfirmed, text: `${why} Checking the shared layout…` })
+            void rereadLayout(forMode, job.site).then((answered) => setLayoutAlert((current) => current?.id !== id ? current : {
+              ...current,
+              text: answered
+                ? `${why} The map shows the shared layout as the controller has it now; check it, then ${words.retry}.`
+                : `${why} The shared layout could not be read again either, so the map shows the last layout the controller confirmed. Select Refresh to read it again.`,
+              onRead: answered ? undefined : `${why} The map shows the shared layout as the controller has it now; check it, then ${words.retry}.`,
+            }))
+          }
+        }
+      }
+    } finally {
+      saving.current = false
+    }
+  }, [announce, cancelDrag, finishBrowserLayout, rereadLayout, setImporting])
+
+  // Draw the browser's arrangement at once and save it as the shared layout: quietly onto a layout nobody has saved,
+  // or as the reader's choice to replace one.
+  const moveBrowserLayout = useCallback((forMode: Mode, browser: BrowserLayout, kind: 'import' | 'replace') => {
+    const held = server.current[forMode]
+    if (!held) return
+    setLayoutAlert(null)
+    setImporting(forMode, true)
+    setShared((current) => ({ ...current, [forMode]: { ...(current[forMode] ?? held), positions: browser.positions } }))
+    queued.current[forMode] = { kind, positions: browser.positions, browser, site: siteRef.current, base: held.revision }
+    void flushLayout()
+  }, [flushLayout, setImporting])
+
+  // Other people's saves appear with the map's own refresh; never in the middle of a drag, a save or a move-over.
+  const refreshLayout = useCallback(async () => {
+    const forMode = modeRef.current
+    const forSite = siteRef.current
+    try {
+      const layout = await api.topologyLayout(forMode)
+      if (forSite !== siteRef.current) return
+      setLayoutReadError('')
+      setLayoutAlert((current) => current?.mode === forMode && current.onRead ? { ...current, text: current.onRead, onRead: undefined } : current)
+      if (saving.current || queued.current[forMode] || nodeDrag.current || importingRef.current[forMode]) return
+      const first = !server.current[forMode]
+      if (adoptLayout(forMode, layout) && !first) {
+        announce(forMode, `${layout.updated_by || 'Someone'} changed the shared layout at ${dateTimeMs(layout.updated_at)}; the map shows it now.`)
+      }
+    } catch {
+      // The map keeps the layout it has; the next refresh reads again.
+    }
+  }, [adoptLayout, announce])
+
+  // Another account: nothing of the last one carries over, and its answers are ignored.
+  useEffect(() => {
+    siteRef.current = site
+    server.current = {}
+    queued.current = {}
+    importingRef.current = {}
+    setImportingState({})
+    setShared({})
+    setBrowserLayout({})
+    setLayoutAlert(null)
+  }, [site])
+
+  useEffect(() => {
+    cancelDrag()
     setArranging(false)
     setLayoutNodeID('')
     setLayoutMessage('')
-  }, [layoutScope, storageKey, userKey, controllerKey, mode])
+    setLayoutReadError('')
+    const browser = readBrowserLayout(userKey, mode)
+    setBrowserLayout((current) => {
+      const next = { ...current }
+      if (browser) next[mode] = browser
+      else delete next[mode]
+      return next
+    })
+    let live = true
+    api.topologyLayout(mode).then((layout) => {
+      if (!live) return
+      adoptLayout(mode, layout)
+      // A browser's arrangement is never made the shared one unasked: the notice offers it. Its key never named the
+      // controller, so it may have been made for another one served at this address.
+    }, (e: unknown) => {
+      if (live) setLayoutReadError(e instanceof Error ? e.message : String(e))
+    })
+    return () => { live = false }
+  }, [site, userKey, mode, adoptLayout, cancelDrag])
 
-  // Each response is bound to the request that started it: a refresh begun
-  // before a mode or range change, or before a newer refresh, is dropped.
-  const load = useCallback(async () => {
-    if (activeRequest.current) return
+  // Each response is bound to the request that started it: a refresh begun before a mode or range change, or before a
+  // newer refresh, is dropped. `force` replaces a refresh in flight, so a map read after a pin change is drawn from a
+  // request started after it, never from one begun before. Resolves with that snapshot once it is shown, else null.
+  const load = useCallback(async (force = false): Promise<TopologySnapshot | null> => {
+    if (activeRequest.current) {
+      if (!force) return null
+      activeRequest.current.abort()
+      activeRequest.current = null
+    }
     const controller = new AbortController()
     activeRequest.current = controller
     const request = ++generation.current
@@ -310,15 +636,17 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
       const response = mode === 'current'
         ? await api.topology(undefined, controller.signal)
         : await api.topologyHistory(from, to, controller.signal)
-      if (request !== generation.current) return
+      if (request !== generation.current) return null
       const next = normalizeTopologySnapshot(response)
       const loadedFrom = mode === 'current' ? next.at : from
       setLoaded({ query, data: next, from: loadedFrom, to, receivedAt: Date.now() })
       if (mode === 'history') setHistoryAt(Math.max(loadedFrom, to - 1))
       setFailure(null)
+      return next
     } catch (e) {
-      if (request !== generation.current) return
+      if (request !== generation.current) return null
       setFailure({ query, message: e instanceof Error ? e.message : String(e) })
+      return null
     } finally {
       if (activeRequest.current === controller) activeRequest.current = null
       if (request === generation.current) setLoadingQuery(null)
@@ -347,6 +675,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
       ? window.setInterval(() => {
         void load()
         void loadClients()
+        void refreshLayout()
       }, REFRESH_MS)
       : undefined
     return () => {
@@ -356,7 +685,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
       activeRequest.current?.abort()
       activeRequest.current = null
     }
-  }, [load, loadClients, mode])
+  }, [load, loadClients, refreshLayout, mode])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 15_000)
@@ -418,7 +747,35 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
   const unknownVLANCount = intervalEdges.filter((edge) => edgeVLAN(edge) === 'unknown').length
   const visible = useCallback((edge: TopologyEdge) => vlan === 'all' || edgeVLAN(edge) === vlan, [vlan])
 
-  const nodeByID = useMemo(() => new Map((data?.nodes ?? []).map((node) => [node.id, node])), [data])
+  // A client the controller has recorded but no router currently places is not on the map, yet it may be pinned
+  // (Clients → "Show on topology map"). Opened by the address, it is looked up by MAC and joins the lookups only:
+  // it is never drawn, and the drawing keeps placing nothing for it.
+  const [recorded, setRecorded] = useState<{ id: string; node: TopologyNode | null; failed?: string } | null>(null)
+  const recordedID = mode === 'current' && open.startsWith('client:') && data && !data.nodes.some((node) => node.id === open) ? open : ''
+  useEffect(() => {
+    if (!recordedID || recorded?.id === recordedID) return
+    let stale = false
+    const mac = recordedID.slice('client:'.length)
+    api.clients({ mac, all: true }).then((page) => {
+      if (stale) return
+      const client = (page.clients ?? []).find((item) => item.mac.toLowerCase() === mac)
+      setRecorded({ id: recordedID, node: client ? { id: recordedID, kind: 'client', name: client.name || mac, mac, synthetic: false } : null })
+    }, (e: unknown) => {
+      // A failed lookup is not an answer: the address stays, and the reader can look again.
+      if (!stale) setRecorded({ id: recordedID, node: null, failed: e instanceof Error ? e.message : String(e) })
+    })
+    return () => { stale = true }
+  }, [recordedID, recorded])
+  const nodeByID = useMemo(() => {
+    const byID = new Map((data?.nodes ?? []).map((node) => [node.id, node]))
+    if (recordedID && recorded?.id === recordedID && recorded.node) byID.set(recordedID, recorded.node)
+    return byID
+  }, [data, recordedID, recorded])
+  // Pins exist on the current map only: history shows what routers reported, never an operator's statement.
+  const pins = useMemo(() => mode === 'current' ? data?.pins ?? [] : [], [data, mode])
+  const pinByChild = useMemo(() => new Map(pins.map((pin) => [pin.child_id, pin])), [pins])
+  const contradictedPins = useMemo(() => pins.filter((pin) => pin.state === 'contradicted'), [pins])
+  const disputedEdges = useMemo(() => new Set(contradictedPins.map((pin) => String(pin.edge_id))), [contradictedPins])
   const deviceByID = useMemo(() => new Map(devices.map((device) => [device.id, device])), [devices])
   const clientByMAC = useMemo(() => new Map(clientList.map((client) => [client.mac.toLowerCase(), client])), [clientList])
   // Filtering hides evidence; it does not move a node or turn a placed node into an unplaced one.
@@ -429,37 +786,51 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
   const mapRef = useRef<TopologyMap>(map)
   mapRef.current = map
   const clientCounts = useMemo(() => {
-    const counts = new Map<string, number>()
+    const counts = new Map<string, ClientCount>()
     for (const edge of intervalEdges) {
-      if (nodeByID.get(edge.child_id)?.kind === 'client') counts.set(edge.parent_id, (counts.get(edge.parent_id) ?? 0) + 1)
+      if (nodeByID.get(edge.child_id)?.kind !== 'client') continue
+      const count = counts.get(edge.parent_id) ?? { observed: 0, pinned: 0 }
+      if (edge.confidence === 'pinned') count.pinned++
+      else count.observed++
+      counts.set(edge.parent_id, count)
     }
     return counts
   }, [intervalEdges, nodeByID])
   const subjectOf = useCallback((node: TopologyNode, glyphSize = 16) => describeNode(
-    node, node.device_id != null ? deviceByID.get(node.device_id) : undefined, clientCounts.get(node.id) ?? 0, glyphSize,
+    node, node.device_id != null ? deviceByID.get(node.device_id) : undefined, clientCounts.get(node.id), glyphSize,
   ), [clientCounts, deviceByID])
   const noSignalWhy = clientsFailed
     ? 'Signal could not be refreshed: the client list failed to load.'
     : clientsCut
     ? `This site has more than ${decimal(CLIENT_LIMIT)} clients; signal is read for the first ${decimal(CLIENT_LIMIT)} only.`
     : 'No managed access point reports a signal for this client.'
+  // A signal is measured by the access point the client is associated with. A pinned client's drawn link is the
+  // operator's statement, so no reading is put beside it, even when it agrees: the reading was not made on the pin.
   const signalOf = useCallback((node: TopologyNode | undefined) => {
-    if (mode !== 'current' || node?.kind !== 'client' || !node.mac) return undefined
+    if (mode !== 'current' || node?.kind !== 'client' || !node.mac || pinByChild.has(node.id)) return undefined
     return clientByMAC.get(node.mac.toLowerCase())?.signal
-  }, [clientByMAC, mode])
+  }, [clientByMAC, mode, pinByChild])
   const lastKnown = useMemo(() => {
     const latest = new Map<string, TopologyEdge>()
     if (mode !== 'current') return latest
     for (const edge of data?.last_known_edges ?? []) {
       const seen = latest.get(edge.child_id)
-      if (!seen || (edge.valid_to ?? edge.last_seen) > (seen.valid_to ?? seen.last_seen)) latest.set(edge.child_id, edge)
+      if (!seen || (edge.valid_to ?? edge.last_seen ?? 0) > (seen.valid_to ?? seen.last_seen ?? 0)) latest.set(edge.child_id, edge)
     }
     return latest
   }, [data, mode])
 
   // ---- the arrangement ----
 
-  const positions = useMemo(() => saved.key === layoutScope ? saved.positions : {}, [saved, layoutScope])
+  const positions = useMemo(() => shared[mode]?.positions ?? {}, [shared, mode])
+  // Arranging needs the controller's layout for this mode, and waits while a browser's arrangement is moved onto it.
+  const arrangeReady = canEdit && shared[mode] != null && !importing[mode]
+  // A move-over starting, or the layout going away, ends arranging: no move is built on a layout being replaced.
+  useEffect(() => {
+    if (arrangeReady) return
+    setArranging(false)
+    cancelDrag()
+  }, [arrangeReady, cancelDrag])
   const layout = useMemo(() => {
     const result = new Map(map.positions)
     const moved = new Set<string>()
@@ -480,28 +851,41 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
   const mapNodeIDs = map.order
   const editableNode = mapNodeIDs.find((id) => id === layoutNodeID) ?? mapNodeIDs[0]
 
-  const savePositions = (next: SavedPositions) => {
-    setSaved({ key: layoutScope, positions: next })
-    if (!storageKey) {
-      setLayoutMessage('Layout changed for this view. Sign-in identity is required to save it in this browser.')
-      return
-    }
-    try {
-      if (Object.keys(next).length) localStorage.setItem(storageKey, JSON.stringify(next))
-      else localStorage.removeItem(storageKey)
-      setLayoutMessage(Object.keys(next).length ? 'Layout saved in this browser.' : 'Automatic layout restored.')
-    } catch {
-      setLayoutMessage('This browser could not save the layout. Your changes remain available in this view.')
-    }
+  const savePositions = (next: SavedPositions, kind: 'move' | 'reset', base = shared[mode]?.revision) => {
+    if (!arrangeReady || !server.current[mode] || base == null) return
+    if (kind === 'move') setLayoutAlert(null)
+    setShared((current) => current[mode] ? { ...current, [mode]: { ...current[mode]!, positions: next } } : current)
+    queued.current[mode] = { kind, positions: next, site: siteRef.current, base }
+    void flushLayout()
   }
 
-  const saveNodePosition = (id: string, position: Position) => {
+  // The arrangement this browser kept: moved onto a never-saved layout without asking, or, onto a saved one, as the
+  // reader's choice to replace it for everyone.
+  const kept = browserLayout[mode]
+  const applyBrowserLayout = () => {
+    if (!kept || !canEdit || !server.current[mode]) return
+    moveBrowserLayout(mode, kept, server.current[mode]!.revision > 0 ? 'replace' : 'import')
+  }
+  const discardBrowserLayout = () => {
+    if (!kept) return
+    const result = removeBrowserLayout(kept, true)
+    setBrowserLayout((current) => {
+      const next = { ...current }
+      delete next[mode]
+      return next
+    })
+    setLayoutMessage(result === 'removed'
+      ? "This browser's earlier arrangement was removed. The shared layout is unchanged."
+      : result === 'kept-changed'
+      ? "This browser's earlier arrangement changed in another tab, so it was kept. The shared layout is unchanged."
+      : "This browser's earlier arrangement could not be removed from its storage. The shared layout is unchanged.")
+  }
+
+  const saveNodePosition = (id: string, position: Position, base?: number) => {
     if (!map.positions.has(id)) return
-    // Drop ids this snapshot no longer has, but keep nodes merely hidden now
-    // (a collapsed group, clients turned off) so a view change cannot erase them.
-    const known = (key: string) => nodeByID.has(key) || (key.startsWith('clients:') && nodeByID.has(key.slice(8)))
-    const next = Object.fromEntries(Object.entries(positions).filter(([key]) => known(key)))
-    savePositions({ ...next, [id]: constrainTopologyPosition(position) })
+    // Only the moved node changes: positions of nodes this view does not show (another history range, a collapsed
+    // group, clients turned off, a truncated response) are other people's arrangement too, and stay.
+    savePositions({ ...positions, [id]: constrainTopologyPosition(position) }, 'move', base)
   }
 
   const moveNode = (id: string, dx: number, dy: number) => {
@@ -517,7 +901,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
     event.preventDefault()
     event.currentTarget.focus()
     setLayoutNodeID(id)
-    nodeDrag.current = { id, pointerID: event.pointerId, x: event.clientX, y: event.clientY, start: position, position, moved: false, key: layoutScope }
+    nodeDrag.current = { id, pointerID: event.pointerId, x: event.clientX, y: event.clientY, start: position, position, moved: false, key: layoutScope, base: shared[mode]!.revision }
     event.currentTarget.setPointerCapture?.(event.pointerId)
   }
 
@@ -540,7 +924,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
     setPreviewPosition(null)
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture?.(event.pointerId)
     draggedRecently.current = drag.moved
-    if (!cancel && drag.moved && drag.key === layoutScope) saveNodePosition(drag.id, drag.position)
+    if (!cancel && drag.moved && drag.key === layoutScope) saveNodePosition(drag.id, drag.position, drag.base)
   }
 
   // ---- panning and zoom ----
@@ -631,7 +1015,11 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
   const openLinkID = open.startsWith('link:') && open.length > 5 ? open.slice(5) : null
   const openEdge = openLinkID == null ? undefined
     : (mode === 'history' ? data?.edges : intervalEdges)?.find((edge) => String(edge.id) === openLinkID)
-  const openNode = openLinkID == null && open ? nodeByID.get(open) : undefined
+  // `pin:<node>`: where a node connects, on its own. A device's own panel watches it (focused polling); this one reads
+  // nothing from a router, so a device no router places can be pinned without touching one.
+  const openPinID = open.startsWith('pin:') && open.length > 4 ? open.slice(4) : null
+  const openPinNode = openPinID != null && mode === 'current' ? nodeByID.get(openPinID) : undefined
+  const openNode = openLinkID == null && openPinID == null && open ? nodeByID.get(open) : undefined
   const shown = useRef(open)
   if (open) shown.current = open
   // While the device panel removes a device or runs a router action, it keeps its subject (as on Devices).
@@ -644,7 +1032,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
     setFocusRequest((n) => n + 1)
   }, [setQuery])
   const close = useCallback(() => setQuery({ open: '' }), [setQuery])
-  const selectedMapID = openEdge ? map.shownAs.get(openEdge.child_id) : openNode ? map.shownAs.get(openNode.id) : undefined
+  const selectedMapID = openEdge ? map.shownAs.get(openEdge.child_id) : (openNode ?? openPinNode) ? map.shownAs.get((openNode ?? openPinNode)!.id) : undefined
   const selectedPath = useMemo(() => new Set(selectedMapID && !openEdge ? pathToRoot(map, selectedMapID) : []), [map, selectedMapID, openEdge])
 
   // Focus goes back to the subject on the map, else its row in the list, else the page heading.
@@ -654,7 +1042,17 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
     const target = shown.current
     const linkID = target.startsWith('link:') ? target.slice(5) : null
     const current = mapRef.current
-    const childID = linkID == null ? target : [...current.nodes.values()].find((node) => node.edges.some((edge) => String(edge.id) === linkID))?.id ?? ''
+    const childID = linkID != null
+      ? [...current.nodes.values()].find((node) => node.edges.some((edge) => String(edge.id) === linkID))?.id ?? ''
+      : target.startsWith('pin:') ? target.slice(4) : target
+    // Opened from an unplaced device's own button: back to it while it is still listed.
+    const origin = target.startsWith('pin:')
+      ? Array.from(page.querySelectorAll<HTMLElement>('[data-pin-for]')).find((el) => el.dataset.pinFor === childID)
+      : undefined
+    if (origin) {
+      origin.focus({ preventScroll: true })
+      return true
+    }
     const mapID = current.shownAs.get(childID) ?? childID
     const item = Array.from(page.querySelectorAll<HTMLElement>('[role="treeitem"]')).find((el) => el.dataset.mapId === mapID)
     if (item) {
@@ -675,17 +1073,23 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
   // A refresh that no longer holds the open link or node closes its panel and says where
   // focus went, rather than leaving the panel gone, focus on <body> and the link in the URL.
   useEffect(() => {
-    if (!open || !data || loading || held || openEdge || openNode) return
+    if (!open || !data || loading || held || openEdge || openNode || openPinNode) return
+    // A recorded client off the map is being looked up: it closes only if the controller holds no such client.
+    if (recordedID && (recorded?.id !== recordedID || recorded.failed)) return
     const hadFocus = document.activeElement === document.body || Boolean(document.activeElement?.closest('.property-panel'))
     setQuery({ open: '' })
     if (hadFocus) requestAnimationFrame(() => { focusSubject() })
-  }, [open, data, loading, held, openEdge, openNode, setQuery, focusSubject])
+  }, [open, data, loading, held, openEdge, openNode, openPinNode, recordedID, recorded, setQuery, focusSubject])
 
   // ---- what is drawn ----
 
   const links = useMemo(() => {
     const result: MapLink[] = []
     const lanes = new Map<string, number>()
+    // The automatic layout never puts a node in a link's way; a hand-arranged one can, and then every link is routed
+    // around the nodes, so a line never seems to hang from a node it only passes through.
+    const arranged = layout.moved.size > 0
+    const placed = [...layout.positions]
     const add = (key: string, parent: MapNode, child: MapNode, edges: TopologyEdge[], comb: boolean, extra = false) => {
       const shownEdges = edges.filter(visible)
       const from = layout.positions.get(parent.id)
@@ -702,11 +1106,12 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
         confidence: weakestConfidence(shownEdges),
         route: topologyLinkRoute(from, to, {
           spineX, lane,
-          obstacles: extra ? [...layout.positions].filter(([id]) => id !== parent.id && id !== child.id).map(([, position]) => position) : undefined,
+          obstacles: extra || arranged ? placed.filter(([id]) => id !== parent.id && id !== child.id).map(([, position]) => position) : undefined,
         }),
         port: ports.length > 1 ? `${decimal(ports.length)} ports` : ports[0] ?? '',
         wireless: shownEdges.every((edge) => radio(edge.medium)),
         signal: signal == null ? '' : dbm(signal),
+        disputed: shownEdges.some((edge) => disputedEdges.has(String(edge.id))),
       })
     }
     for (const id of map.order) {
@@ -720,7 +1125,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
       if (parent && child) add(`link:${edge.id}`, parent, child, [edge], false, true)
     }
     return result
-  }, [layout, map, nodeByID, signalOf, visible])
+  }, [disputedEdges, layout, map, nodeByID, signalOf, visible])
   const highlighted = (link: MapLink) => openEdge
     ? link.edges.length === 1 && link.edges[0].id === openEdge.id
     : selectedPath.has(link.child) && selectedPath.has(link.parent)
@@ -908,7 +1313,10 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
     let parent = map.nodes.get(link.parent)
     if (parent?.kind === 'clients' && parent.parent) parent = map.nodes.get(parent.parent)
     const name = parent?.node ? subjectOf(parent.node).name : ''
-    return [`linked to ${name}`, link.port && `on ${link.port}`, confidenceWords[link.confidence].toLowerCase()].filter(Boolean).join(', ')
+    return [
+      `linked to ${name}`, link.port && `on ${link.port}`, confidenceWords[link.confidence].toLowerCase(),
+      link.disputed && 'disputed by what the routers report',
+    ].filter(Boolean).join(', ')
   }
 
   const stage = () => {
@@ -956,7 +1364,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
               const last = lastKnown.get(node.id)
               const parent = last ? nodeByID.get(last.parent_id) : undefined
               return (
-                <li key={node.id}>
+                <li key={node.id} className="topology-unplaced-row">
                   <button type="button" className="topology-unplaced-item" onClick={() => show(node.id)}>
                     <span className="topology-node-glyph">{subject.glyph}</span>
                     <span className="topology-node-text">
@@ -968,12 +1376,18 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
                       )}
                       <span className="topology-node-line">
                         {last
-                          ? `last on ${[parent ? subjectOf(parent).name : '', last.parent_port].filter(Boolean).join(' ')}, ${age(Math.floor((last.valid_to ?? last.last_seen) / 1000), now)}`
+                          ? `last on ${[parent ? subjectOf(parent).name : '', last.parent_port].filter(Boolean).join(' ')}, ${age(Math.floor((last.valid_to ?? last.last_seen ?? 0) / 1000), now)}`
                           : mode === 'current' ? 'No current link evidence' : 'No link at the selected time'}
                       </span>
                     </span>
                     <SubjectMark subject={subject} />
                   </button>
+                  {/* A client's own panel already holds the pin form and reads nothing from a router. */}
+                  {mode === 'current' && node.kind === 'device' && (
+                    <button type="button" className="topology-tool topology-unplaced-pin" data-pin-for={node.id}
+                      aria-label={`${canEdit ? 'Pin' : 'View connection of'} ${subject.name}`}
+                      onClick={() => show(`pin:${node.id}`)}>{canEdit ? 'Pin' : 'View connection'}</button>
+                  )}
                 </li>
               )
             })}
@@ -1000,6 +1414,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
           onFollow={(id) => { if (!pinned.current) setQuery({ open: `link:${id}` }) }}
           onClose={close}
           onOrder={setTableOrder}
+          disputed={disputedEdges}
         />
         {/* The table has no "Not currently placed" column, so the list follows it. */}
         {unplacedList}
@@ -1030,7 +1445,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
               <div className="topology-plane" style={{ width: layout.width, height: layout.height, transform: `scale(${zoom})` }}>
                 <svg className="topology-links" width={layout.width} height={layout.height} aria-hidden="true" focusable="false">
                   {links.map((link) => (
-                    <g key={link.key} className="topology-link" data-confidence={link.confidence} data-highlighted={highlighted(link) || undefined}
+                    <g key={link.key} className="topology-link" data-confidence={link.confidence} data-disputed={link.disputed || undefined} data-highlighted={highlighted(link) || undefined}
                       data-edges={link.edges.map((edge) => edge.id).join(' ')}>
                       <path className="topology-link-hit" d={link.route.path} onClick={() => openLink(link)} />
                       <path className="topology-link-line" d={link.route.path} />
@@ -1045,6 +1460,9 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
                       {link.port && <span>{link.port}</span>}
                       {link.confidence === 'inferred' && <span className="topology-label-inferred">inferred</span>}
                       {link.confidence === 'ambiguous' && <span className="topology-label-ambiguous">?</span>}
+                      {link.confidence === 'pinned' && (
+                        <span className="topology-label-pinned" data-disputed={link.disputed || undefined}>{link.disputed ? 'pinned, disputed' : 'pinned'}</span>
+                      )}
                       {link.signal && <span className="topology-label-signal">{link.signal}</span>}
                     </div>
                   ))}
@@ -1062,8 +1480,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
                     const subject: Subject = node.node ? subjectOf(node.node) : {
                       name: plural(node.members.length, 'client'),
                       glyph: <DeviceGlyph kind="client" size={16} />,
-                      line: node.edges.every((edge) => radio(edge.medium)) ? 'Wireless'
-                        : node.edges.every((edge) => edge.medium === 'wired') ? 'Wired' : 'Wired and wireless',
+                      line: groupMediumLine(node.edges),
                       offline: false,
                       paused: false,
                     }
@@ -1159,12 +1576,15 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
               <Button aria-label="Move selected node down" onClick={() => moveNode(editableNode, 0, 24)}>↓</Button>
               <Button aria-label="Move selected node right" onClick={() => moveNode(editableNode, 24, 0)}>→</Button>
             </div>
-            <span id={layoutHelpID}>Drag a node or use its arrow keys; Shift makes a smaller move. Appearance only: no router or link changes.</span>
+            <span id={layoutHelpID}>
+              Drag a node or use its arrow keys; Shift makes a smaller move. The layout is shared: everyone on this site
+              sees your moves. Appearance only: no router or link changes.
+            </span>
           </div>
         )}
 
         <div className="topology-legend" role="group" aria-label="Link evidence">
-          {(['measured', 'inferred', 'ambiguous'] as const).map((confidence) => <Evidence key={confidence} confidence={confidence} />)}
+          {(['measured', 'inferred', 'ambiguous', 'pinned'] as const).map((confidence) => <Evidence key={confidence} confidence={confidence} />)}
           <span className="topology-evidence"><DeviceGlyph kind="wireless" size={12} />Wireless</span>
         </div>
         {map.order.length > 0 && (
@@ -1208,7 +1628,12 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
       <li key={edge.id}>
         <button type="button" className="topology-text-button" onClick={() => show(`link:${edge.id}`)}>
           <LineSample confidence={edge.confidence} />
-          <span>{[edge.child_id === from ? `To ${nameOf(other)}` : `From ${nameOf(other)}`, edge.parent_port, mediumWords[edge.medium]].filter(Boolean).join(' · ')}</span>
+          <span>{[
+            edge.child_id === from ? `To ${nameOf(other)}` : `From ${nameOf(other)}`, edge.parent_port, mediumWords[edge.medium],
+            edge.confidence === 'pinned'
+              ? disputedEdges.has(String(edge.id)) ? 'pinned by operator; routers report a different connection' : 'pinned by operator'
+              : '',
+          ].filter(Boolean).join(' · ')}</span>
         </button>
       </li>
     )
@@ -1223,6 +1648,61 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
       </PanelSection>
     )
   }
+
+  // Where a device or client connects, as an operator states it: current map only, never history. A parent must be
+  // an adopted device, as the controller requires: a node the inventory no longer holds keeps only its MAC.
+  const pinParents = useMemo(() => (data?.nodes ?? [])
+    .filter((node) => node.kind === 'device' && !node.synthetic && node.device_id != null
+      && deviceByID.get(node.device_id)?.adopted !== false)
+    .map((node) => ({ id: node.id, name: subjectOf(node).name }))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })), [data, deviceByID, subjectOf])
+  const pinSection = (childID: string) => {
+    const node = nodeByID.get(childID)
+    if (mode !== 'current' || !node || (node.kind !== 'device' && node.kind !== 'client')) return null
+    return (
+      <PinSection
+        key={childID}
+        childID={childID}
+        pin={pinByChild.get(childID)}
+        parents={pinParents.filter((parent) => parent.id !== childID)}
+        nameOf={nameOf}
+        canEdit={canEdit}
+        reason={editAccess.reason}
+        status={pinStatus?.child === childID ? pinStatus : null}
+        onSettle={(change) => settlePin(childID, change)}
+      />
+    )
+  }
+  // The placement is announced only from a map read after the change, and only as that map shows it. After a switch
+  // to History the change is drawn when Current is next read, and that view's own read is left alone.
+  const pinStatusFrom = (childID: string, change: PinChange, snapshot: TopologySnapshot): PinStatus => {
+    const now = (snapshot.pins ?? []).find((item) => item.child_id === childID)
+    const shown = change.expect
+      ? now != null && now.parent_id === change.expect.parent && (now.parent_port ?? '') === change.expect.port
+      : now == null
+    return { child: childID, text: shown ? change.drawn : `${change.done} The pin was changed again since, by someone else: the map shows it as it is now.` }
+  }
+  const settlePin = async (childID: string, change: PinChange) => {
+    setPinStatus(null)
+    const elsewhere = { child: childID, text: `${change.done} The Current map draws it when it is next shown.` }
+    if (modeRef.current !== 'current') {
+      setPinStatus(elsewhere)
+      return
+    }
+    const snapshot = await load(true)
+    if (snapshot) setPinStatus(pinStatusFrom(childID, change, snapshot))
+    // A switch to History cancelled the read: not a failure, and nothing to refresh there.
+    else if (modeRef.current !== 'current') setPinStatus(elsewhere)
+    else setPinStatus({ child: childID, text: `${change.done} This view still shows the earlier placement: the map could not be read again.`, retry: change })
+  }
+  // A later Current map (the periodic refresh, the toolbar's Refresh) settles a change whose own read failed.
+  const currentSnapshot = mode === 'current' ? data : undefined
+  useEffect(() => {
+    if (!currentSnapshot) return
+    setPinStatus((status) => status?.retry ? pinStatusFrom(status.child, status.retry, currentSnapshot) : status)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- pinStatusFrom reads only its arguments
+  }, [currentSnapshot])
+  const panelChild = openEdge?.child_id ?? openNode?.id ?? openPinNode?.id
 
   const panel = () => {
     if (!data) return null
@@ -1264,19 +1744,27 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
               })}
             </PropList>
           </PanelSection>
+          {/* Pinning from the link panel reads nothing more from a router: the device panel asks for fresher stats. */}
+          {pinSection(openEdge.child_id)}
           <PanelSection title="Link">
             <PropList>
-              <PropRow label="Port">{openEdge.parent_port || <Unknown why="The source did not report the parent's port for this link." />}</PropRow>
+              <PropRow label="Port">{openEdge.parent_port || <Unknown why={openEdge.confidence === 'pinned' ? 'The pin names no port.' : "The source did not report the parent's port for this link."} />}</PropRow>
               <PropRow label="Medium">
                 <span className="topology-inline">{wireless && <DeviceGlyph kind="wireless" size={12} />}{mediumWords[openEdge.medium]}</span>
               </PropRow>
-              {child?.kind === 'client' && wireless && mode === 'current' && (
+              {child?.kind === 'client' && wireless && mode === 'current' && openEdge.confidence !== 'pinned' && (
                 <PropRow label="Signal">{signal == null ? <Unknown why={noSignalWhy} /> : dbm(signal)}</PropRow>
               )}
               <PropRow label="Evidence"><Evidence confidence={openEdge.confidence} /></PropRow>
               <PropRow label="VLAN">{edgeVLAN(openEdge) === 'unknown' ? <Unknown why="No evidence item for this link carries VLAN metadata." /> : edgeVLAN(openEdge)}</PropRow>
-              <PropRow label="First seen">{dateTimeMs(openEdge.valid_from)}</PropRow>
-              <PropRow label="Last seen"><Age ms={openEdge.last_seen} now={now} /></PropRow>
+              {openEdge.confidence === 'pinned' ? (
+                <PropRow label="Pinned">{dateTimeMs(openEdge.valid_from)}</PropRow>
+              ) : (
+                <>
+                  <PropRow label="First seen">{dateTimeMs(openEdge.valid_from)}</PropRow>
+                  <PropRow label="Last seen">{openEdge.last_seen != null ? <Age ms={openEdge.last_seen} now={now} /> : <Unknown why="The source did not report when this link was last seen." />}</PropRow>
+                </>
+              )}
               {openEdge.valid_to != null && <PropRow label="Ended">{dateTimeMs(openEdge.valid_to)}</PropRow>}
             </PropList>
           </PanelSection>
@@ -1303,6 +1791,44 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
         </PropertyPanel>
       )
     }
+    if (openPinNode) {
+      const subject = subjectOf(openPinNode, 20)
+      return (
+        <PropertyPanel
+          key={open}
+          {...common}
+          name={subject.name}
+          glyph={subject.glyph}
+          meta={<span className="topology-inline"><SubjectMark subject={subject} />{subject.line}</span>}
+        >
+          {pinSection(openPinNode.id)}
+          {openPinNode.device_id != null && (
+            <PanelSection>
+              <p className="topology-panel-note">The device's own panel asks its router for fresher stats while it is open.</p>
+              <div className="topology-panel-actions">
+                <Button onClick={() => show(openPinNode.id)}>Device details</Button>
+              </div>
+            </PanelSection>
+          )}
+        </PropertyPanel>
+      )
+    }
+    // A recorded client off the map keeps its panel while it is looked up; a failed lookup is said there, with Retry.
+    if (!openNode && recordedID && open === recordedID) {
+      const failed = recorded?.id === recordedID ? recorded.failed : undefined
+      return (
+        <PropertyPanel key={open} {...common} name={recordedID.slice('client:'.length)}>
+          <PanelSection>
+            {failed ? (
+              <div role="alert" className="topology-panel-note">
+                This client could not be looked up ({failed}).{' '}
+                <button type="button" className="topology-text-button" onClick={() => setRecorded(null)}>Retry</button>
+              </div>
+            ) : <p role="status" className="topology-panel-note">Looking up this client&hellip;</p>}
+          </PanelSection>
+        </PropertyPanel>
+      )
+    }
     if (!openNode) return null
     if (openNode.device_id != null) {
       return (
@@ -1313,10 +1839,11 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
           listed={deviceByID.get(openNode.device_id)}
           onPinned={(value) => { pinned.current = value; setHeld(value) }}
           {...common}
-          onChanged={() => void load()}
+          extra={pinSection(openNode.id)}
+          onChanged={() => void load(true)}
           onRemoved={() => {
             close()
-            void load()
+            void load(true)
           }}
         />
       )
@@ -1342,11 +1869,11 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
           <PropList>
             {openNode.mac && <PropRow label="MAC" copy><span className="topology-mono">{openNode.mac}</span></PropRow>}
             {openNode.kind === 'client' && (
-              <PropRow label="Connected to">
+              <PropRow label={uplink?.confidence === 'pinned' ? 'Pinned to' : 'Connected to'}>
                 {uplink ? [nameOf(uplink.parent_id), uplink.parent_port].filter(Boolean).join(' · ') : 'Not currently placed'}
               </PropRow>
             )}
-            {openNode.kind === 'client' && uplink && radio(uplink.medium) && mode === 'current' && (
+            {openNode.kind === 'client' && uplink && uplink.confidence !== 'pinned' && radio(uplink.medium) && mode === 'current' && (
               <PropRow label="Signal">{signal == null ? <Unknown why={noSignalWhy} /> : dbm(signal)}</PropRow>
             )}
           </PropList>
@@ -1357,6 +1884,7 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
           )}
         </PanelSection>
         {nodeLinks(openNode.id)}
+        {openNode.kind === 'client' && pinSection(openNode.id)}
       </PropertyPanel>
     )
   }
@@ -1440,23 +1968,32 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
         <span className="topology-toolbar-end">
           {view === 'map' && map.order.length > 0 && (
             <>
-              <button type="button" className="topology-tool" aria-pressed={arranging} onClick={toggleArranging}>
+              <button type="button" className="topology-tool" aria-pressed={arranging} onClick={toggleArranging}
+                disabled={!arrangeReady} aria-describedby={canEdit ? undefined : `${layoutHelpID}-access`}>
                 {arranging ? 'Done arranging' : 'Arrange layout'}
               </button>
-              <button type="button" className="topology-tool" disabled={Object.keys(positions).length === 0} onClick={() => {
-                nodeDrag.current = null
-                setPreviewPosition(null)
-                savePositions({})
-              }}>Reset layout</button>
+              {/* The consequence is said beside Reset while there is a saved layout to reset; with none it is disabled. */}
+              <button type="button" className="topology-tool" disabled={!arrangeReady || Object.keys(positions).length === 0}
+                aria-describedby={canEdit ? (Object.keys(positions).length > 0 ? `${layoutHelpID}-reset` : undefined) : `${layoutHelpID}-access`} onClick={() => {
+                cancelDrag()
+                savePositions({}, 'reset')
+              }}>Reset shared layout</button>
+              {canEdit && Object.keys(positions).length > 0 && <span id={`${layoutHelpID}-reset`} className="topology-note">Reset restores the automatic layout for everyone on this site.</span>}
+              {!canEdit && <span id={`${layoutHelpID}-access`} className="topology-note">{editAccess.reason}</span>}
             </>
           )}
           <button type="button" className="topology-tool" onClick={() => {
             setArranging(false)
             setQuery({ view: view === 'map' ? 'table' : 'map' })
           }}>{view === 'map' ? 'View as table' : 'View as map'}</button>
-          <button type="button" className="topology-tool" onClick={() => void load()} disabled={loading}>Refresh</button>
+          <button type="button" className="topology-tool" onClick={() => { void load(); void refreshLayout() }} disabled={loading}>Refresh</button>
         </span>
       </div>
+      {layoutAlert?.mode === mode && (
+        <Banner tone="warning" expanded>
+          <div role="alert"><strong>{layoutAlert.title}</strong> {layoutAlert.text}</div>
+        </Banner>
+      )}
 
       {mode === 'history' && rangeChoice === 'custom' && (
         <fieldset className="topology-custom-range">
@@ -1543,7 +2080,72 @@ export function Topology({ onReviewCapabilities, userKey, controllerKey, devices
             : undefined}
         />
       )}
+      {layoutReadError && (
+        <div role="status" className="topology-note">
+          The shared layout could not be read ({layoutReadError}). The map shows the automatic placement and cannot be
+          arranged until the layout loads.
+        </div>
+      )}
+      {/* A browser's arrangement becomes the shared one only when the reader chooses it, even onto a layout nobody
+        * has saved: its key never named the controller, so it may have been made for another one at this address. */}
+      {kept && shared[mode] && !importing[mode] && (
+        <Notice
+          tone="accent"
+          component="Arrangement saved in this browser"
+          summary={(
+            <div role="status">
+              {shared[mode]!.revision > 0
+                ? 'This browser kept its own arrangement from before layouts were shared. The map shows the shared layout.'
+                : 'This browser kept its own arrangement from before layouts were shared; it is not the shared layout yet. The map shows the automatic layout.'}
+              {canEdit && ' Replacing it changes the map for everyone on this site.'}
+            </div>
+          )}
+          closedLabel="More information about this browser's arrangement"
+          openLabel="Hide information about this browser's arrangement"
+          details={canEdit
+            ? 'Every browser now shows one layout per site. You can make this browser\u2019s arrangement the shared one, replacing the current layout for everyone, or remove it from this browser.'
+            : `Every browser now shows one layout per site. ${editAccess.reason} This browser keeps its copy until someone who can arrange the map signs in here.`}
+          actions={canEdit ? (
+            <>
+              <Button onClick={applyBrowserLayout}>Replace shared layout</Button>
+              <Button onClick={discardBrowserLayout}>Remove it from this browser</Button>
+            </>
+          ) : undefined}
+        />
+      )}
+      {contradictedPins.length > 0 && (
+        <Banner tone="warning" expanded>
+          <strong>
+            {contradictedPins.length === 1 ? 'A pin disagrees' : `${decimal(contradictedPins.length)} pins disagree`} with what the routers report.
+          </strong>{' '}
+          The map draws {contradictedPins.length === 1 ? 'it' : 'them'} as an operator stated, not as measured. Open
+          {contradictedPins.length === 1 ? ' it' : ' each'} to review the pin.
+          <ul className="topology-pin-list">
+            {contradictedPins.map((pin) => {
+              const report = (edge: TopologyEdge) =>
+                `${[nameOf(edge.parent_id), edge.parent_port].filter(Boolean).join(' ')} (${confidenceWords[edge.confidence].toLowerCase()})`
+              return (
+                <li key={pin.id}>
+                  <button type="button" className="topology-text-button" onClick={() => show(pin.child_id)}>{nameOf(pin.child_id)}</button>
+                  {' '}is pinned to {[nameOf(pin.parent_id), pin.parent_port].filter(Boolean).join(' ')} by {pin.created_by};
+                  {pin.contradicting.length > 0 && ` the routers report ${pin.contradicting.map(report).join(' and ')}`}
+                  {pin.contradicting.length > 0 && pin.loop.length > 0 && ';'}
+                  {pin.loop.length > 0 && ` the routers place it above ${nameOf(pin.parent_id)}`}.
+                </li>
+              )
+            })}
+          </ul>
+        </Banner>
+      )}
       {layoutMessage && <div role="status" className="topology-note">{layoutMessage}</div>}
+      {pinStatus && pinStatus.child !== panelChild && (
+        <div role="status" className="topology-note">
+          {pinStatus.text}
+          {pinStatus.retry && (
+            <> <button type="button" className="topology-tool" onClick={() => void settlePin(pinStatus.child, pinStatus.retry!)}>Refresh map</button></>
+          )}
+        </div>
+      )}
 
       {stage()}
       {panel()}
@@ -1562,7 +2164,7 @@ interface LinkRow {
  * grid draws them as list rows, so this is also the indented list.
  */
 function TopologyTable({
-  mode, nodes, edges, map, visible, showClients, subjectOf, signalOf, complete, openLinkID, docked, onOpen, onFollow, onClose, onOrder,
+  mode, nodes, edges, map, visible, showClients, subjectOf, signalOf, complete, openLinkID, docked, onOpen, onFollow, onClose, onOrder, disputed,
 }: {
   mode: Mode
   nodes: TopologyNode[]
@@ -1579,6 +2181,8 @@ function TopologyTable({
   onFollow: (id: string) => void
   onClose: () => void
   onOrder: (ids: string[]) => void
+  /** Pinned links the routers' current reports contradict. */
+  disputed: ReadonlySet<string>
 }) {
   const byID = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes])
   const rows = useMemo(() => {
@@ -1640,7 +2244,15 @@ function TopologyTable({
         <span className="topology-inline">{radio(row.edge.medium) && <DeviceGlyph kind="wireless" size={12} />}{mediumWords[row.edge.medium]}</span>
       ),
     },
-    { key: 'evidence', header: 'Evidence', kind: 'state', width: 120, render: (row) => <Evidence confidence={row.edge.confidence} /> },
+    {
+      key: 'evidence', header: 'Evidence', kind: 'state', width: 200,
+      render: (row) => (
+        <span className="topology-inline topology-table-evidence">
+          <Evidence confidence={row.edge.confidence} />
+          {disputed.has(String(row.edge.id)) && <span className="topology-label-pinned" data-disputed="true">disputed</span>}
+        </span>
+      ),
+    },
     ...(mode === 'current' ? [{
       key: 'signal', header: 'Signal', kind: 'number' as const, priority: 2 as const,
       render: (row: LinkRow) => {
@@ -1651,7 +2263,8 @@ function TopologyTable({
       { key: 'from', header: 'From', kind: 'text' as const, width: 168, render: (row: LinkRow) => dateTimeMs(row.edge.valid_from) },
       { key: 'until', header: 'Until', kind: 'text' as const, width: 168, render: (row: LinkRow) => row.edge.valid_to == null ? 'Still current' : dateTimeMs(row.edge.valid_to) },
     ]),
-    { key: 'seen', header: 'Last seen', kind: 'age', render: (row) => <Age ms={row.edge.last_seen} /> },
+    // A pin is stated, never seen: its row has no sighting to age.
+    { key: 'seen', header: 'Last seen', kind: 'age', render: (row) => row.edge.last_seen == null ? '—' : <Age ms={row.edge.last_seen} /> },
   ]
 
   return (
@@ -1672,6 +2285,11 @@ function TopologyTable({
             render: (row) => [nameOf(row.edge.parent_id), row.edge.parent_port, radio(row.edge.medium) ? mediumWords[row.edge.medium] : ''].filter(Boolean).join(' · '),
           }],
         }}
+        // A row grows to hold its words: a name, a port or "Pinned by operator disputed" is wrapped, never cut.
+        rowsWrap={(row) => [
+          row.edge.child_id, row.edge.parent_id, row.edge.parent_port, row.edge.medium, row.edge.confidence,
+          disputed.has(String(row.edge.id)), nameOf(row.edge.child_id), nameOf(row.edge.parent_id), row.depth,
+        ].join('|')}
         panel={{
           key: openLinkID,
           docked,
@@ -1681,5 +2299,171 @@ function TopologyTable({
         }}
       />
     </div>
+  )
+}
+
+/**
+ * Where a device or client connects, as an operator states it. A pin changes only the drawing: it is never sent to a
+ * router, never drawn or counted as measured, and removing it draws what the routers report again. When the routers
+ * report something else the section says so, rather than trusting either side; what they last reported from a
+ * source that stopped answering is named as such, never as a current report.
+ */
+function PinSection({ childID, pin, parents, nameOf, canEdit, reason, status, onSettle }: {
+  childID: string
+  pin?: TopologyPin
+  /** Adopted devices: the parents a pin may name. */
+  parents: { id: string; name: string }[]
+  nameOf: (id: string) => string
+  canEdit: boolean
+  reason: string
+  /**
+   * What the last change for this node did. Kept by the screen: an unpin can remove the link whose panel this is,
+   * and the page then says it instead.
+   */
+  status: PinStatus | null
+  /** Reads the map again after a change and says, from what that read shows, what the change did. */
+  onSettle: (change: PinChange) => Promise<void>
+}) {
+  const [parent, setParent] = useState('')
+  const [port, setPort] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const parentID = useId()
+  const portID = useId()
+  const where = (id: string, at?: string) => [nameOf(id), at].filter(Boolean).join(' ')
+  const observed = (edge: TopologyEdge) => {
+    const sources = edge.evidence.map((item) => `${item.kind} via ${item.source}`).join('; ')
+    // A report set aside for closing a loop places another node: it is named, so it never reads as this one's place.
+    const placed = edge.child_id === childID ? '' : `${nameOf(edge.child_id)} under `
+    return `${placed}${where(edge.parent_id, edge.parent_port)} (${confidenceWords[edge.confidence].toLowerCase()}${sources ? `: ${sources}` : ''})`
+  }
+  // The placement is announced only from a map read after the change, and only as that map shows it.
+  const run = async (action: () => Promise<PinChange>) => {
+    setBusy(true)
+    setError('')
+    try {
+      await onSettle(await action())
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const add = () => run(async () => {
+    const at = port.trim()
+    await api.setTopologyPin(childID, parent, at)
+    return {
+      done: 'Pinned. No router was contacted.',
+      drawn: `Pinned: the map draws ${nameOf(childID)} under ${where(parent, at)} as an operator's statement. No router was contacted.`,
+      expect: { parent, port: at },
+    }
+  })
+  // The pin as read: one re-pinned since is not removed on the strength of this reading.
+  const remove = (current: TopologyPin) => run(async () => {
+    await api.removeTopologyPin(current.id, current.created_at)
+    return {
+      done: 'Pin removed. No router was contacted.',
+      drawn: `Pin removed: the map draws what the routers report for ${nameOf(childID)}. No router was contacted.`,
+      expect: null,
+    }
+  })
+
+  const list = (edges: TopologyEdge[]) => <ul>{edges.map((edge) => <li key={edge.id}>{observed(edge)}</li>)}</ul>
+  // A wireless client is moved by where it associates, not by a cable.
+  const check = pin && [...pin.contradicting, ...pin.loop].some((edge) => radio(edge.medium))
+    ? 'Check which access point it is associated with, then keep or remove the pin.'
+    : 'Check the cabling, then keep or remove the pin.'
+
+  return (
+    <PanelSection title="Where it connects">
+      {status && (
+        <div role="status" className="topology-panel-note">
+          {status.text}
+          {status.retry && (
+            <div className="topology-panel-actions">
+              <Button disabled={busy} onClick={() => void run(async () => status.retry!)}>Refresh map</Button>
+            </div>
+          )}
+        </div>
+      )}
+      {pin ? (
+        <>
+          <PropList>
+            <PropRow label="Pinned to">{where(pin.parent_id, pin.parent_port)}</PropRow>
+            <PropRow label="Pinned by">{pin.created_by} · {dateTimeMs(pin.created_at)}</PropRow>
+            <PropRow label="Routers report">{pinStateText(pin)}</PropRow>
+          </PropList>
+          {!parents.some((option) => option.id === pin.parent_id) && (
+            <p className="topology-panel-note">
+              {nameOf(pin.parent_id)} is no longer an adopted device. The pin still draws it; remove the pin or pin
+              this elsewhere.
+            </p>
+          )}
+          {pin.state === 'contradicted' && (
+            <div className="topology-pin-conflict">
+              {pin.contradicting.length > 0 && (
+                <><strong>The routers report a different connection.</strong> The map draws the pin, which is not proof of it:{list(pin.contradicting)}</>
+              )}
+              {pin.loop.length > 0 && (
+                <><strong>The routers place {nameOf(childID)} above {nameOf(pin.parent_id)}.</strong> The map draws the pin and sets this report aside:{list(pin.loop)}</>
+              )}
+              {pin.agreeing.length > 0 && (
+                <>Other reports name the pinned device:<ul>{pin.agreeing.map((edge) => (
+                  <li key={edge.id}>
+                    {observed(edge)}
+                    {pin.parent_port && !edge.parent_port && '. This report names no port.'}
+                  </li>
+                ))}</ul>
+                {pin.port_unverified && `No report names ${pin.parent_port}: only the pin does. `}</>
+              )}
+              {check}
+            </div>
+          )}
+          {pin.state === 'agrees' && (
+            <p className="topology-panel-note">
+              Reported as: {pin.agreeing.map(observed).join('; ')}.
+              {pin.port_unverified && ` The same device; the routers did not report a port, so ${pin.parent_port} is the pin's alone.`}
+            </p>
+          )}
+          {pin.stale.length > 0 && (
+            <div className="topology-panel-note">
+              Last reported by sources that no longer answer, so not what the routers report now:{list(pin.stale)}
+            </div>
+          )}
+          <p className="topology-panel-note">
+            A pin is an operator&rsquo;s statement, never a measurement. It changes only this map; no router is contacted
+            or changed. Removing it draws what the routers report again.
+          </p>
+          {canEdit
+            ? <div className="topology-panel-actions"><Button disabled={busy} onClick={() => void remove(pin)}>Remove pin</Button></div>
+            : <p className="topology-panel-note">{reason}</p>}
+        </>
+      ) : (
+        <>
+          <p className="topology-panel-note">
+            When the routers cannot show where this connects, or show it wrongly, you can state it. A pin changes only
+            this map: no router is contacted or changed, and it is drawn and labelled as an operator&rsquo;s statement,
+            never as measured.
+          </p>
+          {canEdit ? (
+            <div className="topology-pin-form">
+              <label htmlFor={parentID}>Connects to</label>
+              <select id={parentID} className="topology-select" value={parent} onChange={(event) => setParent(event.target.value)}>
+                <option value="">Choose a device…</option>
+                {parents.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+              </select>
+              <label htmlFor={portID}>Port (optional)</label>
+              <input id={portID} className="topology-pin-port" value={port} maxLength={32} autoComplete="off" spellCheck={false}
+                placeholder="lan2" onChange={(event) => setPort(event.target.value)} />
+              <p className="topology-panel-note">Everyone on this site sees the pin on the Current map.</p>
+              <div className="topology-panel-actions">
+                <Button disabled={busy || !parent} onClick={() => void add()}>Pin here</Button>
+              </div>
+            </div>
+          ) : <p className="topology-panel-note">{reason}</p>}
+        </>
+      )}
+      {error && <div role="alert" className="topology-error">{error}</div>}
+    </PanelSection>
   )
 }

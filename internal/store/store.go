@@ -28,7 +28,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the migration level this build expects.
-const schemaVersion = 32
+const schemaVersion = 33
 
 // secretSchemaVersion is the one-time plaintext-to-ciphertext migration. Keep
 // it explicit: a future schema bump must never re-run it against already
@@ -55,6 +55,8 @@ var migrations = map[int][]string{
 	31: alertStateHeadroomMigration,
 	// Association and roaming history kept for 30 days, with its log coverage.
 	32: associationHistoryMigration,
+	// The shared topology layout per site and mode, and operator pins.
+	33: topologyPinMigration,
 	2: {
 		// The address a client was last seen at, as observed. Distinct from
 		// fixed_ip, which is a reservation an operator asked for — conflating

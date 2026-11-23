@@ -37,8 +37,10 @@ The `.oowrtbak` contains:
 It contains sensitive controller state, including account password hashes, configuration, inventory, and encrypted saved credentials. It does not back up foreign/unmanaged router UCI, router firmware, or arbitrary router files. Schema-23 source-relative client observations may be present in the encrypted artifact, but restore treats them as nonportable evidence and clears them from the prepared destination database.
 
 In v0.1.8, alert configuration/history and encrypted integration
-configuration are also database state. Browser-only topology positions,
-theme/navigation preferences, and downloaded report CSVs are **not** included.
+configuration are also database state. From schema 33, so are the site's
+shared topology arrangement and its operator pins. A topology arrangement still
+kept only in a browser from before schema 33, theme/navigation preferences, and
+downloaded report CSVs are **not** included.
 The optional router helper, its manual read grant, router configuration backup,
 and any manually downloaded firmware require separate router/workstation
 recovery planning. A controller backup is not a firmware rollback image.
