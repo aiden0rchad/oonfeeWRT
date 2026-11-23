@@ -6,6 +6,7 @@ import { Banner, Button, Field } from '../components/ui'
 import { Disclosure, Group, Row } from '../components/SettingsParts'
 import { dateTimeMs, decimal, latency, volume } from '../lib/format'
 import { Quantity } from '../components/Quantity'
+import { MQTTPublish } from './MQTTPublish'
 import './Integrations.css'
 
 const bytes = (value: number | null) => (value == null || !Number.isFinite(value) || value < 0 ? 'Unavailable' : volume(value))
@@ -94,7 +95,7 @@ export function Integrations({ devices, session }: { devices: Device[]; session:
     : result ? (result.state === 'observed' ? 'Last check: observed' : result.state === 'partial' ? 'Last check: partial' : 'Last check: service unavailable')
     : 'Configured endpoint, not checked'
   return <div className="integrations-page settings-sections">
-    <p className="settings-note">These checks do not create VPN tunnels, change DNS protection, install packages, or alter your network. Nothing is polled automatically.</p>
+    <p className="settings-note">These checks do not create VPN tunnels, change DNS protection, install packages, or alter your network. Nothing is polled automatically, and nothing is published until the Owner turns MQTT publishing on.</p>
 
     <Group title="AdGuard Home" anchor="integrations-adguard"
       description={<>Review DNS protection and aggregate statistics from your own AdGuard Home service. <strong className="integration-state">{adguardState}</strong></>}>
@@ -158,6 +159,8 @@ export function Integrations({ devices, session }: { devices: Device[]; session:
         {result.notes?.length > 0 && <ul className="integration-notes">{result.notes.map((note) => <li key={note}>{note}</li>)}</ul>}
       </section>}
     </Group>
+
+    <MQTTPublish session={session} />
 
     <Group title="WireGuard" anchor="integrations-wireguard"
       description="Read peer handshakes and transfer counters through the optional router helper. The existing agent-free controller does not need this helper.">

@@ -45,13 +45,13 @@ func TestAdGuardDialValidatesEveryDNSAnswerBeforeConnecting(t *testing.T) {
 		{{IP: net.ParseIP("127.0.0.1")}}, {{IP: net.ParseIP("fd00:ec2::254")}},
 	} {
 		called := false
-		_, err := dialAdGuard(context.Background(), "dns.example.test:443", func(context.Context, string) ([]net.IPAddr, error) { return addresses, nil }, func(context.Context, string, string) (net.Conn, error) { called = true; return nil, nil })
+		_, err := dialService(context.Background(), "dns.example.test:443", func(context.Context, string) ([]net.IPAddr, error) { return addresses, nil }, func(context.Context, string, string) (net.Conn, error) { called = true; return nil, nil })
 		if err == nil || called {
 			t.Fatalf("unsafe DNS set connected: %+v", addresses)
 		}
 	}
 	var lookedUp, dialed string
-	_, err := dialAdGuard(context.Background(), "dns.example.test:8443", func(_ context.Context, host string) ([]net.IPAddr, error) {
+	_, err := dialService(context.Background(), "dns.example.test:8443", func(_ context.Context, host string) ([]net.IPAddr, error) {
 		lookedUp = host
 		return []net.IPAddr{{IP: net.ParseIP("10.0.0.2")}}, nil
 	}, func(_ context.Context, _, address string) (net.Conn, error) {
@@ -64,12 +64,12 @@ func TestAdGuardDialValidatesEveryDNSAnswerBeforeConnecting(t *testing.T) {
 }
 
 func TestAdGuardTLSUsesNormalTrustOrExactExplicitPin(t *testing.T) {
-	if config := adGuardTLS(""); config.InsecureSkipVerify || config.MinVersion != tls.VersionTLS12 {
+	if config := serviceTLS(""); config.InsecureSkipVerify || config.MinVersion != tls.VersionTLS12 {
 		t.Fatal("default certificate verification weakened")
 	}
 	certificate := &x509.Certificate{Raw: []byte("certificate-fixture"), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
 	digest := sha256.Sum256(certificate.Raw)
-	config := adGuardTLS(hex.EncodeToString(digest[:]))
+	config := serviceTLS(hex.EncodeToString(digest[:]))
 	if !config.InsecureSkipVerify || config.VerifyConnection == nil {
 		t.Fatal("pin verifier missing")
 	}

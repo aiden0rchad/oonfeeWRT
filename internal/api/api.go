@@ -32,6 +32,7 @@ import (
 	"github.com/aiden0rchad/oonfeewrt/internal/diagnostics"
 	"github.com/aiden0rchad/oonfeewrt/internal/firmware"
 	"github.com/aiden0rchad/oonfeewrt/internal/integrations"
+	"github.com/aiden0rchad/oonfeewrt/internal/mqttpub"
 	"github.com/aiden0rchad/oonfeewrt/internal/restoreswap"
 	"github.com/aiden0rchad/oonfeewrt/internal/secrets"
 	"github.com/aiden0rchad/oonfeewrt/internal/speedtest"
@@ -160,7 +161,11 @@ type Server struct {
 	FirmwareChecker FirmwareChecker
 	UpdateChecker   UpdateChecker
 	AdGuardChecker  AdGuardChecker
-	WireGuard       WireGuardReader
+	// MQTT publishes device state and alert transitions to the owner's
+	// broker while publishing is on (D31). It has no Fleet reference, so it
+	// cannot make a router call, and it never subscribes.
+	MQTT      *mqttpub.Publisher
+	WireGuard WireGuardReader
 	// Diagnostics packages bounded stored evidence only. The directory and log
 	// reader are supplied by the daemon; neither grants router access.
 	DiagnosticsDir string
@@ -236,6 +241,15 @@ type Server struct {
 	tokenKnown *knownTokens
 	// tokenLookups bounds concurrent lookups of unrecognised API tokens.
 	tokenLookups chan struct{}
+	// mqttTests admits one broker test at a time.
+	mqttTests chan struct{}
+	// mqttChange orders MQTT setting changes (lockMQTTChange): each holds
+	// it from before its store write until the publisher has cut what the
+	// change revoked, so no change, not even one that finds nothing to
+	// change, is answered while an earlier change's old connection is still
+	// open. It is released before the response is written, so a slow client
+	// never holds up the next change.
+	mqttChange chan struct{}
 	// tokenInsecure spaces the audit rows of live tokens sent over plain HTTP.
 	tokenInsecure *insecureTokenAudits
 	// tokenFence orders API-token admission against revocation. Admission and
@@ -311,6 +325,8 @@ func New(db *store.DB, fleet Fleet, enroll Enroller, log *slog.Logger) *Server {
 		hashing:       make(chan struct{}, hashSlots),
 		requests:      newRequestGate(),
 		operations:    &operationGate{},
+		mqttTests:     make(chan struct{}, 1),
+		mqttChange:    make(chan struct{}, 1),
 		instanceID:    instanceID,
 	}
 	srv.Hub = NewHub(fleet, log)
@@ -324,6 +340,23 @@ func New(db *store.DB, fleet Fleet, enroll Enroller, log *slog.Logger) *Server {
 	srv.FirmwareChecker = firmware.NewChecker()
 	srv.UpdateChecker = updates.NewChecker()
 	srv.AdGuardChecker = integrations.NewAdGuardChecker()
+	srv.MQTT = mqttpub.New(log, func(ctx context.Context) (mqttpub.Setting, error) {
+		setting, err := db.LoadMQTTSetting(ctx)
+		return mqttpub.Setting{Config: setting.Config, Enabled: setting.Enabled, Revision: setting.Revision,
+			Retained: setting.Retained}, err
+	}, srv.mqttDevices)
+	srv.MQTT.WAN = srv.mqttWAN
+	srv.MQTT.Retained = db.SetMQTTRetained
+	srv.MQTT.Now = srv.now
+	// Taken and called under the alert manager's lock: the publisher only
+	// queues, and only while publishing stays on under the same setting.
+	srv.Alerts.Transitions = func() func([]alerts.Incident) {
+		sink := srv.MQTT.AlertSink()
+		if sink == nil {
+			return nil
+		}
+		return func(incidents []alerts.Incident) { sink(mqttAlerts(incidents, srv.now())) }
+	}
 	runner, err := speedtest.NewHTTPRunner(speedtest.DefaultHTTPConfig())
 	if err != nil {
 		panic("api: invalid built-in speed-test configuration: " + err.Error())
@@ -507,6 +540,8 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"POST /api/v1/updates/check", store.RoleAdmin, s.handleCheckUpdates},
 		{"POST /api/v1/devices/{id}/firmware/check", store.RoleAdmin, s.handleFirmwareCheck},
 		{"GET /api/v1/integrations/adguard", store.RoleViewer, s.handleAdGuardConfig},
+		{"GET /api/v1/integrations/mqtt", store.RoleOwner, s.handleMQTT},
+		{"POST /api/v1/integrations/mqtt/test", store.RoleOwner, s.handleMQTTTest},
 		{"POST /api/v1/integrations/adguard/check", store.RoleAdmin, s.handleAdGuardCheck},
 		{"POST /api/v1/devices/{id}/wireguard/check", store.RoleAdmin, s.handleWireGuardCheck},
 		{"GET /api/v1/speedtests", store.RoleViewer, s.handleSpeedTests},
@@ -567,6 +602,9 @@ func (s *Server) reauthenticatedRoutes() []protectedRoute {
 		{"POST /api/v1/tokens", store.RoleOwner, s.handleCreateAPIToken},
 		{"DELETE /api/v1/tokens/{id}", store.RoleOwner, s.handleRevokeAPIToken},
 		{"PUT /api/v1/mcp", store.RoleOwner, s.handleSetMCPAccess},
+		{"POST /api/v1/integrations/mqtt", store.RoleOwner, s.handleSaveMQTT},
+		{"DELETE /api/v1/integrations/mqtt", store.RoleOwner, s.handleDeleteMQTT},
+		{"PUT /api/v1/integrations/mqtt/enabled", store.RoleOwner, s.handleSetMQTTEnabled},
 	}
 }
 

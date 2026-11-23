@@ -54,7 +54,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   section(networks, 'VLANs, addresses, DHCP, IPv6 and firewall zones', ['lan', 'subnet']),
   section(wireless, 'Wireless networks, mesh backhauls, uplinks and neighbour reports', ['wifi', 'wi-fi', 'wlan', 'ssid']),
   section(groups, 'The sets of access points a wireless network is published on', ['ap groups']),
-  section(integrations, 'AdGuard Home and WireGuard checks', ['dns']),
+  section(integrations, 'AdGuard Home and WireGuard checks, and MQTT publishing', ['dns', 'mqtt', 'home assistant']),
   section(firmware, 'Stored firmware identity and official maintenance updates', ['openwrt', 'sysupgrade']),
   section(updates, 'Controller release status and upgrade guidance', ['upgrade', 'version', 'release']),
   section(diagnostics, 'Redacted, stored-only support bundles', ['support', 'bundle']),
@@ -87,6 +87,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { key: 'overrides', tab: 'groups', anchor: 'overrides', label: 'Per-device overrides', help: 'Set in each device panel, under Manage', terms: ['override', 'do not publish here', 'hide here', 'isolate clients here'] },
 
   { key: 'integrations-adguard', tab: 'integrations', anchor: 'integrations-adguard', label: 'AdGuard Home', help: 'Connection and read-only check', terms: ['dns', 'adguard'] },
+  { key: 'integrations-mqtt', tab: 'integrations', anchor: 'integrations-mqtt', label: 'MQTT publishing', help: 'Publish router state and alerts to your broker; off by default', terms: ['mqtt', 'broker', 'mosquitto', 'publish'] },
   { key: 'integrations-wireguard', tab: 'integrations', anchor: 'integrations-wireguard', label: 'WireGuard', help: 'Read-only check of a device', terms: ['vpn', 'wireguard'] },
   { key: 'firmware-inventory', tab: 'firmware', anchor: 'firmware-inventory', label: 'Firmware inventory', help: 'Installed and latest available OpenWrt release per device', terms: ['openwrt', 'release', 'board'] },
   { key: 'updates-check', tab: 'updates', anchor: 'updates-status', label: 'Check for controller updates', help: 'Installed, latest and last checked', terms: ['version', 'release', 'upgrade'] },

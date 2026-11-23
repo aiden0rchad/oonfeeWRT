@@ -289,6 +289,20 @@ func newHarness(t *testing.T) *harness {
 
 func (h *harness) do(method, path string, body any) *httptest.ResponseRecorder {
 	h.t.Helper()
+	req := h.request(method, path, body)
+	w := httptest.NewRecorder()
+	h.mux.ServeHTTP(w, req)
+	// Carry cookies forward the way a browser would.
+	if cs := w.Result().Cookies(); len(cs) > 0 {
+		h.cookies = cs
+	}
+	return w
+}
+
+// request builds what do sends: the harness's host, address, cookies and
+// CSRF header.
+func (h *harness) request(method, path string, body any) *http.Request {
+	h.t.Helper()
 	var r io.Reader
 	if body != nil {
 		blob, err := json.Marshal(body)
@@ -306,13 +320,7 @@ func (h *harness) do(method, path string, body any) *httptest.ResponseRecorder {
 	if h.csrf != "" {
 		req.Header.Set(csrfHeader, h.csrf)
 	}
-	w := httptest.NewRecorder()
-	h.mux.ServeHTTP(w, req)
-	// Carry cookies forward the way a browser would.
-	if cs := w.Result().Cookies(); len(cs) > 0 {
-		h.cookies = cs
-	}
-	return w
+	return req
 }
 
 func (h *harness) json(w *httptest.ResponseRecorder) map[string]any {

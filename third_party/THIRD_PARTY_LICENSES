@@ -745,6 +745,16 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
+Go module: github.com/pascaldekloe/mqtt v1.2.0
+License file: LICENSE
+------------------------------------------------------------------------------
+To the extent possible under law, Pascal S. de Kloe has waived all
+copyright and related or neighboring rights to MQTT🤖. This work is
+published from The Netherlands.
+
+https://creativecommons.org/publicdomain/zero/1.0/legalcode
+
+==============================================================================
 Go module: github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec
 License file: LICENSE
 ------------------------------------------------------------------------------

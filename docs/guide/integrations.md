@@ -9,9 +9,10 @@ contacting AdGuard Home or a router.
 :::
 
 The Integrations workspace adds focused visibility into an existing
-AdGuard Home service and WireGuard interfaces on an adopted OpenWrt router. It
-does not install services, create tunnels, change DNS protection, import
-configuration, or run arbitrary commands.
+AdGuard Home service and WireGuard interfaces on an adopted OpenWrt router, and
+can publish router state and alerts to your own MQTT broker. It does not
+install services, create tunnels, change DNS protection, import configuration,
+or run arbitrary commands.
 
 ::: info Added in v0.1.6
 These integrations were introduced in v0.1.6. Checks are explicit snapshots, not
@@ -30,6 +31,8 @@ UI source before tagging. No service was connected for these captures.
 | Save or remove AdGuard Home settings | Owner, with recent reauthentication | Changes only the controller's encrypted connection record and its audit log. |
 | Check AdGuard Home | Admin or Owner | Makes two HTTPS GET requests to the explicitly configured server. |
 | Check WireGuard | Admin or Owner | Reads one fixed method from the manually installed helper on the selected router. |
+| View, save, remove, turn on or off MQTT publishing | Owner; every change needs recent reauthentication | Changes only the controller's encrypted broker record and its audit log. |
+| Test the MQTT connection | Owner | Connects to the saved broker. Sends one message to the test topic only while publishing is on. |
 
 No external service is contacted merely because a connection was saved or a
 page was opened. AdGuard Home connection changes are saved and audited in one
@@ -183,9 +186,131 @@ data is **unavailable evidence**, not zero peers or “VPN offline.”
 Read responses are capped at 64 interfaces and 1,024 peers. Unsupported or
 ambiguous output is rejected instead of being turned into a plausible graph.
 
+## MQTT publishing
+
+Off by default. No state or alert is published to any broker until the Owner
+saves a broker and turns publishing on. The one exception is **Test
+connection**, which the Owner presses: while publishing is off it logs in with
+the saved username and password and sends no message. Publishing never
+subscribes: nothing a broker sends reaches the controller or a router, and
+publishing makes no router call.
+
+### What the broker receives
+
+The form shows this list word for word:
+
+- Each adopted router by number, never by name: its role, functions, status
+  (online, offline, paused or unknown), OpenWrt release number (such as
+  `24.10.0`, nothing else the router reports), last-seen time, management mode
+  and the number of wireless clients on it. A firmware description that is not
+  an OpenWrt release is sent as `null`.
+- The internet connection as the dashboard shows it: the gateway router's
+  number, whether the gateway's probe gets an answer, latency, loss, download
+  and upload rates, and when each was measured. No address is sent, not even
+  the probe target's.
+- Each alert as it opens and resolves, by number: the incident, the rule, the
+  router it concerns, its condition, category and urgency, when it started and
+  resolved, the measured value, and when the controller queued it (which can
+  be earlier than when it reaches the broker). Rule names are not sent,
+  because the owner often names a rule after a client. A client alert says
+  only `client`, never which client, and names no router.
+- To connect, the broker gets the controller's client identifier, the saved
+  username and password, and an `offline` message it keeps for the status
+  topic. **Test connection** logs in with the same username and password under
+  a second identifier and no `offline` message. While publishing is off it
+  sends no message and disconnects; while it is on it sends one message to the
+  test topic saying when it was sent.
+- No client MAC address, client name or client address is ever sent, and no
+  router name, MAC address or IP address.
+
+There is no setting to publish client identities. Anyone the broker allows to
+subscribe to these topics can read every message described above; the username
+and password go to the broker only, to log in. Turning publishing on sends
+every router's current state at once, including when each was last seen; no
+alert from before is sent.
+
+### Topics
+
+With the default prefix `oonfeewrt`:
+
+| Topic | Retained | Payload |
+| --- | --- | --- |
+| `oonfeewrt/status` | Yes | `online`, or `offline`, which the broker publishes as the controller's last will whenever the connection ends: on shutdown, on turning publishing off, on a settings change, or when the controller disappears |
+| `oonfeewrt/devices/<id>/state` | Yes | One router's state as JSON. Once the router is removed, an empty retained message clears it on the next sweep of a connected session, including a router removed while the broker was unreachable or the controller was stopped. The controller keeps the router on its list, and clears it again on the next connection, until the broker has answered a ping sent after the clear; QoS 0 gives no stronger receipt, so there is no delivery deadline |
+| `oonfeewrt/wan/state` | Yes | The internet state as JSON, sent when it changes, checked each minute |
+| `oonfeewrt/alerts` | No | One alert opening or resolving, as JSON |
+| `oonfeewrt/test` | No | Sent only by **Test connection** while publishing is on |
+
+Every message is sent at most once (QoS 0): the broker confirms nothing. If the
+broker sends the controller any message, the controller closes that connection
+without reading it and connects again.
+
+Changing the broker host, port or topic prefix starts a new list of retained
+topics, and so does removing the broker. What the old broker or prefix holds
+(its `status`, `wan/state` and `devices/<id>/state` topics) stays there until
+you clear it on that broker, for example by publishing an empty retained
+message to each topic with your broker's own tools.
+
+Each controller needs its own client identifier and topic prefix on a broker:
+two clients with one identifier keep displacing each other. A controller
+restored from a backup gets a new client identifier; give it its own topic
+prefix too. A filesystem copy keeps the original's identifier, so before
+turning publishing on in a copy that runs alongside the original, remove the
+broker there and save it again (which makes a new identifier) with a different
+topic prefix.
+
+### Connection and credentials
+
+Enter a host name or IP address and port, with TLS on or off, an optional
+username and password, and an optional SHA-256 certificate pin. The broker
+password and the whole broker configuration are encrypted in the controller
+database with its keyring, the same way the AdGuard Home connection is. A saved
+password is never returned, and is never reused for a different host, port,
+TLS setting, certificate pin or username: changing any of those requires
+entering the password again, or an intentionally empty one. Loopback,
+link-local, cloud-metadata, shared-address and multicast addresses are refused.
+
+Saving, removing, turning on and turning off each leave one audit record; a
+request that changes nothing leaves none. The broker password is never written
+to the audit log. A save, turning publishing on, or **Test connection** from a
+form opened before another change (for example, a different broker saved in
+another tab) is refused before the broker is contacted, and nothing changes.
+Turning publishing off is never refused this way.
+
+Every change cuts the connection made under the old settings before the change
+is answered, including a running **Test connection**, and drops what was
+waiting to be sent: nothing reaches a broker under settings the Owner has
+replaced or turned off.
+
+Restoring a controller backup, or running `oonfeewrtd -revoke-all-api-tokens`
+on a filesystem copy, turns publishing off; the broker settings stay, sealed,
+until the Owner turns publishing on again.
+
+### When the broker is slow or down
+
+Router state follows each poll: a poll marks the router as changed and the
+publisher reads and sends its state on its own goroutine, so polling never
+waits on the broker. A sweep each minute also catches renames, removals,
+routers that stopped answering and the internet state. A router polled many
+times while the broker is away is sent once, with its newest state. The
+five-minute rollups are not used as the feed: they would delay a router going
+offline by up to five minutes.
+
+Alerts wait in a queue of at most 256. When it is full the oldest is dropped
+and counted, and an alert older than 30 minutes is dropped rather than sent
+late. Reconnects back off from 1 second, doubling, to at most 2 minutes; a
+broker that refuses the account is retried every 2 minutes. The form shows the
+current state, the last error, the dropped count, and the messages sent and
+the last publish time since the last change of the settings or of on and off.
+
+Verified only against an in-process fake broker that speaks MQTT 3.1.1. Real
+brokers such as Mosquitto, and reconnect behaviour against them, have not been
+tested.
+
 ## Current boundaries
 
 SNMP switch discovery, integration-driven alerts, historical integration
-rollups, AdGuard protection controls, WireGuard provisioning, and automatic
-helper deployment are not included. Configure those services in their native
-administration tools; use this workspace for explicit, read-only visibility.
+rollups, AdGuard protection controls, WireGuard provisioning, automatic helper
+deployment, Home Assistant discovery and MQTT commands are not included.
+Configure those services in their native administration tools; use this
+workspace for explicit, read-only visibility.

@@ -35,7 +35,7 @@ oonfeewrtd [flags]
 | `-trusted-proxies <list>` | loopback only, or `OONFEE_TRUSTED_PROXIES` | Comma-separated reverse-proxy addresses or CIDR prefixes, none broader than `/16` (IPv4) or `/64` (IPv6), whose `X-Forwarded-Proto: https` counts as TLS for API tokens, backups and restores. Loopback is always trusted |
 | `-log-level <level>` | `info` | One of `debug`, `info`, `warn`, `error` |
 | `-healthcheck` | false | Probe the configured listener's `/healthz` and exit without opening controller data |
-| `-revoke-all-api-tokens` | false | Remove every API token from the stopped controller's database and exit; refuses while the controller runs or a restore is pending. Run it after putting a filesystem backup back |
+| `-revoke-all-api-tokens` | false | Remove every API token from the stopped controller's database, turn MQTT publishing off, and exit; refuses while the controller runs or a restore is pending. Run it after putting a filesystem backup back |
 | `-version` | false | Print the embedded version and exit without opening controller data |
 | `-h`, `-help` | — | Print standard flag help; v0.1.8 then exits non-zero (a known CLI quirk) |
 

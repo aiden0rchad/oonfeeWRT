@@ -28,7 +28,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the migration level this build expects.
-const schemaVersion = 34
+const schemaVersion = 35
 
 // secretSchemaVersion is the one-time plaintext-to-ciphertext migration. Keep
 // it explicit: a future schema bump must never re-run it against already
@@ -59,6 +59,8 @@ var migrations = map[int][]string{
 	33: topologyPinMigration,
 	// The owner's assistant-access (MCP) setting and which tokens are for it.
 	34: mcpMigration,
+	// The owner's MQTT broker connection and whether it publishes (D31).
+	35: mqttMigration,
 	2: {
 		// The address a client was last seen at, as observed. Distinct from
 		// fixed_ip, which is a reservation an operator asked for — conflating
@@ -1152,6 +1154,52 @@ func (db *DB) DeviceByID(ctx context.Context, id int64) (*Device, error) {
 // Devices lists every known device, pending ones included.
 func (db *DB) Devices(ctx context.Context) ([]*Device, error) {
 	rows, err := db.sql.QueryContext(ctx, deviceCols+` ORDER BY name, mac`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Device
+	for rows.Next() {
+		d, err := scanDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// mqttDeviceCols reads an adopted device for the MQTT publisher: no
+// identity, no credential, no capability probe and no certificate or
+// host-key pin. MAC, host and name come back empty.
+const mqttDeviceCols = `SELECT id, '', '', 0, '', '', '', '', role, management_mode, adopted_at,
+ NULL, COALESCE(class,''), '', COALESCE(fw_release,''), last_seen, poll_state, COALESCE(poll_interval_s,0),
+ COALESCE(functions_json,''), paused_at FROM devices WHERE adopted_at IS NOT NULL`
+
+// AdoptedDevicesAfter lists up to limit adopted devices with an ID above
+// afterID, in ID order, for the MQTT publisher's sweep (mqttDeviceCols). A
+// page is a short read, so the publisher never holds the database for a
+// whole fleet.
+func (db *DB) AdoptedDevicesAfter(ctx context.Context, afterID int64, limit int) ([]*Device, error) {
+	return db.mqttDevices(ctx, mqttDeviceCols+` AND id>? ORDER BY id LIMIT ?`, afterID, limit)
+}
+
+// AdoptedDevicesWithIDs reads the listed devices that are adopted, in ID
+// order, for the MQTT publisher's polled devices (mqttDeviceCols): one
+// indexed read of those rows only.
+func (db *DB) AdoptedDevicesWithIDs(ctx context.Context, ids []int64) ([]*Device, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	return db.mqttDevices(ctx, mqttDeviceCols+` AND id IN (SELECT value FROM json_each(?)) ORDER BY id`, string(list))
+}
+
+func (db *DB) mqttDevices(ctx context.Context, query string, args ...any) ([]*Device, error) {
+	rows, err := db.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -3,13 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Integrations } from './Integrations'
 import type { Device, SessionInfo } from '../lib/api'
 
-const mocks = vi.hoisted(() => ({ adguard: vi.fn(), saveAdguard: vi.fn(), deleteAdguard: vi.fn(), reauthenticate: vi.fn(), checkAdguard: vi.fn(), checkWireGuard: vi.fn() }))
+const mocks = vi.hoisted(() => ({ adguard: vi.fn(), saveAdguard: vi.fn(), deleteAdguard: vi.fn(), reauthenticate: vi.fn(), checkAdguard: vi.fn(), checkWireGuard: vi.fn(), mqtt: vi.fn() }))
 vi.mock('../lib/api', () => ({ api: mocks, isDemo: false }))
 const devices = [{ id: 7, name: 'Gateway', adopted: true }, { id: 8, name: 'Office', adopted: true }] as Device[]
 const config = { configured: true, url: 'https://dns.example', username: 'service', has_password: true, tls_fingerprint: '' }
 
 describe('Integrations', () => {
-  beforeEach(() => { vi.clearAllMocks(); mocks.adguard.mockResolvedValue(config); mocks.reauthenticate.mockResolvedValue({}); mocks.saveAdguard.mockResolvedValue(config) })
+  beforeEach(() => { vi.clearAllMocks(); mocks.adguard.mockResolvedValue(config); mocks.reauthenticate.mockResolvedValue({}); mocks.saveAdguard.mockResolvedValue(config); mocks.mqtt.mockReturnValue(new Promise(() => {})) })
   it('loads only saved configuration and does not auto-contact services or routers', async () => {
     render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
     await screen.findByText('https://dns.example')

@@ -323,6 +323,9 @@ func (d *Daemon) sink() collector.Sink {
 	logs, topologyIngest, cascadeIngest := d.logIngest, d.topologyIngest, d.cascadeIngest
 	d.sinkMu.Unlock()
 	return collector.SinkFunc(func(ctx context.Context, s collector.Snapshot) {
+		// After the poll is recorded: the publisher only marks the device
+		// and reads its state later, on its own goroutine (D31).
+		defer d.mqttPolled(s.DeviceID)
 		if s.WANOnly || s.LogOnly {
 			// A minute auxiliary poll carries no fresh uptime, load, clients or
 			// topology. Consume only the payloads explicitly marked present;
@@ -466,6 +469,17 @@ func (d *Daemon) sink() collector.Sink {
 	})
 }
 
+// mqttPolled tells the MQTT publisher a device was polled. It never waits:
+// the publisher takes a lock no network call holds and queues the device.
+func (d *Daemon) mqttPolled(deviceID int64) {
+	d.mu.Lock()
+	apiServer := d.api
+	d.mu.Unlock()
+	if apiServer != nil {
+		apiServer.MQTT.DevicePolled(deviceID)
+	}
+}
+
 func (d *Daemon) stopCascadeEvents(ctx context.Context) error {
 	d.sinkMu.Lock()
 	grouper := d.cascadeIngest
@@ -515,6 +529,14 @@ func (d *Daemon) StartMaintenance(ctx context.Context) {
 				d.api.Alerts.Run(mctx)
 			}
 		}()
+		mqttDone := make(chan struct{})
+		go func() {
+			defer close(mqttDone)
+			if d.api != nil && d.api.MQTT != nil {
+				d.api.MQTT.Run(mctx)
+			}
+		}()
+		defer func() { <-mqttDone }()
 		m.Run(mctx)
 		<-alertDone
 	}()

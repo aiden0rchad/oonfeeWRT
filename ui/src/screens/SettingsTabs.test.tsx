@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   checkAdguard: vi.fn(),
   checkWireGuard: vi.fn(),
   saveAdguard: vi.fn(),
+  mqtt: vi.fn(),
   lastNeighbours: vi.fn(),
   meshHealth: vi.fn(),
   roamingStatus: vi.fn(),
@@ -38,6 +39,7 @@ const owner: SessionInfo = {
 describe('Settings sections', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.mqtt.mockReturnValue(new Promise(() => {}))
     mocks.site.mockResolvedValue({
       name: 'Default', uuid: 'site-uuid', wlans: [], meshes: [], uplinks: [], groups: [],
       networks: [], zones: [], problems: [], overrides: [], overridable: [], override_note: '',

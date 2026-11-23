@@ -12,7 +12,7 @@
 
 import type { AlertChannel, AlertChannelInput, AlertDelivery, AlertResponse, AlertRule, AlertRuleInput, PrivateNtfy, PushSubscriptionInput } from './alerts'
 import type { FirmwareInventory, FirmwareResult } from './firmware'
-import type { AdGuardConfig, AdGuardResult, WireGuardResult } from './integrations'
+import type { AdGuardConfig, AdGuardResult, MQTTBrokerInput, MQTTSetting, MQTTTestResult, WireGuardResult } from './integrations'
 import { notifyInvalidated, notifyStaged } from './stagedChanges'
 
 export const isDemo = false
@@ -2441,6 +2441,15 @@ export const api = {
   deleteAdguard: () => del<{ deleted: boolean }>('/integrations/adguard'),
   checkAdguard: () => post<AdGuardResult>('/integrations/adguard/check', {}),
   checkWireGuard: (id: number) => post<WireGuardResult>(`/devices/${id}/wireguard/check`, {}),
+  mqtt: () => get<MQTTSetting>('/integrations/mqtt'),
+  /** Needs a recent `reauthenticate`; audited. Saving publishes nothing and keeps publishing on or off as it was. `changed` is false when nothing differed. */
+  saveMqtt: (input: MQTTBrokerInput) => post<MQTTSetting & { changed: boolean }>('/integrations/mqtt', input),
+  /** Needs a recent `reauthenticate`; audited. Removing the broker also stops publishing. */
+  deleteMqtt: () => del<{ deleted: boolean }>('/integrations/mqtt'),
+  /** Needs a recent `reauthenticate`; audited. `changed` is false when publishing already had that value. Turning on needs the revision the confirmation was shown for: a stale one is refused with code `stale`. */
+  setMqttEnabled: (enabled: boolean, expectedRevision: number) => request<MQTTSetting & { changed: boolean }>('/integrations/mqtt/enabled', { method: 'PUT', body: JSON.stringify({ enabled, expected_revision: expectedRevision }) }),
+  /** Connects to the saved broker; sends one test message only while publishing is on. A revision other than the saved one is refused with code `stale`, before any broker contact. */
+  testMqtt: (expectedRevision: number) => post<MQTTTestResult>('/integrations/mqtt/test', { expected_revision: expectedRevision }),
   firmware: () => get<FirmwareInventory>('/firmware'),
   checkFirmware: (id: number) => post<{ device_id: number; result: FirmwareResult }>(`/devices/${id}/firmware/check`, {}),
   alerts: (signal?: AbortSignal) => get<AlertResponse>('/alerts', { signal }),

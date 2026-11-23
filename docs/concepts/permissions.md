@@ -59,6 +59,7 @@ role hierarchy as the existing workspaces.
 | Run the explicit official firmware-catalogue, AdGuard, or WireGuard check | No | No | Yes | Yes |
 | Create/edit/delete alert rules or configure webhook delivery | No | No | No | Yes |
 | Save/remove the AdGuard connection and credentials | No | No | No | Yes, recent password confirmation |
+| See, save, remove, test, or turn on/off MQTT publishing | No | No | No | Yes; every change needs recent password confirmation |
 
 Firmware and integration checks are **observations**, but they can contact an
 external service or router; therefore they are not made automatic merely
@@ -172,9 +173,10 @@ Step-up is required for:
   confirmation; these routes refuse every token.
 
 v0.1.8 also requires this confirmation when saving or removing
-AdGuard Home connection credentials. Alert rule/delivery editing is Owner-only
-but does not use the recent-password gate; do not assume all Owner endpoints
-have identical confirmation requirements.
+AdGuard Home connection credentials, and for every MQTT publishing change:
+saving or removing the broker and turning publishing on or off. Alert
+rule/delivery editing is Owner-only but does not use the recent-password gate;
+do not assume all Owner endpoints have identical confirmation requirements.
 
 Step-up confirms the controller account. Restore confirmation separately asks
 for the destination controller's runtime passphrase and the backup's export

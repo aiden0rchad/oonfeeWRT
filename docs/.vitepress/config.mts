@@ -28,7 +28,7 @@ const use = [
   { text: 'Policy Engine and firewall', link: '/guide/policy-engine' },
   { text: 'Logs and diagnostics', link: '/guide/logs-diagnostics' },
   { text: 'Firmware and optional helper', link: '/guide/firmware' },
-  { text: 'AdGuard Home and WireGuard', link: '/guide/integrations' },
+  { text: 'AdGuard Home, WireGuard and MQTT', link: '/guide/integrations' },
 ]
 
 const operate = [

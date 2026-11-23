@@ -77,15 +77,23 @@ func TestRevokeAllAPITokensClearsARestoredFilesystemCopy(t *testing.T) {
 	if _, err := d.Store.AuthenticateAPIToken(ctx, digest, time.Now()); err != nil {
 		t.Fatalf("the copy should carry the revoked token: %v", err)
 	}
-	if _, err := RevokeAllAPITokens(ctx, cfg); err == nil {
+	if _, _, err := RevokeAllAPITokens(ctx, cfg); err == nil {
 		t.Fatal("purge ran while the controller held the data directory")
+	}
+	// The copy was publishing to the owner's broker.
+	if _, err := d.Store.SQL().ExecContext(ctx, `INSERT INTO controller_mqtt_config (id,config_enc,enabled,changed_at,changed_by)
+VALUES (1,x'00',1,1,'owner')`); err != nil {
+		t.Fatal(err)
 	}
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	if n, err := RevokeAllAPITokens(ctx, cfg); err != nil || n != 1 {
-		t.Fatalf("removed=%d err=%v", n, err)
+	if n, paused, err := RevokeAllAPITokens(ctx, cfg); err != nil || n != 1 || !paused {
+		t.Fatalf("removed=%d paused=%v err=%v", n, paused, err)
+	}
+	if _, paused, err := RevokeAllAPITokens(ctx, cfg); err != nil || paused {
+		t.Fatalf("second run paused=%v err=%v", paused, err)
 	}
 	d, err = Open(ctx, cfg, quietLogger())
 	if err != nil {
@@ -99,5 +107,13 @@ func TestRevokeAllAPITokensClearsARestoredFilesystemCopy(t *testing.T) {
 	if err := d.Store.SQL().QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.reason') FROM events
 WHERE event='auth.api_token_revoked' ORDER BY id DESC LIMIT 1`).Scan(&reason); err != nil || reason != "offline_recovery" {
 		t.Fatalf("purge audit reason=%q err=%v", reason, err)
+	}
+	var enabled int
+	if err := d.Store.SQL().QueryRowContext(ctx, `SELECT enabled FROM controller_mqtt_config WHERE id=1`).Scan(&enabled); err != nil || enabled != 0 {
+		t.Fatalf("MQTT publishing after the offline purge: enabled=%d err=%v", enabled, err)
+	}
+	if err := d.Store.SQL().QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.reason') FROM events
+WHERE event=? ORDER BY id DESC LIMIT 1`, store.MQTTDisabledEvent).Scan(&reason); err != nil || reason != "offline_recovery" {
+		t.Fatalf("MQTT pause audit reason=%q err=%v", reason, err)
 	}
 }

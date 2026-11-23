@@ -49,6 +49,7 @@ it does not perform an external catalogue or service check.
 | Save/remove AdGuard connection | Reauthenticated Owner changes encrypted controller configuration; saving does not contact AdGuard |
 | Check AdGuard | Administrator/Owner explicitly reads aggregate service observations; no DNS configuration change or client query-log collection |
 | Check WireGuard | Administrator/Owner requests narrow helper-backed peer/counter reads; missing access stays unavailable, with no automatic install or permission grant |
+| Save the MQTT broker or turn publishing on | Reauthenticated Owner; while on, router state, internet state and alert transitions are sent to the owner's broker by number, never with client identities, router names, addresses or rule names. Publish only: nothing is subscribed, and no router is contacted. Every change cuts the old connection before it is answered |
 | Build/run isolated demo | Synthetic local fixtures only; no real API/live channel, controller database, external checks, or router contact |
 
 The optional experimental rpcd helper is a manually installed, on-demand
@@ -293,7 +294,8 @@ encrypted destination remain for review. An Owner explicitly re-enables only
 future delivery after checking the restored environment; resuming router
 writes does not resume notifications. Missing observations cannot manufacture
 a recovery event. Saved AdGuard settings are not an instruction to poll it
-automatically after restore.
+automatically after restore. Restore turns MQTT publishing off; the broker
+settings stay, sealed, until an Owner turns publishing on again.
 
 ## Security limits to keep visible
 

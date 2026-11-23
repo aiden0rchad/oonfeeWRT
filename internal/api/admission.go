@@ -478,7 +478,10 @@ func (s *Server) BeginRestoreExclusiveOperation() (func(), []string, error) {
 }
 
 // CloseAdmission prevents new API work and wakes site mutations queued behind
-// an Apply. It is idempotent so error and normal shutdown paths can share it.
+// an Apply. It also cuts every MQTT broker connection, a running connection
+// test's included, so no broker can hold shutdown or a restore's promotion
+// past the HTTP drain. It is idempotent so error and normal shutdown paths
+// can share it.
 func (s *Server) CloseAdmission() {
 	if s == nil {
 		return
@@ -489,6 +492,7 @@ func (s *Server) CloseAdmission() {
 	if s.requests != nil {
 		s.requests.close()
 	}
+	s.MQTT.Close()
 }
 
 // WaitForOperations drains leases after CloseAdmission has fenced new work.

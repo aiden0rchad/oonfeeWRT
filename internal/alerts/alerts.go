@@ -560,6 +560,13 @@ type Manager struct {
 	// withdrawing holds the sends the write in progress withdrew, so a write
 	// that fails to commit can mark them uncertain (save, settle).
 	withdrawing []*inflightSend
+	// Transitions, when set, is called as an evaluation starts, under the
+	// manager's lock, and returns where that evaluation's opened and
+	// resolved incidents go once it is saved, or nil for nowhere. Taking it
+	// first lets the MQTT publisher refuse transitions that began before
+	// publishing was turned on or its broker changed. Neither call may wait
+	// or call back in: the publisher only queues what it is given.
+	Transitions func() func([]Incident)
 }
 
 // inflightSend is a claimed notice, or a test, whose request is running
@@ -1134,6 +1141,10 @@ func (m *Manager) drain(ctx context.Context, channel int64) error {
 func (m *Manager) evaluateRules(ctx context.Context) ([]int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var sink func([]Incident)
+	if m.Transitions != nil {
+		sink = m.Transitions()
+	}
 	s, err := m.Store.LoadAlertState(ctx)
 	if err != nil {
 		return nil, err
@@ -1158,6 +1169,10 @@ func (m *Manager) evaluateRules(ctx context.Context) ([]int64, error) {
 		for _, q := range c.Queue {
 			found[noticeKey{c.ID, q.Notification.EventID}] = true
 		}
+	}
+	was := make(map[int64]string, len(s.Incidents))
+	for _, incident := range s.Incidents {
+		was[incident.ID] = incident.State
 	}
 	for i := range s.Rules {
 		evaluate(&s, &s.Rules[i], evidence[s.Rules[i].ID], now)
@@ -1184,7 +1199,22 @@ func (m *Manager) evaluateRules(ctx context.Context) ([]int64, error) {
 	for _, c := range s.Channels {
 		channels = append(channels, c.ID)
 	}
-	return channels, m.save(ctx, s)
+	if err := m.save(ctx, s); err != nil {
+		return channels, err
+	}
+	if sink != nil {
+		var changed []Incident
+		for _, incident := range s.Incidents {
+			if state, ok := was[incident.ID]; !ok || state != incident.State {
+				incident.Channels = nil
+				changed = append(changed, incident)
+			}
+		}
+		if len(changed) > 0 {
+			sink(changed)
+		}
+	}
+	return channels, nil
 }
 
 type deliveryClaim struct {

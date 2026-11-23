@@ -55,7 +55,7 @@ func runWithConfig(cfg daemon.Config, args []string) error {
 		checkHealth = flags.Bool("healthcheck", false,
 			"check the configured controller health endpoint and exit")
 		revokeTokens = flags.Bool("revoke-all-api-tokens", false,
-			"remove every API token from the stopped controller's database and exit; "+
+			"remove every API token from the stopped controller's database, turn MQTT publishing off, and exit; "+
 				"run after putting a filesystem backup back")
 		logLevel = flags.String("log-level", "info", "debug|info|warn|error")
 	)
@@ -86,11 +86,14 @@ func runWithConfig(cfg daemon.Config, args []string) error {
 		return healthcheck(cfg.Listen)
 	}
 	if *revokeTokens {
-		n, err := daemon.RevokeAllAPITokens(context.Background(), cfg)
+		n, paused, err := daemon.RevokeAllAPITokens(context.Background(), cfg)
 		if err != nil {
 			return err
 		}
 		fmt.Printf("removed %d API token(s); the table is empty\n", n)
+		if paused {
+			fmt.Println("MQTT publishing was on and is now off; turn it on again in Settings, Integrations")
+		}
 		return nil
 	}
 	level, err := parseLevel(*logLevel)

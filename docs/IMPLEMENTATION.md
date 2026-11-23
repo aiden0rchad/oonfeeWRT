@@ -305,6 +305,7 @@ v0.1.5 installs and ships no flow package or application identity.
 | SQLite driver | `modernc.org/sqlite` | pure Go (D3) |
 | HTTP router | stdlib `net/http` (1.22+ pattern mux) | zero deps, auditable |
 | WebSocket | `github.com/coder/websocket` | maintained, minimal |
+| MQTT publish | `github.com/pascaldekloe/mqtt` | MQTT 3.1.1 client, no dependencies of its own, CC0; publish only (D31) |
 | Secrets | `golang.org/x/crypto`: argon2id KDF + chacha20poly1305 | credential store |
 | UI | React 19 + TypeScript + Vite, static build, embedded via `embed.FS` | current implementation; 1.5 MB gz budget |
 | Charts | uPlot | fastest at dense time-series; matches UI-SPEC |

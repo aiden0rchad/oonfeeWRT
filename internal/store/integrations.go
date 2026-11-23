@@ -90,12 +90,14 @@ func (db *DB) writeAdGuardConfig(ctx context.Context, blob []byte, actor string)
 func (db *DB) validateRecoveryIntegrations(ctx context.Context, tx *sql.Tx) error {
 	var blob []byte
 	err := tx.QueryRowContext(ctx, `SELECT config_enc FROM controller_adguard_config WHERE id=1`).Scan(&blob)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
 		return errors.New("store: integration recovery configuration could not be read")
+	default:
+		if _, err := db.decodeAdGuardConfig(blob); err != nil {
+			return err
+		}
 	}
-	_, err = db.decodeAdGuardConfig(blob)
-	return err
+	return validateRecoveryMQTT(ctx, tx, db)
 }

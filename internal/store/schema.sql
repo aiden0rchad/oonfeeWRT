@@ -414,6 +414,23 @@ CREATE TABLE IF NOT EXISTS mcp_tokens (
  token_id INTEGER NOT NULL PRIMARY KEY REFERENCES api_tokens(id) ON DELETE CASCADE
 ) WITHOUT ROWID;
 
+-- MQTT publishing (migration v35, D31). No row, config_enc NULL (a removed
+-- broker) or enabled 0 publishes nothing. config_enc is sealed like
+-- controller_adguard_config. revision moves on every change, removal
+-- included. retained_json lists the device IDs whose state is retained on
+-- the broker, so a removed router's copy is cleared. Keep in step with
+-- schema_v35.go.
+CREATE TABLE IF NOT EXISTS controller_mqtt_config (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ config_enc BLOB CHECK (config_enc IS NULL OR (length(config_enc)>0 AND length(config_enc)<=16384)),
+ enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+ revision INTEGER NOT NULL DEFAULT 0 CHECK (revision>=0),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64),
+ retained_json TEXT NOT NULL DEFAULT '[]' CHECK (length(retained_json)<=65536),
+ CHECK (config_enc IS NOT NULL OR enabled=0)
+);
+
 -- ===== explicit RF scans =====
 -- radio_key is the UCI wifi-device section (radio0, radio1, ...), never a
 -- runtime phy/interface. Scans are operator-triggered; no schedule lives here.

@@ -42,7 +42,7 @@ func (c *AdGuardConfig) Normalize() error {
 	if strings.HasSuffix(u.Host, ":") {
 		return errors.New("the HTTPS port is empty")
 	}
-	if address, err := netip.ParseAddr(u.Hostname()); err == nil && !allowedAdGuardIP(address) {
+	if address, err := netip.ParseAddr(u.Hostname()); err == nil && !allowedServiceIP(address) {
 		return errors.New("loopback, link-local, cloud-metadata, shared-address, and multicast targets are not allowed")
 	}
 	if len(c.Username) > 256 || strings.ContainsAny(c.Username, ":\r\n\x00") || len(c.Password) > 4096 || strings.ContainsAny(c.Password, "\r\n\x00") {
@@ -84,7 +84,7 @@ var deniedAdGuardNetworks = []netip.Prefix{
 	netip.MustParsePrefix("2001:db8::/32"),
 }
 
-func allowedAdGuardIP(ip netip.Addr) bool {
+func allowedServiceIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsValid() || ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
 		return false
@@ -100,7 +100,7 @@ func allowedAdGuardIP(ip netip.Addr) bool {
 type lookupIPs func(context.Context, string) ([]net.IPAddr, error)
 type dialIP func(context.Context, string, string) (net.Conn, error)
 
-func dialAdGuard(ctx context.Context, address string, lookup lookupIPs, dial dialIP) (net.Conn, error) {
+func dialService(ctx context.Context, address string, lookup lookupIPs, dial dialIP) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, errors.New("invalid integration destination")
@@ -112,7 +112,7 @@ func dialAdGuard(ctx context.Context, address string, lookup lookupIPs, dial dia
 	validated := make([]netip.Addr, 0, len(addresses))
 	for _, resolved := range addresses {
 		ip, ok := netip.AddrFromSlice(resolved.IP)
-		if !ok || resolved.Zone != "" || !allowedAdGuardIP(ip) {
+		if !ok || resolved.Zone != "" || !allowedServiceIP(ip) {
 			return nil, errors.New("integration destination resolves to a restricted address")
 		}
 		validated = append(validated, ip.Unmap())
@@ -131,7 +131,7 @@ func dialAdGuard(ctx context.Context, address string, lookup lookupIPs, dial dia
 	return nil, errors.New("integration destination could not be reached")
 }
 
-func adGuardTLS(pin string) *tls.Config {
+func serviceTLS(pin string) *tls.Config {
 	config := &tls.Config{MinVersion: tls.VersionTLS12}
 	if pin == "" {
 		return config
@@ -162,9 +162,9 @@ func newAdGuardClient(config AdGuardConfig) *http.Client {
 		Transport: &http.Transport{
 			Proxy: nil, DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10,
 			DialContext: func(ctx context.Context, _ string, address string) (net.Conn, error) {
-				return dialAdGuard(ctx, address, net.DefaultResolver.LookupIPAddr, dialer.DialContext)
+				return dialService(ctx, address, net.DefaultResolver.LookupIPAddr, dialer.DialContext)
 			},
-			TLSClientConfig: adGuardTLS(config.TLSFingerprint), TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 5 * time.Second,
+			TLSClientConfig: serviceTLS(config.TLSFingerprint), TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 5 * time.Second,
 		},
 	}
 }

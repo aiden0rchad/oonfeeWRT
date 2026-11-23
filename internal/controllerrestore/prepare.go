@@ -230,6 +230,12 @@ func prepare(ctx context.Context, artifactPath, dataDir string, live *secrets.Ke
 		}
 		return nil, errors.New("restore preparation: external alert delivery could not be paused")
 	}
+	if err := db.PausePortableRestoreMQTT(ctx); err != nil {
+		if contextErr := canceledError(err); contextErr != nil {
+			return nil, contextErr
+		}
+		return nil, errors.New("restore preparation: MQTT publishing could not be paused")
+	}
 	if _, err := db.RevokePortableRestoreAPITokens(ctx); err != nil {
 		if contextErr := canceledError(err); contextErr != nil {
 			return nil, contextErr

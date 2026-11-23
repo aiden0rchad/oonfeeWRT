@@ -1614,6 +1614,22 @@ trust boundaries are not optional:
   also within the token's remaining life).
   While the server shuts down, `/mcp` with access off still answers as an
   unserved address. It is standard library only and makes no router call;
+- MQTT publishing (schema 35, D31, `internal/mqttpub`) is off by default and
+  publish only: it subscribes to nothing and closes a connection on which the
+  broker sends any PUBLISH, unread and unacknowledged. It holds no router
+  reference; device state comes from a paged store read without identity,
+  credential or pin columns, and the internet state from stored telemetry.
+  Payloads carry numbers and fixed labels only: no client, router name, MAC,
+  address or rule name, and firmware only as a validated OpenWrt version. The
+  poll sink and alert manager only mark or queue (bounded: 4,096 devices, 256
+  alerts, 30 minutes) under a mutex no network call holds. Every committed
+  change to the setting calls `Revoke` before it is answered, which moves the
+  generation and aborts every connection, session and test, opened under the
+  old one; `CloseAdmission` calls `Close`, which does the same for shutdown.
+  Retained device topics are recorded in `retained_json` so a router removed
+  while the broker was away is still cleared. Portable restore pauses it and
+  makes a new client identifier; `-revoke-all-api-tokens` pauses it offline.
+  It has been checked only against an in-process MQTT 3.1.1 fake broker;
 - controller speed tests are explicitly started, bounded and cancellable and
   make no router management/API/SSH call or write/install. Their traffic follows
   the controller host's normal route and may saturate its gateway/

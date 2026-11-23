@@ -38,8 +38,9 @@ It contains sensitive controller state, including account password hashes, confi
 
 In v0.1.8, alert configuration/history and encrypted integration
 configuration are also database state. From schema 33, so are the site's
-shared topology arrangement and its operator pins, and from schema 34 the
-[assistant access](../guide/assistant-access.md) setting. A topology arrangement still
+shared topology arrangement and its operator pins, from schema 34 the
+[assistant access](../guide/assistant-access.md) setting, and from schema 35 the
+sealed [MQTT broker settings](../guide/integrations.md#mqtt-publishing). A topology arrangement still
 kept only in a browser from before schema 33, theme/navigation preferences, and
 downloaded report CSVs are **not** included.
 The optional router helper, its manual read grant, router configuration backup,
@@ -62,6 +63,8 @@ Only future transitions may send; cancelled historical outbox entries are not
 replayed. Resuming **router writes** is a separate decision and does not
 automatically re-enable webhooks. Review restored AdGuard connection settings
 before requesting a check; saving/restoring them does not poll the service.
+Restore turns MQTT publishing off and keeps the sealed broker settings; an
+Owner turns it on again under **Settings → Integrations** after review.
 
 The export passphrase:
 
@@ -228,7 +231,7 @@ For a named Compose volume, use portable export or established volume-backup too
 
 ### Putting a filesystem backup back
 
-A filesystem copy keeps every [API token](accounts.md#api-tokens) that existed when it was taken, including tokens revoked since. Portable restore removes them; a filesystem copy does not, so remove them yourself after putting the copy back and before the controller starts on it. The controller must be stopped; the command refuses while it runs or while a controller restore is pending, needs no passphrase, and records one `auth.api_token_revoked` audit event per removed token:
+A filesystem copy keeps every [API token](accounts.md#api-tokens) that existed when it was taken, including tokens revoked since, and whether MQTT publishing was on. Portable restore removes the tokens and turns publishing off; a filesystem copy does neither, so run this after putting the copy back and before the controller starts on it. The controller must be stopped; the command refuses while it runs or while a controller restore is pending, needs no passphrase, records one `auth.api_token_revoked` audit event per removed token, and turns MQTT publishing off with an `integration.mqtt.disabled` audit event if it was on:
 
 ```sh
 # standalone binary, with the same data directory the service uses
@@ -239,7 +242,7 @@ docker compose stop oonfeewrt
 docker compose run --rm --no-deps oonfeewrt -revoke-all-api-tokens
 ```
 
-It prints `removed N API token(s); the table is empty`. Then start the controller and issue new tokens to the scripts that still need them. A copy taken before the controller had API tokens (database schema below 27) holds none; the command refuses it with a schema message, nothing needs removing, and the next start migrates it with an empty token table.
+It prints `removed N API token(s); the table is empty`, and, when publishing was on, that it is now off. Then start the controller, issue new tokens to the scripts that still need them, and turn MQTT publishing on again under **Settings → Integrations** if you want it. A copy taken before the controller had API tokens (database schema below 27) holds none; the command refuses it with a schema message, nothing needs removing, and the next start migrates it with an empty token table.
 
 ## Important recovery rules
 
@@ -247,7 +250,7 @@ It prints `removed N API token(s); the table is empty`. Then start the controlle
 - Always pair the database with its exact `keyring.json`.
 - Preserve the runtime passphrase separately.
 - Do not mix files from two controllers even when their runtime passphrases match; each keyring contains a random data key.
-- Run `oonfeewrtd -revoke-all-api-tokens` on a filesystem copy before a controller serves from it; otherwise a token revoked after the copy was taken works again.
+- Run `oonfeewrtd -revoke-all-api-tokens` on a filesystem copy before a controller serves from it; otherwise a token revoked after the copy was taken works again, and the copy starts publishing to the MQTT broker the original publishes to.
 - Do not delete old pre-schema-14 backups casually. They may contain plaintext WLAN/mesh keys and ownership verifiers that later migration cannot scrub outside the live store.
 - Do not point an older daemon at a newer unsupported schema.
 - Do not manually edit restore markers, suppression records, schema versions, or safety-artifact names.

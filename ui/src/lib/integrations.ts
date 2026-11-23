@@ -13,3 +13,32 @@ export interface WireGuardResult {
     rx_bytes: number | null; tx_bytes: number | null
   }> }>; notes: string[]
 }
+/** What the MQTT publisher is doing now. Never waits on the broker. */
+export interface MQTTStatus {
+  state: 'off' | 'connecting' | 'connected' | 'retrying'
+  last_error: string; last_error_at: number | null; connected_at: number | null; last_publish_at: number | null
+  published: number; queued_alerts: number; dropped_alerts: number
+}
+/** The owner's MQTT publishing setting (D31). The broker password is never returned, only whether one is saved. */
+export interface MQTTSetting {
+  configured: boolean; host: string; port: number; tls: boolean; tls_fingerprint: string
+  username: string; has_password: boolean; topic_prefix: string; client_id: string
+  enabled: boolean
+  /** Moves on every change, removal included; 0 only before the first save. */
+  revision: number
+  changed_at: number | null; changed_by: string
+  topics: { status: string; devices: string; wan: string; alerts: string; test: string }
+  status: MQTTStatus
+  /** Exactly what the broker receives, one line each, as the form shows it. */
+  disclosure: string[]; caveat: string; default_topic_prefix: string
+}
+export interface MQTTBrokerInput {
+  host: string; port: number; tls: boolean; tls_fingerprint: string; username: string; topic_prefix: string
+  /** Omitted keeps the saved password, allowed only when broker, port, TLS, pin and username are unchanged. */
+  password?: string
+  /** `revision` as the form was opened, 0 when nothing was saved: a save from an outdated form is refused with code `stale`. */
+  expected_revision: number
+}
+export interface MQTTTestResult {
+  state: 'published' | 'connected' | 'failed'; topic?: string; error?: string; checked_at: number
+}
