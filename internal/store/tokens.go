@@ -67,6 +67,8 @@ var (
 )
 
 // APIToken is one stored token. It never carries the secret or its digest.
+// Assistant marks a token made for assistant access (mcp_tokens): it is read
+// only, accepted on /mcp, and refused on the REST API.
 type APIToken struct {
 	ID            int64
 	AdminID       int64
@@ -76,6 +78,7 @@ type APIToken struct {
 	CreatedAt     int64
 	ExpiresAt     int64
 	LastUsedAt    *int64
+	Assistant     bool
 }
 
 // APITokenPrincipal is what a presented token authenticates as: the token and
@@ -110,12 +113,16 @@ func NormalizeAPITokenName(name string) (string, bool) {
 	return name, true
 }
 
-const apiTokenColumns = `t.id,t.admin_id,a.username,t.name,t.role,t.created_at,t.expires_at,t.last_used_at`
+const apiTokenColumns = `t.id,t.admin_id,a.username,t.name,t.role,t.created_at,t.expires_at,t.last_used_at,
+ m.token_id IS NOT NULL`
+
+// apiTokenFrom joins a token to its owner and to its assistant marking.
+const apiTokenFrom = `FROM api_tokens t JOIN admins a ON a.id=t.admin_id LEFT JOIN mcp_tokens m ON m.token_id=t.id`
 
 func scanAPIToken(row scanner) (*APIToken, error) {
 	var token APIToken
 	err := row.Scan(&token.ID, &token.AdminID, &token.OwnerUsername, &token.Name, &token.Role,
-		&token.CreatedAt, &token.ExpiresAt, &token.LastUsedAt)
+		&token.CreatedAt, &token.ExpiresAt, &token.LastUsedAt, &token.Assistant)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -132,11 +139,13 @@ func scanAPIToken(row scanner) (*APIToken, error) {
 // transaction. The actor must be an enabled owner when the write commits, not
 // merely when the request began, and credential must still be the actor's
 // password hash: a password reset that commits first ends the confirmation the
-// request was admitted on, even before its sessions are dropped.
+// request was admitted on, even before its sessions are dropped. An assistant
+// token is marked in mcp_tokens in the same transaction and must have the
+// viewer ceiling.
 func (db *DB) CreateAPIToken(ctx context.Context, actor AccountActor, credential string, name string,
-	role AccountRole, secretHash []byte, expiresAt time.Time) (*APIToken, error) {
+	role AccountRole, assistant bool, secretHash []byte, expiresAt time.Time) (*APIToken, error) {
 	name, ok := NormalizeAPITokenName(name)
-	if !ok || !ValidAPITokenCeiling(role) || len(secretHash) != 32 {
+	if !ok || !ValidAPITokenCeiling(role) || len(secretHash) != 32 || (assistant && role != RoleViewer) {
 		return nil, ErrInvalidAPIToken
 	}
 	if err := validateAccountActor(actor); err != nil {
@@ -174,24 +183,31 @@ func (db *DB) CreateAPIToken(ctx context.Context, actor AccountActor, credential
 	if total >= MaxAPITokens {
 		return nil, ErrAPITokenControllerLimit
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO api_tokens
+	res, err := execRows(ctx, tx, 1, "create API token", `INSERT INTO api_tokens
 (admin_id,name,secret_hash,role,created_at,expires_at) VALUES (?,?,?,?,?,?)`,
 		actor.AdminID, name, secretHash, role, now.Unix(), expiresAt.Unix())
 	if err != nil {
-		return nil, fmt.Errorf("store: create API token: %w", err)
+		return nil, err
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
 		return nil, fmt.Errorf("store: read new API token id: %w", err)
+	}
+	if assistant {
+		// A marker that was not written would leave a script token.
+		if _, err := execRows(ctx, tx, 1, "mark assistant token",
+			`INSERT INTO mcp_tokens (token_id) VALUES (?)`, id); err != nil {
+			return nil, err
+		}
 	}
 	owner, err := adminByIDOn(ctx, tx, actor.AdminID)
 	if err != nil {
 		return nil, err
 	}
 	token := &APIToken{ID: id, AdminID: owner.ID, OwnerUsername: owner.Username, Name: name,
-		Role: role, CreatedAt: now.Unix(), ExpiresAt: expiresAt.Unix()}
+		Role: role, CreatedAt: now.Unix(), ExpiresAt: expiresAt.Unix(), Assistant: assistant}
 	if err := appendAccountAudit(ctx, tx, "auth.api_token_created", actor, owner, map[string]any{
-		"token_id": id, "token_name": name, "role": role, "expires_at": token.ExpiresAt,
+		"token_id": id, "token_name": name, "role": role, "expires_at": token.ExpiresAt, "assistant": assistant,
 	}); err != nil {
 		return nil, err
 	}
@@ -204,7 +220,7 @@ func (db *DB) CreateAPIToken(ctx context.Context, actor AccountActor, credential
 // APITokens lists every token on the controller, newest first.
 func (db *DB) APITokens(ctx context.Context) ([]*APIToken, error) {
 	rows, err := db.sql.QueryContext(ctx, `SELECT `+apiTokenColumns+`
-FROM api_tokens t JOIN admins a ON a.id=t.admin_id
+`+apiTokenFrom+`
 WHERE a.deleted_at IS NULL ORDER BY t.created_at DESC, t.id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list API tokens: %w", err)
@@ -237,12 +253,22 @@ func (db *DB) RevokeAPIToken(ctx context.Context, id int64, actor AccountActor) 
 		return nil, err
 	}
 	token, err := scanAPIToken(tx.QueryRowContext(ctx, `SELECT `+apiTokenColumns+`
-FROM api_tokens t JOIN admins a ON a.id=t.admin_id WHERE t.id=?`, id))
+`+apiTokenFrom+` WHERE t.id=?`, id))
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM api_tokens WHERE id=?`, id); err != nil {
-		return nil, fmt.Errorf("store: revoke API token: %w", err)
+	// A marker deleted while its token survived would turn an assistant
+	// token into a live script token: both deletes must remove exactly what
+	// was read.
+	marker := int64(0)
+	if token.Assistant {
+		marker = 1
+	}
+	if _, err := execRows(ctx, tx, marker, "revoke assistant token", `DELETE FROM mcp_tokens WHERE token_id=?`, id); err != nil {
+		return nil, err
+	}
+	if _, err := execRows(ctx, tx, 1, "revoke API token", `DELETE FROM api_tokens WHERE id=?`, id); err != nil {
+		return nil, err
 	}
 	owner, err := adminByIDIncludingDeletedOn(ctx, tx, token.AdminID)
 	if err != nil {
@@ -250,6 +276,7 @@ FROM api_tokens t JOIN admins a ON a.id=t.admin_id WHERE t.id=?`, id))
 	}
 	if err := appendAccountAudit(ctx, tx, "auth.api_token_revoked", actor, owner, map[string]any{
 		"token_id": token.ID, "token_name": token.Name, "role": token.Role, "reason": "revoked",
+		"assistant": token.Assistant,
 	}); err != nil {
 		return nil, err
 	}
@@ -259,30 +286,53 @@ FROM api_tokens t JOIN admins a ON a.id=t.admin_id WHERE t.id=?`, id))
 	return token, nil
 }
 
+// execRows runs one write in tx and requires it to have changed exactly want
+// rows: a write a trigger ignored succeeds with no row changed, and the
+// transaction must not commit as if it had happened.
+func execRows(ctx context.Context, tx *adminTx, want int64, what, query string, args ...any) (sql.Result, error) {
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: %s: %w", what, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("store: %s: %w", what, err)
+	}
+	if n != want {
+		return nil, fmt.Errorf("store: %s changed %d rows, want %d", what, n, want)
+	}
+	return res, nil
+}
+
 // revokeAccountAPITokensOn deletes every token of one account inside an
 // account-change transaction, with one audit row per token naming why. An
 // account change that ends the account's sessions must not leave a standing
 // credential behind it.
 func revokeAccountAPITokensOn(ctx context.Context, tx *adminTx, actor AccountActor,
 	owner *Admin, reason string) error {
-	rows, err := tx.conn.QueryContext(ctx,
-		`SELECT id,name,role FROM api_tokens WHERE admin_id=? ORDER BY id`, owner.ID)
+	rows, err := tx.conn.QueryContext(ctx, `SELECT t.id,t.name,t.role,m.token_id IS NOT NULL
+FROM api_tokens t LEFT JOIN mcp_tokens m ON m.token_id=t.id WHERE t.admin_id=? ORDER BY t.id`, owner.ID)
 	if err != nil {
 		return fmt.Errorf("store: read account API tokens: %w", err)
 	}
 	type revoked struct {
-		id   int64
-		name string
-		role AccountRole
+		id        int64
+		name      string
+		role      AccountRole
+		assistant bool
 	}
 	var tokens []revoked
 	for rows.Next() {
 		var token revoked
-		if err := rows.Scan(&token.id, &token.name, &token.role); err != nil {
+		if err := rows.Scan(&token.id, &token.name, &token.role, &token.assistant); err != nil {
 			rows.Close()
 			return fmt.Errorf("store: read account API tokens: %w", err)
 		}
 		tokens = append(tokens, token)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("store: read account API tokens: %w", err)
 	}
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("store: read account API tokens: %w", err)
@@ -290,12 +340,23 @@ func revokeAccountAPITokensOn(ctx context.Context, tx *adminTx, actor AccountAct
 	if len(tokens) == 0 {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM api_tokens WHERE admin_id=?`, owner.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_tokens WHERE token_id IN (
+SELECT id FROM api_tokens WHERE admin_id=?)`, owner.ID); err != nil {
+		return fmt.Errorf("store: revoke account assistant tokens: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM api_tokens WHERE admin_id=?`, owner.ID)
+	if err != nil {
 		return fmt.Errorf("store: revoke account API tokens: %w", err)
+	}
+	// Each deleted token needs its own audit row: refuse if the set read above
+	// is not exactly the set deleted.
+	if n, err := res.RowsAffected(); err != nil || n != int64(len(tokens)) {
+		return fmt.Errorf("store: revoke account API tokens: deleted %d of %d listed (%v)", n, len(tokens), err)
 	}
 	for _, token := range tokens {
 		if err := appendAccountAudit(ctx, tx, "auth.api_token_revoked", actor, owner, map[string]any{
 			"token_id": token.id, "token_name": token.name, "role": token.role, "reason": reason,
+			"assistant": token.assistant,
 		}); err != nil {
 			return err
 		}
@@ -313,10 +374,10 @@ func (db *DB) AuthenticateAPIToken(ctx context.Context, secretHash []byte,
 	var principal APITokenPrincipal
 	token := &principal.Token
 	err := db.sql.QueryRowContext(ctx, `SELECT `+apiTokenColumns+`,a.role
-FROM api_tokens t JOIN admins a ON a.id=t.admin_id
+`+apiTokenFrom+`
 WHERE t.secret_hash=? AND a.enabled=1 AND a.deleted_at IS NULL`, secretHash).Scan(
 		&token.ID, &token.AdminID, &token.OwnerUsername, &token.Name, &token.Role,
-		&token.CreatedAt, &token.ExpiresAt, &token.LastUsedAt, &principal.AccountRole)
+		&token.CreatedAt, &token.ExpiresAt, &token.LastUsedAt, &token.Assistant, &principal.AccountRole)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrAPITokenInvalid
 	}
@@ -355,13 +416,13 @@ func (db *DB) MarkAPITokenFirstUse(ctx context.Context, id int64, now time.Time,
 		return false, nil
 	}
 	token, err := scanAPIToken(tx.QueryRowContext(ctx, `SELECT `+apiTokenColumns+`
-FROM api_tokens t JOIN admins a ON a.id=t.admin_id WHERE t.id=?`, id))
+`+apiTokenFrom+` WHERE t.id=?`, id))
 	if err != nil {
 		return false, err
 	}
 	detail := map[string]any{
 		"token_id": token.ID, "token_name": token.Name, "role": token.Role,
-		"admin_id": token.AdminID, "username": token.OwnerUsername,
+		"admin_id": token.AdminID, "username": token.OwnerUsername, "assistant": token.Assistant,
 	}
 	if addr != "" {
 		detail["addr"] = addr
@@ -429,28 +490,43 @@ func revokeAllAPITokens(ctx context.Context, sqldb *sql.DB, reason string) (int,
 		return 0, fmt.Errorf("store: begin API token purge: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	rows, err := tx.QueryContext(ctx, `SELECT id,admin_id,name,role FROM api_tokens ORDER BY id`)
+	rows, err := tx.QueryContext(ctx, `SELECT t.id,t.admin_id,t.name,t.role,m.token_id IS NOT NULL
+FROM api_tokens t LEFT JOIN mcp_tokens m ON m.token_id=t.id ORDER BY t.id`)
 	if err != nil {
 		return 0, fmt.Errorf("store: read API tokens to purge: %w", err)
 	}
 	type purged struct {
 		id, adminID int64
 		name, role  string
+		assistant   bool
 	}
 	var tokens []purged
 	for rows.Next() {
 		var token purged
-		if err := rows.Scan(&token.id, &token.adminID, &token.name, &token.role); err != nil {
+		if err := rows.Scan(&token.id, &token.adminID, &token.name, &token.role, &token.assistant); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("store: read API tokens to purge: %w", err)
 		}
 		tokens = append(tokens, token)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("store: read API tokens to purge: %w", err)
+	}
 	if err := rows.Close(); err != nil {
 		return 0, fmt.Errorf("store: read API tokens to purge: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM api_tokens`); err != nil {
+	// Explicitly, rather than by the cascade alone: this also runs on files
+	// opened outside the normal pragmas.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_tokens`); err != nil {
+		return 0, fmt.Errorf("store: purge assistant tokens: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM api_tokens`)
+	if err != nil {
 		return 0, fmt.Errorf("store: purge API tokens: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != int64(len(tokens)) {
+		return 0, fmt.Errorf("store: purge API tokens: deleted %d of %d listed (%v)", n, len(tokens), err)
 	}
 	var left int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens`).Scan(&left); err != nil {
@@ -464,7 +540,7 @@ func revokeAllAPITokens(ctx context.Context, sqldb *sql.DB, reason string) (int,
 			Category: "audit", Severity: "warning", Event: "auth.api_token_revoked",
 			Detail: map[string]any{
 				"token_id": token.id, "token_name": token.name, "role": token.role,
-				"target_admin_id": token.adminID, "reason": reason,
+				"target_admin_id": token.adminID, "reason": reason, "assistant": token.assistant,
 			},
 		})
 		if err != nil {

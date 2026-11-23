@@ -97,7 +97,7 @@ func TestAccountChangesRevokeAPITokens(t *testing.T) {
 				t.Fatal(err)
 			}
 			expires := time.Now().Add(time.Hour)
-			if _, err := db.CreateAPIToken(ctx, actorOf(second), "hash-2", "t", RoleOperator, tokenDigest(1), expires); err != nil {
+			if _, err := db.CreateAPIToken(ctx, actorOf(second), "hash-2", "t", RoleOperator, false, tokenDigest(1), expires); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.RehashAdminPassword(ctx, second.ID, "hash-2", "rehashed"); err != nil {
@@ -144,22 +144,22 @@ func TestAPITokenCreationIsOwnerOnlyAndBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	expires := time.Now().Add(time.Hour)
-	if _, err := db.CreateAPIToken(ctx, actorOf(admin), "hash-2", "t", RoleViewer, tokenDigest(1), expires); err != ErrAccountActorForbidden {
+	if _, err := db.CreateAPIToken(ctx, actorOf(admin), "hash-2", "t", RoleViewer, false, tokenDigest(1), expires); err != ErrAccountActorForbidden {
 		t.Fatalf("admin created a token: %v", err)
 	}
-	if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleOwner, tokenDigest(1), expires); err != ErrInvalidAPIToken {
+	if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleOwner, false, tokenDigest(1), expires); err != ErrInvalidAPIToken {
 		t.Fatalf("owner ceiling accepted: %v", err)
 	}
-	if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleViewer, tokenDigest(1),
+	if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleViewer, false, tokenDigest(1),
 		time.Now().Add(MaxAPITokenLifetime+time.Hour)); err != ErrInvalidAPIToken {
 		t.Fatalf("over-long lifetime accepted: %v", err)
 	}
 	for i := range MaxAPITokensPerAccount {
-		if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleViewer, tokenDigest(byte(i+1)), expires); err != nil {
+		if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleViewer, false, tokenDigest(byte(i+1)), expires); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleViewer, tokenDigest(200), expires); err != ErrAPITokenLimit {
+	if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleViewer, false, tokenDigest(200), expires); err != ErrAPITokenLimit {
 		t.Fatalf("token beyond the limit: %v", err)
 	}
 
@@ -173,7 +173,7 @@ SELECT ?, 'bulk', randomblob(32), 'viewer', 1, 2 FROM n`, MaxAPITokens-MaxAPITok
 	if _, err := db.RevokeAPIToken(ctx, 1, actorOf(owner)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleViewer, tokenDigest(201), expires); err != ErrAPITokenControllerLimit {
+	if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleViewer, false, tokenDigest(201), expires); err != ErrAPITokenControllerLimit {
 		t.Fatalf("token beyond the controller limit: %v", err)
 	}
 }
@@ -197,11 +197,11 @@ func TestAPITokenCreationRefusesConfirmationOlderThanPasswordChange(t *testing.T
 	}
 	expires := time.Now().Add(time.Hour)
 	for _, credential := range []string{"hash-2", ""} {
-		if _, err := db.CreateAPIToken(ctx, actorOf(second), credential, "t", RoleViewer, tokenDigest(1), expires); err != ErrAPITokenCredentialChanged {
+		if _, err := db.CreateAPIToken(ctx, actorOf(second), credential, "t", RoleViewer, false, tokenDigest(1), expires); err != ErrAPITokenCredentialChanged {
 			t.Fatalf("credential %q: %v", credential, err)
 		}
 	}
-	if _, err := db.CreateAPIToken(ctx, actorOf(second), "hash-reset", "t", RoleViewer, tokenDigest(1), expires); err != nil {
+	if _, err := db.CreateAPIToken(ctx, actorOf(second), "hash-reset", "t", RoleViewer, false, tokenDigest(1), expires); err != nil {
 		t.Fatalf("current credential refused: %v", err)
 	}
 }
@@ -219,7 +219,7 @@ func TestRestorePurgeRemovesTokensAndRefusesTriggers(t *testing.T) {
 	}
 	expires := time.Now().Add(time.Hour)
 	for i := range 3 {
-		if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleAdmin, tokenDigest(byte(i+1)), expires); err != nil {
+		if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleAdmin, false, tokenDigest(byte(i+1)), expires); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -246,7 +246,7 @@ SELECT id,'revived','admin',zeroblob(32),0,4102444800 FROM admins LIMIT 1; END`)
 		t.Fatal(err)
 	}
 
-	if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleAdmin, tokenDigest(9), expires); err != nil {
+	if _, err := db.CreateAPIToken(ctx, actorOf(owner), "hash-1", "t", RoleAdmin, false, tokenDigest(9), expires); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.SQL().ExecContext(ctx, `CREATE TRIGGER keep_tokens BEFORE DELETE ON api_tokens

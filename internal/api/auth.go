@@ -61,6 +61,15 @@ type session struct {
 	// reauthenticated, so it never satisfies requireRecentReauth.
 	tokenID   int64
 	tokenName string
+	// tokenCeiling is the token's stored role ceiling, before it is lowered
+	// to the account's role; /mcp refuses any ceiling above viewer.
+	// tokenAssistant marks a token made for assistant access, which only
+	// /mcp accepts.
+	tokenCeiling   store.AccountRole
+	tokenAssistant bool
+	// tokenExpiresAt is the token's expiry (Unix seconds). /mcp checks it
+	// again after the body is read, just before answering.
+	tokenExpiresAt int64
 	// forwardedFor is the client address a trusted proxy reported for a token
 	// request (forwardedFor). It goes into audit rows beside peerAddress and
 	// is never used for throttling.
@@ -702,7 +711,7 @@ func requireSession(next http.Handler) http.Handler {
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if secret, ok := bearerSecret(r); ok {
-			s.serveTokenRequest(w, r, secret, next)
+			s.serveTokenRequest(w, r, secret, surfaceREST, next)
 			return
 		}
 		c, err := r.Cookie(sessionCookie)

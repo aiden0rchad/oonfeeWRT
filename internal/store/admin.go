@@ -659,8 +659,8 @@ func appendAccountAudit(ctx context.Context, tx *adminTx, event string, actor Ac
 	if err != nil {
 		return fmt.Errorf("store: build account audit event: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, appendEventSQL, eventInsertArgs(audit, encoded)...); err != nil {
-		return fmt.Errorf("store: append account audit event: %w", err)
+	if _, err := execRows(ctx, tx, 1, "append account audit event", appendEventSQL, eventInsertArgs(audit, encoded)...); err != nil {
+		return err
 	}
 	return nil
 }

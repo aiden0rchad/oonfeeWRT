@@ -896,7 +896,8 @@ These are ruled out by the project's constraints, not deferred:
 | Adopting UniFi or other non-OpenWrt hardware | No inform protocol, no vendor APIs |
 | Cloud remote access, SSO brokering | A service business, not a feature |
 | Native mobile apps | A responsive web UI covers it; native is a second project |
-| Spectrum analysis, paid threat feeds, AI-branded features | Proprietary silicon or paid data |
+| Spectrum analysis, paid threat feeds | Proprietary silicon or paid data |
+| AI-branded features: a model in or behind the controller, AI analysis or advice, "AI" labels | No model runs in or for the controller, and nothing it shows is a model's guess. One owner-approved exception (decision D29): a read-only [assistant access](guide/assistant-access.md) endpoint, off by default, that lets an assistant the owner already uses read a summary with an owner-created token. The controller calls no model or provider for it, and what an assistant can read goes to that assistant's provider |
 
 ---
 

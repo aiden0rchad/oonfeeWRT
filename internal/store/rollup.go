@@ -27,6 +27,10 @@ type Retention struct {
 	// with API tokens separately from MaxEvents, so request telemetry cannot
 	// evict account, token or apply lifecycle records.
 	MaxAPITokenRequestEvents int
+	// MaxMCPCallEvents caps the records of assistant calls on /mcp the same
+	// way and separately again, so a chatty assistant cannot evict the
+	// records of changes made with API tokens either.
+	MaxMCPCallEvents int
 	// AssociationEvents and MaxAssociationEvents bound the association
 	// history by router log time; zero leaves that bound off.
 	AssociationEvents    time.Duration
@@ -45,6 +49,7 @@ func DefaultRetention() Retention {
 		MaxOpenWRTEventsPerDevice: 50_000,
 		MaxEvents:                 100_000,
 		MaxAPITokenRequestEvents:  20_000,
+		MaxMCPCallEvents:          20_000,
 		AssociationEvents:         DefaultAssociationRetention,
 		MaxAssociationEvents:      DefaultMaxAssociationEvents,
 	}
@@ -598,24 +603,30 @@ DELETE FROM events WHERE source='openwrt-logd' AND id NOT IN (
 		// Controller/audit history remains row-count based. OpenWrt logd rows use
 		// their independent time window above, so a noisy router cannot evict
 		// controller outcomes or lose recent logs to this cap. API-token request
-		// rows have their own cap below for the same reason.
+		// and assistant call rows have their own caps below for the same reason.
 		res, err := exec.ExecContext(ctx, `
-DELETE FROM events WHERE source <> 'openwrt-logd' AND event <> ? AND id NOT IN (
-  SELECT id FROM events WHERE source <> 'openwrt-logd' AND event <> ? ORDER BY id DESC LIMIT ?)`,
-			APITokenRequestEvent, APITokenRequestEvent, r.MaxEvents)
+DELETE FROM events WHERE source <> 'openwrt-logd' AND event NOT IN (?,?) AND id NOT IN (
+  SELECT id FROM events WHERE source <> 'openwrt-logd' AND event NOT IN (?,?) ORDER BY id DESC LIMIT ?)`,
+			APITokenRequestEvent, MCPCallEvent, APITokenRequestEvent, MCPCallEvent, r.MaxEvents)
 		if err != nil {
 			return 0, fmt.Errorf("store: prune events: %w", err)
 		}
 		n, _ := res.RowsAffected()
 		pruned += n
 	}
-	if r.MaxAPITokenRequestEvents > 0 {
+	for _, budget := range []struct {
+		event string
+		max   int
+	}{{APITokenRequestEvent, r.MaxAPITokenRequestEvents}, {MCPCallEvent, r.MaxMCPCallEvents}} {
+		if budget.max <= 0 {
+			continue
+		}
 		res, err := exec.ExecContext(ctx, `
 DELETE FROM events WHERE event = ? AND id NOT IN (
   SELECT id FROM events WHERE event = ? ORDER BY id DESC LIMIT ?)`,
-			APITokenRequestEvent, APITokenRequestEvent, r.MaxAPITokenRequestEvents)
+			budget.event, budget.event, budget.max)
 		if err != nil {
-			return 0, fmt.Errorf("store: prune API token request events: %w", err)
+			return 0, fmt.Errorf("store: prune %s events: %w", budget.event, err)
 		}
 		n, _ := res.RowsAffected()
 		pruned += n

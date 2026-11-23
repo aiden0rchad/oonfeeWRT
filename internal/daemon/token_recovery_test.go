@@ -47,7 +47,7 @@ func TestRevokeAllAPITokensClearsARestoredFilesystemCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	actor := store.AccountActor{AdminID: owner.ID, Username: owner.Username}
-	token, err := d.Store.CreateAPIToken(ctx, actor, "owner-hash", "script", store.RoleAdmin,
+	token, err := d.Store.CreateAPIToken(ctx, actor, "owner-hash", "script", store.RoleAdmin, false,
 		digest, time.Now().Add(24*time.Hour))
 	if err != nil {
 		t.Fatal(err)

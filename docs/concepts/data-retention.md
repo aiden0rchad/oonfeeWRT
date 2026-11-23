@@ -155,6 +155,7 @@ evidence before MAC-targeted Preview can pass.
 | OpenWrt events per device | Newest 50,000 |
 | OpenWrt events across the controller | Newest 100,000 |
 | Controller and audit events | Newest 100,000, independent of router-log caps |
+| Assistant (MCP) call records (`mcp.call`) | Newest 20,000, separate from the other audit events |
 | Encoded event text/detail | 64 KiB per row |
 | Closed topology intervals | 31 days |
 | Current topology intervals | Kept while active; they have no expiry timestamp |

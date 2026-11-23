@@ -2211,6 +2211,23 @@ export interface APIToken {
   created_at: number
   expires_at: number
   last_used_at: number | null
+  /** For assistant access over MCP: read only, accepted on /mcp and refused by the REST API. */
+  assistant: boolean
+}
+
+/** The owner's assistant access (MCP) setting. Off by default; while off, /mcp answers as an unserved address. */
+export interface MCPAccess {
+  enabled: boolean
+  changed_at: number | null
+  changed_by: string
+  /** The path an assistant connects to, on this controller's own address. */
+  endpoint: string
+  /** The lead of what an assistant can read once access is on, in the controller's words. */
+  disclosure: string
+  /** What still identifies people or places: names typed by the owner, sent as typed. */
+  caveat: string
+  /** One line per tool: what it lets an assistant see. */
+  tools: { name: string; title: string; sees: string }[]
 }
 
 export interface APITokensResponse {
@@ -2489,8 +2506,10 @@ export const api = {
   revokeManagedAccountSessions: (id: number) =>
     del<SessionMutationResponse>(`/accounts/${id}/sessions`),
   apiTokens: () => get<APITokensResponse>('/tokens'),
-  createAPIToken: (name: string, role: APITokenRole, expires_in_days: number) =>
-    post<APITokenCreated>('/tokens', { name, role, expires_in_days }),
+  createAPIToken: (name: string, role: APITokenRole, expires_in_days: number, assistant = false) =>
+    post<APITokenCreated>('/tokens', { name, role, expires_in_days, assistant }),
+  mcpAccess: () => get<MCPAccess>('/mcp'),
+  setMCPAccess: (enabled: boolean) => request<MCPAccess & { changed: boolean }>('/mcp', { method: 'PUT', body: JSON.stringify({ enabled }) }),
   revokeAPIToken: (id: number) => del<{ token: APIToken }>(`/tokens/${id}`),
   diagnostics: () => get<DiagnosticDescriptor>('/diagnostics'),
   startDiagnostics: () => post<{ job: DiagnosticJob }>('/diagnostics'),

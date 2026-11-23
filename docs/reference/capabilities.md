@@ -252,6 +252,7 @@ The following release boundaries remain:
 | Owner, Administrator, Operator, Read-only roles | **Shipped** | Server-enforced; see [Permissions](../concepts/permissions.md) |
 | Session inventory/revocation and password step-up | **Shipped** | Sessions are in memory and end on restart |
 | API tokens for scripts and integrations | **Shipped** | Owner-created, secret shown once, never Owner role, refused on step-up routes; see [Permissions](../concepts/permissions.md#api-tokens) |
+| [Assistant access (MCP)](../guide/assistant-access.md) | **Shipped, off by default** | Read-only, five tools, assistant tokens only, every call audited; counts in place of client lists and no MACs or addresses. Checked with a local test client only; no named assistant product verified |
 | Redacted diagnostics ZIP | **Shipped** | Stored evidence only; no router calls; Administrator+ |
 | Encrypted `.oowrtbak` export | **Shipped** | Separate unrecoverable export passphrase; Owner + recent reauth |
 | Staged restore preview | **Shipped** | Disposable validation/migration before replacement |

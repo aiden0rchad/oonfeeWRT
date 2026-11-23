@@ -1097,44 +1097,12 @@ func (s *Server) handleEventDetail(w http.ResponseWriter, r *http.Request) {
 // dashboard is the fleet summary: counts a human reads at a glance, plus what
 // the controller is costing the devices.
 type dashboard struct {
-	Devices struct {
-		Total   int `json:"total"`
-		Online  int `json:"online"`
-		Offline int `json:"offline"`
-		Pending int `json:"pending"`
-		Paused  int `json:"paused"`
-		Unknown int `json:"unknown"`
-	} `json:"devices"`
+	Devices deviceCounts `json:"devices"`
 
-	// WirelessClients is the number of online, local Client Devices rows whose
-	// current hostapd state or recent station telemetry says "wireless". The
-	// dashboard uses the grid's own database filter, including its live MAC
-	// overlay, rather than summing a second per-device counter that cannot be
-	// scoped to client rows.
-	WirelessClients         int      `json:"wireless_clients"`
-	WirelessClientsComplete bool     `json:"wireless_clients_complete"`
-	ClientsUnsure           []string `json:"wireless_clients_unknown_on,omitempty"`
-
-	// KnownDevices counts hosts on THIS network — wireless, wired and whatever
-	// else answers ARP — and ActiveDevices is those with fresh authoritative
-	// presence evidence. It is a
-	// different question from WirelessClients and is deliberately a separate
-	// number: showing one labelled "clients" next to a grid listing the other is
-	// how a dashboard gets quietly distrusted.
-	//
-	// Both are scoped to store.ScopeLocal. A gateway's neighbour tables cover
-	// every interface, so an unscoped count includes the neighbours on its
-	// uplink — on the reference device that was 11 of 14, none of them anything
-	// the operator owns. UpstreamDevices and UnscopedDevices carry the
-	// remainder so the headline is smaller *and* legible, rather than smaller
-	// for no visible reason.
-	KnownDevices    int                      `json:"known_devices"`
-	ActiveDevices   int                      `json:"active_devices"`
-	UpstreamDevices int                      `json:"upstream_devices"`
-	UnscopedDevices int                      `json:"unscoped_devices"`
-	GatewayUplinks  []dashboardGatewayUplink `json:"gateway_uplinks"`
-	WAN             dashboardWAN             `json:"wan"`
-	AccessPoints    []dashboardAccessPoint   `json:"access_points"`
+	clientCounts
+	GatewayUplinks []dashboardGatewayUplink `json:"gateway_uplinks"`
+	WAN            dashboardWAN             `json:"wan"`
+	AccessPoints   []dashboardAccessPoint   `json:"access_points"`
 
 	Focused  int           `json:"focused_devices"`
 	Quiesced int           `json:"quiesced_devices"`
@@ -1219,42 +1187,84 @@ type dashboardAccessPoint struct {
 	WiFiQuality wifiQualityAP   `json:"wifi_quality"`
 }
 
-func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	devices, err := s.Store.Devices(ctx)
-	if handleStoreErr(w, err, "devices") {
-		return
-	}
-	now := s.now()
+// deviceCounts is the Devices list's status column, counted.
+type deviceCounts struct {
+	Total   int `json:"total"`
+	Online  int `json:"online"`
+	Offline int `json:"offline"`
+	Pending int `json:"pending"`
+	Paused  int `json:"paused"`
+	Unknown int `json:"unknown"`
+}
 
-	var d dashboard
+// clientCounts are the dashboard's client figures. The assistant endpoint
+// serves the same numbers (mcpControllerSummary), so both read them here.
+type clientCounts struct {
+	// WirelessClients is the number of online, local Client Devices rows whose
+	// current hostapd state or recent station telemetry says "wireless". The
+	// dashboard uses the grid's own database filter, including its live MAC
+	// overlay, rather than summing a second per-device counter that cannot be
+	// scoped to client rows.
+	WirelessClients         int      `json:"wireless_clients"`
+	WirelessClientsComplete bool     `json:"wireless_clients_complete"`
+	ClientsUnsure           []string `json:"wireless_clients_unknown_on,omitempty"`
+
+	// KnownDevices counts hosts on THIS network — wireless, wired and whatever
+	// else answers ARP — and ActiveDevices is those with fresh authoritative
+	// presence evidence. It is a
+	// different question from WirelessClients and is deliberately a separate
+	// number: showing one labelled "clients" next to a grid listing the other is
+	// how a dashboard gets quietly distrusted.
+	//
+	// Both are scoped to store.ScopeLocal. A gateway's neighbour tables cover
+	// every interface, so an unscoped count includes the neighbours on its
+	// uplink — on the reference device that was 11 of 14, none of them anything
+	// the operator owns. UpstreamDevices and UnscopedDevices carry the
+	// remainder so the headline is smaller *and* legible, rather than smaller
+	// for no visible reason.
+	KnownDevices    int `json:"known_devices"`
+	ActiveDevices   int `json:"active_devices"`
+	UpstreamDevices int `json:"upstream_devices"`
+	UnscopedDevices int `json:"unscoped_devices"`
+	// ScopedKnown is false when the four counts above could not be read and
+	// are zeros standing in for unknown. The dashboard has always shown them
+	// best effort; the assistant endpoint reports them as null instead.
+	ScopedKnown bool `json:"-"`
+}
+
+// countDevices counts the Devices list's statuses, and how many devices are
+// at the focused tier or quiesced for an apply. Fleet reads are in-memory.
+func (s *Server) countDevices(devices []*store.Device, now time.Time) (counts deviceCounts, focused, quiesced int) {
 	for _, dev := range devices {
 		v := s.viewDevice(dev, now)
-		d.Devices.Total++
+		counts.Total++
 		switch v.Status {
 		case "online":
-			d.Devices.Online++
+			counts.Online++
 		case "offline":
-			d.Devices.Offline++
+			counts.Offline++
 		case "pending":
-			d.Devices.Pending++
+			counts.Pending++
 		case "paused":
-			d.Devices.Paused++
+			counts.Paused++
 		default:
-			d.Devices.Unknown++
+			counts.Unknown++
 		}
 		if v.Tier == "focused" {
-			d.Focused++
+			focused++
 		}
 		if v.Quiesced {
-			d.Quiesced++
+			quiesced++
 		}
 	}
-	var selectedGateway *dashboardWANGateway
-	d.GatewayUplinks, selectedGateway = s.dashboardGatewayTopology(ctx, devices, now)
-	d.WAN = s.dashboardWANTelemetry(ctx, selectedGateway, now)
-	d.AccessPoints = s.dashboardAccessPoints(ctx, devices, d.WAN.From, d.WAN.To, now)
+	return counts, focused, quiesced
+}
 
+// countClients reads the dashboard's client figures. The wireless count's
+// failure is an error; the scoped counts are best effort, as they always
+// were on the dashboard, and stay zero when they cannot be read.
+func (s *Server) countClients(ctx context.Context, devices []*store.Device, now time.Time) (clientCounts, error) {
+	var c clientCounts
 	// This is exactly the Client Devices default scope and presence with its
 	// Wireless connection filter selected. In particular, a private MAC on a
 	// managed VLAN is local when its client row says local; a raw per-AP count
@@ -1274,12 +1284,12 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		Scope:         store.ScopeLocal,
 		Limit:         1,
 	})
-	if handleStoreErr(w, err, "clients") {
-		return
+	if err != nil {
+		return c, err
 	}
-	d.WirelessClients = wireless.Total
-	d.ClientsUnsure = unknownOn
-	d.WirelessClientsComplete = len(unknownOn) == 0
+	c.WirelessClients = wireless.Total
+	c.ClientsUnsure = unknownOn
+	c.WirelessClientsComplete = len(unknownOn) == 0
 
 	// Counted in SQL and by scope, using the same call the client grid's filter
 	// rail uses — see store.ClientCounts for why both go through one place.
@@ -1288,12 +1298,35 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		LiveActive:  liveActive,
 		ExcludeMACs: infrastructure,
 	}); err == nil {
-		d.KnownDevices = counts[store.ScopeLocal].Total
-		d.ActiveDevices = counts[store.ScopeLocal].Active
-		d.UpstreamDevices = counts[store.ScopeUpstream].Active
-		d.UnscopedDevices = counts[store.ScopeUnknown].Active
+		c.KnownDevices = counts[store.ScopeLocal].Total
+		c.ActiveDevices = counts[store.ScopeLocal].Active
+		c.UpstreamDevices = counts[store.ScopeUpstream].Active
+		c.UnscopedDevices = counts[store.ScopeUnknown].Active
+		c.ScopedKnown = true
 	} else {
 		s.Log.Debug("could not count clients", "err", err)
+	}
+	return c, nil
+}
+
+func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	devices, err := s.Store.Devices(ctx)
+	if handleStoreErr(w, err, "devices") {
+		return
+	}
+	now := s.now()
+
+	var d dashboard
+	d.Devices, d.Focused, d.Quiesced = s.countDevices(devices, now)
+	var selectedGateway *dashboardWANGateway
+	d.GatewayUplinks, selectedGateway = s.dashboardGatewayTopology(ctx, devices, now)
+	d.WAN = s.dashboardWANTelemetry(ctx, selectedGateway, now)
+	d.AccessPoints = s.dashboardAccessPoints(ctx, devices, d.WAN.From, d.WAN.To, now)
+
+	d.clientCounts, err = s.countClients(ctx, devices, now)
+	if handleStoreErr(w, err, "clients") {
+		return
 	}
 
 	if events, err := s.Store.QueryEventsKeyset(ctx,

@@ -67,6 +67,8 @@ var recoveryBounds = []recoveryBound{
 	{"AdGuard Home configuration", "controller_adguard_config", "", bytesOf("config_enc"), 1, 16384, 16384},
 	{"controller accounts", "admins", "", bytesOf("id", "username", "pass_hash", "created_at", "last_login", "role", "enabled", "deleted_at"), recoveryMaxAdmins, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
 	{"API tokens", "api_tokens", "", bytesOf("id", "admin_id", "name", "secret_hash", "role", "created_at", "expires_at", "last_used_at"), recoveryMaxAPITokens, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
+	{"assistant tokens", "mcp_tokens", "", bytesOf("token_id"), recoveryMaxAPITokens, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
+	{"assistant access setting", "mcp_settings", "", bytesOf("id", "enabled", "changed_at", "changed_by"), 1, recoveryMaxAdminRowBytes, recoveryMaxAdminRowBytes},
 	{"device inventory", "devices", "", bytesOf("id", "mac", "host", "port", "scheme", "cert_fp", "host_key_fp", "name", "role", "functions_json", "management_mode", "adopted_at", "cred_enc", "class", "caps_json", "fw_release", "last_seen", "poll_state", "poll_interval_s", "paused_at"), recoveryMaxDevices, recoveryMaxStateBytes, recoveryMaxRowBytes},
 	{"site", "site", "", bytesOf("id", "uuid", "name"), 1, recoveryMaxRowBytes, recoveryMaxRowBytes},
 	{"networks", "networks", "", bytesOf("id", "name", "vlan", "cidr", "zone", "dhcp_json", "ipv6_json", "enabled"), recoveryMaxNetworks, recoveryMaxStateBytes, recoveryMaxRowBytes},

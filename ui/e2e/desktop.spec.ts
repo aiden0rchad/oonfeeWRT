@@ -267,12 +267,26 @@ const accounts = {
 const fixtureNowSeconds = Math.floor(Date.now() / 1000)
 const apiTokens = {
   tokens: [
+    { id: 3, name: 'Desk assistant', role: 'viewer', role_label: 'Read only', owner_admin_id: 1, owner_username: 'operator',
+      created_at: fixtureNowSeconds - 86_400 * 2, expires_at: fixtureNowSeconds + 86_400 * 28, last_used_at: fixtureNowSeconds - 600, assistant: true },
     { id: 2, name: 'Grafana dashboard', role: 'viewer', role_label: 'Read only', owner_admin_id: 1, owner_username: 'operator',
-      created_at: fixtureNowSeconds - 86_400 * 20, expires_at: fixtureNowSeconds + 86_400 * 70, last_used_at: fixtureNowSeconds - 120 },
+      created_at: fixtureNowSeconds - 86_400 * 20, expires_at: fixtureNowSeconds + 86_400 * 70, last_used_at: fixtureNowSeconds - 120, assistant: false },
     { id: 1, name: 'Old backup script', role: 'admin', role_label: 'Administrator', owner_admin_id: 1, owner_username: 'operator',
-      created_at: fixtureNowSeconds - 86_400 * 40, expires_at: fixtureNowSeconds - 86_400 * 3, last_used_at: null },
+      created_at: fixtureNowSeconds - 86_400 * 40, expires_at: fixtureNowSeconds - 86_400 * 3, last_used_at: null, assistant: false },
   ],
   max_per_account: 25, default_days: 90, max_days: 365,
+}
+const mcpAccess = {
+  enabled: true, changed_at: fixtureNowSeconds - 86_400 * 2, changed_by: 'operator', endpoint: '/mcp',
+  disclosure: 'Your assistant\u2019s provider receives whatever the assistant reads. An assistant token can read only the following, and cannot change anything, start a speed test or reach a router.',
+  caveat: 'No tool returns the MAC, IP address or hostname of a router, access point or client, and clients appear only as counts; WAN health names the public address it measures toward, such as 1.1.1.1. Stored text is sent as stored: device names (yours, or a router\u2019s reported model name), alert rule names and the firmware description each router reports, so any of them that names a person or a place, or contains an address, still does.',
+  tools: [
+    { name: 'get_network_summary', title: 'Network summary', sees: 'how many routers and access points are online, offline, pending, paused or unknown; how many clients are connected, wireless, known and active; how many alert incidents are open. Counts only.' },
+    { name: 'list_network_devices', title: 'Routers and access points', sees: 'each adopted router and access point\u2019s name, role and functions, status, firmware, management mode and last-seen time. A device whose stored name is its MAC or address is shown by number.' },
+    { name: 'list_alerts', title: 'Alert rules and incidents', sees: 'each rule\u2019s name, condition, category, urgency, state and device number; each incident\u2019s rule name, device name, state, times and measured value. A rule that watches a client is shown by number, not by its name.' },
+    { name: 'get_wan_status', title: 'WAN health', sees: 'the gateway\u2019s name, its WAN interface throughput, and its newest latency, loss and reachability toward 1.1.1.1, with their freshness.' },
+    { name: 'list_speed_tests', title: 'Speed-test results', sees: 'recent tests from the controller host: provider, state, times, download, upload, latency and the contracted plan in force. A failed test\u2019s error text stays on the controller.' },
+  ],
 }
 
 interface ControllerFixtureOptions {
@@ -1196,6 +1210,7 @@ async function installControllerFixture(
       '/api/v1/account/sessions': { sessions: [] },
       '/api/v1/accounts': accounts,
       '/api/v1/tokens': apiTokens,
+      '/api/v1/mcp': mcpAccess,
       '/api/v1/radios': radios,
       '/api/v1/discovery': { networks: [], skipped: [], hosts: 0 },
       '/api/v1/roaming/neighbours': { ran: false },
@@ -4241,7 +4256,7 @@ test('an API token is created by keyboard as read only and its secret is gone on
   await expect(shown).toHaveValue(secret)
   await expect(shown).toHaveAttribute('readonly', '')
   await expectWithin(page, page.locator('.property-panel'), shown)
-  expect(bodies).toEqual([{ name: 'Home Assistant', role: 'viewer', expires_in_days: 90 }])
+  expect(bodies).toEqual([{ name: 'Home Assistant', role: 'viewer', expires_in_days: 90, assistant: false }])
 
   await page.getByRole('button', { name: 'I have stored the token' }).click()
   await expect(page.locator('.property-panel')).toHaveCount(0)

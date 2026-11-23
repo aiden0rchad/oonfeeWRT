@@ -147,6 +147,12 @@ header or the body of `POST /api/v1/tokens`, which carries the new secret.
 Because tokens never act as Owner, a token cannot list or manage accounts or
 tokens, nor export or restore backups.
 
+An **assistant token** is an API token made for [assistant access](../guide/assistant-access.md)
+over MCP. Its role is Read only and cannot be raised. It is accepted only on
+`/mcp`, and only while the owner has turned assistant access on; the REST API
+refuses it with `403 assistant_token`, and `/mcp` refuses every other token.
+Creating and revoking one follow the rules above and record `assistant: true`.
+
 ## Recent-password confirmation
 
 Sensitive Owner actions require recent password authentication. Sign-in starts

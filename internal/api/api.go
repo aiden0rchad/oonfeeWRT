@@ -151,8 +151,12 @@ type Server struct {
 	RadioScan RadioScanner
 	// SpeedTests runs bounded HTTP tests from this controller process. It has no
 	// Fleet reference and therefore cannot make a router management call.
-	SpeedTests      *speedtest.Manager
-	Alerts          *alerts.Manager
+	SpeedTests *speedtest.Manager
+	Alerts     *alerts.Manager
+	// MCPOff answers /mcp while assistant access is off: the daemon passes the
+	// handler that answers any address the controller does not serve, so an
+	// off /mcp cannot be told from no /mcp. Nil answers 404.
+	MCPOff          http.Handler
 	FirmwareChecker FirmwareChecker
 	UpdateChecker   UpdateChecker
 	AdGuardChecker  AdGuardChecker
@@ -211,7 +215,25 @@ type Server struct {
 	// live token skip the address throttle.
 	tokenFailures *throttle
 	tokenRate     *tokenRateLimiter
-	tokenKnown    *knownTokens
+	// mcpRate is the per-token call budget on /mcp (mcpCallBurst,
+	// mcpCallRate). /mcp does not use tokenRate, so every refusal of a live
+	// token's call is recorded.
+	mcpRate *tokenRateLimiter
+	// mcpInFlight bounds how many /mcp calls read a body or run at once.
+	mcpInFlight chan struct{}
+	// mcpPending bounds how many /mcp requests are between the setting check
+	// and their answer, token lookup and call record included.
+	mcpPending chan struct{}
+	// mcpToolRan, when set (tests only), runs after a tool has built its
+	// result and before the call's last checks.
+	mcpToolRan func()
+	// mcpFence orders answering on /mcp against turning access off: once
+	// access was seen on, a request's mcpGate holds the read side from its
+	// last check of the setting until its answer is flushed, and turning
+	// access off holds the write side across its store write, so no answer
+	// leaves after the change returns.
+	mcpFence   sync.RWMutex
+	tokenKnown *knownTokens
 	// tokenLookups bounds concurrent lookups of unrecognised API tokens.
 	tokenLookups chan struct{}
 	// tokenInsecure spaces the audit rows of live tokens sent over plain HTTP.
@@ -279,7 +301,10 @@ func New(db *store.DB, fleet Fleet, enroll Enroller, log *slog.Logger) *Server {
 		sessions:      newSessions(),
 		throttle:      newThrottle(),
 		tokenFailures: newThrottle(),
-		tokenRate:     newTokenRateLimiter(),
+		tokenRate:     newTokenRateLimiter(apiTokenBurst, apiTokenRate),
+		mcpRate:       newTokenRateLimiter(mcpCallBurst, mcpCallRate),
+		mcpInFlight:   make(chan struct{}, mcpMaxInFlight),
+		mcpPending:    make(chan struct{}, mcpMaxPending),
 		tokenKnown:    newKnownTokens(),
 		tokenLookups:  make(chan struct{}, apiTokenLookupSlots),
 		tokenInsecure: &insecureTokenAudits{last: map[int64]time.Time{}},
@@ -347,6 +372,9 @@ func (s *Server) Sweep() {
 	if s.tokenRate != nil {
 		s.tokenRate.sweep(now)
 	}
+	if s.mcpRate != nil {
+		s.mcpRate.sweep(now)
+	}
 	if s.tokenKnown != nil {
 		s.tokenKnown.sweep(now)
 	}
@@ -382,6 +410,7 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"GET /api/v1/accounts", store.RoleOwner, s.handleAccounts},
 		{"GET /api/v1/accounts/{id}/sessions", store.RoleOwner, s.handleAdminSessions},
 		{"GET /api/v1/tokens", store.RoleOwner, s.handleAPITokens},
+		{"GET /api/v1/mcp", store.RoleOwner, s.handleMCPAccess},
 
 		{"GET /api/v1/devices", store.RoleViewer, s.handleDevices},
 		{"GET /api/v1/devices/trends", store.RoleViewer, s.handleDeviceTrends},
@@ -537,6 +566,7 @@ func (s *Server) reauthenticatedRoutes() []protectedRoute {
 		{"POST /api/v1/restores/suppression/resume", store.RoleOwner, s.handleResumeRouterWrites},
 		{"POST /api/v1/tokens", store.RoleOwner, s.handleCreateAPIToken},
 		{"DELETE /api/v1/tokens/{id}", store.RoleOwner, s.handleRevokeAPIToken},
+		{"PUT /api/v1/mcp", store.RoleOwner, s.handleSetMCPAccess},
 	}
 }
 
@@ -573,6 +603,7 @@ func (s *Server) Routes() http.Handler {
 	}
 
 	mux.Handle("/api/v1/", s.requireAuth(private))
+	mux.Handle("/mcp", s.mcpHandler())
 	return noStore(s.instanceID, s.admitRequests(mux))
 }
 

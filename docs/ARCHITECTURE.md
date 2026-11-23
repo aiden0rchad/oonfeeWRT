@@ -1393,6 +1393,9 @@ DELETE /api/v1/accounts/:id/sessions        ← owner-only revoke all target ses
 GET    /api/v1/tokens                       ← owner-only token list; never returns a secret
 POST   /api/v1/tokens                       ← owner-only create; recent reauth; secret returned once
 DELETE /api/v1/tokens/:id                   ← owner-only revoke; recent reauth; cancels in-flight requests
+GET    /api/v1/mcp                          ← owner-only assistant access setting and its disclosure
+PUT    /api/v1/mcp                          ← owner-only on/off; recent reauth; audited
+POST   /mcp                                 ← read-only MCP endpoint; unserved while off; assistant tokens only
 GET    /api/v1/diagnostics                  ← stored-only disclosure + bounded jobs
 POST   /api/v1/diagnostics                  ← start one stored-evidence ZIP job
 GET    /api/v1/diagnostics/:id              ← job status
@@ -1581,6 +1584,36 @@ trust boundaries are not optional:
   looks it up on every request; revocation, expiry and account changes take
   effect on the next request and cancel running ones, and a site write, fleet
   apply or neighbour push rechecks its token before its first router write;
+- assistant access (schema 34, D29) is a read-only MCP endpoint on `POST /mcp`,
+  off by default; while off (or when the setting cannot be read) it is answered
+  by the web app's handler before any credential is read, exactly as an
+  unserved address. It accepts only assistant tokens (an API token marked in
+  `mcp_tokens`, ceiling viewer), which the REST API refuses in turn; a token
+  with a higher ceiling is refused even if marked. Five tools read through the
+  same store calls as the Dashboard, Devices, Alerts and speed-test handlers
+  and omit every MAC, address, client identity, pending device and speed-test
+  error text; a stored name that is a MAC or an address is replaced by the
+  device number, and only an open incident names its device, while the number
+  still names the adopted device its rule was saved for; internet rules (WAN
+  latency and loss included) carry no device number. At most 16 requests are
+  past the setting check at once. Each call's record is written as soon as
+  `serveTokenRequest` identifies the token, before the revocation and
+  first-use checks (refused unless exactly one row is written), and completed
+  with the status and length actually sent, or marked undelivered if the flush
+  failed. Once access was seen on, every answer, refusals included, goes
+  through `mcpGate`, which reads the setting again under `mcpFence` before the
+  first byte and holds it until the answer is flushed; answers with data are
+  also decided and flushed under `tokenFence`, and expiry is checked again
+  after the tool runs, so nothing is answered once access is off or the token
+  is revoked or expired. Turning access on rechecks the owner's confirmation
+  window and password hash inside the setting transaction. Token lifecycle
+  and setting writes and their audit rows must each change exactly the rows
+  expected. Calls are rate limited per token, at most four run at once, a
+  request has a 10 s read deadline from admission, requests are capped at
+  64 KiB and every answer at 128 KiB, written within 10 s (an answer with data
+  also within the token's remaining life).
+  While the server shuts down, `/mcp` with access off still answers as an
+  unserved address. It is standard library only and makes no router call;
 - controller speed tests are explicitly started, bounded and cancellable and
   make no router management/API/SSH call or write/install. Their traffic follows
   the controller host's normal route and may saturate its gateway/

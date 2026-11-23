@@ -40,7 +40,7 @@ func seedWriteToken(t *testing.T, d *Daemon) (int64, store.AccountActor) {
 	}
 	actor := store.AccountActor{AdminID: owner.ID, Username: owner.Username}
 	digest := sha256.Sum256([]byte(writeTestSecret))
-	token, err := d.Store.CreateAPIToken(ctx, actor, "owner-hash", "script", store.RoleAdmin,
+	token, err := d.Store.CreateAPIToken(ctx, actor, "owner-hash", "script", store.RoleAdmin, false,
 		digest[:], time.Now().Add(24*time.Hour))
 	if err != nil {
 		t.Fatal(err)

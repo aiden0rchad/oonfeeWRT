@@ -273,10 +273,14 @@ type RuleView struct {
 	// ClientName is the stored name of the client a client_offline rule
 	// follows, "" when it has none; the API fills it in.
 	ClientName string `json:"client_name,omitempty"`
+	// TargetIdentity is the identity the rule was saved for (a device's
+	// lower-case MAC, a client's MAC, or ControllerHostIdentity), so a caller
+	// can tell whether a device ID still names that device. Never encoded.
+	TargetIdentity string `json:"-"`
 }
 
 func viewOf(r RuleRecord) RuleView {
-	view := RuleView{Rule: r.Rule}
+	view := RuleView{Rule: r.Rule, TargetIdentity: r.TargetIdentity}
 	if r.IncidentID != 0 {
 		id := r.IncidentID
 		view.OpenIncidentID = &id
@@ -655,11 +659,23 @@ func (m *Manager) Exclusive(fn func() error) error {
 }
 
 func (m *Manager) List(ctx context.Context) (Collection, error) {
+	out, _, err := m.list(ctx, true, 100)
+	return out, err
+}
+
+// ListIncidents is List with its incidents filtered before they are cut to
+// limit, newest first: resolved ones only when includeResolved. more says
+// further incidents matched.
+func (m *Manager) ListIncidents(ctx context.Context, includeResolved bool, limit int) (_ Collection, more bool, _ error) {
+	return m.list(ctx, includeResolved, limit)
+}
+
+func (m *Manager) list(ctx context.Context, includeResolved bool, limit int) (Collection, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, err := m.Store.LoadAlertState(ctx)
 	if err != nil {
-		return Collection{}, err
+		return Collection{}, false, err
 	}
 	out := Collection{Rules: []RuleView{}, Incidents: []Incident{}, Delivery: s.Delivery, Channels: []ChannelView{},
 		PrivateNtfy: privateNtfyView(s), Push: pushView(s), EvaluatedAt: s.EvaluatedAt}
@@ -674,10 +690,18 @@ func (m *Manager) List(ctx context.Context) (Collection, error) {
 	for _, rule := range s.Rules {
 		out.Rules = append(out.Rules, viewOf(rule))
 	}
-	for i := len(s.Incidents) - 1; i >= 0 && len(out.Incidents) < 100; i-- {
+	more := false
+	for i := len(s.Incidents) - 1; i >= 0; i-- {
+		if !includeResolved && s.Incidents[i].ResolvedAt != nil {
+			continue
+		}
+		if len(out.Incidents) == limit {
+			more = true
+			break
+		}
 		out.Incidents = append(out.Incidents, s.Incidents[i])
 	}
-	return out, nil
+	return out, more, nil
 }
 
 // SaveRule creates rule id 0 or replaces rule id. A rule whose stored device can no longer be confirmed (removed,

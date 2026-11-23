@@ -60,7 +60,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   section(diagnostics, 'Redacted, stored-only support bundles', ['support', 'bundle']),
   section(backups, 'Encrypted controller backup, preview and restore', ['export', 'import', 'restore']),
   section(accounts, 'Controller accounts, roles, passwords and sessions', ['users', 'owner', 'administrator', 'operator', 'password', 'sign in', 'sessions']),
-  section(tokens, 'Credentials for scripts and integrations, shown once', ['api', 'token', 'bearer', 'automation', 'script', 'integration', 'key']),
+  section(tokens, 'Credentials for scripts, integrations and assistants, shown once', ['api', 'token', 'bearer', 'automation', 'script', 'integration', 'key']),
 
   { key: 'site-name', tab: 'network', anchor: 'site-name', label: 'Site name', help: 'The name of this site', terms: [] },
   { key: 'site-identity', tab: 'network', anchor: 'site-identity', label: 'Site identifier', help: 'Seeds the 802.11r mobility domain; it does not change', terms: ['uuid', 'mobility domain', '802.11r'] },
@@ -94,6 +94,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { key: 'diagnostics-polling', tab: 'diagnostics', anchor: 'diagnostics-polling', label: 'Poll focus and series count', help: 'Devices polled at the focus rate and time series stored', terms: ['polling', 'series', 'focus', 'telemetry'] },
   { key: 'backups-export', tab: 'backups', anchor: 'backups-export', label: 'Export a backup', help: 'An encrypted copy of controller state', terms: ['backup', 'export'] },
   { key: 'backups-restore', tab: 'backups', anchor: 'restore-controller', label: 'Restore the controller', help: 'Preview and restore from a backup file', terms: ['restore', 'import'] },
+  { key: 'assistant-access', tab: 'tokens', anchor: 'assistant-access', label: 'Assistant access', help: 'Let an AI assistant read a summary over MCP; off by default', terms: ['mcp', 'ai', 'assistant', 'model context protocol', 'llm'] },
 ]
 
 /**

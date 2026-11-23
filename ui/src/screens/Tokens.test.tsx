@@ -9,6 +9,8 @@ const api = vi.hoisted(() => ({
   createAPIToken: vi.fn(),
   revokeAPIToken: vi.fn(),
   reauthenticate: vi.fn(),
+  mcpAccess: vi.fn(),
+  setMCPAccess: vi.fn(),
 }))
 
 vi.mock('../lib/api', async () => ({
@@ -19,15 +21,22 @@ vi.mock('../lib/api', async () => ({
 const now = Math.floor(Date.now() / 1000)
 const grafana = {
   id: 4, name: 'grafana', role: 'viewer' as const, role_label: 'Read only',
-  owner_admin_id: 1, owner_username: 'owner', created_at: now - 600, expires_at: now + 86_400, last_used_at: null,
+  owner_admin_id: 1, owner_username: 'owner', created_at: now - 600, expires_at: now + 86_400, last_used_at: null, assistant: false,
 }
 const listing = (tokens = [grafana]) => ({ tokens, max_per_account: 25, default_days: 90, max_days: 365 })
+const access = (enabled: boolean) => ({
+  enabled, changed_at: enabled ? now : null, changed_by: enabled ? 'owner' : '', endpoint: '/mcp',
+  disclosure: 'Your assistant\u2019s provider receives whatever the assistant reads.',
+  caveat: 'Names you typed are sent as they are.',
+  tools: [{ name: 'get_network_summary', title: 'Network summary', sees: 'Counts only, never a client\u2019s name, MAC or address.' }],
+})
 const SECRET = 'oft_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 
 describe('Tokens', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     api.apiTokens.mockResolvedValue(listing())
+    api.mcpAccess.mockResolvedValue(access(false))
   })
 
   it('creates a read-only token by default and shows its secret only until the panel closes', async () => {
@@ -39,7 +48,7 @@ describe('Tokens', () => {
     fireEvent.change(within(panel).getByLabelText('Name'), { target: { value: ' ci ' } })
     fireEvent.click(within(panel).getByRole('button', { name: 'Create token' }))
 
-    await waitFor(() => expect(api.createAPIToken).toHaveBeenCalledWith('ci', 'viewer', 90))
+    await waitFor(() => expect(api.createAPIToken).toHaveBeenCalledWith('ci', 'viewer', 90, false))
     const shown = await screen.findByDisplayValue(SECRET)
     expect(screen.getByText('This is the only time the controller shows this token.')).toBeTruthy()
     expect(shown.hasAttribute('readonly')).toBe(true)
@@ -74,7 +83,7 @@ describe('Tokens', () => {
     expect(api.createAPIToken).toHaveBeenCalledOnce()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Retry create “nightly”' }))
-    await waitFor(() => expect(api.createAPIToken).toHaveBeenLastCalledWith('nightly', 'admin', 90))
+    await waitFor(() => expect(api.createAPIToken).toHaveBeenLastCalledWith('nightly', 'admin', 90, false))
     expect(await screen.findByDisplayValue(SECRET)).toBeTruthy()
   })
 
@@ -164,5 +173,71 @@ describe('Tokens', () => {
     fireEvent.click(within(panel).getByRole('button', { name: 'Revoke “grafana”' }))
     await waitFor(() => expect(api.revokeAPIToken).toHaveBeenCalledWith(4))
     expect(await screen.findByText(/Anything using it is refused from now on/)).toBeTruthy()
+  })
+
+  it('turns assistant access on only after the password, and says what an assistant will see', async () => {
+    api.reauthenticate.mockResolvedValue({ reauthenticated_until: now + 300 })
+    api.setMCPAccess.mockResolvedValue({ ...access(true), changed: true })
+    render(<Tokens />)
+    expect(await screen.findByText('Off (default)')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Turn assistant access on' }))
+    expect(api.setMCPAccess).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'owner password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm: turn assistant access on' }))
+    await waitFor(() => expect(api.setMCPAccess).toHaveBeenCalledWith(true))
+    expect(api.reauthenticate).toHaveBeenCalledWith('owner password')
+    expect(await screen.findByText(/Assistant access is on/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Turn assistant access off' })).toBeTruthy()
+  })
+
+  // Another tab can create an assistant token after this list loaded, so even a count of zero is no promise.
+  it('warns that any assistant token reads as soon as access is turned on, even when none was found', async () => {
+    render(<Tokens />)
+    expect(await screen.findByText('None found at last check')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Turn assistant access on' }))
+    expect(screen.getByText(/lets any unexpired assistant token read immediately/)).toBeTruthy()
+    expect(screen.getByText('MCP address unavailable while access is off')).toBeTruthy()
+  })
+
+  it('keeps the load failure and Retry after the create panel opens and closes', async () => {
+    api.apiTokens.mockRejectedValue(new Error('controller unreachable'))
+    render(<Tokens />)
+    expect(await screen.findByText('The token list did not load.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Create a token' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Create a token' })).getByRole('button', { name: 'Close' }))
+    expect(screen.queryByText('Loading API tokens…')).toBeNull()
+    expect(screen.getByText('The token list did not load.')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: 'Retry' }).length).toBeGreaterThan(0)
+  })
+
+  it('creates an assistant token as read only, whatever role was picked before', async () => {
+    api.createAPIToken.mockResolvedValue({ token: { ...grafana, id: 7, name: 'claude', assistant: true }, secret: SECRET })
+    render(<Tokens />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Create a token' }))
+    const panel = screen.getByRole('dialog', { name: 'Create a token' })
+    fireEvent.change(within(panel).getByLabelText('Name'), { target: { value: 'claude' } })
+    fireEvent.change(within(panel).getByRole('combobox', { name: 'Role' }), { target: { value: 'admin' } })
+    fireEvent.change(within(panel).getByRole('combobox', { name: 'For' }), { target: { value: 'assistant' } })
+    expect(within(panel).queryByRole('combobox', { name: 'Role' })).toBeNull()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Create token' }))
+    await waitFor(() => expect(api.createAPIToken).toHaveBeenCalledWith('claude', 'viewer', 90, true))
+    expect(await screen.findByText(/only while assistant access is on \(it is off now\)/)).toBeTruthy()
+  })
+
+  it('does not promise that nothing can read when the list failed to refresh after a new assistant token', async () => {
+    api.createAPIToken.mockResolvedValue({ token: { ...grafana, id: 7, name: 'claude', assistant: true }, secret: SECRET })
+    render(<Tokens />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Create a token' }))
+    const panel = screen.getByRole('dialog', { name: 'Create a token' })
+    fireEvent.change(within(panel).getByLabelText('Name'), { target: { value: 'claude' } })
+    fireEvent.change(within(panel).getByRole('combobox', { name: 'For' }), { target: { value: 'assistant' } })
+    api.apiTokens.mockRejectedValue(new Error('controller unreachable'))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Create token' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'I have stored the token' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Turn assistant access on' }))
+    expect(screen.getByText(/Count unavailable/)).toBeTruthy()
+    expect(screen.getByLabelText('Current password').getAttribute('aria-describedby')).toBeTruthy()
+    expect(screen.getByText(/token list did not load\. Turning this on lets any unexpired assistant token read/)).toBeTruthy()
+    expect(screen.queryByText(/nothing can read until you create one/)).toBeNull()
   })
 })

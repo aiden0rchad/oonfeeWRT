@@ -128,6 +128,7 @@ func (m *Maintainer) tick(ctx context.Context, final bool) {
 	retention.MaxOpenWRTEventsPerDevice = 0
 	retention.MaxEvents = 0
 	retention.MaxAPITokenRequestEvents = 0
+	retention.MaxMCPCallEvents = 0
 	// PruneEvents above already applied the association bounds.
 	retention.AssociationEvents = 0
 	retention.MaxAssociationEvents = 0

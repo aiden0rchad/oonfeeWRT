@@ -149,6 +149,7 @@
 
 /* A "Why?" after a one-line caveat. */
 .settings-why { display: inline; }
+@media (pointer: coarse) { .settings-why .details-popover-trigger { min-width: 44px; min-height: 44px; } }
 
 /* ---- editors in the property panel ---- */
 .settings-form { display: grid; gap: var(--space-4); max-width: 460px; }

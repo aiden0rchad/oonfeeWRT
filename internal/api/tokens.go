@@ -167,10 +167,20 @@ func (s *Server) dropAccount(adminID int64) []sessionRecord {
 	return dropped
 }
 
+// tokenSurface names where a token request arrived: the REST API or the
+// assistant endpoint. An assistant token is refused on the REST API; /mcp
+// makes its own checks (serveMCP).
+type tokenSurface int
+
+const (
+	surfaceREST tokenSurface = iota
+	surfaceMCP
+)
+
 // serveTokenRequest authenticates one request by API token and runs next as
 // the token's principal.
 func (s *Server) serveTokenRequest(w http.ResponseWriter, r *http.Request, secret string,
-	next http.Handler) {
+	surface tokenSurface, next http.Handler) {
 	if !s.secureTransport(r) {
 		s.auditInsecureTokenUse(r, secret)
 		writeTokenTransportRequired(w)
@@ -189,10 +199,14 @@ func (s *Server) serveTokenRequest(w http.ResponseWriter, r *http.Request, secre
 		// A live token is rate limited before its lookup, and invalid tokens
 		// from the same address (often a shared reverse proxy) do not lock it
 		// out. The limiter learns every live token at startup and at issuance,
-		// so this holds for a token's first request too.
-		if ok, wait := s.tokenRate.allow(knownID, now); !ok {
-			writeTokenRateLimited(w, wait)
-			return
+		// so this holds for a token's first request too. /mcp has its own,
+		// tighter budget, checked once the call is on record (serveMCPCall),
+		// so no live token's call there is refused unrecorded.
+		if surface == surfaceREST {
+			if ok, wait := s.tokenRate.allow(knownID, now); !ok {
+				writeTokenRateLimited(w, wait)
+				return
+			}
 		}
 	} else if ok, wait := s.tokenFailures.allow(addr, now); !ok {
 		w.Header().Set("Retry-After", itoa(int(wait.Seconds())+1))
@@ -233,29 +247,73 @@ func (s *Server) serveTokenRequest(w http.ResponseWriter, r *http.Request, secre
 		return
 	}
 	defer s.sessions.detachToken(sess)
+	// A call on /mcp is on record as soon as its token is identified, before
+	// anything else is decided for it; if it cannot be, it is refused.
+	// refuse writes a refusal and, on /mcp, adds it to that record.
+	var mcpAudit int64
+	if surface == surfaceMCP {
+		if mcpAudit, err = s.reserveMCPCall(r, sess); err != nil {
+			writeRPCError(w, http.StatusServiceUnavailable, nil, mcpErrAuditUnavailable,
+				"the call could not be recorded, so it was not answered", nil)
+			return
+		}
+	}
+	refuse := func(outcome string, write func(http.ResponseWriter)) {
+		counted := &mcpCountingWriter{ResponseWriter: w}
+		write(counted)
+		if mcpAudit == 0 {
+			return
+		}
+		status, written := counted.status, counted.written
+		// On /mcp the gate knows what actually left: the off answer, if
+		// access went off while this call waited.
+		if gate, ok := w.(*mcpGate); ok {
+			var off bool
+			if status, written, off = gate.sent(); off {
+				outcome = "access_off"
+			}
+		}
+		s.recordMCPOutcome(r, mcpAudit, map[string]any{
+			"status": status, "outcome": outcome, "response_bytes": written,
+		})
+	}
 	// A revocation that committed after admission has already closed sess.
 	select {
 	case <-sess.done:
-		writeTokenInvalid(w)
+		refuse("token_revoked", writeTokenInvalid)
 		return
 	default:
 	}
-	if !known {
+	if !known && surface == surfaceREST {
 		if ok, wait := s.tokenRate.allow(sess.tokenID, sess.created); !ok {
 			writeTokenRateLimited(w, wait)
 			return
 		}
 	}
+	// Bookkeeping is not undone by a client that hangs up.
+	bookCtx, cancelBook := context.WithTimeout(context.WithoutCancel(r.Context()), tokenRecheckTimeout)
+	defer cancelBook()
 	if principal.Token.LastUsedAt == nil {
 		// The first use is audited; refuse rather than serve unrecorded.
-		if _, err := s.Store.MarkAPITokenFirstUse(r.Context(), sess.tokenID, sess.created,
+		if _, err := s.Store.MarkAPITokenFirstUse(bookCtx, sess.tokenID, sess.created,
 			addr, sess.forwardedFor); err != nil {
-			writeCodedErr(w, http.StatusServiceUnavailable, "token_check_failed",
-				"could not record the API token's first use")
+			refuse("first_use_unrecorded", func(w http.ResponseWriter) {
+				writeCodedErr(w, http.StatusServiceUnavailable, "token_check_failed",
+					"could not record the API token's first use")
+			})
 			return
 		}
 	} else if sess.created.Sub(time.Unix(*principal.Token.LastUsedAt, 0)) >= apiTokenTouchInterval {
-		_ = s.Store.TouchAPIToken(r.Context(), sess.tokenID, sess.created)
+		_ = s.Store.TouchAPIToken(bookCtx, sess.tokenID, sess.created)
+	}
+	cancelBook()
+	if surface == surfaceREST && sess.tokenAssistant {
+		writeCodedErr(w, http.StatusForbidden, "assistant_token",
+			"this token is for assistant access on /mcp only; the REST API does not accept it")
+		return
+	}
+	if mcpAudit != 0 {
+		r = r.WithContext(context.WithValue(r.Context(), mcpAuditKey{}, mcpAudit))
 	}
 	admission := &routerWriteAdmission{s: s, sess: sess}
 	servePrincipal(w, r.WithContext(context.WithValue(r.Context(), routerWriteCtxKey, admission)),
@@ -289,7 +347,13 @@ func (s *Server) auditInsecureTokenUse(r *http.Request, secret string) {
 		s.tokenFailures.fail(addr, now)
 		return
 	}
-	if err != nil || s.tokenInsecure.recent(principal.Token.ID, now) {
+	if err != nil {
+		return
+	}
+	// Reserved before the write, so concurrent uses of one token record it
+	// once; given back if the write fails.
+	undo, reserved := s.tokenInsecure.reserve(principal.Token.ID, now)
+	if !reserved {
 		return
 	}
 	detail := map[string]any{
@@ -305,13 +369,12 @@ func (s *Server) auditInsecureTokenUse(r *http.Request, secret string) {
 	if err := s.Store.LogEvent(ctx, store.Event{
 		Category: "audit", Severity: "warning", Event: "auth.api_token_insecure_transport", Detail: detail,
 	}); err != nil {
+		undo()
 		if s.Log != nil {
 			s.Log.Warn("could not record an API token sent over plain HTTP",
 				"token_id", principal.Token.ID, "err", err)
 		}
-		return
 	}
-	s.tokenInsecure.mark(principal.Token.ID, now)
 }
 
 // insecureTokenAudits remembers when each token's plain-HTTP use was last
@@ -322,17 +385,27 @@ type insecureTokenAudits struct {
 	last map[int64]time.Time
 }
 
-func (a *insecureTokenAudits) recent(id int64, now time.Time) bool {
+// reserve claims id's record for now unless one was made within the
+// interval. undo gives the claim back.
+func (a *insecureTokenAudits) reserve(id int64, now time.Time) (undo func(), ok bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	at, ok := a.last[id]
-	return ok && now.Sub(at) < apiTokenInsecureAuditInterval
-}
-
-func (a *insecureTokenAudits) mark(id int64, now time.Time) {
-	a.mu.Lock()
+	prev, had := a.last[id]
+	if had && now.Sub(prev) < apiTokenInsecureAuditInterval {
+		return nil, false
+	}
 	a.last[id] = now
-	a.mu.Unlock()
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.last[id].Equal(now) {
+			if had {
+				a.last[id] = prev
+			} else {
+				delete(a.last, id)
+			}
+		}
+	}, true
 }
 
 // admitToken looks a token up and registers its principal for cancellation
@@ -355,7 +428,9 @@ func (s *Server) admitToken(ctx context.Context, hash []byte, digest [sha256.Siz
 		role:        lowerRole(principal.Token.Role, principal.AccountRole),
 		peerAddress: addr, forwardedFor: forwardedFor, created: now, lastSeen: now,
 		tokenID: principal.Token.ID, tokenName: principal.Token.Name,
-		done: make(chan struct{}),
+		tokenCeiling: principal.Token.Role, tokenAssistant: principal.Token.Assistant,
+		tokenExpiresAt: principal.Token.ExpiresAt,
+		done:           make(chan struct{}),
 	}
 	s.sessions.attachToken(sess)
 	s.tokenKnown.put(digest, principal.Token.ID, principal.Token.AdminID, principal.Token.ExpiresAt)
@@ -625,9 +700,12 @@ func (s *Server) LoadAPITokens(ctx context.Context) error {
 	return nil
 }
 
-// tokenRateLimiter is a token bucket per API token.
+// tokenRateLimiter is a token bucket per API token: burst requests at once
+// and rate per second after that.
 type tokenRateLimiter struct {
 	mu      sync.Mutex
+	burst   float64
+	rate    float64
 	buckets map[int64]*tokenBucket
 }
 
@@ -636,8 +714,8 @@ type tokenBucket struct {
 	at    time.Time
 }
 
-func newTokenRateLimiter() *tokenRateLimiter {
-	return &tokenRateLimiter{buckets: map[int64]*tokenBucket{}}
+func newTokenRateLimiter(burst, rate float64) *tokenRateLimiter {
+	return &tokenRateLimiter{burst: burst, rate: rate, buckets: map[int64]*tokenBucket{}}
 }
 
 func (l *tokenRateLimiter) allow(id int64, now time.Time) (bool, time.Duration) {
@@ -645,15 +723,15 @@ func (l *tokenRateLimiter) allow(id int64, now time.Time) (bool, time.Duration) 
 	defer l.mu.Unlock()
 	b := l.buckets[id]
 	if b == nil {
-		b = &tokenBucket{level: apiTokenBurst, at: now}
+		b = &tokenBucket{level: l.burst, at: now}
 		l.buckets[id] = b
 	}
 	if elapsed := now.Sub(b.at).Seconds(); elapsed > 0 {
-		b.level = math.Min(apiTokenBurst, b.level+elapsed*apiTokenRate)
+		b.level = math.Min(l.burst, b.level+elapsed*l.rate)
 		b.at = now
 	}
 	if b.level < 1 {
-		return false, time.Duration((1 - b.level) / apiTokenRate * float64(time.Second))
+		return false, time.Duration((1 - b.level) / l.rate * float64(time.Second))
 	}
 	b.level--
 	return true, 0
@@ -670,7 +748,7 @@ func (l *tokenRateLimiter) sweep(now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for id, b := range l.buckets {
-		if b.level+now.Sub(b.at).Seconds()*apiTokenRate >= apiTokenBurst {
+		if b.level+now.Sub(b.at).Seconds()*l.rate >= l.burst {
 			delete(l.buckets, id)
 		}
 	}
@@ -688,6 +766,9 @@ type apiTokenDTO struct {
 	CreatedAt     int64             `json:"created_at"`
 	ExpiresAt     int64             `json:"expires_at"`
 	LastUsedAt    *int64            `json:"last_used_at"`
+	// Assistant marks a token for assistant access over MCP: read only,
+	// accepted on /mcp, refused on the REST API.
+	Assistant bool `json:"assistant"`
 }
 
 func apiTokenResponse(token *store.APIToken) apiTokenDTO {
@@ -695,6 +776,7 @@ func apiTokenResponse(token *store.APIToken) apiTokenDTO {
 		ID: token.ID, Name: token.Name, Role: token.Role, RoleLabel: roleLabel(token.Role),
 		OwnerAdminID: token.AdminID, OwnerUsername: token.OwnerUsername,
 		CreatedAt: token.CreatedAt, ExpiresAt: token.ExpiresAt, LastUsedAt: token.LastUsedAt,
+		Assistant: token.Assistant,
 	}
 }
 
@@ -719,6 +801,9 @@ type createAPITokenRequest struct {
 	Name string            `json:"name"`
 	Role store.AccountRole `json:"role"`
 	Days int               `json:"expires_in_days"`
+	// Assistant makes a token for assistant access over MCP. Its ceiling is
+	// viewer and cannot be raised.
+	Assistant bool `json:"assistant"`
 }
 
 // handleCreateAPIToken returns the secret in this response and never again;
@@ -746,6 +831,11 @@ func (s *Server) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 			"a token's role must be viewer, operator or admin")
 		return
 	}
+	if req.Assistant && req.Role != store.RoleViewer {
+		writeCodedErr(w, http.StatusBadRequest, "invalid_role",
+			"an assistant token is read only; its role must be viewer")
+		return
+	}
 	if req.Days == 0 {
 		req.Days = apiTokenDefaultDays
 	}
@@ -764,7 +854,7 @@ func (s *Server) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 	expires := time.Now().Add(time.Duration(req.Days) * 24 * time.Hour)
 	unfence := s.fenceTokenRevocation()
 	token, err := s.Store.CreateAPIToken(r.Context(), accountActor(sess, r), s.sessions.reauthCredential(sess),
-		name, req.Role, hash, expires)
+		name, req.Role, req.Assistant, hash, expires)
 	if err == nil {
 		// Known from its first request on, so the address throttle never
 		// stands between a new token and its owner.
@@ -798,6 +888,7 @@ func (s *Server) handleRevokeAPIToken(w http.ResponseWriter, r *http.Request) {
 	s.tokenKnown.forgetID(id)
 	unfence()
 	s.tokenRate.forget(id)
+	s.mcpRate.forget(id)
 	writeJSON(w, http.StatusOK, map[string]any{"token": apiTokenResponse(token)})
 }
 

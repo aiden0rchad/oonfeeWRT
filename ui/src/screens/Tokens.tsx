@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 import { ApiError, api } from '../lib/api'
-import type { APIToken, APITokenCreated, APITokenRole, APITokensResponse } from '../lib/api'
+import type { APIToken, APITokenCreated, APITokenRole, APITokensResponse, MCPAccess } from '../lib/api'
 import { Age } from '../components/Quantity'
 import { DataGrid } from '../components/DataGrid'
 import type { Column } from '../components/DataGrid'
@@ -12,7 +12,7 @@ import { Banner, Button, Field, Notice, Status } from '../components/ui'
 import './Accounts.css'
 
 type PendingOperation =
-  | { type: 'create'; name: string; role: APITokenRole; days: number }
+  | { type: 'create'; name: string; role: APITokenRole; days: number; assistant: boolean }
   | { type: 'revoke'; id: number; name: string }
 
 const ROLES: { value: APITokenRole; label: string; description: string }[] = [
@@ -31,6 +31,11 @@ function expired(token: APIToken) {
   return token.expires_at * 1000 <= Date.now()
 }
 
+/** An assistant token's role is fixed at read only; the label says what it is for as well. */
+function tokenRoleLabel(token: APIToken) {
+  return token.assistant ? 'Assistant · read only' : token.role_label
+}
+
 /** What Settings hands its section list while the secret shows: `leave` switches section once the owner lets go of it. */
 export type LeaveGuard = (leave: () => void) => void
 
@@ -38,6 +43,9 @@ export type LeaveGuard = (leave: () => void) => void
  * Settings, API tokens (owner only): credentials for scripts and integrations. A new token is read only unless the
  * owner raises it; the secret is shown once, in the response that created it, and the controller keeps only a digest.
  * Creating and revoking keep the step-up password confirmation the controller asks for (HTTP 428).
+ *
+ * Assistant access (D29) sits above the list: the owner's on/off setting for the read-only MCP endpoint, with the
+ * controller's own words for what an assistant can read, and assistant tokens are created from the same form.
  */
 export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | null) => void } = {}) {
   const mode = usePanelMode()
@@ -50,6 +58,16 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
   const [name, setName] = useState('')
   const [role, setRole] = useState<APITokenRole>('viewer')
   const [days, setDays] = useState(90)
+  const [assistant, setAssistant] = useState(false)
+  // The assistant access setting, the change being confirmed (null when none), and its own messages.
+  const [mcp, setMCP] = useState<MCPAccess | null>(null)
+  const [mcpError, setMCPError] = useState('')
+  const [mcpTarget, setMCPTarget] = useState<boolean | null>(null)
+  const [mcpPassword, setMCPPassword] = useState('')
+  const [mcpNotice, setMCPNotice] = useState('')
+  const mcpConsequence = useId()
+  // Whether the latest token-list request failed: a list kept from before is not a count to promise anything on.
+  const [listFailed, setListFailed] = useState(false)
   const [created, setCreated] = useState<APITokenCreated | null>(null)
   // 'copied', 'blocked' (the browser refused the clipboard) or ''.
   const [copy, setCopy] = useState<'' | 'copied' | 'blocked'>('')
@@ -60,6 +78,10 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
   const reauthField = useRef<HTMLInputElement>(null)
   const secretField = useRef<HTMLInputElement>(null)
   const secretHeading = useRef<HTMLSpanElement>(null)
+  const mcpToggle = useRef<HTMLButtonElement>(null)
+  const mcpPasswordField = useRef<HTMLInputElement>(null)
+  // Where the keyboard goes once the assistant access form has re-rendered: back to the toggle, or the password.
+  const mcpFocusNext = useRef<'toggle' | 'password' | null>(null)
   const [confirmRevoke, setConfirmRevoke] = useState(false)
   const [pending, setPending] = useState<PendingOperation | null>(null)
   const [reauthenticated, setReauthenticated] = useState(false)
@@ -72,11 +94,20 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
   const [clock, setClock] = useState(0)
 
   const refresh = useCallback(async () => {
-    try {
-      setListing(await api.apiTokens())
+    const [tokens, access] = await Promise.allSettled([api.apiTokens(), api.mcpAccess()])
+    if (tokens.status === 'fulfilled') {
+      setListing(tokens.value)
+      setListFailed(false)
       setError('')
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+    } else {
+      setListFailed(true)
+      setError(tokens.reason instanceof Error ? tokens.reason.message : String(tokens.reason))
+    }
+    if (access.status === 'fulfilled') {
+      setMCP(access.value)
+      setMCPError('')
+    } else {
+      setMCPError(access.reason instanceof Error ? access.reason.message : String(access.reason))
     }
   }, [])
 
@@ -126,6 +157,14 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
   }, [pending, reauthenticated])
 
   useEffect(() => {
+    const next = mcpFocusNext.current
+    if (!next || busy !== '') return
+    mcpFocusNext.current = null
+    if (next === 'toggle') mcpToggle.current?.focus()
+    else mcpPasswordField.current?.focus()
+  })
+
+  useEffect(() => {
     const now = Date.now()
     const next = Math.min(...(listing?.tokens ?? []).map((item) => item.expires_at * 1000).filter((ms) => ms > now))
     if (!Number.isFinite(next)) return
@@ -139,11 +178,12 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
     setNotice('')
     try {
       if (operation.type === 'create') {
-        setCreated(await api.createAPIToken(operation.name, operation.role, operation.days))
+        setCreated(await api.createAPIToken(operation.name, operation.role, operation.days, operation.assistant))
         setCopy('')
         setDiscard(null)
         setName('')
         setRole('viewer')
+        setAssistant(false)
       } else {
         await api.revokeAPIToken(operation.id)
         setConfirmRevoke(false)
@@ -178,6 +218,34 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setReauthPassword('')
+      setBusy('')
+    }
+  }
+
+  /** Turning assistant access on or off: the password first, then the change, as the private ntfy setting does. */
+  async function changeAssistantAccess(event: React.FormEvent) {
+    event.preventDefault()
+    if (mcpTarget == null) return
+    const enabled = mcpTarget
+    setBusy('mcp')
+    setMCPError('')
+    setMCPNotice('')
+    try {
+      await api.reauthenticate(mcpPassword)
+      const result = await api.setMCPAccess(enabled)
+      setMCP(result)
+      setMCPTarget(null)
+      mcpFocusNext.current = 'toggle'
+      setMCPNotice(!result.changed
+        ? `Assistant access was already ${enabled ? 'on' : 'off'}. Nothing was changed.`
+        : enabled
+          ? 'Assistant access is on. Only assistant tokens are accepted, and the controller records every read an assistant makes.'
+          : 'Assistant access is off. The controller no longer answers on /mcp; assistant tokens stay until you revoke them.')
+    } catch (cause) {
+      setMCPError(cause instanceof Error ? cause.message : String(cause))
+      mcpFocusNext.current = 'password'
+    } finally {
+      setMCPPassword('')
       setBusy('')
     }
   }
@@ -228,6 +296,7 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
     if (next === 'new') {
       setName('')
       setRole('viewer')
+      setAssistant(false)
       setDays(listing?.default_days ?? 90)
     }
     setOpen(next)
@@ -246,6 +315,8 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
   }
 
   const tokens = listing?.tokens ?? []
+  const liveAssistantTokens = tokens.filter((item) => item.assistant && !expired(item)).length
+  const countKnown = listing != null && !listFailed
   const token = typeof open === 'number' ? tokens.find((item) => item.id === open) : undefined
   const messages = <>
     {error && <div role="alert"><Banner tone="critical">{error}</Banner></div>}
@@ -266,7 +337,7 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
       render: (item) => <strong data-token={item.id}>{item.name}</strong>,
       sortBy: (item) => item.name.toLocaleLowerCase(),
     },
-    { key: 'role', header: 'Role', width: 140, render: (item) => item.role_label, sortBy: (item) => item.role_label },
+    { key: 'role', header: 'Role', width: 170, render: tokenRoleLabel, sortBy: tokenRoleLabel },
     {
       key: 'state',
       header: 'State',
@@ -286,15 +357,75 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
     },
   ]
 
-  if (!listing && !error) return <div role="status">Loading API tokens…</div>
+  if (!listing && !listFailed && !error) return <div role="status">Loading API tokens…</div>
 
   return (
     <div className="settings-sections">
       <Group
-        title={`API tokens · ${tokens.length}`}
+        title="Assistant access (MCP)"
+        anchor="assistant-access"
+        description={<>
+          Lets an AI assistant read a summary of this network over the Model Context Protocol, with an assistant token.
+          Off by default.{' '}
+          <Why label="Why? About assistant access" title="What an assistant token can reach">
+            An assistant token only reads, and only on <code>/mcp</code>: the REST API refuses it, and <code>/mcp</code>{' '}
+            refuses every other token, including read-only script tokens. While this is off, <code>/mcp</code> answers
+            like an address the controller does not serve, even a call already under way. Turning it on or off, and
+            creating or revoking an assistant token, is recorded in the audit log, and the controller records every read
+            an assistant makes.
+          </Why>
+        </>}
+      >
+        {mcpError && <div role="alert"><Banner tone="critical">{mcpError}</Banner></div>}
+        {!mcp && mcpError && <div className="account-actions">
+          <Button disabled={busy !== ''} onClick={() => void refresh()}>Retry</Button>
+        </div>}
+        {mcpNotice && <div role="status"><Banner tone="accent">{mcpNotice}</Banner></div>}
+        {mcp && <>
+          <PropList>
+            <PropRow label="Setting">{mcp.enabled ? 'On' : 'Off (default)'}</PropRow>
+            {mcp.changed_at != null && <PropRow label="Last changed">{`${dateTime(mcp.changed_at)}${mcp.changed_by ? ` by ${mcp.changed_by}` : ''}`}</PropRow>}
+            <PropRow label="Address">{mcp.enabled ? <code>{window.location.origin}{mcp.endpoint}</code> : 'MCP address unavailable while access is off'}</PropRow>
+            <PropRow label="Assistant tokens">{countKnown ? (liveAssistantTokens > 0 ? `${liveAssistantTokens} unexpired` : 'None found at last check') : <>
+              Count unavailable: the token list did not load.{' '}
+              <Button disabled={busy !== ''} onClick={() => void refresh()}>Retry</Button>
+            </>}</PropRow>
+          </PropList>
+          <h3 className="account-action-title">What an assistant will see</h3>
+          <p className="account-help"><strong>{mcp.disclosure}</strong></p>
+          <ul className="mcp-sees">
+            {mcp.tools.map((tool) => <li key={tool.name}><strong>{tool.title}:</strong> {tool.sees}</li>)}
+          </ul>
+          <p className="account-help">{mcp.caveat}</p>
+          {mcpTarget == null ? <div className="account-actions">
+            <Button ref={mcpToggle} disabled={busy !== '' || Boolean(pending) || Boolean(created)}
+              onClick={() => { setMCPTarget(!mcp.enabled); setMCPNotice(''); setMCPError(''); mcpFocusNext.current = 'password' }}>
+              {mcp.enabled ? 'Turn assistant access off' : 'Turn assistant access on'}
+            </Button>
+          </div> : <form className="account-form" onSubmit={(event) => void changeAssistantAccess(event)}>
+            <p className="account-help" id={mcpConsequence}>{!mcpTarget
+              ? 'Turning assistant access off makes the controller stop answering on /mcp at once. Assistant tokens stay until you revoke them.'
+              : !countKnown
+                ? 'The token list did not load. Turning this on lets any unexpired assistant token read immediately: check the list before you continue.'
+                : 'Turning this on lets any unexpired assistant token read immediately. Review assistant tokens in the list below before you continue.'}</p>
+            <Field ref={mcpPasswordField} label="Current password" type="password" value={mcpPassword} autoComplete="current-password" required
+              aria-describedby={mcpConsequence}
+              disabled={busy !== ''} onChange={(event) => setMCPPassword(event.target.value)} />
+            <div className="account-actions">
+              <Button type="submit" kind="primary" disabled={busy !== '' || !mcpPassword}>
+                {busy === 'mcp' ? 'Saving…' : mcpTarget ? 'Confirm: turn assistant access on' : 'Confirm: turn assistant access off'}
+              </Button>
+              <Button disabled={busy !== ''} onClick={() => { setMCPTarget(null); setMCPPassword(''); mcpFocusNext.current = 'toggle' }}>Cancel</Button>
+            </div>
+          </form>}
+        </>}
+      </Group>
+
+      <Group
+        title={countKnown ? `API tokens · ${tokens.length}` : 'API tokens'}
         anchor="tokens-list"
         description={<>
-          Credentials for scripts and integrations, sent as <code>Authorization: Bearer</code>.{' '}
+          Credentials for scripts and integrations, and for assistants, sent as <code>Authorization: Bearer</code>.{' '}
           <Why label="Why? About API tokens" title="What a token can reach">
             A token acts with the role chosen here and never above its owner's own role. Anything that asks for your
             password, and account, backup, restore and token administration, refuses every token. Changing, disabling
@@ -310,11 +441,13 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
           rows={tokens}
           rowKey={(item) => String(item.id)}
           columns={columns}
-          list={{ state: 'state', facts: [{ header: 'Role, expiry and last use', wide: true, render: (item) => expired(item)
-            ? <>{item.role_label} · expired {calendarDay(item.expires_at)}</>
-            : <>{item.role_label} · until {calendarDay(item.expires_at)} · {item.last_used_at ? <>used <Age seconds={item.last_used_at} /></> : 'never used'}</> }] }}
+          list={{ state: 'state', facts: [{ header: 'Role, expiry and last use', wide: true, render: (item) => <span className="token-fact">{expired(item)
+            ? <>{tokenRoleLabel(item)} · expired {calendarDay(item.expires_at)}</>
+            : <>{tokenRoleLabel(item)} · until {calendarDay(item.expires_at)} · {item.last_used_at ? <>used <Age seconds={item.last_used_at} /></> : 'never used'}</>}</span> }] }}
+          rowsWrap={(item) => `${item.name}|${tokenRoleLabel(item)}|${item.expires_at}|${item.last_used_at ?? ''}`}
           listWhenCramped
-          empty="No API tokens. Nothing can sign in without a browser session."
+          empty={listFailed ? 'The token list did not load.' : 'No API tokens. Nothing can sign in without a browser session.'}
+          emptyAction={listFailed ? <Button disabled={busy !== ''} onClick={() => void refresh()}>Retry</Button> : undefined}
           onRowClick={(item) => { if (busy === '' && !pending && !created && open !== item.id) openPanel(item.id) }}
           panel={{
             key: token ? String(token.id) : null,
@@ -370,14 +503,30 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
                 {copy === 'copied' && 'Token copied to the clipboard.'}
                 {copy === 'blocked' && 'The browser did not allow copying. The whole token is selected: press Ctrl+C (⌘C on a Mac), or touch and hold it and choose Copy. If you have moved away from it, select the token field again first.'}
               </p>
-              <p className="account-help">Send it in this header. It acts as {created.token.role_label.toLowerCase()} until {dateTime(created.token.expires_at)}.</p>
-              <code className="token-header">Authorization: Bearer &lt;token&gt;</code>
+              {created.token.assistant ? <>
+                <p className="account-help">
+                  In the assistant&rsquo;s MCP server settings, choose the Streamable HTTP transport, enter this address,
+                  and paste the token into its bearer-token field. A client that asks for a header takes the line below.
+                  Never paste the token into a conversation. It reads as read only until {dateTime(created.token.expires_at)},
+                  and only while assistant access is on{mcp && !mcp.enabled ? ' (it is off now)' : ''}.
+                </p>
+                <code className="token-header">{window.location.origin}/mcp</code>
+                <code className="token-header">Authorization: Bearer &lt;token&gt;</code>
+                {window.location.protocol !== 'https:' && <p className="account-help">
+                  This page is on plain HTTP, so the token is accepted only from the controller host itself. An assistant
+                  on another machine needs the controller&rsquo;s HTTPS address, for example through a reverse proxy.
+                </p>}
+              </> : <>
+                <p className="account-help">Send it in this header. It acts as {created.token.role_label.toLowerCase()} until {dateTime(created.token.expires_at)}.</p>
+                <code className="token-header">Authorization: Bearer &lt;token&gt;</code>
+              </>}
             </div>
           </PanelSection> : <>
             {reauth}
             {pending?.type === 'create' ? <PanelSection title="Token to create">
               <PropList>
                 <PropRow label="Name">{pending.name}</PropRow>
+                <PropRow label="For">{pending.assistant ? 'Assistant' : 'Script or integration'}</PropRow>
                 <PropRow label="Role">{ROLES.find((item) => item.value === pending.role)?.label}</PropRow>
                 <PropRow label="Expires after">{pending.days} days</PropRow>
               </PropList>
@@ -386,15 +535,22 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
               className="account-form"
               onSubmit={(event) => {
                 event.preventDefault()
-                if (!pending) void run({ type: 'create', name: name.trim(), role, days })
+                if (!pending) void run({ type: 'create', name: name.trim(), role: assistant ? 'viewer' : role, days, assistant })
               }}
             >
               <Field label="Name" value={name} maxLength={64} autoComplete="off" required
                 disabled={busy !== ''} onChange={(event) => setName(event.target.value)} />
-              <Picker label="Role" value={role} disabled={busy !== ''}
-                options={ROLES.map((item) => ({ value: item.value, label: item.label }))}
-                description={<>{ROLES.find((item) => item.value === role)?.description} A token never acts above your own role.</>}
-                onChange={(value) => setRole(value as APITokenRole)} />
+              <Picker label="For" value={assistant ? 'assistant' : 'script'} disabled={busy !== ''}
+                options={[{ value: 'script', label: 'Script or integration' }, { value: 'assistant', label: 'Assistant' }]}
+                description={assistant
+                  ? 'For an AI assistant over MCP. Read only, accepted only on /mcp while assistant access is on. The REST API refuses it.'
+                  : 'Used with the REST API. Assistant access refuses it.'}
+                onChange={(value) => setAssistant(value === 'assistant')} />
+              {assistant ? <p className="account-help">Role: read only. An assistant token cannot be raised.</p>
+                : <Picker label="Role" value={role} disabled={busy !== ''}
+                  options={ROLES.map((item) => ({ value: item.value, label: item.label }))}
+                  description={<>{ROLES.find((item) => item.value === role)?.description} A token never acts above your own role.</>}
+                  onChange={(value) => setRole(value as APITokenRole)} />}
               <Picker label="Expires after" value={String(days)} disabled={busy !== ''}
                 options={EXPIRY_DAYS.filter((value) => value <= (listing?.max_days ?? 365)).map((value) => ({ value: String(value), label: `${value} days` }))}
                 description="Every token expires. Create a new one before then."
@@ -405,12 +561,13 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
       )}
       {token && (
         <TokenPanelFrame key={token.id} name={token.name} rowID={token.id} onClose={() => closePanel()}
-          meta={<><span>{token.role_label}</span><span>{expired(token) ? 'Expired' : 'Active'}</span></>}>
+          meta={<><span>{tokenRoleLabel(token)}</span><span>{expired(token) ? 'Expired' : 'Active'}</span></>}>
           {messages}
           {reauth}
           <PanelSection title="Token">
             <PropList>
-              <PropRow label="Role">{token.role_label}</PropRow>
+              <PropRow label="Role">{tokenRoleLabel(token)}</PropRow>
+              <PropRow label="For">{token.assistant ? 'An AI assistant, on /mcp only' : 'Scripts and integrations, on the REST API'}</PropRow>
               <PropRow label="Created by">{token.owner_username}</PropRow>
               <PropRow label="Created">{dateTime(token.created_at)}</PropRow>
               <PropRow label="Expires">{dateTime(token.expires_at)}{expired(token) && ' (expired)'}</PropRow>
@@ -422,7 +579,9 @@ export function Tokens({ onLeaveGuard }: { onLeaveGuard?: (guard: LeaveGuard | n
               tone="critical"
               component="Token revocation"
               summary={`Revoke “${token.name}”?`}
-              details="Revocation is permanent. New requests using this token are rejected at once and requests still running are stopped. A router apply stops before its next router: a router already being written finishes its own confirm or rollback, and routers it already changed keep the change."
+              details={token.assistant
+                ? 'Revoking this token is permanent. The assistant loses access immediately. Any MCP request still running is stopped.'
+                : 'Revocation is permanent. New requests using this token are rejected at once and requests still running are stopped. A router apply stops before its next router: a router already being written finishes its own confirm or rollback, and routers it already changed keep the change.'}
               defaultOpen
               alwaysOpen
               actions={<>

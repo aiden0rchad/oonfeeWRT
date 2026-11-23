@@ -213,6 +213,8 @@ Use an API token for a script or integration instead of sharing an account passw
 
 Send it as `Authorization: Bearer <token>`, over HTTPS or from the controller host itself; the controller refuses tokens sent over plain HTTP from another machine, and refuses to create one over it. A live token that arrives over plain HTTP is recorded as an `auth.api_token_insecure_transport` audit event; revoke it, since its secret crossed the network in the clear. A token never acts above its owner's current role and cannot reach any route that asks for a password confirmation. To withdraw one, open it from the list and select **Revoke**; anything using it is refused from its next request, and an apply it started stops before its next router. Changing, disabling or deleting the owning account, or changing its password, revokes all of that account's tokens. See [Permissions](../concepts/permissions.md#api-tokens) for the full boundary.
 
+To let an AI assistant read a summary of the network, create the token with **For** set to **Assistant** after turning on assistant access. Read [Assistant access](../guide/assistant-access.md) first: it lists what an assistant can see, all of which goes to the assistant's provider.
+
 ## Authentication protections
 
 - Session cookie: `HttpOnly`, `SameSite=Strict`, and `Secure` when the request is HTTPS or the trusted proxy reports `X-Forwarded-Proto: https`.

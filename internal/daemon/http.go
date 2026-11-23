@@ -89,8 +89,16 @@ func (d *Daemon) routes() (http.Handler, error) {
 		d.Track(dev)
 	}
 	d.api.Park = d.Park
-	mux.Handle("/api/v1/", d.api.Routes())
-	d.mountUI(mux)
+	apiHandler := d.api.Routes()
+	mux.Handle("/api/v1/", apiHandler)
+	// The web app answers every address the controller does not otherwise
+	// serve. /mcp answers through it too while assistant access is off (D29),
+	// so an off /mcp looks exactly like any unserved address.
+	app := http.NewServeMux()
+	d.mountUI(app)
+	d.api.MCPOff = app
+	mux.Handle("/mcp", apiHandler)
+	mux.Handle("/", app)
 	return securityHeaders(mux), nil
 }
 

@@ -38,7 +38,8 @@ It contains sensitive controller state, including account password hashes, confi
 
 In v0.1.8, alert configuration/history and encrypted integration
 configuration are also database state. From schema 33, so are the site's
-shared topology arrangement and its operator pins. A topology arrangement still
+shared topology arrangement and its operator pins, and from schema 34 the
+[assistant access](../guide/assistant-access.md) setting. A topology arrangement still
 kept only in a browser from before schema 33, theme/navigation preferences, and
 downloaded report CSVs are **not** included.
 The optional router helper, its manual read grant, router configuration backup,

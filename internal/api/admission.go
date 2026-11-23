@@ -386,6 +386,10 @@ func (s *Server) admitRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		done, ok := s.requests.begin()
 		if !ok {
+			if r.URL.Path == "/mcp" {
+				s.serveMCPShutdown(w, r)
+				return
+			}
 			writeErr(w, http.StatusServiceUnavailable, shutdownNoWrite)
 			return
 		}

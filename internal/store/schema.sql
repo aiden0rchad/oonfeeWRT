@@ -401,6 +401,19 @@ CREATE TABLE IF NOT EXISTS topology_pins (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS topology_pins_child ON topology_pins(child_node);
 
+-- Assistant access over MCP (migration v34, D29). No row in mcp_settings
+-- means off. mcp_tokens marks API tokens usable only on /mcp; a revoked or
+-- purged token takes its row with it. Keep in step with schema_v34.go.
+CREATE TABLE IF NOT EXISTS mcp_settings (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
+);
+CREATE TABLE IF NOT EXISTS mcp_tokens (
+ token_id INTEGER NOT NULL PRIMARY KEY REFERENCES api_tokens(id) ON DELETE CASCADE
+) WITHOUT ROWID;
+
 -- ===== explicit RF scans =====
 -- radio_key is the UCI wifi-device section (radio0, radio1, ...), never a
 -- runtime phy/interface. Scans are operator-triggered; no schedule lives here.
