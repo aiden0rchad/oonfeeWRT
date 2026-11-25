@@ -1,7 +1,8 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { MouseEvent, ReactNode, RefObject } from 'react'
-import { api } from '../lib/api'
+import { ApiError, api } from '../lib/api'
 import type {
+  AccountRole,
   Dashboard as DashboardData,
   DashboardAccessPoint,
   DashboardMetric,
@@ -37,8 +38,11 @@ import { axisCeiling, reachCells, seriesPaths, slotTimes, slotValues } from '../
 import { evidenceStale, REFRESH_MS } from '../lib/dashboardEvidence'
 import './Dashboard.css'
 import {
-  contractedFor, jobTime, measuredFor, planComparison, planRate, SPEED_CAVEAT, SPEED_HISTORY_ANCHOR, vantageOf,
+  comparesWithPlan, contractedFor, jobTime, measuredFor, notComparedReason, planComparison, planRate, SPEED_CAVEAT,
+  SPEED_HISTORY_ANCHOR, sourceLabel, sourceOf, sourcesOf, vantageOf,
 } from '../lib/speedtest'
+import { SpeedTestProvider } from './SpeedTestProvider'
+import { SpeedSourcePicker } from '../components/SpeedSourcePicker'
 
 /** The screens the dashboard can send the reader to. */
 export type DashboardTarget = 'devices' | 'clients' | 'topology' | 'alerts' | 'logs' | 'statistics'
@@ -1041,7 +1045,7 @@ function SpeedTestRateBar({
         )}
         {available && (
           <span className="speedtest-bar-tooltip" id={tooltipID} role="tooltip">
-            {label} <Quantity text={rate(value * 1_000_000)} /> · {time} · {job.provider} · {vantageOf(job.provenance)}
+            {label} <Quantity text={rate(value * 1_000_000)} /> · {time} · {sourceLabel(sourceOf(job))} · {vantageOf(job.provenance)}
           </span>
         )}
       </span>
@@ -1072,15 +1076,23 @@ function SpeedTestResponsiveness({ job }: { job: SpeedTestJob }) {
 /**
  * The three newest past attempts, as bars on one shared zero-based scale or as
  * a table of exact results. The controller keeps 500 (D21); the full history,
- * read against the plan, is in Statistics.
+ * read against the plan, is in Statistics. The bars show one provider and
+ * server at a time (the newest completed test's unless the reader picks
+ * another), and the scale is of those bars only, so a result against another
+ * server never sits on the same scale; the table lists every attempt.
  */
 export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
   const [view, setView] = useState<'chart' | 'table'>('chart')
-  const charted = jobs.filter((job) => job.state === 'completed' && (
+  const [chosenSource, setChosenSource] = useState<string | null>(null)
+  const completed = jobs.filter((job) => job.state === 'completed' && (
     validTestValue(job.download_mbps) || validTestValue(job.upload_mbps)
   ))
-  const uncharted = jobs.filter((job) => !charted.includes(job))
+  const sources = sourcesOf(completed)
+  const source = sources.find((item) => item.key === chosenSource) ?? sources[0]
+  const charted = source ? completed.filter((job) => sourceOf(job).key === source.key) : []
+  const uncharted = jobs.filter((job) => !completed.includes(job))
   const scale = speedTestScale(charted)
+  const mixed = sources.length > 1
 
   return (
     <div className="speedtest-history">
@@ -1088,6 +1100,12 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
         <div>
           <div className="speedtest-history-heading">Recent performance</div>
           <div className="dash-note">The three newest attempts</div>
+          {mixed && view === 'chart' && (
+            <div className="dash-note">
+              These ran against {sources.length} providers or servers. The chart shows one at a time and never puts
+              them on one scale; Table lists every attempt.
+            </div>
+          )}
         </div>
         <div className="speedtest-view-toggle" role="group" aria-label="Speed test history view">
           <Button aria-pressed={view === 'chart'} kind={view === 'chart' ? 'primary' : 'default'} onClick={() => setView('chart')}>
@@ -1099,6 +1117,9 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
         </div>
       </div>
 
+      {view === 'chart' && mixed && source && (
+        <SpeedSourcePicker sources={sources} completed={completed} value={source.key} onChange={setChosenSource} />
+      )}
       {view === 'chart' ? (
         charted.length === 0 ? (
           <div className="dash-empty" role="img" aria-label="No completed speed tests have chartable throughput results">
@@ -1107,7 +1128,7 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
         ) : (
           <figure
             className="speedtest-chart"
-            aria-label={`Throughput history for ${charted.length} completed test${charted.length === 1 ? '' : 's'}, shared scale zero to ${rate(scale * 1_000_000)}`}
+            aria-label={`Throughput history for ${charted.length} completed test${charted.length === 1 ? '' : 's'}${source ? ` against ${sourceLabel(source)}` : ''}, shared scale zero to ${rate(scale * 1_000_000)}`}
           >
             <div className="speedtest-chart-legend" aria-label="Throughput series legend">
               <span><i data-series="download" aria-hidden />Download</span>
@@ -1123,7 +1144,7 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
                   {/* The exact time is printed, not left to the bar tooltip, which needs hover or focus on a 12 px track. */}
                   <header>
                     <strong><time dateTime={new Date(jobTime(job)).toISOString()}>{dateTimeMs(jobTime(job), { seconds: true })}</time></strong>
-                    <span>{job.provider} · {job.method}</span>
+                    <span>{sourceLabel(sourceOf(job))} · {job.method}</span>
                   </header>
                   <div className="dash-note">{vantageOf(job.provenance)}</div>
                   <SpeedTestRateBar job={job} label="Download" series="download" value={job.download_mbps} scale={scale} />
@@ -1160,7 +1181,7 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
                       {dateTimeMs(jobTime(job), { seconds: true })}
                     </time>
                     <small>{vantageOf(job.provenance)}</small>
-                    <small>{job.provider} · {job.method}</small>
+                    <small>{sourceLabel(sourceOf(job))} · {job.method}</small>
                   </th>
                   <td role="cell" className="speedtest-table-state">{job.state}{job.error ? <small>{job.error}</small> : null}</td>
                   <td role="cell" className="num" data-label="Download"><Quantity text={formatTestRate(job.download_mbps)} /></td>
@@ -1179,7 +1200,9 @@ export function SpeedTestHistory({ jobs }: { jobs: SpeedTestJob[] }) {
       {view === 'chart' && uncharted.map((job) => (
         <div className="speedtest-uncharted" key={job.id}>
           <Status value={job.state} />
-          <span>{job.error || 'Throughput result unavailable'} · <Age ms={jobTime(job)} /> · {vantageOf(job.provenance)}</span>
+          <span>
+            {job.error || 'Throughput result unavailable'} · <Age ms={jobTime(job)} /> · {vantageOf(job.provenance)}, against {sourceLabel(sourceOf(job))}
+          </span>
         </div>
       ))}
     </div>
@@ -1311,7 +1334,7 @@ function SpeedTestImpact({
         <dl className="speedtest-plan">
           <div><dt>Vantage point</dt><dd>{disclosure?.vantage_point ? speedTestProvenance(disclosure.vantage_point) : 'Unavailable'}</dd></div>
           <div><dt>Provider</dt><dd>{plan?.provider || 'Unavailable'}</dd></div>
-          <div><dt>Provider origin</dt><dd>{plan?.endpoint || 'Unavailable'}</dd></div>
+          <div><dt>Server</dt><dd>{plan?.endpoint || 'Unavailable'}</dd></div>
           <div><dt>Method</dt><dd>{plan?.method || 'Unavailable'}</dd></div>
           <div><dt>Data</dt><dd>{data}</dd></div>
           <div><dt>Duration</dt><dd>{duration}</dd></div>
@@ -1321,7 +1344,7 @@ function SpeedTestImpact({
           <div><dt>Router changes</dt><dd><code>{typeof disclosure?.router_changes === 'boolean' ? String(disclosure.router_changes) : 'Unavailable'}</code></dd></div>
         </dl>
         <p>{disclosure?.saturation_warning || 'Connection-impact disclosure unavailable.'}</p>
-        <p>{disclosure?.privacy || 'Public-IP disclosure unavailable.'}</p>
+        <p>{disclosure?.privacy || 'Privacy disclosure unavailable.'}</p>
         <p className="dash-note">
           Selecting Run speed test acknowledges this data use and possible temporary saturation.
         </p>
@@ -1351,7 +1374,7 @@ function LastSpeedTest({ job, completed, planNow, alert }: {
     return (
       <>
         <p className="dash-speed-result">
-          Last test {dateTimeMs(jobTime(job))} did not complete{job.error ? `: ${job.error}` : ''}. {vantageOf(job.provenance)}.
+          Last test {dateTimeMs(jobTime(job))} did not complete{job.error ? `: ${job.error}` : ''}. {vantageOf(job.provenance)}, against {sourceLabel(sourceOf(job))}.
         </p>
         {completed
           ? <CompletedSpeedTest job={completed} planNow={planNow} alert={alert} lead="Latest completed test" skipped={job} />
@@ -1370,9 +1393,10 @@ function CompletedSpeedTest({ job, planNow, alert, lead, skipped }: {
   /** A newer attempt that did not complete, which the alert skipped. */
   skipped?: SpeedTestJob
 }) {
+  const comparable = comparesWithPlan(job)
   const comparisons = (['download', 'upload'] as const).map((direction) => {
     const value = measuredFor(job, direction)
-    return validTestValue(value) ? planComparison(value, contractedFor(job, direction)) : null
+    return comparable && validTestValue(value) ? planComparison(value, contractedFor(job, direction)) : null
   })
   const figure = (direction: 'download' | 'upload', comparison: string | null) => {
     const value = measuredFor(job, direction)
@@ -1387,7 +1411,11 @@ function CompletedSpeedTest({ job, planNow, alert, lead, skipped }: {
   const ranUnder = job.contracted_plan_revision
   const ranWithPlan = planRate(job.contracted_download_mbps) || planRate(job.contracted_upload_mbps)
   const setNow = planNow != null && (planRate(planNow.download_mbps) || planRate(planNow.upload_mbps))
-  const evidence = ranUnder == null ? null
+  const evidence = !comparable
+    ? (job.provider === 'LibreSpeed'
+      ? 'This test ran against the Owner’s own LibreSpeed server, which may be on this network, so it is not compared with the internet plan and the below-plan alert does not use it.'
+      : `${notComparedReason(job)}, and the below-plan alert does not use it.`)
+    : ranUnder == null ? null
     : !setNow ? (ranWithPlan
       ? 'The plan has been cleared since this test; its shares are of the plan it ran under. Set a plan and run a new test to check the below-plan alert.'
       : 'No internet plan is set. Set one in Settings → Site, then run a test to check the below-plan alert.')
@@ -1402,7 +1430,7 @@ function CompletedSpeedTest({ job, planNow, alert, lead, skipped }: {
     <>
       <p className="dash-speed-result">
         {lead} {at}: {figure('download', comparisons[0])} down, {figure('upload', comparisons[1])} up.{' '}
-        {vantageOf(job.provenance)}.
+        {vantageOf(job.provenance)}, against {sourceLabel(sourceOf(job))}.
       </p>
       {evidence && <p className="dash-note">{evidence}</p>}
       {comparisons.some(Boolean) && <p className="dash-note dash-speed-caveat">{SPEED_CAVEAT}</p>}
@@ -1410,7 +1438,18 @@ function CompletedSpeedTest({ job, planNow, alert, lead, skipped }: {
   )
 }
 
-function SpeedTest({ onNavigate }: { onNavigate: (target: DashboardTarget) => void }) {
+function SpeedTest({ onNavigate, role }: { onNavigate: (target: DashboardTarget) => void; role: AccountRole | undefined }) {
+  const owner = role === 'owner'
+  // Starting and cancelling need an Operator or above; a Viewer reads the
+  // disclosure and the history.
+  const viewer = role === 'viewer'
+  /** The Owner's provider form is open: Run waits for Save or Cancel. */
+  const [editingProvider, setEditingProvider] = useState(false)
+  /**
+   * The provider was just saved or found changed: the disclosure on screen
+   * names the old one, so Run waits until a fresh read replaces it.
+   */
+  const [staleDisclosure, setStaleDisclosure] = useState(false)
   const [collection, setCollection] = useState<SpeedTestCollection | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -1429,6 +1468,7 @@ function SpeedTest({ onNavigate }: { onNavigate: (target: DashboardTarget) => vo
       if (generation === refreshGeneration.current) {
         setCollection(next)
         setError('')
+        setStaleDisclosure(false)
       }
       return next
     }).catch((cause) => {
@@ -1462,7 +1502,7 @@ function SpeedTest({ onNavigate }: { onNavigate: (target: DashboardTarget) => vo
   }, [collection?.active?.id, refresh])
 
   const start = async () => {
-    if (startInFlight.current || busy || !planReady || !planID || collection?.active) return
+    if (startInFlight.current || busy || viewer || editingProvider || staleDisclosure || !planReady || !planID || collection?.active) return
     startInFlight.current = true
     refreshGeneration.current++
     refreshInFlight.current = null
@@ -1476,6 +1516,10 @@ function SpeedTest({ onNavigate }: { onNavigate: (target: DashboardTarget) => vo
       void refresh()
     } catch (cause) {
       setError(errorText(cause))
+      // Refused as a changed plan (another session changed the provider) or
+      // because a test is active: the disclosure on screen is no longer what a
+      // Run would be checked against, so Run waits for a fresh read.
+      if (cause instanceof ApiError && cause.status === 409) setStaleDisclosure(true)
       void refresh()
     } finally {
       startInFlight.current = false
@@ -1519,7 +1563,7 @@ function SpeedTest({ onNavigate }: { onNavigate: (target: DashboardTarget) => vo
   const maxDuration = plan?.max_duration_seconds
   const estimatedBytes = plan?.estimated_bytes
   const history = (collection?.jobs ?? []).filter((job) => !active || job.id !== active.id).slice(0, 3)
-  const provider = plan?.provider || 'Provider unavailable'
+  const libreSpeed = plan?.provider === 'LibreSpeed'
   const providerRoute = plan?.provider && plan.endpoint
     ? `${plan.provider} via ${plan.endpoint}`
     : 'provider or endpoint unavailable'
@@ -1532,15 +1576,24 @@ function SpeedTest({ onNavigate }: { onNavigate: (target: DashboardTarget) => vo
   const duration = maxDuration && maxDuration > 0
     ? `up to ${maxDuration} seconds`
     : 'duration unavailable'
-  const saturation = disclosure?.saturation_warning?.trim()
-    ? 'may temporarily saturate WAN'
-    : 'saturation disclosure unavailable'
-  const privacy = disclosure?.privacy?.trim()
-    ? `public IP visible to ${provider}`
-    : 'public-IP disclosure unavailable'
+  // The owner's LibreSpeed server may be on this network: it sees the address
+  // the controller uses to reach it, and the run loads only the path to it.
+  const saturation = !disclosure?.saturation_warning?.trim()
+    ? 'saturation disclosure unavailable'
+    : libreSpeed ? 'may temporarily saturate the path to that server' : 'may temporarily saturate WAN'
+  const privacy = !disclosure?.privacy?.trim()
+    ? 'privacy disclosure unavailable'
+    : libreSpeed ? 'the server sees the controller’s address on that path' : `public IP visible to ${plan?.provider || 'the provider'}`
   const routerImpact = disclosure?.router_management_calls === false && disclosure.router_changes === false
     ? 'no router calls or changes'
     : 'router safety unavailable'
+  const providerUnusable = Boolean(collection?.provider?.error)
+  const runnable = planReady && !staleDisclosure
+  const runBlocked = viewer
+    ? 'Viewers can read this disclosure and the history; running a test needs an Operator, an Admin or the Owner.'
+    : editingProvider ? 'Save or cancel the provider change first; Run then uses the provider shown here.'
+    : staleDisclosure ? 'Run waits until the new provider’s disclosure has been read.' : ''
+  const runBlockedID = `${consequenceID}-blocked`
   const metrics: Array<[string, string]> = active ? [
     ['Download', formatTestRate(active.download_mbps)],
     ['Upload', formatTestRate(active.upload_mbps)],
@@ -1575,10 +1628,12 @@ function SpeedTest({ onNavigate }: { onNavigate: (target: DashboardTarget) => vo
                 {active.endpoint ? ` · ${active.endpoint}` : ''}
               </div>
             </div>
-            <Button disabled={busy || active.state === 'cancelling'} onClick={cancel}>
+            <Button disabled={busy || viewer || active.state === 'cancelling'} onClick={cancel}
+              aria-describedby={viewer ? runBlockedID : undefined}>
               {active.state === 'cancelling' ? 'Cancelling…' : 'Cancel'}
             </Button>
           </div>
+          {viewer && <p id={runBlockedID} className="dash-note">Viewers can follow a test; cancelling it needs an Operator, an Admin or the Owner.</p>}
           <div
             className="speedtest-progress"
             role="progressbar"
@@ -1603,25 +1658,43 @@ function SpeedTest({ onNavigate }: { onNavigate: (target: DashboardTarget) => vo
         </div>
       ) : !loading && (
         <div className="speedtest-launch" role="group" aria-label="Controller speed test">
-          <div id={consequenceID} className="speedtest-launch-consequence">
-            {providerRoute} · {vantage} · {data} · {duration} · {routerImpact} · {saturation} · {privacy}
-          </div>
-          {!planReady && (
-            <div className="speedtest-plan-unavailable" role="status">
-              Exact provider, endpoints, method, provenance, limits, and safety disclosures are unavailable or incomplete; Run remains disabled.
+          <SpeedTestProvider setting={collection?.provider} owner={owner} locked={busy} onEditingChange={setEditingProvider} onSaved={(saved) => {
+            refreshGeneration.current++
+            refreshInFlight.current = null
+            setStaleDisclosure(true)
+            // The provider line shows the saved setting at once; the disclosure and Run wait for the read.
+            if (saved) setCollection((held) => held && { ...held, provider: saved })
+            void refresh()
+          }} />
+          {/* An unusable saved setting is explained once, by the provider's own alert. */}
+          {!providerUnusable && (staleDisclosure
+            ? <div id={consequenceID} className="speedtest-launch-consequence" role="status">
+              {error ? 'The new provider’s disclosure could not be read; Retry below.' : 'Reading the new provider’s disclosure…'}
             </div>
-          )}
+            : <>
+              <div id={consequenceID} className="speedtest-launch-consequence">
+                {providerRoute} · {vantage} · {data} · {duration} · {routerImpact} · {saturation} · {privacy}
+                {disclosure?.provider_note && <span className="speedtest-launch-note">{disclosure.provider_note}</span>}
+              </div>
+              {!planReady && (
+                <div className="speedtest-plan-unavailable" role="status">
+                  Exact provider, endpoints, method, provenance, limits, and safety disclosures are unavailable or incomplete; Run remains disabled.
+                </div>
+              )}
+            </>)}
           <div className="speedtest-launch-actions">
-            <SpeedTestImpact plan={plan} disclosure={disclosure} />
+            {/* No consent popover without a disclosure that can be run. */}
+            {runnable && !providerUnusable && <SpeedTestImpact plan={plan} disclosure={disclosure} />}
             <Button
               kind="primary"
-              disabled={busy || !planReady}
-              aria-describedby={consequenceID}
+              disabled={busy || viewer || editingProvider || !runnable}
+              aria-describedby={[providerUnusable ? '' : consequenceID, runBlocked ? runBlockedID : ''].filter(Boolean).join(' ') || undefined}
               onClick={start}
             >
               {busy ? 'Starting…' : 'Run speed test'}
             </Button>
           </div>
+          {runBlocked && <p id={runBlockedID} className="dash-note speedtest-run-blocked">{runBlocked}</p>}
         </div>
       )}
 
@@ -1648,12 +1721,14 @@ function SpeedTest({ onNavigate }: { onNavigate: (target: DashboardTarget) => vo
  * is, chosen by the seven rules in lib/dashboardHeadline, then the evidence
  * for it. Never a health score, and never a zero where the answer is unknown.
  */
-export function Dashboard({ data, devices, devicesLoaded, onNavigate, onOpenDevice }: {
+export function Dashboard({ data, devices, devicesLoaded, onNavigate, onOpenDevice, role }: {
   data: DashboardData
   devices: Device[]
   devicesLoaded: boolean
   onNavigate: (target: DashboardTarget) => void
   onOpenDevice: (deviceID: number) => void
+  /** The reader's role: the Owner alone changes the speed-test provider, and a Viewer cannot run a test. */
+  role?: AccountRole
 }) {
   const [alerts, setAlerts] = useState<AlertResponse | null>(null)
   const [loadError, setLoadError] = useState('')
@@ -1724,7 +1799,7 @@ export function Dashboard({ data, devices, devicesLoaded, onNavigate, onOpenDevi
         </div>
         <div className="dash-side">
           {twoColumns && attention}
-          <SpeedTest onNavigate={onNavigate} />
+          <SpeedTest onNavigate={onNavigate} role={role} />
           {!twoColumns && activity}
         </div>
       </div>

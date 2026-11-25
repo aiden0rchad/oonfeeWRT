@@ -34,9 +34,9 @@ func TestSpeedBelowPlanAlertNeverFiresFromStaleOrFailedTests(t *testing.T) {
 		t.Helper()
 		seq++
 		id := fmt.Sprintf("speed-%02d", seq)
-		job := speedtest.Job{ID: id, State: "queued", Phase: "queued", Provider: "local-test",
+		job := speedtest.Job{ID: id, State: "queued", Phase: "queued", Provider: speedtest.ProviderCloudflareName,
 			Method: "controller-http-single-stream-v1", Provenance: "controller-host",
-			Endpoint: "http://127.0.0.1", EstimatedBytes: 3000, PlanID: runner.Descriptor().PlanID(),
+			Endpoint: speedtest.CloudflareEndpoint, EstimatedBytes: 3000, PlanID: runner.Descriptor().PlanID(),
 			ActorAdminID: 1, ActorUsername: "admin", CreatedAt: createdAt.UnixMilli()}
 		if _, err := h.db.CreateSpeedTest(ctx, job, speedtest.MaxHistory); err != nil {
 			t.Fatal(err)
@@ -206,9 +206,9 @@ func TestSpeedTestStartWaitsForTheBelowPlanEvaluation(t *testing.T) {
 		t.Fatalf("rule: %d %s", res.Code, res.Body.String())
 	}
 	slow := 100.0
-	job := speedtest.Job{ID: "slow", State: "queued", Phase: "queued", Provider: "local-test",
+	job := speedtest.Job{ID: "slow", State: "queued", Phase: "queued", Provider: speedtest.ProviderCloudflareName,
 		Method: "controller-http-single-stream-v1", Provenance: "controller-host",
-		Endpoint: "http://127.0.0.1", EstimatedBytes: 3000, PlanID: runner.Descriptor().PlanID(),
+		Endpoint: speedtest.CloudflareEndpoint, EstimatedBytes: 3000, PlanID: runner.Descriptor().PlanID(),
 		ActorAdminID: 1, ActorUsername: "admin", CreatedAt: now.Add(-time.Minute).UnixMilli()}
 	if _, err := h.db.CreateSpeedTest(ctx, job, speedtest.MaxHistory); err != nil {
 		t.Fatal(err)
@@ -280,9 +280,9 @@ func TestSpeedBelowPlanEvaluationNeverTouchesFleet(t *testing.T) {
 		t.Fatalf("rule: %d %s", res.Code, res.Body.String())
 	}
 	slow := 100.0
-	job := speedtest.Job{ID: "slow", State: "queued", Phase: "queued", Provider: "local-test",
+	job := speedtest.Job{ID: "slow", State: "queued", Phase: "queued", Provider: speedtest.ProviderCloudflareName,
 		Method: "controller-http-single-stream-v1", Provenance: "controller-host",
-		Endpoint: "http://127.0.0.1", EstimatedBytes: 3000, PlanID: "sha256:test",
+		Endpoint: speedtest.CloudflareEndpoint, EstimatedBytes: 3000, PlanID: "sha256:test",
 		ActorAdminID: 1, ActorUsername: "admin", CreatedAt: now.Add(-time.Minute).UnixMilli()}
 	if _, err := h.db.CreateSpeedTest(ctx, job, speedtest.MaxHistory); err != nil {
 		t.Fatal(err)
@@ -393,9 +393,9 @@ func TestSpeedTestCollectionCarriesTheBelowPlanDecision(t *testing.T) {
 	}
 	run := func(id, state string, finishedAt time.Time) {
 		t.Helper()
-		job := speedtest.Job{ID: id, State: "queued", Phase: "queued", Provider: "local-test",
+		job := speedtest.Job{ID: id, State: "queued", Phase: "queued", Provider: speedtest.ProviderCloudflareName,
 			Method: "controller-http-single-stream-v1", Provenance: "controller-host",
-			Endpoint: "http://127.0.0.1", EstimatedBytes: 3000, PlanID: runner.Descriptor().PlanID(),
+			Endpoint: speedtest.CloudflareEndpoint, EstimatedBytes: 3000, PlanID: runner.Descriptor().PlanID(),
 			ActorAdminID: 1, ActorUsername: "admin", CreatedAt: finishedAt.Add(-30 * time.Second).UnixMilli()}
 		if _, err := h.db.CreateSpeedTest(ctx, job, speedtest.MaxHistory); err != nil {
 			t.Fatal(err)
@@ -430,5 +430,85 @@ func TestSpeedTestCollectionCarriesTheBelowPlanDecision(t *testing.T) {
 	run("epoch-test", "completed", time.UnixMilli(500))
 	if e, judged, err := h.srv.speedBelowPlanEvidence(ctx, time.UnixMilli(2000)); err != nil || e.Known || judged != "epoch-test" {
 		t.Fatalf("epoch finish: known=%v judged=%q err=%v", e.Known, judged, err)
+	}
+}
+
+// A LibreSpeed result measured the path to the owner's own server, so it is
+// never below-plan evidence: after an internet test below the plan, neither
+// a fast LAN result (which would resolve the incident) nor a slow one (which
+// would open one by itself) changes the decision, which stays on the
+// internet test.
+func TestALibreSpeedResultIsNeverBelowPlanEvidence(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	ctx := context.Background()
+	runner := &controlledSpeedRunner{started: make(chan struct{}), release: make(chan struct{})}
+	installSpeedRunner(h, runner)
+	now := time.Now()
+	h.srv.Now = func() time.Time { return now }
+	if res := h.do(http.MethodPost, "/api/v1/site/internet-plan",
+		map[string]any{"download_mbps": 500, "upload_mbps": 50}); res.Code != http.StatusOK {
+		t.Fatalf("plan: %d %s", res.Code, res.Body.String())
+	}
+	h.srv.Alerts.Now = func() time.Time { return now }
+	if created := h.do(http.MethodPost, "/api/v1/alerts/rules", map[string]any{
+		"name": "Below plan", "condition": "speed_below_plan", "device_id": 0,
+		"threshold": 80, "hold_seconds": 0, "cooldown_seconds": 600, "urgency": "warning", "enabled": true}); created.Code != http.StatusCreated {
+		t.Fatalf("rule: %d %s", created.Code, created.Body.String())
+	}
+	incidents := func() []alerts.Incident {
+		t.Helper()
+		if err := h.srv.Alerts.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		list, err := h.srv.Alerts.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list.Incidents
+	}
+	run := func(id, provider, endpoint string, down, up float64, finishedAt time.Time) {
+		t.Helper()
+		job := speedtest.Job{ID: id, State: "queued", Phase: "queued", Provider: provider,
+			Method: "controller-http-single-stream-v1", Provenance: "controller-host",
+			Endpoint: endpoint, EstimatedBytes: 3000, PlanID: runner.Descriptor().PlanID(),
+			ActorAdminID: 1, ActorUsername: "admin", CreatedAt: finishedAt.Add(-30 * time.Second).UnixMilli()}
+		if _, err := h.db.CreateSpeedTest(ctx, job, speedtest.MaxHistory); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.db.FinishSpeedTest(ctx, id, "completed", speedtest.Measurement{DownloadMbps: &down, UploadMbps: &up},
+			"", finishedAt.UnixMilli(), speedtest.MaxHistory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const lan = "http://10.0.0.5/speedtest/"
+	// A slow LibreSpeed result alone, with no internet test, opens nothing.
+	run("lan-alone", speedtest.ProviderLibreSpeedName, lan, 5, 1, now.Add(-5*time.Minute))
+	if open := incidents(); len(open) != 0 {
+		t.Fatalf("a LAN result opened an incident: %+v", open)
+	}
+	run("wan", speedtest.ProviderCloudflareName, speedtest.CloudflareEndpoint, 100, 40, now.Add(-3*time.Minute))
+	if open := incidents(); len(open) != 1 || open[0].State != "firing" {
+		t.Fatalf("the internet test below plan: %+v", open)
+	}
+	// A row named Cloudflare but recorded against a LAN endpoint (restored or
+	// hand-edited) is no internet test either.
+	for _, later := range []struct {
+		id, provider string
+		down, up     float64
+	}{
+		{"lan-fast", speedtest.ProviderLibreSpeedName, 940, 930},
+		{"lan-slow", speedtest.ProviderLibreSpeedName, 5, 1},
+		{"cloudflare-named-lan", speedtest.ProviderCloudflareName, 940, 930},
+	} {
+		run(later.id, later.provider, lan, later.down, later.up, now.Add(-time.Minute))
+		e, judged, err := h.srv.speedBelowPlanEvidence(ctx, now)
+		if err != nil || !e.Known || judged != "wan" || e.Value != 20 || e.Source != "wan" {
+			t.Fatalf("after %s: known=%v value=%v judged=%q err=%v", later.id, e.Known, e.Value, judged, err)
+		}
+		// A fast one does not resolve the incident; a slow one does not open another.
+		if open := incidents(); len(open) != 1 || open[0].State != "firing" {
+			t.Fatalf("after %s: %+v", later.id, open)
+		}
 	}
 }

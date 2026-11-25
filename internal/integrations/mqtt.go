@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/aiden0rchad/oonfeewrt/internal/netguard"
 )
 
 // DefaultMQTTTopicPrefix is the first topic level when the owner names none.
@@ -92,11 +94,11 @@ func (c *MQTTConfig) Normalize() error {
 	host := strings.ToLower(strings.TrimSpace(c.Host))
 	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	if address, err := netip.ParseAddr(host); err == nil {
-		if !allowedServiceIP(address) {
+		if !netguard.Allowed(address) {
 			return errors.New("loopback, link-local, cloud-metadata, shared-address, and multicast brokers are not allowed")
 		}
 		host = address.Unmap().String()
-	} else if !validHostname(host) {
+	} else if !netguard.ValidHostname(host) {
 		return errors.New("the broker must be a host name or an IP address, without a scheme, port, or path")
 	} else if name := strings.TrimSuffix(host, "."); name == "localhost" || strings.HasSuffix(name, ".localhost") {
 		// Always loopback (RFC 6761); the dial would refuse it anyway.
@@ -151,23 +153,6 @@ func (c MQTTConfig) SameBroker(other MQTTConfig) bool {
 		c.TLSFingerprint == other.TLSFingerprint && c.Username == other.Username
 }
 
-func validHostname(host string) bool {
-	if host == "" || len(host) > 253 {
-		return false
-	}
-	for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for _, r := range label {
-			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // validTopicPrefix keeps the prefix to plain topic levels: no wildcards, no
 // "$" system topics, no empty levels.
 func validTopicPrefix(prefix string) bool {
@@ -196,7 +181,7 @@ func validTopicPrefix(prefix string) bool {
 // refuses it, the connection is closed and nothing is written to it.
 func (c MQTTConfig) Dial(ctx context.Context, hold func(net.Conn) error) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: -1}
-	conn, err := dialService(ctx, net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), net.DefaultResolver.LookupIPAddr, dialer.DialContext)
+	conn, err := netguard.Dial(ctx, net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), net.DefaultResolver.LookupIPAddr, dialer.DialContext)
 	if err != nil {
 		return nil, err
 	}

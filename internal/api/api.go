@@ -153,7 +153,10 @@ type Server struct {
 	// SpeedTests runs bounded HTTP tests from this controller process. It has no
 	// Fleet reference and therefore cannot make a router management call.
 	SpeedTests *speedtest.Manager
-	Alerts     *alerts.Manager
+	// speedTestNetwork is how a test reaches the owner's own LibreSpeed
+	// server; zero is the system resolver and dialer. Tests point it at a fake.
+	speedTestNetwork speedtest.Network
+	Alerts           *alerts.Manager
 	// MCPOff answers /mcp while assistant access is off: the daemon passes the
 	// handler that answers any address the controller does not serve, so an
 	// off /mcp cannot be told from no /mcp. Nil answers 404.
@@ -375,11 +378,13 @@ func New(db *store.DB, fleet Fleet, enroll Enroller, log *slog.Logger) *Server {
 		return db.LogEvent(ctx, store.Event{Category: "audit", Severity: severity,
 			Event: event, Detail: map[string]any{
 				"job_id": job.ID, "username": job.ActorUsername,
-				"provider": job.Provider, "method": job.Method,
+				"provider": job.Provider, "endpoint": job.Endpoint, "method": job.Method,
 				"provenance": job.Provenance, "estimated_bytes": job.EstimatedBytes,
 				"plan_id": job.PlanID, "state": job.State,
 			}})
 	}, log)
+	// Each disclosure and each test reads the owner's provider (Phase 23).
+	srv.SpeedTests.Runners = srv.speedTestRunner
 	// A test created or finished never lands between a below-plan evaluation
 	// reading the latest completed test and saving what it decided.
 	srv.SpeedTests.Serialize = srv.Alerts.Exclusive
@@ -595,6 +600,7 @@ func (s *Server) reauthenticatedRoutes() []protectedRoute {
 		{"POST /api/v1/integrations/adguard", store.RoleOwner, s.handleSaveAdGuard},
 		{"DELETE /api/v1/integrations/adguard", store.RoleOwner, s.handleDeleteAdGuard},
 		{"PUT /api/v1/integrations/adguard/history", store.RoleOwner, s.handleSetAdGuardHistory},
+		{"PUT /api/v1/speedtests/provider", store.RoleOwner, s.handleSetSpeedTestProvider},
 		{"PUT /api/v1/alerts/private-ntfy", store.RoleOwner, s.handleSetPrivateNtfy},
 		{"POST /api/v1/accounts", store.RoleOwner, s.handleCreateAccount},
 		{"PATCH /api/v1/accounts/{id}/role", store.RoleOwner, s.handleSetAccountRole},

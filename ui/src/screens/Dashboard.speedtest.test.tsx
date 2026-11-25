@@ -50,7 +50,7 @@ describe('dashboard speed-test history chart', () => {
 
     render(<SpeedTestHistory jobs={[job(), failed, partial]} />)
 
-    expect(screen.getByLabelText(/Throughput history for 2 completed tests, shared scale zero to/)).toBeTruthy()
+    expect(screen.getByLabelText(/Throughput history for 2 completed tests against Cloudflare · speed\.example, shared scale zero to/)).toBeTruthy()
     expect(screen.getByLabelText('Throughput series legend').textContent).toContain('Download')
     expect(screen.getByLabelText('Throughput series legend').textContent).toContain('Upload')
     const meters = screen.getAllByRole('meter')

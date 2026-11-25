@@ -642,7 +642,7 @@ export const alerts: AlertResponse = {
     // The demo's newest completed speed test finished 25 hours ago: stale, so the rule awaits evidence rather than reading as clear.
     { id: 4, name: 'Speed test below plan', condition: 'speed_below_plan', category: 'internet', urgency: 'warning', device_id: 0, threshold: 80, hold_seconds: 0, cooldown_seconds: 86400, enabled: true,
       state: 'unknown', since: null, value: null, observed_at: null,
-      reason: 'The latest completed speed test is more than 24 hours old; a stale test is never evidence, and nothing runs tests on a schedule. Run a new test' },
+      reason: 'The latest completed Cloudflare speed test is more than 24 hours old; a stale test is never evidence, and nothing runs tests on a schedule. Run a new test against Cloudflare' },
     { id: 5, name: 'Gateway memory', condition: 'memory_use', category: 'system', urgency: 'info', device_id: 1, threshold: 90, hold_seconds: 900, cooldown_seconds: 3600, enabled: true,
       state: 'clear', since: demoSeconds - day, value: 41.2, observed_at: demoSeconds, reason: 'Below the configured threshold.' },
     { id: 6, name: 'Lounge roaming', condition: 'roam_rate', category: 'wifi', urgency: 'warning', device_id: 3, threshold: 30, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
@@ -659,7 +659,9 @@ const demoPlanRevision = demoNow - 14 * day * 1000
 
 // Six weeks of occasional manual tests under a 600/200 Mbit/s plan, raised to
 // 1000/200 two weeks ago, with one failed attempt: enough to read a trend
-// against the plan in force at each test.
+// against the plan in force at each test. They are recorded under the default
+// provider's name and fixed origin, the only source whose results are read
+// against the plan; the method says they are illustrations, and nothing was sent.
 const demoSpeed = [
   [1, 912, 204], [3, 948, 211], [6, 871, 198], [9, 0, 0], [12, 934, 207], [15, 602, 188],
   [19, 588, 196], [23, 541, 201], [27, 612, 199], [31, 579, 192], [36, 604, 210], [41, 596, 205],
@@ -671,7 +673,7 @@ export const speedTests: SpeedTestCollection = {
     const created = demoNow - daysAgo * day * 1000 - (index + 1) * 3_600_000
     return { id: `demo-speed-${index}`, plan_id: 'demo-read-only', state: failed ? 'failed' : 'completed', phase: failed ? 'failed' : 'complete',
       progress_percent: failed ? 40 : 100,
-      provider: 'Synthetic example', method: 'illustrative result', provenance: 'controller-host', endpoint: 'speed.example.invalid', estimated_bytes: 0,
+      provider: 'Cloudflare', method: 'illustrative result', provenance: 'controller-host', endpoint: 'https://speed.cloudflare.com', estimated_bytes: 0,
       created_at: created, finished_at: created + 30_000,
       download_mbps: failed ? null : down, upload_mbps: failed ? null : up, idle_latency_ms: failed ? null : 16 + (index % 3),
       idle_jitter_ms: failed ? null : 1.8 + (index % 3) * .2,
@@ -687,5 +689,5 @@ export const speedTests: SpeedTestCollection = {
   contracted_plan: { download_mbps: 1000, upload_mbps: 200, updated_at: demoPlanRevision, updated_by: 'demo-owner' },
   // The newest completed demo test (index 0) is the one the decision judged.
   below_plan_evidence: { usable: false, job_id: 'demo-speed-0',
-    reason: 'The latest completed speed test is more than 24 hours old; a stale test is never evidence, and nothing runs tests on a schedule. Run a new test' },
+    reason: 'The latest completed Cloudflare speed test is more than 24 hours old; a stale test is never evidence, and nothing runs tests on a schedule. Run a new test against Cloudflare' },
 }

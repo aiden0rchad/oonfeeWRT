@@ -262,7 +262,8 @@ is created.
 | Surface | Retention |
 |---|---|
 | RF scans | Newest terminal result for each stable device/radio identity; pending/running work is preserved |
-| Controller-host speed tests | Newest 500 completed or failed attempts, each with the contracted plan it ran under; an active attempt is separate |
+| Controller-host speed tests | Newest 500 completed or failed attempts, each with the contracted plan it ran under and the provider and endpoint it ran against; an active attempt is separate |
+| Speed-test provider | One setting row (provider, LibreSpeed server address, revision, who changed it and when); kept until an Owner changes it, carried by backup and restore |
 | Diagnostics jobs | Up to 20 job records; completed ZIP available for 15 minutes |
 | Portable backup exports | Up to five job records; completed download available for 15 minutes |
 | Restore uploads/previews | Up to five uploads and five previews; 30-minute working retention |

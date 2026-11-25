@@ -119,7 +119,7 @@ const speedTests = {
     {
       id: '11111111111111111111111111111111', plan_id: `sha256:${'a'.repeat(64)}`,
       state: 'completed', phase: 'complete', progress_percent: 100,
-      provider: 'Cloudflare', method: 'single stream', provenance: 'controller-host', endpoint: 'speed.cloudflare.com',
+      provider: 'Cloudflare', method: 'single stream', provenance: 'controller-host', endpoint: 'https://speed.cloudflare.com',
       estimated_bytes: 15_000_000, created_at: Date.now() - 86_430_000, finished_at: Date.now() - 86_400_000,
       download_mbps: 125.3, upload_mbps: 107.4, idle_latency_ms: 18.2, idle_jitter_ms: 2.4,
       loaded_latency_ms: null, loaded_jitter_ms: null, bytes_downloaded: 12_000_000, bytes_uploaded: 3_000_000,
@@ -127,7 +127,7 @@ const speedTests = {
     {
       id: '22222222222222222222222222222222', plan_id: `sha256:${'a'.repeat(64)}`,
       state: 'completed', phase: 'complete', progress_percent: 100,
-      provider: 'Cloudflare', method: 'single stream', provenance: 'controller-host', endpoint: 'speed.cloudflare.com',
+      provider: 'Cloudflare', method: 'single stream', provenance: 'controller-host', endpoint: 'https://speed.cloudflare.com',
       estimated_bytes: 15_000_000, created_at: Date.now() - 172_830_000, finished_at: Date.now() - 172_800_000,
       download_mbps: 216.3, upload_mbps: 412.4, idle_latency_ms: 12.1, idle_jitter_ms: 1.8,
       loaded_latency_ms: null, loaded_jitter_ms: null, bytes_downloaded: 12_000_000, bytes_uploaded: 3_000_000,
@@ -135,7 +135,7 @@ const speedTests = {
     {
       id: '33333333333333333333333333333333', plan_id: `sha256:${'a'.repeat(64)}`,
       state: 'completed', phase: 'complete', progress_percent: 100,
-      provider: 'Cloudflare', method: 'single stream', provenance: 'controller-host', endpoint: 'speed.cloudflare.com',
+      provider: 'Cloudflare', method: 'single stream', provenance: 'controller-host', endpoint: 'https://speed.cloudflare.com',
       estimated_bytes: 15_000_000, created_at: Date.now() - 259_230_000, finished_at: Date.now() - 259_200_000,
       download_mbps: 117.8, upload_mbps: 105.5, idle_latency_ms: 15.4, idle_jitter_ms: 2.1,
       loaded_latency_ms: null, loaded_jitter_ms: null, bytes_downloaded: 12_000_000, bytes_uploaded: 3_000_000,
@@ -147,7 +147,7 @@ const speedTests = {
     provider: 'Cloudflare',
     method: 'controller-host HTTPS transfer',
     provenance: 'controller-host',
-    endpoint: 'speed.cloudflare.com',
+    endpoint: 'https://speed.cloudflare.com',
     download_endpoint: 'https://speed.cloudflare.com/__down',
     upload_endpoint: 'https://speed.cloudflare.com/__up',
     estimated_bytes: 15_000_000,

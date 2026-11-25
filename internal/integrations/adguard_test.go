@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -54,31 +53,6 @@ func TestAdGuardConfigSpellsOneOriginOneWay(t *testing.T) {
 				t.Errorf("%s normalized to %q (%v), want %s", spelling, config.URL, err, want)
 			}
 		}
-	}
-}
-
-func TestAdGuardDialValidatesEveryDNSAnswerBeforeConnecting(t *testing.T) {
-	for _, addresses := range [][]net.IPAddr{
-		{{IP: net.ParseIP("0.0.0.1")}}, {{IP: net.ParseIP("255.255.255.255")}},
-		{{IP: net.ParseIP("10.0.0.2")}, {IP: net.ParseIP("169.254.169.254")}},
-		{{IP: net.ParseIP("127.0.0.1")}}, {{IP: net.ParseIP("fd00:ec2::254")}},
-	} {
-		called := false
-		_, err := dialService(context.Background(), "dns.example.test:443", func(context.Context, string) ([]net.IPAddr, error) { return addresses, nil }, func(context.Context, string, string) (net.Conn, error) { called = true; return nil, nil })
-		if err == nil || called {
-			t.Fatalf("unsafe DNS set connected: %+v", addresses)
-		}
-	}
-	var lookedUp, dialed string
-	_, err := dialService(context.Background(), "dns.example.test:8443", func(_ context.Context, host string) ([]net.IPAddr, error) {
-		lookedUp = host
-		return []net.IPAddr{{IP: net.ParseIP("10.0.0.2")}}, nil
-	}, func(_ context.Context, _, address string) (net.Conn, error) {
-		dialed = address
-		return nil, errors.New("fixture stop")
-	})
-	if err == nil || lookedUp != "dns.example.test" || dialed != "10.0.0.2:8443" {
-		t.Fatalf("did not pin resolved address: %s %s %v", lookedUp, dialed, err)
 	}
 }
 

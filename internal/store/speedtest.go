@@ -102,12 +102,16 @@ WHERE s.state IN ('completed','failed')`+newestFirst+` LIMIT ?`, limit)
 	return jobs, rows.Err()
 }
 
-// LatestCompletedSpeedTest returns the newest completed attempt by attempt
-// order, read in one query; nil when none has completed. A failed, cancelled
-// or running attempt after it is skipped, never taken as its replacement.
-func (db *DB) LatestCompletedSpeedTest(ctx context.Context) (*speedtest.Job, error) {
+// LatestComparableSpeedTest returns the newest completed attempt by attempt
+// order whose result can be compared with the internet plan, read in one
+// query; nil when there is none. A failed, cancelled or running attempt after
+// it is skipped, never taken as its replacement, and so is any result other
+// than Cloudflare's at its fixed origin (the SQL form of
+// speedtest.ComparesWithPlan).
+func (db *DB) LatestComparableSpeedTest(ctx context.Context) (*speedtest.Job, error) {
 	job, err := scanSpeedTest(db.sql.QueryRowContext(ctx, speedTestSelect+`
-WHERE s.state='completed'`+newestFirst+` LIMIT 1`))
+WHERE s.state='completed' AND s.provider=? AND s.endpoint=?`+newestFirst+` LIMIT 1`,
+		speedtest.ProviderCloudflareName, speedtest.CloudflareEndpoint))
 	if errors.Is(err, speedtest.ErrNotFound) {
 		return nil, nil
 	}

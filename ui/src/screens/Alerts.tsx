@@ -89,11 +89,11 @@ const threshold = (rule: Pick<AlertRule, 'condition' | 'threshold'>) =>
 const roams = (n: number) => `${decimal(n, 0)}${NBSP}${n === 1 ? 'roam' : 'roams'}`
 /** How long a condition must hold. A below-plan rule has no hold: about once a minute it reads the latest completed test someone ran, since none runs on a schedule. */
 const sustained = (rule: Pick<AlertRule, 'condition' | 'hold_seconds'>) =>
-  rule.condition === 'speed_below_plan' ? 'Latest completed test, read about once a minute' : duration(rule.hold_seconds)
+  rule.condition === 'speed_below_plan' ? 'Latest completed Cloudflare test, read about once a minute' : duration(rule.hold_seconds)
 const sustainedLabel = (condition: AlertCondition) => condition === 'speed_below_plan' ? 'Evaluated' : 'Sustained for'
-/** The Rules grid's Evaluation column: a hold for recurring evidence, or the latest completed test for the below-plan rule. */
+/** The Rules grid's Evaluation column: a hold for recurring evidence, or the latest completed Cloudflare test for the below-plan rule. */
 const evaluation = (rule: Pick<AlertRule, 'condition' | 'hold_seconds'>) =>
-  rule.condition === 'speed_below_plan' ? 'Latest completed test' : `Over ${duration(rule.hold_seconds)}`
+  rule.condition === 'speed_below_plan' ? 'Latest completed Cloudflare test' : `Over ${duration(rule.hold_seconds)}`
 /** The source beside a below-plan value or threshold, so the panel names it where it matters and nowhere else. */
 const fromHost = (condition: AlertCondition) => condition === 'speed_below_plan' ? `, ${SPEED_VANTAGE.charAt(0).toLowerCase()}${SPEED_VANTAGE.slice(1)}` : ''
 /** A measured value by 4.9: latency with one decimal below 100 ms, loss and memory with one decimal. A missing
@@ -787,7 +787,7 @@ function RulePanel({
   // What the condition reads and when it awaits evidence, beside the threshold it qualifies.
   const evidenceHelp = speed
     ? <>
-      <p className="alerts-text">The latest completed test is compared with the plan it ran under, as a whole percentage rounded down: 79.6% is 79%, below an 80% threshold. The lower of download and upload decides; a direction the plan leaves empty is ignored.</p>
+      <p className="alerts-text">The latest completed Cloudflare test is compared with the plan it ran under, as a whole percentage rounded down: 79.6% is 79%, below an 80% threshold. The lower of download and upload decides; a direction the plan leaves empty is ignored. A test against the Owner’s own LibreSpeed server measures the path to that server, not the internet connection, so it is never used.</p>
       <details className="alerts-details">
         <summary>Which tests count?</summary>
         <p className="alerts-text">At each evaluation, about once a minute, the rule uses the latest completed test someone ran, so it says nothing about the line between tests. A failed or cancelled test is skipped and never opens or recovers an incident. 24 hours after the latest completed test the rule awaits evidence until someone runs another. After the plan changes, an earlier test is not compared with the new plan: the rule says so and waits for a new test.</p>

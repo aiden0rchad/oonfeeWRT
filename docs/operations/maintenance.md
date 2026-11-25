@@ -232,11 +232,15 @@ These are release engineering bounds, not substitutes for monitoring the host's 
 The Dashboard speed test:
 
 - runs from the controller process, not a router;
-- uses Cloudflare's `https://speed.cloudflare.com/__down` and `__up` endpoints;
+- uses Cloudflare's `https://speed.cloudflare.com/__down` and `__up` endpoints,
+  or, when the Owner has chosen one, the `backend/garbage.php` and
+  `backend/empty.php` endpoints of their own LibreSpeed server;
 - transfers approximately 10 MiB down and 5 MiB up;
 - is bounded to 30 seconds;
-- may temporarily saturate the normal WAN route;
-- exposes the controller host's public IP and test requests to Cloudflare;
+- may temporarily saturate the normal WAN route, or with a LibreSpeed server
+  the path to it;
+- exposes the controller host's public IP and test requests to Cloudflare, or
+  the address it uses to reach the Owner's LibreSpeed server to that server;
 - measures idle latency/jitter and throughput, not loaded latency/jitter.
 
 The Run action is the plan-bound acknowledgement. Do not schedule repeated tests; v0.1.8 exposes an explicit operator action, not an automatic test loop.

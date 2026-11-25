@@ -204,9 +204,9 @@ type Repository interface {
 	CreateSpeedTest(context.Context, Job, int) (Job, error)
 	SpeedTest(context.Context, string) (*Job, error)
 	SpeedTests(context.Context, int) ([]Job, error)
-	// LatestCompletedSpeedTest is the newest completed attempt by attempt
-	// order, nil when none has completed.
-	LatestCompletedSpeedTest(context.Context) (*Job, error)
+	// LatestComparableSpeedTest is the newest completed attempt by attempt
+	// order whose provider ComparesWithPlan, nil when there is none.
+	LatestComparableSpeedTest(context.Context) (*Job, error)
 	ActiveSpeedTest(context.Context) (*Job, error)
 	StartSpeedTest(context.Context, string, int64) error
 	UpdateSpeedTestProgress(context.Context, string, Progress) error
@@ -233,6 +233,14 @@ type Manager struct {
 	// neither can commit between a below-plan evaluation reading its evidence
 	// and saving what it decided. Set it before the first Start.
 	Serialize func(func() error) error
+	// Runners, when set, chooses the runner each test runs on and each
+	// disclosure describes: the API reads the owner's provider setting here.
+	// Without it every test uses the runner New was given. Set it before the
+	// first Start.
+	Runners func(context.Context) (Runner, error)
+
+	// selectMu orders choosing a runner against Exclusive's writes.
+	selectMu sync.Mutex
 
 	mu            sync.Mutex
 	cancels       map[string]context.CancelFunc
@@ -251,7 +259,37 @@ func New(repo Repository, runner Runner, audit AuditFunc, log *slog.Logger) *Man
 		cancelReasons: make(map[string]string)}
 }
 
-func (m *Manager) Descriptor() Descriptor { return m.runner.Descriptor() }
+// Describe calls read, then chooses the runner a test started now would run
+// on and returns what it would disclose, both under the lock a provider
+// change is written under (Exclusive), so whatever read saw and the
+// descriptor are about the same setting.
+func (m *Manager) Describe(ctx context.Context, read func()) (Descriptor, error) {
+	m.selectMu.Lock()
+	defer m.selectMu.Unlock()
+	read()
+	runner, err := m.currentRunner(ctx)
+	if err != nil {
+		return Descriptor{}, err
+	}
+	return runner.Descriptor(), nil
+}
+
+// Exclusive runs change, a write of what Runners reads, so that no test is
+// started between the write and the next read: a start already past its plan
+// check finishes creating its test first, and a later start is checked against
+// the runner the write chose.
+func (m *Manager) Exclusive(change func() error) error {
+	m.selectMu.Lock()
+	defer m.selectMu.Unlock()
+	return change()
+}
+
+func (m *Manager) currentRunner(ctx context.Context) (Runner, error) {
+	if m.Runners == nil {
+		return m.runner, nil
+	}
+	return m.Runners(ctx)
+}
 
 func (m *Manager) Start(ctx context.Context, acknowledged bool, reviewedPlanID string,
 	actorID int64, username string) (*Job, error) {
@@ -270,7 +308,15 @@ func (m *Manager) start(ctx context.Context, acknowledged bool, reviewedPlanID s
 	if !acknowledged {
 		return nil, errors.New("data-use acknowledgement is required")
 	}
-	d := m.runner.Descriptor()
+	// The runner is chosen, checked against the reviewed plan and handed to
+	// the test under one lock, so a provider change cannot slip between them.
+	m.selectMu.Lock()
+	defer m.selectMu.Unlock()
+	runner, err := m.currentRunner(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("speed test provider is unavailable: %w", err)
+	}
+	d := runner.Descriptor()
 	if d.Provider == "" || d.Method == "" || d.Provenance != "controller-host" ||
 		d.Endpoint == "" || d.DownloadEndpoint == "" || d.UploadEndpoint == "" ||
 		d.EstimatedBytes <= 0 || d.MaxDuration <= 0 {
@@ -329,11 +375,11 @@ func (m *Manager) start(ctx context.Context, acknowledged bool, reviewedPlanID s
 	m.mu.Unlock()
 
 	m.emitBackground("speedtest.start", "info", job)
-	go m.run(runCtx, job, complete)
+	go m.run(runCtx, runner, job, complete)
 	return &job, nil
 }
 
-func (m *Manager) run(ctx context.Context, job Job, complete func()) {
+func (m *Manager) run(ctx context.Context, runner Runner, job Job, complete func()) {
 	defer func() {
 		m.mu.Lock()
 		m.running--
@@ -349,7 +395,7 @@ func (m *Manager) run(ctx context.Context, job Job, complete func()) {
 		delete(m.cancelReasons, job.ID)
 		m.mu.Unlock()
 	}()
-	result, err := m.runner.Run(ctx, func(p Progress) {
+	result, err := runner.Run(ctx, func(p Progress) {
 		if p.Percent < 0 {
 			p.Percent = 0
 		} else if p.Percent > 99 {
@@ -452,12 +498,13 @@ func (m *Manager) List(ctx context.Context, limit int) ([]Job, *Job, error) {
 	return jobs, active, err
 }
 
-// LatestCompleted returns the newest completed attempt, nil when none has
-// completed. The below-plan alert takes its evidence from it: a failed,
-// cancelled or running attempt is never a result, so it neither replaces
-// nor counts as one.
-func (m *Manager) LatestCompleted(ctx context.Context) (*Job, error) {
-	return m.repo.LatestCompletedSpeedTest(ctx)
+// LatestComparable returns the newest completed attempt whose result can be
+// compared with the internet plan (ComparesWithPlan), nil when there is none.
+// The below-plan alert takes its evidence from it: a failed, cancelled or
+// running attempt is never a result, and a LibreSpeed result is not about the
+// internet connection, so neither replaces nor counts as one.
+func (m *Manager) LatestComparable(ctx context.Context) (*Job, error) {
+	return m.repo.LatestComparableSpeedTest(ctx)
 }
 
 // Close cancels all active work and waits up to timeout. A false result means

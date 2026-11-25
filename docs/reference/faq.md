@@ -43,7 +43,8 @@ traversal.
 
 Internet access is still needed for actions that inherently use it, such as
 downloading releases/images, reaching OpenWrt package feeds for an explicitly
-approved optional capability, or running the Cloudflare speed test.
+approved optional capability, or running the speed test against Cloudflare or
+the Owner's LibreSpeed server.
 
 ## Can it manage non-OpenWrt or UniFi devices?
 
@@ -286,9 +287,11 @@ a scan.
 
 ## Where does the speed test run?
 
-From the controller host or container through Cloudflare. It does not call or
-modify a router, but its traffic follows the normal WAN path. The test uses
-about 15 MiB, is bounded to 30 seconds, and can temporarily saturate the WAN.
+From the controller host or container, against Cloudflare unless the Owner has
+chosen a LibreSpeed server they run. It does not call or modify a router, but
+its traffic follows the normal WAN path. The test uses about 15 MiB, is bounded
+to 30 seconds, and can temporarily saturate the WAN. Every run is confirmed on
+its own, and the Dashboard names the provider and endpoint before it starts.
 
 Gateway-run testing, loaded latency, and loaded jitter are unavailable in
 v0.1.8.

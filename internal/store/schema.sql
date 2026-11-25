@@ -467,6 +467,18 @@ CREATE TABLE IF NOT EXISTS adguard_history (
  observed_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
+-- The owner's speed-test provider (migration v38, Phase 23, D33). No row
+-- means Cloudflare. server_url is set exactly for the owner's own LibreSpeed
+-- server. Keep in step with schema_v38.go.
+CREATE TABLE IF NOT EXISTS speed_test_provider (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ provider TEXT NOT NULL CHECK (provider IN ('cloudflare','librespeed')),
+ server_url TEXT NOT NULL CHECK (length(server_url)<=256 AND (provider='librespeed')=(server_url<>'')),
+ revision INTEGER NOT NULL CHECK (revision>=1),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
+);
+
 -- ===== explicit RF scans =====
 -- radio_key is the UCI wifi-device section (radio0, radio1, ...), never a
 -- runtime phy/interface. Scans are operator-triggered; no schedule lives here.

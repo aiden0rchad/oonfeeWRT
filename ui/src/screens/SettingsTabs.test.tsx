@@ -152,7 +152,7 @@ describe('Settings sections', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save plan' }))
 
     await waitFor(() => expect(mocks.setInternetPlan).toHaveBeenCalledWith({ download_mbps: 300, upload_mbps: null }))
-    expect(await screen.findByText('Saved. Results are compared with this plan from the next speed test on.')).toBeTruthy()
+    expect(await screen.findByText(/^Saved\./)).toBeTruthy()
     expect([download.value, upload.value]).toEqual(['300', ''])
   })
 

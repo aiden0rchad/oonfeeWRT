@@ -1168,7 +1168,7 @@ export function App() {
           <OpenPanelContext.Provider value={setOpenPanel}>
           <ScreenBoundary key={screen === 'adopt' ? 'devices' : screen} name={title}>
             {screen === 'dashboard' && (dash
-              ? <Dashboard data={dash} devices={devices} devicesLoaded={devicesLoaded}
+              ? <Dashboard data={dash} devices={devices} devicesLoaded={devicesLoaded} role={session?.role}
                 onNavigate={(target) => navigate(target)}
                 onOpenDevice={(id) => openPaletteTarget({ type: 'device', id })} />
               : <DashboardSkeleton error={refreshErrors.dashboard ?? ''} onRetry={refresh} />)}

@@ -21,8 +21,29 @@ const (
 	maxConfiguredDuration = 60 * time.Second
 )
 
+// Protocol is the request shape of a provider's test endpoints.
+type Protocol string
+
+const (
+	// ProtocolCloudflare: GET download?bytes=N returns N bytes, bytes=0 is the
+	// latency probe, POST upload accepts the body. Documented by Cloudflare's
+	// speedtest engine as its download and upload API:
+	// https://github.com/cloudflare/speedtest
+	ProtocolCloudflare Protocol = "cloudflare"
+	// ProtocolLibreSpeed: GET garbage.php?ckSize=N returns N chunks of 1 MiB,
+	// POST empty.php accepts the body, and GET empty.php is the latency probe,
+	// as LibreSpeed documents its backend (doc.md, "garbage.php", "empty.php"):
+	// https://github.com/librespeed/speedtest
+	ProtocolLibreSpeed Protocol = "librespeed"
+)
+
+// libreSpeedChunk is the size of one garbage.php chunk: 1048576 bytes in the
+// PHP backend and in speedtest-go.
+const libreSpeedChunk = int64(1 << 20)
+
 type HTTPConfig struct {
 	Provider      string
+	Protocol      Protocol
 	DownloadURL   string
 	UploadURL     string
 	DownloadBytes int64
@@ -38,8 +59,9 @@ func DefaultHTTPConfig() HTTPConfig {
 	// controller HTTP method is not Cloudflare's browser measurement engine:
 	// https://github.com/cloudflare/speedtest
 	return HTTPConfig{
-		Provider: "Cloudflare", DownloadURL: "https://speed.cloudflare.com/__down",
-		UploadURL: "https://speed.cloudflare.com/__up", DownloadBytes: defaultDownloadBytes,
+		Provider: ProviderCloudflareName, Protocol: ProtocolCloudflare,
+		DownloadURL: CloudflareEndpoint + "/__down",
+		UploadURL:   CloudflareEndpoint + "/__up", DownloadBytes: defaultDownloadBytes,
 		UploadBytes: defaultUploadBytes, LatencyRuns: defaultLatencyRuns,
 		MaxDuration: defaultMaxDuration,
 	}
@@ -55,6 +77,16 @@ func NewHTTPRunner(cfg HTTPConfig) (*HTTPRunner, error) {
 		cfg.LatencyRuns < 2 || cfg.LatencyRuns > 20 || cfg.MaxDuration <= 0 ||
 		cfg.MaxDuration > maxConfiguredDuration {
 		return nil, errors.New("speedtest: invalid HTTP runner bounds")
+	}
+	switch cfg.Protocol {
+	case ProtocolCloudflare:
+	case ProtocolLibreSpeed:
+		// garbage.php can only be asked for whole chunks.
+		if cfg.DownloadBytes%libreSpeedChunk != 0 {
+			return nil, errors.New("speedtest: a LibreSpeed download must be whole 1 MiB chunks")
+		}
+	default:
+		return nil, errors.New("speedtest: unknown endpoint protocol")
 	}
 	var origin *url.URL
 	for _, raw := range []string{cfg.DownloadURL, cfg.UploadURL} {
@@ -81,12 +113,18 @@ func NewHTTPRunner(cfg HTTPConfig) (*HTTPRunner, error) {
 
 func (r *HTTPRunner) Descriptor() Descriptor {
 	return Descriptor{Provider: r.cfg.Provider, Method: "controller-http-single-stream-v1",
-		Provenance: "controller-host", Endpoint: endpointOrigin(r.cfg.DownloadURL),
+		Provenance: "controller-host", Endpoint: r.cfg.endpoint(),
 		DownloadEndpoint: r.cfg.DownloadURL, UploadEndpoint: r.cfg.UploadURL,
 		EstimatedBytes: r.cfg.DownloadBytes + r.cfg.UploadBytes, MaxDuration: r.cfg.MaxDuration}
 }
 
 func (r *HTTPRunner) Run(ctx context.Context, progress func(Progress)) (Measurement, error) {
+	if r.cfg.Protocol == ProtocolLibreSpeed {
+		// The owner's server gets a transport of its own for each test: keep-alive
+		// connections are reused within the test and closed when it returns, so
+		// none is left open to the server between tests.
+		defer r.cfg.Client.CloseIdleConnections()
+	}
 	var result Measurement
 	progress(Progress{Phase: "idle-latency", Percent: 5})
 	latencies := make([]float64, 0, r.cfg.LatencyRuns)
@@ -130,12 +168,34 @@ func (r *HTTPRunner) Run(ctx context.Context, progress func(Progress)) (Measurem
 	return result, nil
 }
 
-func (r *HTTPRunner) latency(ctx context.Context) (float64, error) {
+// latencyURL is the provider's empty request: Cloudflare's download asked
+// for zero bytes, LibreSpeed's empty.php (its documented ping URL).
+func (r *HTTPRunner) latencyURL() string {
+	if r.cfg.Protocol == ProtocolLibreSpeed {
+		return r.cfg.UploadURL
+	}
 	u, _ := url.Parse(r.cfg.DownloadURL)
 	q := u.Query()
 	q.Set("bytes", "0")
 	u.RawQuery = q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	return u.String()
+}
+
+// downloadURL asks for exactly DownloadBytes.
+func (r *HTTPRunner) downloadURL() string {
+	u, _ := url.Parse(r.cfg.DownloadURL)
+	q := u.Query()
+	if r.cfg.Protocol == ProtocolLibreSpeed {
+		q.Set("ckSize", strconv.FormatInt(r.cfg.DownloadBytes/libreSpeedChunk, 10))
+	} else {
+		q.Set("bytes", strconv.FormatInt(r.cfg.DownloadBytes, 10))
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func (r *HTTPRunner) latency(ctx context.Context) (float64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.latencyURL(), nil)
 	if err != nil {
 		return 0, err
 	}
@@ -157,11 +217,7 @@ func (r *HTTPRunner) latency(ctx context.Context) (float64, error) {
 }
 
 func (r *HTTPRunner) download(ctx context.Context) (int64, time.Duration, error) {
-	u, _ := url.Parse(r.cfg.DownloadURL)
-	q := u.Query()
-	q.Set("bytes", strconv.FormatInt(r.cfg.DownloadBytes, 10))
-	u.RawQuery = q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.downloadURL(), nil)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -238,8 +294,14 @@ func (r *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func endpointOrigin(raw string) string {
-	u, _ := url.Parse(raw)
+// endpoint is the server a test is recorded against: Cloudflare's origin, or
+// the base address of the owner's LibreSpeed server, path included, so two
+// installations on one host are two sources in the history.
+func (c HTTPConfig) endpoint() string {
+	if c.Protocol == ProtocolLibreSpeed {
+		return strings.TrimSuffix(c.DownloadURL, libreSpeedDownloadPath)
+	}
+	u, _ := url.Parse(c.DownloadURL)
 	return u.Scheme + "://" + u.Host
 }
 

@@ -7,9 +7,11 @@ import { Quantity } from '../components/Quantity'
 import { axisCeiling } from '../lib/dashboardSeries'
 import { dateTimeMs, latency } from '../lib/format'
 import {
-  contractedFor, jobTime, mbps, measuredFor, planComparison, planRate, SPEED_CAVEAT, SPEED_HISTORY_ANCHOR,
-  SPEED_VANTAGE, validRate, vantageOf,
+  comparesWithPlan, contractedFor, jobTime, mbps, measuredFor, notComparedReason, planComparison, planRate,
+  SPEED_CAVEAT, SPEED_HISTORY_ANCHOR, SPEED_VANTAGE, sourceLabel, sourceOf, sourcesOf, validRate, vantageOf,
 } from '../lib/speedtest'
+import type { SpeedSource } from '../lib/speedtest'
+import { SpeedSourcePicker } from '../components/SpeedSourcePicker'
 import { StateLine } from './InsightsState'
 
 type Direction = 'download' | 'upload'
@@ -30,12 +32,19 @@ const RELEASE_EVENTS = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as cons
  * weeks apart, and a line between two of them would claim a measurement that
  * was never made. Failed and cancelled attempts are listed, never charted,
  * and never compared with the plan, even when they measured one direction.
+ *
+ * Each provider and server is its own source (Phase 23): the charts show one
+ * source at a time, the newest completed test's unless the reader picks
+ * another, so results measured against different servers are never drawn as
+ * one series. The table lists every result with its source.
  */
 export function SpeedHistory({ revision }: { revision: number }) {
   const [collection, setCollection] = useState<SpeedTestCollection | null>(null)
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
   const [showAll, setShowAll] = useState(false)
+  /** The source the reader picked; the newest completed test's when none, or when it is no longer retained. */
+  const [chosenSource, setChosenSource] = useState<string | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const results = useRef<HTMLDivElement>(null)
 
@@ -82,6 +91,9 @@ export function SpeedHistory({ revision }: { revision: number }) {
   const completed = jobs.filter((job) => job.state === 'completed')
   const unfinished = jobs.length - completed.length
   const rows = showAll ? jobs : jobs.slice(0, FIRST_ROWS)
+  const sources = sourcesOf(completed)
+  const source = sources.find((item) => item.key === chosenSource) ?? sources[0]
+  const charted = source ? completed.filter((job) => sourceOf(job).key === source.key) : []
 
   return (
     <section id={SPEED_HISTORY_ANCHOR} className="statistics-section" aria-labelledby="statistics-speed-title">
@@ -107,9 +119,16 @@ export function SpeedHistory({ revision }: { revision: number }) {
         {jobs.length === 0
           ? <p className="statistics-empty">No speed test has been run yet. Run one from the Dashboard.</p>
           : <>
+            {sources.length > 1 && <div className="statistics-speed-sources">
+              <p className="statistics-chart-note">
+                These results were measured against {sources.length} providers or servers. The charts show one at a
+                time and never combine them; the table below lists every result with where it ran.
+              </p>
+              <SpeedSourcePicker sources={sources} completed={completed} value={source.key} onChange={setChosenSource} />
+            </div>}
             <div className="statistics-chart-grid statistics-speed-charts">
-              <SpeedTrend direction="download" jobs={completed} />
-              <SpeedTrend direction="upload" jobs={completed} />
+              <SpeedTrend direction="download" jobs={charted} source={source} />
+              <SpeedTrend direction="upload" jobs={charted} source={source} />
             </div>
             <p className="statistics-chart-note">
               {unfinished > 0 && <>
@@ -148,7 +167,8 @@ function PlanLine({ plan }: { plan: ContractedPlan }) {
   return (
     <p className="statistics-speed-plan">
       Plan now: {down != null ? <Quantity text={mbps(down)} /> : 'no rate'} down, {up != null ? <Quantity text={mbps(up)} /> : 'no rate'} up.
-      {' '}Each test is compared with the plan in force when it ran.
+      {' '}Completed Cloudflare tests are compared with the plan rates recorded when they ran, where a plan was set. A
+      test against the Owner’s own LibreSpeed server measures the path to that server and is not compared.
     </p>
   )
 }
@@ -172,7 +192,7 @@ function useWidth(fallback: number) {
 const HEIGHT = 176
 const PAD = { top: 10, right: 10, bottom: 8, left: 8 }
 
-function SpeedTrend({ direction, jobs }: { direction: Direction; jobs: SpeedTestJob[] }) {
+function SpeedTrend({ direction, jobs, source }: { direction: Direction; jobs: SpeedTestJob[]; source: SpeedSource | undefined }) {
   const [ref, width] = useWidth(560)
   const title = direction === 'download' ? 'Download' : 'Upload'
   const points = jobs
@@ -189,7 +209,10 @@ function SpeedTrend({ direction, jobs }: { direction: Direction; jobs: SpeedTest
   }
 
   const values = points.map((job) => measuredFor(job, direction) as number)
-  const plans = points.map((job) => contractedFor(job, direction))
+  // A LibreSpeed source measured the path to the Owner's server, so no plan
+  // is drawn against it.
+  const comparable = points.every(comparesWithPlan)
+  const plans = points.map((job) => comparable ? contractedFor(job, direction) : null)
   const ceiling = axisCeiling(Math.max(...values, ...plans.filter(planRate)))
   const plotWidth = Math.max(1, width - PAD.left - PAD.right)
   const plotHeight = HEIGHT - PAD.top - PAD.bottom
@@ -217,9 +240,10 @@ function SpeedTrend({ direction, jobs }: { direction: Direction; jobs: SpeedTest
   }).length
 
   const range = `${dateTimeMs(first)} to ${dateTimeMs(last)}`
-  const label = `${title} from ${points.length} ${points.length === 1 ? 'test' : 'tests'}, ${range}, `
+  const label = `${title} from ${points.length} ${points.length === 1 ? 'test' : 'tests'}`
+    + `${source ? ` against ${sourceLabel(source)}` : ''}, ${range}, `
     + `on a scale from 0 to ${mbps(ceiling)}. `
-    + (planned ? `${below} of them below the plan in force when they ran. ` : 'No plan was set for these tests. ')
+    + (!comparable ? `${notComparedReason(points[0])}. ` : planned ? `${below} of them below the plan in force when they ran. ` : 'No plan was set for these tests. ')
     + `${SPEED_VANTAGE}.`
 
   // The scale is HTML in its own column, so the column grows with its labels
@@ -228,7 +252,7 @@ function SpeedTrend({ direction, jobs }: { direction: Direction; jobs: SpeedTest
     <article className="statistics-chart">
       <header className="statistics-chart-head">
         <div className="statistics-chart-title"><h3>{title}</h3></div>
-        <span className="statistics-chart-meta">{points.length} {points.length === 1 ? 'test' : 'tests'} · {SPEED_VANTAGE.toLowerCase()}</span>
+        <span className="statistics-chart-meta">{points.length} {points.length === 1 ? 'test' : 'tests'}{source && <> · {sourceLabel(source)}</>} · {SPEED_VANTAGE.toLowerCase()}</span>
       </header>
       <div className="statistics-speed-plotgrid">
         <div className="statistics-speed-scale" aria-hidden="true"
@@ -258,6 +282,7 @@ function SpeedTrend({ direction, jobs }: { direction: Direction; jobs: SpeedTest
       <div className="statistics-speed-legend" aria-hidden="true">
         <span data-mark="dot" data-series={direction}>Measured result</span>
         {planned && <span data-mark="plan">Plan at test time</span>}
+        {!comparable && <span>{notComparedReason(points[0])}</span>}
       </div>
     </article>
   )
@@ -265,8 +290,8 @@ function SpeedTrend({ direction, jobs }: { direction: Direction; jobs: SpeedTest
 
 function tooltip(job: SpeedTestJob, direction: Direction) {
   const value = measuredFor(job, direction) as number
-  const comparison = planComparison(value, contractedFor(job, direction))
-  return [mbps(value), comparison, dateTimeMs(jobTime(job), { seconds: true }), vantageOf(job.provenance)].filter(Boolean).join(' · ')
+  const comparison = comparesWithPlan(job) ? planComparison(value, contractedFor(job, direction)) : null
+  return [mbps(value), comparison, dateTimeMs(jobTime(job), { seconds: true }), sourceLabel(sourceOf(job)), vantageOf(job.provenance)].filter(Boolean).join(' · ')
 }
 
 /**
@@ -294,7 +319,9 @@ function SpeedTable({ jobs, region }: { jobs: SpeedTestJob[]; region: RefObject<
             <tr key={job.id} role="row">
               <th scope="row" role="rowheader" className="statistics-speed-test">
                 <time dateTime={new Date(jobTime(job)).toISOString()}>{dateTimeMs(jobTime(job), { seconds: true })}</time>
+                <small>{sourceLabel(sourceOf(job))}</small>
                 <small>{vantageOf(job.provenance)}</small>
+                {job.state === 'completed' && !comparesWithPlan(job) && <small>{notComparedReason(job)}</small>}
               </th>
               <td role="cell" className="statistics-speed-state">
                 {job.state === 'completed' ? 'Completed' : 'Failed'}{job.error ? <small>{job.error}</small> : null}
@@ -313,12 +340,14 @@ function SpeedTable({ jobs, region }: { jobs: SpeedTestJob[]; region: RefObject<
 /**
  * The rate, and under it how it compares with the plan the test ran under. A
  * failed attempt can have measured one direction before it stopped; that
- * partial figure is shown and never compared.
+ * partial figure is shown and never compared. A result that is not compared
+ * says why once, beside its source, so the two rates stay compact here.
  */
 function rateCell(job: SpeedTestJob, direction: Direction) {
   const measured = measuredFor(job, direction)
   if (!validRate(measured)) return '—'
   if (job.state !== 'completed') return <><Quantity text={mbps(measured)} /><small>Not compared: the test did not complete</small></>
+  if (!comparesWithPlan(job)) return <><Quantity text={mbps(measured)} /><small>Not compared</small></>
   const comparison = planComparison(measured, contractedFor(job, direction))
   return <><Quantity text={mbps(measured)} /><small>{comparison ?? 'No plan set at test time'}</small></>
 }

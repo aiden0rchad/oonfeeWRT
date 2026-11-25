@@ -68,6 +68,10 @@ before requesting a check; saving/restoring them does not poll the service.
 Restore turns AdGuard Home history off and keeps its stored hours.
 Restore turns MQTT publishing off and keeps the sealed broker settings; an
 Owner turns either on again under **Settings → Integrations** after review.
+Restore keeps the speed-test provider. That runs nothing: every test still
+needs its own Run, and the Dashboard names the provider and endpoint first. A
+restored LibreSpeed address may not be reachable from the new host; the Owner
+can change it beside the speed-test disclosure.
 
 The export passphrase:
 

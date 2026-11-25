@@ -69,6 +69,8 @@ var recoveryBounds = []recoveryBound{
 		"source_id", "last_attempt_at", "last_success_at", "last_outcome"), 1, recoveryMaxAdminRowBytes, recoveryMaxAdminRowBytes},
 	{"AdGuard Home history", "adguard_history", "", bytesOf("hour", "queries", "blocked", "observed_at"),
 		MaxAdGuardHistoryRows, MaxAdGuardHistoryRows * 128, 128},
+	{"speed-test provider", "speed_test_provider", "", bytesOf("id", "provider", "server_url", "revision", "changed_at", "changed_by"),
+		1, recoveryMaxAdminRowBytes, recoveryMaxAdminRowBytes},
 	{"controller accounts", "admins", "", bytesOf("id", "username", "pass_hash", "created_at", "last_login", "role", "enabled", "deleted_at"), recoveryMaxAdmins, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
 	{"API tokens", "api_tokens", "", bytesOf("id", "admin_id", "name", "secret_hash", "role", "created_at", "expires_at", "last_used_at"), recoveryMaxAPITokens, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
 	{"assistant tokens", "mcp_tokens", "", bytesOf("token_id"), recoveryMaxAPITokens, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},

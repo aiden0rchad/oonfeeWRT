@@ -558,12 +558,17 @@ Do not manufacture repeated Applies while the radio is wedged.
 
 ## Controller-host speed test fails or affects users
 
-The test runs from the controller/container through Cloudflare, not from a
+The test runs from the controller/container to the provider named in the
+Dashboard disclosure (Cloudflare, or the Owner's LibreSpeed server), not from a
 router. It can use about 15 MiB and temporarily saturate the WAN for up to 30
 seconds. Only one test may be active.
 
 - Wait for or cancel the active job before starting another.
 - Verify the controller host/container has HTTPS and DNS access to the provider.
+- With a LibreSpeed server, check that `backend/garbage.php` and
+  `backend/empty.php` answer under the saved address from the controller host.
+  When the card says the saved provider is not valid, the Owner chooses one
+  again.
 - Run during a quiet period if saturation affects clients.
 - Do not interpret the result as router-local forwarding performance.
 - Loaded latency and jitter are unavailable in v0.1.8.

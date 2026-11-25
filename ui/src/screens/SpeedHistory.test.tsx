@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SpeedTestCollection, SpeedTestJob } from '../lib/api'
 import { SpeedHistory } from './SpeedHistory'
@@ -15,7 +15,7 @@ const now = Date.UTC(2026, 10, 21, 12)
 function job(id: string, daysAgo: number, overrides: Partial<SpeedTestJob> = {}): SpeedTestJob {
   return {
     id, plan_id: 'plan', state: 'completed', phase: 'complete', progress_percent: 100,
-    provider: 'Cloudflare', method: 'single stream', provenance: 'controller-host', endpoint: 'speed.cloudflare.com',
+    provider: 'Cloudflare', method: 'single stream', provenance: 'controller-host', endpoint: 'https://speed.cloudflare.com',
     estimated_bytes: 15_000_000, created_at: now - daysAgo * day, finished_at: now - daysAgo * day + 30_000,
     download_mbps: 400, upload_mbps: 40, idle_latency_ms: 12, idle_jitter_ms: 1, loaded_latency_ms: null, loaded_jitter_ms: null,
     bytes_downloaded: 0, bytes_uploaded: 0, contracted_download_mbps: null, contracted_upload_mbps: null,
@@ -66,7 +66,7 @@ describe('SpeedHistory', () => {
     render(<SpeedHistory revision={0} />)
 
     await screen.findByRole('table')
-    expect(screen.getByRole('img', { name: /^Download from 1 test,/ })).toBeTruthy()
+    expect(screen.getByRole('img', { name: /^Download from 1 test against / })).toBeTruthy()
     expect(screen.getByText('1 failed or cancelled attempt is listed below and not charted.')).toBeTruthy()
     const failed = screen.getAllByRole('row').find((row) => row.textContent?.includes('upload failed'))!
     expect(failed.textContent).toContain('900\u00a0Mbps')
@@ -85,6 +85,45 @@ describe('SpeedHistory', () => {
     const [, newer, older] = within(screen.getByRole('table')).getAllByRole('row')
     expect(newer.textContent).not.toContain('% of the')
     expect(older.textContent).toContain('60% of the 500\u00a0Mbps plan')
+  })
+
+  it('charts one provider and server at a time, the newest by default, and never draws two sources as one series', async () => {
+    const libre = { provider: 'LibreSpeed', endpoint: 'https://speed.example.net/lt/' }
+    apiMocks.speedTests.mockResolvedValue(collection([
+      job('libre-new', 1, { ...libre, download_mbps: 900, contracted_download_mbps: 1000 }),
+      job('cf', 2, { contracted_download_mbps: 1000 }),
+      job('libre-old', 3, { ...libre, download_mbps: 850 }),
+      // Another installation on the same server is another source.
+      job('libre-other', 4, { provider: 'LibreSpeed', endpoint: 'https://speed.example.net/lab/', download_mbps: 100 }),
+      // A provider this controller does not know (a restored row) is never read against the plan.
+      job('restored', 5, { provider: 'Restored', endpoint: 'https://restored.example/', download_mbps: 100, contracted_download_mbps: 1000 }),
+    ]))
+    render(<SpeedHistory revision={0} />)
+
+    const picker = await screen.findByRole('group', { name: 'Charted source' })
+    const choices = within(picker).getAllByRole('radio')
+    expect(choices.map((radio) => radio.closest('label')?.textContent)).toEqual([
+      'LibreSpeed · speed.example.net/lt/ · 2 completed tests', 'Cloudflare · speed.cloudflare.com · 1 completed test',
+      'LibreSpeed · speed.example.net/lab/ · 1 completed test', 'Restored · restored.example/ · 1 completed test'])
+    expect((choices[0] as HTMLInputElement).checked).toBe(true)
+    expect(screen.getByRole('img', { name: /^Download from 2 tests against LibreSpeed · speed\.example\.net\/lt\/,.*Not compared with the plan/ })).toBeTruthy()
+
+    fireEvent.click(choices[1])
+    expect(screen.getByRole('img', { name: /^Download from 1 test against Cloudflare · speed\.cloudflare\.com,.*1 of them below the plan/ })).toBeTruthy()
+    // Every result stays in the table, each with its source; only Cloudflare's is compared with the plan.
+    const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
+    expect(rows.map((row) => within(row).getByRole('rowheader').querySelector('small')?.textContent)).toEqual([
+      'LibreSpeed · speed.example.net/lt/', 'Cloudflare · speed.cloudflare.com', 'LibreSpeed · speed.example.net/lt/',
+      'LibreSpeed · speed.example.net/lab/', 'Restored · restored.example/'])
+    expect(rows.map((row) => row.textContent?.includes('% of the'))).toEqual([false, true, false, false, false])
+    expect(rows[4].textContent).toContain('Not compared with the plan: Restored is not a provider')
+  })
+
+  it('shows no source picker when every completed test has one source', async () => {
+    apiMocks.speedTests.mockResolvedValue(collection([job('a', 1), job('b', 2), job('failed', 3, { state: 'failed', provider: 'LibreSpeed', endpoint: 'https://x.example/' })]))
+    render(<SpeedHistory revision={0} />)
+    expect(await screen.findByRole('img', { name: /^Download from 2 tests against Cloudflare/ })).toBeTruthy()
+    expect(screen.queryByRole('group', { name: 'Charted source' })).toBeNull()
   })
 
   it('lands a history link on its heading at once, before a slow load answers, and stays there on failure', async () => {

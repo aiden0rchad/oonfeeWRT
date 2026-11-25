@@ -36,7 +36,9 @@
 .statistics-latest-none { color: var(--text-muted); font-size: var(--text-xs); }
 .statistics-age { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-muted); font-size: var(--text-xs); white-space: nowrap; }
 
-.statistics-chart-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-4); min-width: 0; color: var(--text-muted); font-size: var(--text-xs); }
+/* A source label carries a server address, which may be longer than a narrow chart is wide. */
+.statistics-chart-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-4); min-width: 0; color: var(--text-muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.statistics-chart-meta > * { min-width: 0; }
 .statistics-chart .insights-state { font-size: var(--text-xs); }
 .statistics-chart-note { margin: 0; color: var(--text-muted); font-size: var(--text-xs); }
 
@@ -86,7 +88,9 @@
   color: var(--text-muted); font-size: var(--text-xs);
 }
 .statistics-speed-legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); color: var(--text-muted); font-size: var(--text-xs); }
-.statistics-speed-legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.statistics-speed-legend span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+/* The not-compared note is a sentence: it wraps, and has no mark of its own. */
+.statistics-speed-legend span:not([data-mark]) { white-space: normal; }
 .statistics-speed-legend span::before { display: inline-block; content: ''; }
 .statistics-speed-legend span[data-mark='dot']::before { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 /* The exact figures behind every dot are in the table; this reaches it by keyboard or touch. */
@@ -108,9 +112,16 @@
    The width bounds sit on the reason, not the cell: min/max-width on a table cell is
    undefined, and with them on the cell WebKit overflowed the table by 19 px at 1107 px. */
 .statistics-speed-state { white-space: normal; overflow-wrap: anywhere; }
-.statistics-speed-state small { min-width: 12em; max-width: 28em; }
+.statistics-speed-state small { min-width: 12em; max-width: 20em; }
+/* The source, and why a result is not compared, wrap inside a bounded test column, so
+   Upload and Idle latency stay in view at 1080 px. */
+.statistics-speed-test small { min-width: 14em; max-width: 22em; white-space: normal; overflow-wrap: anywhere; }
 .statistics-speed-table .statistics-speed-test { position: sticky; left: 0; z-index: 1; background: var(--surface-0); }
 .statistics-speed-more { display: flex; }
+/* Results of different providers are charted one source at a time. Source labels
+   carry a host name, so the segments wrap rather than push the page wider. */
+.statistics-speed-sources { display: grid; gap: var(--space-2); margin-bottom: var(--space-3); }
+.statistics-speed-sources .statistics-chart-note { margin: 0; }
 
 @media (max-width: 719px) {
   .statistics-speed-table, .statistics-speed-table tbody, .statistics-speed-table tr { display: block; }
@@ -123,7 +134,7 @@
   }
   .statistics-speed-table .statistics-speed-test { position: static; background: none; font-weight: var(--weight-medium); }
   .statistics-speed-state { margin-bottom: var(--space-2); color: var(--text-secondary); }
-  .statistics-speed-state small { min-width: 0; max-width: none; }
+  .statistics-speed-state small, .statistics-speed-test small { min-width: 0; max-width: none; }
   /* Each rate under its own label, its plan comparison beside it. */
   .statistics-speed-table td[data-label] {
     display: grid; grid-template-columns: minmax(6.5em, auto) minmax(0, 1fr); column-gap: var(--space-3);

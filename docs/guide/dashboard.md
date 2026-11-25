@@ -181,24 +181,78 @@ interface, and available stable-radio history. See
 ## Run a controller speed test
 
 The speed test measures the path from the **controller host or container** to
-Cloudflare. It is useful when that host shares the WAN path you care about, but
-it is not a router-native test.
+the chosen provider: **Cloudflare** unless the Owner has chosen otherwise. It
+is useful when that host shares the WAN path you care about, but it is not a
+router-native test.
 
 Read-only accounts can inspect the plan and history. Starting or cancelling a
 test requires the **Operator**, **Admin**, or **Owner** role.
 
 ::: warning Bandwidth and privacy impact
 One completed attempt transfers approximately 15 MiB—10 MiB down and 5 MiB
-up—is bounded to 30 seconds, and can temporarily saturate a slower WAN. The
-controller's public IP and test requests are visible to Cloudflare.
+up—is bounded to 30 seconds, and can temporarily saturate a slower WAN. With
+Cloudflare, the controller's public IP and test requests are visible to
+Cloudflare. With your own LibreSpeed server, that server sees the address the
+controller uses to reach it, and the test can saturate the path to it.
 :::
 
 1. Open **Workspace → Dashboard**.
-2. Open the impact and consent details and review the exact endpoint, limits,
-   controller-host vantage point, and data-use disclosure.
+2. Read the **Provider** line and the disclosure under it, which name the
+   provider and its endpoint before anything is sent. Open the impact and
+   consent details to review the exact endpoints, limits, controller-host
+   vantage point, and data-use disclosure.
 3. Select **Run speed test**. This action is the explicit,
    plan-bound acknowledgement and starts the test immediately.
 4. Leave the Dashboard open to watch progress.
+
+### Choose the provider
+
+The **Owner** can select **Change provider** beside the disclosure. There are
+two choices:
+
+- **Cloudflare**, the default, at the fixed `speed.cloudflare.com` endpoints.
+- **A LibreSpeed server you run.** Enter the address of the folder that holds
+  LibreSpeed's `backend/`: `http://` or `https://`, a host on your network or
+  the internet, and an optional plain path, with no user name, password, query
+  or fragment. Loopback (`localhost`), link-local, cloud-metadata, shared
+  (`100.64.0.0/10`), documentation and other reserved addresses are
+  refused; a host name is resolved once and every answer checked before the
+  controller connects, directly and never through a proxy. The controller
+  downloads from `backend/garbage.php` and uploads to `backend/empty.php`
+  under it, with the same byte and time limits as Cloudflare. Public
+  LibreSpeed servers are not offered: they are volunteers' machines with no
+  published terms for other clients. A server on your own network measures the
+  local network, not your internet connection, so a LibreSpeed result is never
+  compared with the internet plan and the below-plan alert does not use it.
+
+Saving needs your controller password, sends nothing to the provider, and is
+written to the audit log with the previous and new provider (a previous
+setting the controller could not accept is recorded only as invalid, never
+with its address). While the form is open, **Run speed test** stays disabled;
+press Escape or **Cancel** to close it. After a save, the old disclosure is
+taken away and **Run** stays disabled until the card has read the new
+provider's disclosure; if that read fails, the card says so and offers
+**Retry**. A test already running keeps the provider it started with; a
+**Run** pressed under an old disclosure in another tab is refused, so the card
+is read again and names the new provider first. Other roles see the provider
+line without the button. Nothing runs tests on a schedule whichever provider
+is chosen.
+
+If the saved setting cannot be used (for example, a hand-edited database or
+backup with a user name in the address), the card says so, does not show the
+address, offers no impact and consent details, and keeps **Run** disabled until
+the Owner chooses a provider again. **Change provider** then opens on
+LibreSpeed with an empty address to enter again, so saving the password alone
+never switches tests to Cloudflare; a provider the controller does not
+recognise opens with nothing chosen.
+
+Each result records the provider and endpoint it ran against; for LibreSpeed
+the endpoint is the full server address, so two installations on one host are
+two sources. Results from different providers or servers are never averaged or
+drawn as one series: **Previous tests** labels every attempt with its source
+and, when they differ, charts one source at a time with a **Charted source**
+choice, and [Statistics](./statistics.md#read-the-speed-test-history) does the
+same.
 
 The result can include download, upload, idle latency, and idle jitter. Loaded
 latency and loaded jitter are not measured in v0.1.8. The controller retains
@@ -315,7 +369,7 @@ When the headline is not **No problems detected in current checks.**:
 | An access point shows **Unknown** for clients or airtime | The controller has no sample for it in the current window, or the series is not reported by that device | Open the device and check its collection state. Unknown is never drawn as 0 |
 | Charts show gaps | The bucket had no valid samples; the controller restarted, device was unreachable, or a source failed | Use the table under **Show the figures as a table** and Logs; do not interpret the gap as zero |
 | Speed test is much slower than expected | Container/VPN path, concurrent traffic, controller-host limits, or shared WAN saturation | Verify the host path and repeat during a controlled quiet window only if another 15 MiB test is acceptable |
-| Speed test fails immediately | Controller cannot reach the Cloudflare endpoints or the job was refused by current state | Check controller logs, DNS/HTTPS egress, and whether another test is active |
+| Speed test fails immediately | Controller cannot reach the provider's endpoints, the saved provider cannot be used, or the job was refused by current state | Check controller logs, DNS/HTTPS egress to the endpoint named in the disclosure, and whether another test is active; when the card says the saved provider is not valid, the Owner chooses a provider again |
 | A device is online but WAN health is missing | Device management reachability and Gateway Internet evidence are separate | Verify the Gateway function, default route source, and probe result on that device |
 | PPPoE WAN traffic is unavailable | The kernel L3 route device has no matching counter series, cannot map to exactly one active logical interface, or the composite source failed | Compare the main-table route with OpenWrt interface state, correct the inconsistency, and wait for the next network/topology cycle; do not rename interfaces as a workaround |
 | Main-table route is healthy but a policy-routed path differs | v0.1.8 does not model policy routing, `mwan3`, per-uplink health, or manual WAN selection | Treat the Dashboard path as main-table evidence only and use the policy/failover system's own status for that traffic |

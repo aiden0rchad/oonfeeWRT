@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiden0rchad/oonfeewrt/internal/netguard"
 )
 
 // AdGuardConfig is encrypted as a whole; never return this type from an API.
@@ -50,7 +52,7 @@ func (c *AdGuardConfig) Normalize() error {
 	}
 	host := strings.ToLower(u.Hostname())
 	if address, err := netip.ParseAddr(host); err == nil {
-		if !allowedServiceIP(address) {
+		if !netguard.Allowed(address) {
 			return errors.New("loopback, link-local, cloud-metadata, shared-address, and multicast targets are not allowed")
 		}
 		host = address.String()
@@ -90,73 +92,6 @@ func (c *AdGuardConfig) Normalize() error {
 	return nil
 }
 
-var deniedAdGuardNetworks = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("168.63.129.16/32"),
-	netip.MustParsePrefix("fd00:ec2::254/128"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("2002::/16"),
-	netip.MustParsePrefix("100::/64"),
-	netip.MustParsePrefix("2001::/23"),
-	netip.MustParsePrefix("2001:db8::/32"),
-}
-
-func allowedServiceIP(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsValid() || ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
-		return false
-	}
-	for _, prefix := range deniedAdGuardNetworks {
-		if prefix.Contains(ip) {
-			return false
-		}
-	}
-	return true // Explicitly configured RFC1918 and IPv6 ULA services are supported.
-}
-
-type lookupIPs func(context.Context, string) ([]net.IPAddr, error)
-type dialIP func(context.Context, string, string) (net.Conn, error)
-
-func dialService(ctx context.Context, address string, lookup lookupIPs, dial dialIP) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return nil, errors.New("invalid integration destination")
-	}
-	addresses, err := lookup(ctx, host)
-	if err != nil || len(addresses) == 0 || len(addresses) > 64 {
-		return nil, errors.New("integration destination could not be resolved")
-	}
-	validated := make([]netip.Addr, 0, len(addresses))
-	for _, resolved := range addresses {
-		ip, ok := netip.AddrFromSlice(resolved.IP)
-		if !ok || resolved.Zone != "" || !allowedServiceIP(ip) {
-			return nil, errors.New("integration destination resolves to a restricted address")
-		}
-		validated = append(validated, ip.Unmap())
-	}
-	// Dial an already-validated literal, never resolve the hostname a second
-	// time. The transport retains the original hostname for SNI/verification.
-	for _, ip := range validated {
-		conn, err := dial(ctx, "tcp", net.JoinHostPort(ip.String(), port))
-		if err == nil {
-			return conn, nil
-		}
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	return nil, errors.New("integration destination could not be reached")
-}
-
 func serviceTLS(pin string) *tls.Config {
 	config := &tls.Config{MinVersion: tls.VersionTLS12}
 	if pin == "" {
@@ -188,7 +123,7 @@ func newAdGuardClient(config AdGuardConfig) *http.Client {
 		Transport: &http.Transport{
 			Proxy: nil, DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10,
 			DialContext: func(ctx context.Context, _ string, address string) (net.Conn, error) {
-				conn, err := dialService(ctx, address, net.DefaultResolver.LookupIPAddr, dialer.DialContext)
+				conn, err := netguard.Dial(ctx, address, net.DefaultResolver.LookupIPAddr, dialer.DialContext)
 				if err != nil {
 					return nil, err
 				}

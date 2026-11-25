@@ -560,14 +560,16 @@ func (s *Server) memoryReadings(ctx context.Context, rules []alerts.RuleRecord, 
 	return out, nil
 }
 
-// speedBelowPlanEvidence reads the newest completed speed test against the
-// contracted plan it ran under. Tests run only when someone starts and
-// acknowledges one; nothing runs them on a schedule. A failed, cancelled or
-// running attempt is not a result, so it is skipped: it neither replaces the
-// last completed test nor counts as one, and so never opens or resolves an
-// incident. Only a completed test that is recent and ran under the plan
-// still in force is evidence; anything else leaves the rule unknown, which
-// never opens an incident and never resolves one, and its reason says why.
+// speedBelowPlanEvidence reads the newest completed speed test that measured
+// the internet connection against the contracted plan it ran under. Tests
+// run only when someone starts and acknowledges one; nothing runs them on a
+// schedule. A failed, cancelled or running attempt is not a result, and a
+// LibreSpeed result measured the path to the owner's own server, not the
+// internet, so both are skipped: neither replaces the last such test nor
+// counts as one, and so never opens or resolves an incident. Only a
+// completed test that is recent and ran under the plan still in force is
+// evidence; anything else leaves the rule unknown, which never opens an
+// incident and never resolves one, and its reason says why.
 // Its value is the lower of the download and upload shares of the plan, each
 // a whole percentage rounded down (speedtest.PlanPercent). It also returns
 // the ID of the completed test it judged, usable or not, so a reader showing
@@ -580,7 +582,7 @@ func (s *Server) speedBelowPlanEvidence(ctx context.Context, now time.Time) (ale
 		e.Reason = "Speed tests are unavailable on this controller"
 		return e, "", nil
 	}
-	job, err := s.SpeedTests.LatestCompleted(ctx)
+	job, err := s.SpeedTests.LatestComparable(ctx)
 	if err != nil {
 		return e, "", err
 	}
@@ -598,7 +600,7 @@ func (s *Server) speedBelowPlanEvidence(ctx context.Context, now time.Time) (ale
 		return e, "", nil
 	}
 	if job == nil {
-		e.Reason = "No completed speed test is in the retained history; nothing runs tests on a schedule, so run one to compare with the plan"
+		e.Reason = "No completed Cloudflare speed test is in the retained history (only Cloudflare results are compared with the plan; a test against the Owner's own LibreSpeed server never is); nothing runs tests on a schedule, so run one against Cloudflare to compare with the plan"
 		return e, "", nil
 	}
 	// Milliseconds, and the measured finish, never the finished_at lifted to
@@ -609,22 +611,22 @@ func (s *Server) speedBelowPlanEvidence(ctx context.Context, now time.Time) (ale
 	nowMS := now.UnixMilli()
 	finished := job.MeasuredFinishedAt
 	if finished == nil || *finished > nowMS || *finished < 1000 {
-		e.Reason = "The latest completed speed test has no usable finish time; check the controller clock"
+		e.Reason = "The latest completed Cloudflare speed test has no usable finish time; check the controller clock"
 		return e, job.ID, nil
 	}
 	if nowMS-*finished > alerts.SpeedEvidenceMaxAge*1000 {
-		e.Reason = "The latest completed speed test is more than 24 hours old; a stale test is never evidence, and nothing runs tests on a schedule. Run a new test"
+		e.Reason = "The latest completed Cloudflare speed test is more than 24 hours old; a stale test is never evidence, and nothing runs tests on a schedule. Run a new test against Cloudflare"
 		return e, job.ID, nil
 	}
 	if job.ContractedDownloadMbps == nil && job.ContractedUploadMbps == nil {
-		e.Reason = "No contracted plan was set when the latest completed test ran, so it is not compared with the plan set since; run a new test"
+		e.Reason = "No contracted plan was set when the latest completed Cloudflare test ran, so it is not compared with the plan set since; run a new test against Cloudflare"
 		return e, job.ID, nil
 	}
 	// The revision, not only the rates: a plan changed and changed back is a
 	// new plan, and a result from before the change does not speak for it.
 	if job.ContractedPlanRevision != plan.UpdatedAt ||
 		!speedtest.SameRates(job.ContractedDownloadMbps, job.ContractedUploadMbps, plan.DownloadMbps, plan.UploadMbps) {
-		e.Reason = "The contracted plan changed after the latest completed test, so that result is not compared with the new plan; run a new test"
+		e.Reason = "The contracted plan changed after the latest completed Cloudflare test, so that result is not compared with the new plan; run a new test against Cloudflare"
 		return e, job.ID, nil
 	}
 	down, downOK := speedtest.PlanPercent(job.DownloadMbps, job.ContractedDownloadMbps)
@@ -637,7 +639,7 @@ func (s *Server) speedBelowPlanEvidence(ctx context.Context, now time.Time) (ale
 	case upOK:
 		e.Value = float64(up)
 	default:
-		e.Reason = "The latest completed test measured no rate the plan sets. Run a new test"
+		e.Reason = "The latest completed Cloudflare test measured no rate the plan sets. Run a new test against Cloudflare"
 		return e, job.ID, nil
 	}
 	e.Known, e.ObservedAt, e.MaxGap = true, *finished/1000, alerts.SpeedEvidenceMaxAge

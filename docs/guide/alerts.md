@@ -49,7 +49,7 @@ retain the controller's normal session and CSRF protections.
 | WAN loss | Internet | Warning | Greater than the configured percentage | Fresh, consecutive five-minute ICMP loss rollups from the currently observed managed gateway |
 | Memory use | System | Warning | Greater than the configured percentage of the device's memory | Fresh, consecutive, complete five-minute memory-share rollups (`sys_mem_pct`) from the selected device |
 | Frequent roaming | Wi-Fi | Warning | More than the configured whole number of roams to or from the access point in an hour | The last hour of every Wi-Fi router's log, read without a break and freshly, with no association history removed by retention inside it, from an access point that logs Wi-Fi associations |
-| Speed below plan | Internet | Warning | Below the configured whole percentage of the [internet plan](./dashboard.md#set-the-internet-plan) | The latest completed speed test someone ran by hand, which must have finished within the last 24 hours and run under the plan still in force. Nothing runs tests on a schedule |
+| Speed below plan | Internet | Warning | Below the configured whole percentage of the [internet plan](./dashboard.md#set-the-internet-plan) | The latest completed Cloudflare speed test someone ran by hand, which must have finished within the last 24 hours and run under the plan still in force. A test against your own LibreSpeed server measures the path to that server, not the internet connection, and is never used. Nothing runs tests on a schedule |
 | Client offline | Client | Warning | Not applicable | Made only from a client's panel (below). No current sighting of the client by any adopted device, while every device that last saw it can still be read and has read again the source that saw it |
 
 ### Category and urgency
@@ -188,8 +188,12 @@ someone starts with **Run speed test** on the Dashboard, each acknowledged by
 hand at the time. It says nothing about the line between tests: after a quiet
 day the rule awaits evidence rather than reporting the line as fine.
 
-Its evidence is the **latest completed test**, compared with the plan that
-test ran under. Its value is the lower of the download and upload shares of
+Its evidence is the **latest completed Cloudflare test**, compared with the
+plan that test ran under. A test against your own LibreSpeed server measured
+the path to that server, not the internet connection, so it is passed over,
+and so is a result recorded under a provider the controller does not know, or
+a Cloudflare result recorded against an endpoint other than
+`https://speed.cloudflare.com` (for example a hand-edited or restored row). Its value is the lower of the download and upload shares of
 that plan, each a whole percentage rounded down: 79.6% is 79%, below an 80%
 threshold, and a share of ten times the plan or more is shown as **1,000% or more**. A
 rate the plan leaves empty is ignored. A failed or cancelled test, or one still

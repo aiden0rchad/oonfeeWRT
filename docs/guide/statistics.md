@@ -134,12 +134,26 @@ comparison is labelled **Measured from the controller host**.
   table, never drawn. An attempt that measured one direction before it failed
   shows that figure as **Not compared**: only a completed test is read against
   the plan. A test cancelled just as it finished stays cancelled.
+- Each provider and server is its own source: the charts draw one source at a
+  time and never combine results measured against different servers. When the
+  retained tests have more than one, a **Charted source** choice above the
+  charts names each source (provider and server, `http://` spelled out) with
+  its count of completed tests; the newest completed test's source is drawn
+  until you pick another. It is one group of radio buttons: Tab reaches the
+  chosen source, the arrow keys chart another, and the next Tab moves on. The
+  chart heading and its text alternative name the source drawn.
 - **View exact results**, under the charts, moves to the table; it is the
   keyboard and touch route to the figures behind each dot.
-- The table shows each test's time, its vantage point, its result, and each
-  rate with its share of the plan, or **No plan set at test time** when that
-  rate had no plan when the test ran. Clearing the plan later keeps these
-  comparisons. The newest 30 rows are shown first. Below 720 px wide each test
+- The table shows each test's time, its provider and server, its vantage
+  point, its result, and each rate with its share of the plan, or **No plan
+  set at test time** when that rate had no plan when the test ran. Only a
+  Cloudflare test is read against the plan. A result against the Owner's own
+  LibreSpeed server says once, under its source, that it is not compared with
+  the plan, its rates say **Not compared**, and its chart draws no plan mark:
+  such a server may be on the local network, so its results say nothing about
+  the internet connection. Clearing the plan later keeps these comparisons.
+  The newest 30 rows are shown first; the
+  table lists every source. Below 720 px wide each test
   is a stacked block: time, result and source, then the labelled rates.
 - The Dashboard's **Speed test history** link lands on this section's heading
   at once, even before the history has loaded.

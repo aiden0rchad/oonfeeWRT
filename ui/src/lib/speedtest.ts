@@ -92,3 +92,60 @@ export function measuredFor(job: SpeedTestJob, direction: 'download' | 'upload')
 export function jobTime(job: SpeedTestJob): number {
   return job.measured_finished_at ?? job.finished_at ?? job.created_at
 }
+
+/**
+ * The provider and server a result was measured against. Results of two
+ * sources are never charted as one series or combined: a different server is
+ * a different path, so the numbers do not describe the same thing.
+ */
+export interface SpeedSource {
+  key: string
+  provider: string
+  endpoint: string
+}
+
+export function sourceOf(job: Pick<SpeedTestJob, 'provider' | 'endpoint'>): SpeedSource {
+  const provider = job.provider || 'Unrecorded provider'
+  const endpoint = job.endpoint || ''
+  return { key: `${provider}\n${endpoint}`, provider, endpoint }
+}
+
+/** "LibreSpeed · speed.example:8080/st/": https:// is left out, http:// is kept, so two sources never read alike. */
+export function sourceLabel(source: SpeedSource): string {
+  return source.endpoint ? `${source.provider} · ${source.endpoint.replace(/^https:\/\//, '')}` : source.provider
+}
+
+/** The fixed origin every Cloudflare test runs against and is recorded with (speedtest.CloudflareEndpoint). */
+export const CLOUDFLARE_ENDPOINT = 'https://speed.cloudflare.com'
+
+/**
+ * Whether a result measured the internet connection, so that it is compared
+ * with the plan bought from the internet provider. Only Cloudflare's, at its
+ * fixed origin, does: a LibreSpeed result measured the path to the Owner's own
+ * server, which may never leave the local network, and a provider this
+ * controller does not know, or a Cloudflare row with another endpoint (a
+ * restored row), is not taken as an internet measurement. The controller's
+ * below-plan alert uses the same rule (speedtest.ComparesWithPlan).
+ */
+export function comparesWithPlan(job: Pick<SpeedTestJob, 'provider' | 'endpoint'>): boolean {
+  return job.provider === 'Cloudflare' && job.endpoint === CLOUDFLARE_ENDPOINT
+}
+
+/** Why a result comparesWithPlan refuses is not read against the plan, printed once where it applies. */
+export function notComparedReason(job: Pick<SpeedTestJob, 'provider' | 'endpoint'>): string {
+  if (job.provider === 'LibreSpeed') return 'Not compared with the plan: measured against the Owner’s own LibreSpeed server'
+  if (job.provider === 'Cloudflare') {
+    return `Not compared with the plan: recorded against ${job.endpoint || 'no endpoint'}, not Cloudflare’s ${CLOUDFLARE_ENDPOINT}`
+  }
+  return `Not compared with the plan: ${job.provider || 'an unrecorded provider'} is not a provider whose results are compared with it`
+}
+
+/** The distinct sources of these jobs, in the order they first appear (newest first for a newest-first list). */
+export function sourcesOf(jobs: SpeedTestJob[]): SpeedSource[] {
+  const seen = new Map<string, SpeedSource>()
+  for (const job of jobs) {
+    const source = sourceOf(job)
+    if (!seen.has(source.key)) seen.set(source.key, source)
+  }
+  return [...seen.values()]
+}

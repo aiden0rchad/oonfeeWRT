@@ -240,31 +240,46 @@ func TestSpeedTestOrderSurvivesClockStepBack(t *testing.T) {
 	}
 	// The one completed attempt was the oldest, so pruning removed it; a
 	// later failure is never taken in its place.
-	if latest, err := db.LatestCompletedSpeedTest(ctx); err != nil || latest != nil {
+	if latest, err := db.LatestComparableSpeedTest(ctx); err != nil || latest != nil {
 		t.Fatalf("latest completed=%+v err=%v", latest, err)
 	}
 }
 
 // Among retained completed tests, the later attempt is the latest even when
 // the clock stepped back or two finished in the same millisecond, so the alert
-// never takes an earlier result for the newest.
-func TestLatestCompletedSpeedTestFollowsAttemptOrder(t *testing.T) {
+// never takes an earlier result for the newest. A later LibreSpeed result is
+// passed over: it measured the path to the owner's server, not the internet;
+// so is a provider this controller does not know (a restored or hand-edited
+// row, or a differently cased name), and a Cloudflare row recorded against
+// another endpoint, which are never taken as one.
+func TestLatestComparableSpeedTestFollowsAttemptOrder(t *testing.T) {
 	db := open(t)
 	ctx := context.Background()
+	cf := speedtest.CloudflareEndpoint
 	for _, step := range []struct {
 		id       string
+		provider string
+		endpoint string
 		created  int64
 		finished int64
-	}{{"first", 5000, 6000}, {"stepped-back", 1000, 2000}, {"same-ms", 1000, 2000}} {
-		if _, err := db.CreateSpeedTest(ctx, speedJob(step.id, step.created), 10); err != nil {
+		latest   string
+	}{
+		{"first", "Cloudflare", cf, 5000, 6000, "first"}, {"stepped-back", "Cloudflare", cf, 1000, 2000, "stepped-back"},
+		{"same-ms", "Cloudflare", cf, 1000, 2000, "same-ms"}, {"lan", speedtest.ProviderLibreSpeedName, "http://10.0.0.5/lt/", 7000, 8000, "same-ms"},
+		{"restored", "Ookla", cf, 9000, 9500, "same-ms"}, {"cased", "cloudflare", cf, 9600, 9700, "same-ms"},
+		{"cloudflare-named-lan", "Cloudflare", "http://10.0.0.5/lt/", 9800, 9900, "same-ms"},
+	} {
+		job := speedJob(step.id, step.created)
+		job.Provider, job.Endpoint = step.provider, step.endpoint
+		if _, err := db.CreateSpeedTest(ctx, job, 10); err != nil {
 			t.Fatal(err)
 		}
 		if err := db.FinishSpeedTest(ctx, step.id, "completed", speedtest.Measurement{}, "", step.finished, 10); err != nil {
 			t.Fatal(err)
 		}
-		latest, err := db.LatestCompletedSpeedTest(ctx)
-		if err != nil || latest == nil || latest.ID != step.id {
-			t.Fatalf("after %s: latest completed=%+v err=%v", step.id, latest, err)
+		latest, err := db.LatestComparableSpeedTest(ctx)
+		if err != nil || latest == nil || latest.ID != step.latest {
+			t.Fatalf("after %s: latest comparable=%+v err=%v", step.id, latest, err)
 		}
 	}
 }

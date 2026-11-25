@@ -625,7 +625,7 @@ function InternetPlan({ readOnly }: { readOnly: string }) {
     setNotice('')
     try {
       show(await api.setInternetPlan(next))
-      setNotice('Saved. Results are compared with this plan from the next speed test on.')
+      setNotice('Saved. Cloudflare speed-test results are compared with this plan from the next test on; a test against your own LibreSpeed server is not.')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {

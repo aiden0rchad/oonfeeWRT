@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
+	"github.com/aiden0rchad/oonfeewrt/internal/speedtest"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
 )
 
@@ -102,7 +103,9 @@ var mcpTools = []mcpTool{
 		Name:  "list_speed_tests",
 		Title: "Speed-test results",
 		Description: "Recent speed tests, newest first, measured from the controller host (not from a router), " +
-			"with the contracted plan in force when each ran. A failed test says only that it failed.",
+			"with the contracted plan in force when each ran. comparable_with_plan says whether a result measured the " +
+			"internet connection (Cloudflare) and may be read against that plan; a result against the owner's own " +
+			"LibreSpeed server measured the path to that server and may not. A failed test says only that it failed.",
 		Sees: "recent tests from the controller host: provider, state, times, download, upload, latency and the " +
 			"contracted plan in force. A failed test's error text stays on the controller.",
 		InputSchema: map[string]any{
@@ -573,6 +576,8 @@ type mcpSpeedTest struct {
 	LoadedLatencyMS        *float64 `json:"loaded_latency_ms"`
 	ContractedDownloadMbps *float64 `json:"contracted_download_mbps"`
 	ContractedUploadMbps   *float64 `json:"contracted_upload_mbps"`
+	// ComparableWithPlan is speedtest.ComparesWithPlan: the below-plan alert's own rule.
+	ComparableWithPlan bool `json:"comparable_with_plan"`
 }
 
 func (s *Server) mcpListSpeedTests(ctx context.Context, args json.RawMessage) (any, error) {
@@ -604,6 +609,7 @@ func (s *Server) mcpListSpeedTests(ctx context.Context, args json.RawMessage) (a
 			FinishedAt: job.MeasuredFinishedAt, DownloadMbps: job.DownloadMbps, UploadMbps: job.UploadMbps,
 			IdleLatencyMS: job.IdleLatencyMS, LoadedLatencyMS: job.LoadedLatencyMS,
 			ContractedDownloadMbps: job.ContractedDownloadMbps, ContractedUploadMbps: job.ContractedUploadMbps,
+			ComparableWithPlan: speedtest.ComparesWithPlan(job.Provider, job.Endpoint),
 		})
 	}
 	return out, nil

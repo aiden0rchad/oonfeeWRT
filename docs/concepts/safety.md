@@ -20,7 +20,7 @@ mutation. A device appearing in the UI is never permission to change it.
 | Preview | Read-only calls | No | Computes exact per-device differences and gates |
 | Diagnostics bundle | No live router calls | No | Packages bounded, redacted stored controller evidence |
 | Portable backup/restore preview | No | No | Reads, authenticates, and stages controller data |
-| Controller-host speed test | No router API/SSH call | No | Sends about 15 MiB through the normal WAN path; may saturate it for up to 30 seconds |
+| Controller-host speed test | No router API/SSH call | No | Sends about 15 MiB through the normal WAN path to the provider named in the disclosure (Cloudflare unless the Owner chose a LibreSpeed server); may saturate it for up to 30 seconds |
 | Effective-WAN/topology collection | Read-only ubus and bounded `file.exec` calls | No | Observes the route table and logical interfaces; does not change routes, metrics, PPPoE, firewall, or failover |
 | Adoption with access payload accepted | Yes, over SSH | Yes | Creates/replaces the scoped login and ACL only |
 | Apply (managed devices only) | Yes, over ubus | Yes | Changes reviewed controller-owned UCI sections and, only for an explicit management-LAN IPv6 mode, the allowlisted options on exact existing foreign sections described below |
@@ -48,6 +48,7 @@ it does not perform an external catalogue or service check.
 | Check firmware catalogue | Administrator/Owner explicitly contacts the official OpenWrt service using stored target/release information; no router call, image download, or flash |
 | Save/remove AdGuard connection | Reauthenticated Owner changes encrypted controller configuration; saving does not contact AdGuard |
 | Check AdGuard | Administrator/Owner explicitly reads aggregate service observations; no DNS configuration change or client query-log collection |
+| Choose the speed-test provider | Reauthenticated Owner; Cloudflare by default. A LibreSpeed server must be the Owner's own, at a validated http(s) address. Saving contacts no provider and runs no test; it is audited with the previous and new choice. Every run still needs its own confirmation, and its disclosure names the provider and endpoint first. No router contact |
 | Turn AdGuard Home history on, off or change its interval | Reauthenticated Owner; off by default. While on, the controller reads AdGuard Home's statistics with the saved connection on that schedule and stores only hourly totals of DNS queries and of queries blocked by filtering rules; never domains or clients. No router contact |
 | Check WireGuard | Administrator/Owner requests narrow helper-backed peer/counter reads; missing access stays unavailable, with no automatic install or permission grant |
 | Save the MQTT broker or turn publishing on | Reauthenticated Owner; while on, router state, internet state and alert transitions are sent to the owner's broker by number, never with client identities, router names, addresses or rule names. Publish only: nothing is subscribed, and no router is contacted. Every change cuts the old connection before it is answered |

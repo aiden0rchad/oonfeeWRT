@@ -2,14 +2,16 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dashboard, DashboardSkeleton } from './Dashboard'
 import { HOVER_DISMISS_GRACE_MS } from '../components/ui'
+import { ApiError } from '../lib/api'
 import type { Dashboard as DashboardData, DashboardAccessPoint, DashboardMetric, Device, WiFiQuality } from '../lib/api'
 import type { AlertResponse } from '../lib/alerts'
 import { alertResponse, dashboard, device, feedEvent, metric, rule, withWAN } from '../lib/dashboardTestData'
 
 const mocks = vi.hoisted(() => ({
   alerts: vi.fn(), speedTests: vi.fn(), startSpeedTest: vi.fn(), cancelSpeedTest: vi.fn(),
+  reauthenticate: vi.fn(), setSpeedTestProvider: vi.fn(),
 }))
-vi.mock('../lib/api', () => ({ api: mocks }))
+vi.mock('../lib/api', async (original) => ({ ...(await original<typeof import('../lib/api')>()), api: mocks }))
 
 const onNavigate = vi.fn()
 const onOpenDevice = vi.fn()
@@ -823,8 +825,9 @@ describe('dashboard speed test', () => {
     const speed = await screen.findByRole('group', { name: 'Controller speed test' })
     // The newest result is one line; the three retained attempts sit behind "Previous tests".
     expect(within(section('Speed test')).getByText(/^Last test/).textContent)
-      .toMatch(/100\u00a0Mbps down, 50\u00a0Mbps up\. Measured from the controller host\./)
-    expect(screen.getByLabelText(/Throughput history for 3 completed tests/)).toBeTruthy()
+      .toMatch(/100\u00a0Mbps down, 50\u00a0Mbps up\. Measured from the controller host, against /)
+    // Each attempt names another provider, so the chart shows only the newest one's source.
+    expect(screen.getByLabelText(/Throughput history for 1 completed test against history-newest/)).toBeTruthy()
     expect(screen.getAllByText(/history-third/).length).toBeGreaterThan(0)
     expect(screen.queryByText(/history-hidden/)).toBeNull()
 
@@ -899,7 +902,7 @@ describe('dashboard speed test', () => {
     expect(screen.queryByRole('dialog', name)).toBeNull()
   })
 
-  it('never invents absent safety disclosures or enables Run for a partial plan', async () => {
+  it('never invents absent safety disclosures, offers no consent for a partial plan, and keeps Run disabled', async () => {
     mocks.speedTests.mockResolvedValue({
       jobs: [], active: null, limits: { max_history: 3 },
       test: plan({ estimated_bytes: 15_000_000, max_duration_seconds: 30 }),
@@ -907,16 +910,66 @@ describe('dashboard speed test', () => {
     })
     show()
 
-    const impact = await screen.findByRole('button', { name: 'Impact & consent' })
-    expect(screen.getByText(/safety disclosures are unavailable or incomplete/)).toBeTruthy()
+    expect(await screen.findByText(/safety disclosures are unavailable or incomplete/)).toBeTruthy()
     expect(document.getElementById(screen.getByRole('button', { name: 'Run speed test' }).getAttribute('aria-describedby') || '')?.textContent)
-      .toMatch(/public-IP disclosure unavailable/i)
-    fireEvent.click(impact)
-    const dialog = screen.getByRole('dialog', { name: 'Speed test impact & consent' })
-    expect(within(dialog).getAllByText('Unavailable')).toHaveLength(2)
-    expect(within(dialog).getByText('Public-IP disclosure unavailable.')).toBeTruthy()
+      .toMatch(/privacy disclosure unavailable/i)
+    expect(screen.queryByRole('button', { name: 'Impact & consent' })).toBeNull()
     expect((screen.getByRole('button', { name: 'Run speed test' }) as HTMLButtonElement).disabled).toBe(true)
     expect(mocks.startSpeedTest).not.toHaveBeenCalled()
+  })
+
+  it('after the provider is saved, keeps Run disabled until the new disclosure is read, through a failed read', async () => {
+    const provider: Record<string, unknown> = { provider: 'cloudflare', server_url: '', revision: 0, changed_at: null, changed_by: '' }
+    const offer = (endpoint: string, next = provider) => ({
+      jobs: [], active: null, limits: { max_history: 3 }, provider: next,
+      test: plan({ provider: endpoint.includes('cloudflare') ? 'Cloudflare' : 'LibreSpeed', endpoint }), disclosure: disclosure(),
+    })
+    const libre = { ...provider, provider: 'librespeed', server_url: 'https://speed.example.net/', revision: 1, changed_at: 5, changed_by: 'owner' }
+    mocks.speedTests.mockResolvedValueOnce(offer('https://speed.cloudflare.com'))
+    mocks.reauthenticate.mockResolvedValue({})
+    mocks.setSpeedTestProvider.mockResolvedValue({ ...libre, changed: true })
+    render(<Dashboard data={dashboard()} devices={[device(1)]} devicesLoaded onNavigate={onNavigate} onOpenDevice={onOpenDevice} role="owner" />)
+    const run = await screen.findByRole('button', { name: 'Run speed test' }) as HTMLButtonElement
+    expect(run.disabled).toBe(false)
+
+    // The read after Save fails: the old disclosure is gone and Run stays disabled, with Retry.
+    mocks.speedTests.mockRejectedValueOnce(new Error('network down'))
+    fireEvent.click(screen.getByRole('button', { name: 'Change provider' }))
+    fireEvent.click(screen.getByRole('radio', { name: /LibreSpeed/ }))
+    fireEvent.change(screen.getByLabelText('LibreSpeed server address'), { target: { value: 'https://speed.example.net/' } })
+    fireEvent.change(screen.getByLabelText('Your controller password'), { target: { value: 'p' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save provider' }))
+    expect(await screen.findByText('The new provider’s disclosure could not be read; Retry below.')).toBeTruthy()
+    expect(screen.queryByText(/speed\.cloudflare\.com/)).toBeNull()
+    expect((screen.getByRole('button', { name: 'Run speed test' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Impact & consent' })).toBeNull()
+    // The provider line already names the saved provider, and the earlier provider's alert or line is gone.
+    expect(screen.getByText(/^Provider:/).textContent).toContain('LibreSpeed at https://speed.example.net/')
+
+    mocks.speedTests.mockResolvedValue(offer('https://speed.example.net/', libre))
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Run speed test' }) as HTMLButtonElement).disabled).toBe(false))
+    expect(document.getElementById(screen.getByRole('button', { name: 'Run speed test' }).getAttribute('aria-describedby') || '')?.textContent)
+      .toMatch(/^LibreSpeed via https:\/\/speed\.example\.net\//)
+    expect(mocks.startSpeedTest).not.toHaveBeenCalled()
+  })
+
+  it('after a Run refused as a changed plan, keeps Run disabled until a fresh disclosure is read, through a failed read', async () => {
+    const offer = { jobs: [], active: null, limits: { max_history: 3 }, test: plan(), disclosure: disclosure() }
+    mocks.speedTests.mockResolvedValueOnce(offer).mockRejectedValueOnce(new Error('network down'))
+    mocks.startSpeedTest.mockRejectedValue(new ApiError(409, 'the speed test plan changed; review the new plan and confirm again'))
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Run speed test' }))
+
+    expect(await screen.findByText('The new provider’s disclosure could not be read; Retry below.')).toBeTruthy()
+    const run = screen.getByRole('button', { name: 'Run speed test' }) as HTMLButtonElement
+    expect(run.disabled).toBe(true)
+    fireEvent.click(run)
+    expect(mocks.startSpeedTest).toHaveBeenCalledTimes(1)
+
+    mocks.speedTests.mockResolvedValue(offer)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Run speed test' }) as HTMLButtonElement).disabled).toBe(false))
   })
 
   it('refreshes server truth when another tab wins the start race', async () => {
@@ -1009,7 +1062,7 @@ describe('dashboard speed test', () => {
 
   it('compares the last test with the plan it ran under, as a whole share, and says what the alert does with it', async () => {
     const completed = running({
-      id: '4'.repeat(32), state: 'completed', phase: 'complete', progress_percent: 100, finished_at: 3, measured_finished_at: 3,
+      id: '4'.repeat(32), state: 'completed', phase: 'complete', progress_percent: 100, finished_at: 3, measured_finished_at: 3, provider: 'Cloudflare', endpoint: 'https://speed.cloudflare.com',
       download_mbps: 399.95, upload_mbps: 50, contracted_download_mbps: 500, contracted_upload_mbps: 50, contracted_plan_revision: 7000,
     })
     const ranUnder = { download_mbps: 500, upload_mbps: 50, updated_at: 7000, updated_by: 'owner' }
@@ -1047,7 +1100,7 @@ describe('dashboard speed test', () => {
 
   it('follows a newest attempt that did not complete with the latest completed result the alert reads', async () => {
     const completed = running({
-      id: '5'.repeat(32), state: 'completed', phase: 'complete', progress_percent: 100, finished_at: 3, measured_finished_at: 3,
+      id: '5'.repeat(32), state: 'completed', phase: 'complete', progress_percent: 100, finished_at: 3, measured_finished_at: 3, provider: 'Cloudflare', endpoint: 'https://speed.cloudflare.com',
       download_mbps: 180, upload_mbps: 45, contracted_download_mbps: 300, contracted_upload_mbps: 50, contracted_plan_revision: 7000,
     })
     const failed = running({ id: '6'.repeat(32), state: 'failed', phase: 'failed', finished_at: 4, error: 'upload timed out' })

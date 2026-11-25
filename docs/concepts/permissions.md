@@ -60,6 +60,7 @@ role hierarchy as the existing workspaces.
 | Create/edit/delete alert rules or configure webhook delivery | No | No | No | Yes |
 | Save/remove the AdGuard connection and credentials | No | No | No | Yes, recent password confirmation |
 | Turn AdGuard Home history on or off, or change its interval | No | No | No | Yes; every change needs recent password confirmation |
+| Choose the speed-test provider (Cloudflare or the Owner's LibreSpeed server) | No | No | No | Yes, recent password confirmation |
 | See, save, remove, test, or turn on/off MQTT publishing | No | No | No | Yes; every change needs recent password confirmation |
 
 Firmware and integration checks are **observations**, but they can contact an

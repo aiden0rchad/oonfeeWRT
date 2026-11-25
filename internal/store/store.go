@@ -28,7 +28,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the migration level this build expects.
-const schemaVersion = 37
+const schemaVersion = 38
 
 // secretSchemaVersion is the one-time plaintext-to-ciphertext migration. Keep
 // it explicit: a future schema bump must never re-run it against already
@@ -67,6 +67,8 @@ var migrations = map[int][]string{
 	// The owner's AdGuard Home history schedule and the hourly aggregate
 	// counts it reads (D32, Phase 21).
 	37: adguardHistoryMigration,
+	// The owner's speed-test provider (D33, Phase 23).
+	38: speedTestProviderMigration,
 	2: {
 		// The address a client was last seen at, as observed. Distinct from
 		// fixed_ip, which is a reservation an operator asked for — conflating

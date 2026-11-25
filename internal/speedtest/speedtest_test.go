@@ -40,7 +40,7 @@ func (r *memoryRepo) ActiveSpeedTest(context.Context) (*Job, error) {
 	return r.SpeedTest(context.Background(), "")
 }
 
-func (r *memoryRepo) LatestCompletedSpeedTest(context.Context) (*Job, error) {
+func (r *memoryRepo) LatestComparableSpeedTest(context.Context) (*Job, error) {
 	return r.SpeedTest(context.Background(), "")
 }
 
@@ -171,4 +171,32 @@ func TestManagerClampsTheStartAndReportsTheMeasuredFinish(t *testing.T) {
 	if !manager.Close(time.Second) {
 		t.Fatal("manager did not drain")
 	}
+}
+
+// The disclosure's read of the setting, the runner it describes, and a
+// provider change all run under the one selection lock, so a change can
+// never fall between the provider line and the plan a Run is checked against.
+func TestDescribeAndExclusiveHoldTheSelectionLock(t *testing.T) {
+	manager := New(&memoryRepo{}, nil, nil, nil)
+	held := func(where string) {
+		t.Helper()
+		if manager.selectMu.TryLock() {
+			manager.selectMu.Unlock()
+			t.Errorf("%s ran without the selection lock", where)
+		}
+	}
+	manager.Runners = func(context.Context) (Runner, error) {
+		held("choosing the runner")
+		return instantRunner{descriptor: Descriptor{Provider: "test"}}, nil
+	}
+	if d, err := manager.Describe(context.Background(), func() { held("reading the setting") }); err != nil || d.Provider != "test" {
+		t.Fatalf("describe=%+v err=%v", d, err)
+	}
+	if err := manager.Exclusive(func() error { held("the provider change"); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !manager.selectMu.TryLock() {
+		t.Fatal("the selection lock is still held afterwards")
+	}
+	manager.selectMu.Unlock()
 }

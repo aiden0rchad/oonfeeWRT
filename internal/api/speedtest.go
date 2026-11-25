@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/speedtest"
+	"github.com/aiden0rchad/oonfeewrt/internal/store"
 )
 
 type startSpeedTestRequest struct {
@@ -38,6 +39,9 @@ type speedTestDisclosure struct {
 	RouterChanges         bool   `json:"router_changes"`
 	SaturationWarning     string `json:"saturation_warning"`
 	Privacy               string `json:"privacy"`
+	// ProviderNote is what the reader must know about the chosen provider
+	// before a run; empty for Cloudflare.
+	ProviderNote string `json:"provider_note"`
 }
 
 type speedTestsResponse struct {
@@ -46,6 +50,9 @@ type speedTestsResponse struct {
 	Test       speedTestDescriptor `json:"test"`
 	Limits     speedTestLimits     `json:"limits"`
 	Disclosure speedTestDisclosure `json:"disclosure"`
+	// The owner's provider setting. Test describes it, or is empty when the
+	// setting cannot be used.
+	Provider speedTestProviderView `json:"provider"`
 	// The contracted plan in force now. Each job carries the plan it ran under.
 	ContractedPlan speedtest.ContractedPlan `json:"contracted_plan"`
 	// What the below-plan alert would decide now, from the controller's own
@@ -97,20 +104,36 @@ func (s *Server) handleSpeedTests(w http.ResponseWriter, r *http.Request) {
 	if judged != "" {
 		below.JobID = &judged
 	}
-	d := s.SpeedTests.Descriptor()
-	writeJSON(w, http.StatusOK, speedTestsResponse{
-		Jobs: jobs, Active: active, ContractedPlan: plan, BelowPlanEvidence: below,
-		Test: speedTestDescriptor{Provider: d.Provider, Method: d.Method,
+	// The setting and the disclosure are read under the lock a provider change
+	// is written under, so a Save between them cannot pair the old address
+	// with the new plan. An unusable setting leaves the disclosure empty,
+	// which the card shows as unavailable with Run disabled; Start refuses it
+	// too.
+	var setting store.SpeedTestProviderSetting
+	var settingErr error
+	var test speedTestDescriptor
+	d, err := s.SpeedTests.Describe(r.Context(), func() {
+		setting, settingErr = s.Store.SpeedTestProvider(r.Context())
+	})
+	if settingErr != nil && setting.Provider == "" {
+		writeErr(w, http.StatusInternalServerError, "could not read the speed-test provider")
+		return
+	}
+	if err == nil {
+		test = speedTestDescriptor{Provider: d.Provider, Method: d.Method,
 			PlanID:     d.PlanID(),
 			Provenance: d.Provenance, Endpoint: d.Endpoint, EstimatedBytes: d.EstimatedBytes,
 			DownloadEndpoint: d.DownloadEndpoint, UploadEndpoint: d.UploadEndpoint,
-			MaxDurationSeconds: int64(d.MaxDuration / time.Second)},
-		Limits: speedTestLimits{MaxHistory: speedtest.MaxHistory},
-		Disclosure: speedTestDisclosure{
-			VantagePoint: "controller-host", RouterManagementCalls: false, RouterChanges: false,
-			SaturationWarning: "Test traffic follows the controller host's normal route and may temporarily saturate the gateway/WAN.",
-			Privacy:           "Test requests and the controller host's public IP are visible to the provider; measurements remain in the controller database and are not submitted to a results endpoint.",
-		},
+			MaxDurationSeconds: int64(d.MaxDuration / time.Second)}
+	} else if settingErr == nil {
+		settingErr = err
+	}
+	writeJSON(w, http.StatusOK, speedTestsResponse{
+		Jobs: jobs, Active: active, ContractedPlan: plan, BelowPlanEvidence: below,
+		Test:       test,
+		Limits:     speedTestLimits{MaxHistory: speedtest.MaxHistory},
+		Provider:   providerView(setting, settingErr),
+		Disclosure: disclosureFor(test.Provider),
 	})
 }
 

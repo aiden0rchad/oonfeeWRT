@@ -1144,6 +1144,9 @@
 /* Unitless line heights, so lines grow with the text the browser draws: fixed px under enlarged text crowded. */
 .dash-speed {
   line-height: calc(20 / 13);
+  /* A LibreSpeed server address is one unbroken word, longer than the card at 200 % zoom. break-word, not
+     anywhere: it breaks only what would overflow, and leaves min-content sizing (button labels) whole. */
+  overflow-wrap: break-word;
 }
 
 .dash-speed-result {
@@ -1183,6 +1186,30 @@
   font-size: var(--text-xs);
   line-height: calc(16 / 12);
 }
+
+/* The provider sits above the disclosure it changes; the Owner's form opens in place. */
+.speedtest-provider { display: grid; gap: var(--space-2); min-width: 0; }
+.speedtest-provider-line {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
+  font-size: var(--text-sm); color: var(--text-primary); min-width: 0;
+}
+.speedtest-provider-line > span { min-width: 0; overflow-wrap: anywhere; }
+.speedtest-provider-url { font-family: var(--font-mono); font-size: var(--text-xs); }
+.speedtest-provider-who,
+.speedtest-provider-notice,
+.speedtest-provider-hint { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: calc(16 / 12); overflow-wrap: anywhere; }
+.speedtest-provider-form {
+  display: grid; gap: var(--space-3); padding: var(--space-3); min-width: 0;
+  border: 1px solid var(--border); border-radius: var(--radius-2); background: var(--surface-1);
+}
+.speedtest-provider-form fieldset { display: grid; gap: var(--space-2); margin: 0; padding: 0; border: 0; min-width: 0; }
+.speedtest-provider-form legend { padding: 0; margin-bottom: var(--space-2); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.speedtest-provider-option { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--text-sm); cursor: pointer; }
+.speedtest-provider-option input { margin: 2px 0 0; flex: 0 0 auto; }
+.speedtest-provider-option > span { display: grid; gap: 2px; min-width: 0; }
+.speedtest-provider-option small { color: var(--text-secondary); font-size: var(--text-xs); line-height: calc(16 / 12); }
+.speedtest-provider-hint code { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.speedtest-launch-note { display: block; margin-top: var(--space-1); }
 
 .speedtest-launch-actions {
   display: flex;
@@ -1300,6 +1327,25 @@
   min-width: 0;
 }
 
+/* In a narrow card Chart and Table take a row of their own rather than break inside their labels. */
+.speedtest-history-toolbar {
+  flex-wrap: wrap;
+  row-gap: var(--space-2);
+}
+
+.speedtest-history-toolbar > :first-child {
+  flex: 1 1 14em;
+  min-width: 0;
+}
+
+.speedtest-history-toolbar .speedtest-view-toggle {
+  flex: 0 0 auto;
+}
+
+.speedtest-view-toggle button {
+  white-space: nowrap;
+}
+
 .speedtest-progress {
   height: 6px;
   overflow: hidden;
@@ -1369,11 +1415,13 @@
   font-weight: var(--weight-medium);
 }
 
+/* Sized by its container, so the scale's fixed margins never widen the card. */
 .speedtest-chart {
   display: grid;
   gap: var(--space-3);
   min-width: 0;
   margin: 0;
+  container-type: inline-size;
 }
 
 .speedtest-chart-legend {
@@ -1428,8 +1476,9 @@
 
 .speedtest-chart-run > header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: 0 var(--space-3);
   min-width: 0;
   font-size: var(--text-xs);
 }
@@ -1438,12 +1487,11 @@
   font-weight: var(--weight-medium);
 }
 
+/* The provider and endpoint wrap rather than truncate: which server a test ran against is what tells two bars apart. */
 .speedtest-chart-run > header > span {
   min-width: 0;
-  overflow: hidden;
   color: var(--text-muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .speedtest-bar-row {
@@ -1489,6 +1537,24 @@
   height: 100%;
   border-radius: 0 var(--radius-1) var(--radius-1) 0;
   background: var(--accent);
+}
+
+/* Too narrow for label, bar and value in a row (200% zoom on a phone): label and value on one line, the bar under them
+ * across the full width, and the scale across the same width. Scoped under the chart so it outranks the 719 px rule. */
+@container (max-width: 14em) {
+  .speedtest-chart .speedtest-chart-scale {
+    margin: 0;
+  }
+
+  .speedtest-chart .speedtest-bar-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'label value' 'bar bar';
+    row-gap: var(--space-1);
+  }
+
+  .speedtest-chart .speedtest-bar-label { grid-area: label; }
+  .speedtest-chart .speedtest-bar-value { grid-area: value; }
+  .speedtest-chart .speedtest-bar-wrap { grid-area: bar; }
 }
 
 .speedtest-bar-tooltip {

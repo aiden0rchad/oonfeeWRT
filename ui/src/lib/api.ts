@@ -1283,6 +1283,22 @@ export interface ContractedPlan {
   updated_by: string
 }
 
+/** cloudflare: the default, at fixed endpoints. librespeed: a LibreSpeed server the Owner runs (Phase 23). */
+export type SpeedTestProviderID = 'cloudflare' | 'librespeed'
+
+/** The Owner's speed-test provider. No saved choice is Cloudflare with revision 0. */
+export interface SpeedTestProviderSetting {
+  provider: SpeedTestProviderID
+  /** The Owner's LibreSpeed server, normalised with a trailing slash; empty for Cloudflare. */
+  server_url: string
+  revision: number
+  /** Unix seconds; null until an Owner first chooses. */
+  changed_at: number | null
+  changed_by: string
+  /** Set when the saved choice cannot be used; no test can start until an Owner chooses again. */
+  error?: string
+}
+
 export interface SpeedTestCollection {
   jobs: SpeedTestJob[]
   active: SpeedTestJob | null
@@ -1306,7 +1322,11 @@ export interface SpeedTestCollection {
     router_changes: boolean
     saturation_warning: string
     privacy: string
+    /** What to know about the chosen provider before a run; empty for Cloudflare. */
+    provider_note?: string
   }
+  /** The Owner's provider setting, which `test` describes. */
+  provider?: SpeedTestProviderSetting
   /** The plan in force now. Each job carries the plan it ran under. */
   contracted_plan: ContractedPlan
   /** What the below-plan alert decides now, by the controller's clock and rules: whether the latest completed test is usable, and why not. */
@@ -2588,6 +2608,12 @@ export const api = {
     }),
   cancelSpeedTest: (id: string) =>
     post<SpeedTestJob>(`/speedtests/${encodeURIComponent(id)}/cancel`, {}),
+  /** Owner only; needs a recent `reauthenticate`; audited. `revision` is the setting's when the form opened: a stale one
+   *  is refused with 409 and changes nothing. `changed` is false when nothing differed. Contacts no provider. */
+  setSpeedTestProvider: (provider: SpeedTestProviderID, serverURL: string, revision: number) =>
+    request<SpeedTestProviderSetting & { changed: boolean }>('/speedtests/provider', {
+      method: 'PUT', body: JSON.stringify({ provider, server_url: serverURL, revision }),
+    }),
   devices: (signal?: AbortSignal) => get<{ devices: Device[] }>('/devices', { signal }),
   /** 24 h of 5-minute buckets for every adopted device, in one request. */
   deviceTrends: (signal?: AbortSignal) => get<DeviceTrends>('/devices/trends', { signal }),

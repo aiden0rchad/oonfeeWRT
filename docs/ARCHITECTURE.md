@@ -1377,6 +1377,7 @@ GET    /api/v1/speedtests                  ← descriptor, bounded history and a
 POST   /api/v1/speedtests                  ← acknowledgement + current descriptor plan_id; start
 GET    /api/v1/speedtests/:id              ← durable status/result
 POST   /api/v1/speedtests/:id/cancel       ← request cancellation
+PUT    /api/v1/speedtests/provider         ← Owner + recent reauth; Cloudflare or the Owner's LibreSpeed server; audited
 POST   /api/v1/session/reauth               ← five-minute owner step-up; per-session throttle
 GET    /api/v1/account                      ← current account and role
 GET    /api/v1/account/sessions             ← own in-memory sessions
@@ -1659,7 +1660,31 @@ trust boundaries are not optional:
   make no router management/API/SSH call or write/install. Their traffic follows
   the controller host's normal route and may saturate its gateway/
   WAN. Gateway execution will be a separate optional official-feed capability
-  with its own package-index, plan, install, run and rollback acknowledgements;
+  with its own package-index, plan, install, run and rollback acknowledgements.
+  The provider (schema 38, D33, `internal/speedtest/provider.go`) is an Owner
+  setting with one audit row (`speedtest.provider.update`, previous and new
+  choice) per change; no row means Cloudflare. The other choice is a LibreSpeed
+  server the Owner runs, at a normalised http(s) base address with no
+  credentials, query, fragment, dot segments or escapes, re-checked on every
+  read; a setting that fails the check is never shown and its address never
+  audited (`previous_setting_invalid`). The runner dials through
+  `internal/netguard` (shared with AdGuard Home and MQTT): loopback,
+  link-local, cloud-metadata, shared and documentation addresses are refused,
+  a name is resolved once and an already checked address dialled, and no
+  proxy is used. It calls `backend/garbage.php` and `backend/empty.php` under
+  the base with the same byte, latency and time bounds, never following
+  redirects. The setting and the descriptor are read under the lock a change
+  is written under, and `plan_id` is built from the saved provider, so a Run
+  pressed under the old disclosure is refused; the change runs under the
+  speed-test service's Exclusive, and an active test keeps its provider. Each
+  job stores its provider and endpoint (for LibreSpeed the full base address);
+  the UI never combines or charts two sources as one series, and only a
+  Cloudflare result recorded against `https://speed.cloudflare.com` is
+  compared with the internet plan or used by the below-plan alert
+  (`speedtest.ComparesWithPlan`, `LatestComparableSpeedTest`). Public LibreSpeed servers, Ookla and M-Lab NDT7
+  are not offered (no published third-party terms, a separate client, and a
+  WebSocket protocol with publication terms, respectively). Checked only
+  against a local fake LibreSpeed backend;
 - diagnostics uses stored evidence only and makes zero router management/API/SSH
   calls or router changes. No live refresh exists; any future refresh must be a
   separately selected, named read-only operation and must not install, restart,

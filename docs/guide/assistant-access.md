@@ -50,10 +50,14 @@ An assistant can read:
 - **WAN health**: the gateway's name, the newest traffic through its WAN
   interface, and its newest latency, loss and reachability toward 1.1.1.1 (a
   public address), each with its freshness.
-- **Speed-test results**: recent results measured from the controller host, and
-  the contracted plan in force when each ran. A failed test says only that it
-  failed: its error text can name the test endpoint, a resolver or a proxy, so
-  it stays on the controller. Not the test endpoint, nor who started it.
+- **Speed-test results**: recent results measured from the controller host, the
+  provider each ran against, and the contracted plan in force when each ran,
+  with `comparable_with_plan` saying whether the result measured the internet
+  connection (Cloudflare) and may be read against that plan; a result against
+  your own LibreSpeed server measured the path to that server and may not. A
+  failed test says only that it failed: its error text can name the test
+  endpoint, a resolver or a proxy, so it stays on the controller. Not the test
+  endpoint, nor who started it.
 
 No tool returns the MAC, IP address or hostname of a router, access point or
 client. WAN health names the public address it measures toward, such as
