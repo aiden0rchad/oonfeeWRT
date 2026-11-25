@@ -343,10 +343,13 @@ func New(db *store.DB, fleet Fleet, enroll Enroller, log *slog.Logger) *Server {
 	srv.MQTT = mqttpub.New(log, func(ctx context.Context) (mqttpub.Setting, error) {
 		setting, err := db.LoadMQTTSetting(ctx)
 		return mqttpub.Setting{Config: setting.Config, Enabled: setting.Enabled, Revision: setting.Revision,
-			Retained: setting.Retained}, err
+			Retained: setting.Retained, Discovery: setting.Discovery, DiscoveryPrefix: setting.DiscoveryPrefix,
+			DiscoveryNode: setting.DiscoveryNode, DiscoveryRetainedPrefix: setting.DiscoveryRetainedPrefix,
+			DiscoveryRetained: setting.DiscoveryRetained}, err
 	}, srv.mqttDevices)
 	srv.MQTT.WAN = srv.mqttWAN
 	srv.MQTT.Retained = db.SetMQTTRetained
+	srv.MQTT.DiscoveryRetained = db.SetMQTTDiscoveryRetained
 	srv.MQTT.Now = srv.now
 	// Taken and called under the alert manager's lock: the publisher only
 	// queues, and only while publishing stays on under the same setting.
@@ -605,6 +608,7 @@ func (s *Server) reauthenticatedRoutes() []protectedRoute {
 		{"POST /api/v1/integrations/mqtt", store.RoleOwner, s.handleSaveMQTT},
 		{"DELETE /api/v1/integrations/mqtt", store.RoleOwner, s.handleDeleteMQTT},
 		{"PUT /api/v1/integrations/mqtt/enabled", store.RoleOwner, s.handleSetMQTTEnabled},
+		{"PUT /api/v1/integrations/mqtt/discovery", store.RoleOwner, s.handleSetMQTTDiscovery},
 	}
 }
 

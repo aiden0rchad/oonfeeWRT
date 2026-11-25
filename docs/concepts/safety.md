@@ -50,6 +50,7 @@ it does not perform an external catalogue or service check.
 | Check AdGuard | Administrator/Owner explicitly reads aggregate service observations; no DNS configuration change or client query-log collection |
 | Check WireGuard | Administrator/Owner requests narrow helper-backed peer/counter reads; missing access stays unavailable, with no automatic install or permission grant |
 | Save the MQTT broker or turn publishing on | Reauthenticated Owner; while on, router state, internet state and alert transitions are sent to the owner's broker by number, never with client identities, router names, addresses or rule names. Publish only: nothing is subscribed, and no router is contacted. Every change cuts the old connection before it is answered |
+| Turn Home Assistant discovery on, off or change its prefix | Reauthenticated Owner; off by default even while publishing is on. Sends retained descriptions of the topics above under the discovery prefix, keyed by a random controller identifier, router numbers and a random per-adoption token; no name or address. Publish only, no router contact |
 | Build/run isolated demo | Synthetic local fixtures only; no real API/live channel, controller database, external checks, or router contact |
 
 The optional experimental rpcd helper is a manually installed, on-demand

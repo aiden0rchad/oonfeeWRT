@@ -74,5 +74,6 @@ func verifyCurrentSchema(ctx context.Context, q schemaInspector) error {
 	if err := verifySchemaV34(ctx, q); err != nil {
 		return err
 	}
-	return verifySchemaV35(ctx, q)
+	// v36 attests controller_mqtt_config, which v35 created, as it now is.
+	return verifySchemaV36(ctx, q)
 }

@@ -29,6 +29,9 @@ func verifySchemaV21(ctx context.Context, q schemaInspector) error {
 		// Added by migration 26 and verified here because the column list is
 		// exact: an operator's pause, NULL when the device is polled.
 		{name: "paused_at", typeName: "INTEGER"},
+		// Added by migration 36: one adoption's Home Assistant discovery
+		// identifier, NULL while the device is pending.
+		{name: "discovery_token", typeName: "TEXT"},
 	}); err != nil {
 		return fmt.Errorf("store: schema v21 attestation: %w", err)
 	}
@@ -42,7 +45,8 @@ func verifySchemaV21(ctx context.Context, q schemaInspector) error {
 	if err != nil {
 		return fmt.Errorf("store: schema v21 attestation: table devices: %w", err)
 	}
-	wantChecks := []string{"management_mode in ('managed','monitor_only')"}
+	wantChecks := []string{"management_mode in ('managed','monitor_only')",
+		"discovery_token is null or (length(discovery_token)=16 and discovery_token not glob '*[^0-9a-f]*')"}
 	if !equalSchemaStrings(checks, wantChecks) {
 		return fmt.Errorf("store: schema v21 attestation: table devices has CHECK constraints %q, want %q",
 			checks, wantChecks)

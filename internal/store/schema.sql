@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS devices (
   poll_state   TEXT NOT NULL DEFAULT 'baseline', -- 'baseline'|'focused'|'quiesced'|'backoff'
   poll_interval_s INTEGER NOT NULL DEFAULT 0,    -- per-device baseline; 0 = controller default (migration v4)
   management_mode TEXT NOT NULL DEFAULT 'managed' CHECK (management_mode IN ('managed','monitor_only')),
-  paused_at    INTEGER                   -- unix; NULL = polled, else an operator's pause began then (migration v26)
+  paused_at    INTEGER,                  -- unix; NULL = polled, else an operator's pause began then (migration v26)
+  discovery_token TEXT CHECK (discovery_token IS NULL OR (length(discovery_token)=16 AND discovery_token NOT GLOB '*[^0-9a-f]*'))  -- random, per adoption; Home Assistant discovery identifier (migration v36)
 );
 
 -- ===== site model (desired state) =====
@@ -418,8 +419,14 @@ CREATE TABLE IF NOT EXISTS mcp_tokens (
 -- broker) or enabled 0 publishes nothing. config_enc is sealed like
 -- controller_adguard_config. revision moves on every change, removal
 -- included. retained_json lists the device IDs whose state is retained on
--- the broker, so a removed router's copy is cleared. Keep in step with
--- schema_v35.go.
+-- the broker, so a removed router's copy is cleared. The discovery columns
+-- (migration v36, Phase 20) hold Home Assistant discovery: its own switch,
+-- off by default and only with a broker saved, its prefix, the controller's
+-- random identifier part, and the discovery keys (the controller's, and
+-- router_<id>_<token>) whose discovery message is retained under
+-- discovery_retained_prefix. retained_json's bound fits 4,096 router IDs of
+-- any length (migration 36 raised it). Keep in step with schema_v35.go and
+-- schema_v36.go.
 CREATE TABLE IF NOT EXISTS controller_mqtt_config (
  id INTEGER PRIMARY KEY CHECK (id=1),
  config_enc BLOB CHECK (config_enc IS NULL OR (length(config_enc)>0 AND length(config_enc)<=16384)),
@@ -427,7 +434,12 @@ CREATE TABLE IF NOT EXISTS controller_mqtt_config (
  revision INTEGER NOT NULL DEFAULT 0 CHECK (revision>=0),
  changed_at INTEGER NOT NULL,
  changed_by TEXT NOT NULL CHECK (length(changed_by)<=64),
- retained_json TEXT NOT NULL DEFAULT '[]' CHECK (length(retained_json)<=65536),
+ retained_json TEXT NOT NULL DEFAULT '[]' CHECK (length(retained_json)<=131072),
+ discovery INTEGER NOT NULL DEFAULT 0 CHECK (discovery IN (0,1) AND (discovery=0 OR config_enc IS NOT NULL)),
+ discovery_prefix TEXT NOT NULL DEFAULT 'homeassistant' CHECK (length(discovery_prefix)>=1 AND length(discovery_prefix)<=64),
+ discovery_node TEXT NOT NULL DEFAULT '' CHECK (length(discovery_node)<=32),
+ discovery_retained_prefix TEXT NOT NULL DEFAULT '' CHECK (length(discovery_retained_prefix)<=64),
+ discovery_retained_json TEXT NOT NULL DEFAULT '[]' CHECK (length(discovery_retained_json)<=262144),
  CHECK (config_enc IS NOT NULL OR enabled=0)
 );
 

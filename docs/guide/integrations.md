@@ -33,6 +33,7 @@ UI source before tagging. No service was connected for these captures.
 | Check WireGuard | Admin or Owner | Reads one fixed method from the manually installed helper on the selected router. |
 | View, save, remove, turn on or off MQTT publishing | Owner; every change needs recent reauthentication | Changes only the controller's encrypted broker record and its audit log. |
 | Test the MQTT connection | Owner | Connects to the saved broker. Sends one message to the test topic only while publishing is on. |
+| Turn Home Assistant discovery on or off, or change its prefix | Owner; every change needs recent reauthentication | Changes only the controller's MQTT record and its audit log; one record per change. |
 
 No external service is contacted merely because a connection was saved or a
 page was opened. AdGuard Home connection changes are saved and audited in one
@@ -255,9 +256,16 @@ Each controller needs its own client identifier and topic prefix on a broker:
 two clients with one identifier keep displacing each other. A controller
 restored from a backup gets a new client identifier; give it its own topic
 prefix too. A filesystem copy keeps the original's identifier, so before
-turning publishing on in a copy that runs alongside the original, remove the
-broker there and save it again (which makes a new identifier) with a different
-topic prefix.
+turning publishing on in a copy that runs alongside the original, run
+`oonfeewrtd -revoke-all-api-tokens` on the copy (below), then remove the
+broker there and save it again (which makes a new identifier) with a
+different topic prefix.
+
+Do not use `homeassistant` as the topic prefix when Home Assistant uses the
+same broker: the controller's `status` topic would then be
+`homeassistant/status`, which Home Assistant uses for its own online and
+offline messages, and a disconnected controller could look available. The
+form warns when the prefix makes that collision.
 
 ### Connection and credentials
 
@@ -283,8 +291,11 @@ waiting to be sent: nothing reaches a broker under settings the Owner has
 replaced or turned off.
 
 Restoring a controller backup, or running `oonfeewrtd -revoke-all-api-tokens`
-on a filesystem copy, turns publishing off; the broker settings stay, sealed,
-until the Owner turns publishing on again.
+on a filesystem copy, turns publishing and Home Assistant discovery off and
+forgets the controller's discovery identifier and its list of what it
+announced; the broker settings stay, sealed, until the Owner turns publishing
+on again. Turning discovery on in the copy makes a new identifier, so the copy
+never announces, or clears, the original's devices.
 
 ### When the broker is slow or down
 
@@ -307,10 +318,65 @@ Verified only against an in-process fake broker that speaks MQTT 3.1.1. Real
 brokers such as Mosquitto, and reconnect behaviour against them, have not been
 tested.
 
+### Home Assistant discovery
+
+Discovery is its own switch, off by default even while publishing is on. While
+it is off no discovery message is announced; the only thing ever sent under the
+discovery prefix then is the empty retained message that clears one announced
+earlier. Turned on, with publishing on, the controller sends one retained
+[device discovery message](https://www.home-assistant.io/integrations/mqtt/#discovery-messages)
+for itself and one for each adopted router, on every connection and when a
+router is adopted. Home Assistant can add those devices when its MQTT
+discovery is enabled and listening on this prefix. Discovery only describes
+topics publishing already sends; it adds no other data:
+
+| Device | Discovery topic (default prefix `homeassistant`) | Entities, read from |
+| --- | --- | --- |
+| oonfeeWRT controller | `homeassistant/device/oonfeewrt_<node>_controller/config` | Internet (connectivity), internet latency, packet loss, download and upload, from `wan/state`; alerts as `firing` and `resolved` events, from `alerts` |
+| oonfeeWRT router `<id>` | `homeassistant/device/oonfeewrt_<node>_router_<id>_<token>/config` | Status (connectivity), wireless clients and firmware, from `devices/<id>/state` |
+
+`<node>` is a random identifier made for this controller the first time
+discovery is turned on. `<token>` is 16 random hexadecimal characters made
+when the router is adopted and kept while it stays adopted. Device and entity
+identifiers are built from these, never from a name, so renaming a router
+changes nothing in Home Assistant, and the router's name is never sent. A
+router removed and replaced gets new entities even when it is given the
+removed router's number: the old router's discovery message is cleared, the
+new router's own state is sent, and only then is it announced. Every entity
+is unavailable while the status topic
+says `offline`. An internet measurement that is no longer fresh, or a router
+status other than online or offline, shows as unknown rather than as its last
+value. No client MAC address, client name or client address is sent, and no
+router name, MAC address or IP address.
+
+The wireless client count is per router, as publishing sends it. No
+fleet-wide client count is published or described: summing the routers'
+counts would count a roaming client twice.
+
+Un-adopting a router clears its discovery message with an empty retained
+message, before its state, and Home Assistant removes the device. Turning
+discovery off, or changing the prefix, clears every message under the old
+prefix the same way; the controller keeps its list of what it announced until
+the broker has answered a ping sent after the clears, and clears again on the
+next connection until then. If publishing is off at the time, the clears are
+sent when it is next turned on. Removing the broker, or saving a different
+one, leaves the old broker's discovery messages for you to clear there.
+Changing discovery keeps the queue of alerts waiting to be sent, within its
+limits of 256 alerts and 30 minutes: the controller reconnects, announces
+itself, and then sends the waiting alerts. While discovery is on, alerts wait
+until the controller's own discovery message has been sent on the connection,
+so the broker receives the Alerts entity's description before any alert; that
+Home Assistant has read it by then is not something the controller can see.
+
+The controller never subscribes, so it cannot see Home Assistant's birth
+message; it relies on the documented alternative of retained discovery
+messages. Verified only against an in-process fake broker; a real Home
+Assistant instance has not been tested.
+
 ## Current boundaries
 
 SNMP switch discovery, integration-driven alerts, historical integration
 rollups, AdGuard protection controls, WireGuard provisioning, automatic helper
-deployment, Home Assistant discovery and MQTT commands are not included.
+deployment and MQTT commands are not included.
 Configure those services in their native administration tools; use this
 workspace for explicit, read-only visibility.

@@ -2,9 +2,12 @@
 .integration-state { color: var(--text-primary); font-weight: var(--weight-medium); }
 .integration-props { display: grid; gap: var(--space-3); min-width: 0; }
 .integration-value { overflow-wrap: anywhere; }
-.integration-form { display: grid; gap: var(--space-4); padding-top: var(--space-5); border-top: 1px solid var(--border); max-width: 460px; }
+/* One shrinkable track, so at 200 % zoom the form, its notes and its buttons stay inside the pane (4.12). */
+.integration-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); min-width: 0; padding-top: var(--space-5); border-top: 1px solid var(--border); max-width: 460px; }
 .integration-form h3, .integration-result h3 { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-semibold); line-height: calc(20 / 13); }
-.integration-form fieldset { display: grid; gap: var(--space-4); margin: 0; padding: 0; border: 0; }
+.integration-form fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); min-width: 0; margin: 0; padding: 0; border: 0; }
+.integration-form .settings-note, .integration-form .integration-error { overflow-wrap: anywhere; }
+.integration-form .ui-button { max-width: 100%; height: auto; padding-block: var(--space-2); white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .integration-checkbox { display: flex; align-items: center; gap: var(--space-3); font-size: var(--text-sm); }
 .integration-device-picker { align-items: center; }
 .integration-device-picker select { box-sizing: border-box; width: 100%; min-height: 32px; font: inherit; font-size: var(--text-sm); }
@@ -22,3 +25,23 @@
 .wireguard-interface h4 { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-semibold); }
 .wireguard-peer { display: grid; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--border); font-size: var(--text-xs); }
 .wireguard-peer code { overflow-wrap: anywhere; }
+/* MQTT: the state on its own line under the heading, with its detail beside it (and below it when there is no room). */
+.mqtt-state-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); margin: 0; font-size: var(--text-sm); line-height: 1.4; }
+.mqtt-state-detail { color: var(--text-secondary); overflow-wrap: anywhere; }
+.mqtt-disclosure { line-height: 1.4; }
+/* A collision the owner should fix: ordinary text, marked by a warning bar, never by colour alone. */
+.mqtt-warning { padding-left: var(--space-3); border-left: 3px solid var(--warning); color: var(--text-primary); overflow-wrap: anywhere; }
+/* Loading (4.10): static blocks the size of the text they stand for, shown only after 150 ms. */
+.mqtt-skeleton > div { display: grid; gap: var(--space-3); }
+.mqtt-block { display: block; height: 12px; border-radius: var(--radius-1); background: var(--surface-2); }
+.mqtt-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+/* Error (4.10): what failed, the server's reason, and Retry as a text button. */
+.mqtt-load-error { display: grid; gap: var(--space-2); justify-items: start; font-size: var(--text-sm); line-height: 1.4; }
+.mqtt-load-error p { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--text-primary); }
+.mqtt-load-error .mqtt-reason { color: var(--text-secondary); overflow-wrap: anywhere; }
+.mqtt-dot { display: inline-block; flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--critical); }
+.mqtt-load-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.mqtt-text-button { margin-left: calc(var(--space-2) * -1); padding: var(--space-2); border: 0; border-radius: var(--radius-2); background: none; color: var(--accent-text); font: inherit; font-weight: var(--weight-medium); cursor: pointer; }
+.mqtt-text-button:hover { text-decoration: underline; text-underline-offset: 2px; }
+@media (pointer: coarse) { .mqtt-text-button { min-height: 44px; min-width: 44px; } }
+@media (forced-colors: active) { .mqtt-dot { forced-color-adjust: none; } }

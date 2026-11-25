@@ -2448,6 +2448,8 @@ export const api = {
   deleteMqtt: () => del<{ deleted: boolean }>('/integrations/mqtt'),
   /** Needs a recent `reauthenticate`; audited. `changed` is false when publishing already had that value. Turning on needs the revision the confirmation was shown for: a stale one is refused with code `stale`. */
   setMqttEnabled: (enabled: boolean, expectedRevision: number) => request<MQTTSetting & { changed: boolean }>('/integrations/mqtt/enabled', { method: 'PUT', body: JSON.stringify({ enabled, expected_revision: expectedRevision }) }),
+  /** Needs a recent `reauthenticate`; audited, one record per change (on, off, prefix). Turning on or changing the prefix needs the revision the confirmation was shown for: a stale one is refused with code `stale`. An empty prefix is the default. */
+  setMqttDiscovery: (enabled: boolean, prefix: string, expectedRevision: number) => request<MQTTSetting & { changed: boolean }>('/integrations/mqtt/discovery', { method: 'PUT', body: JSON.stringify({ enabled, prefix, expected_revision: expectedRevision }) }),
   /** Connects to the saved broker; sends one test message only while publishing is on. A revision other than the saved one is refused with code `stale`, before any broker contact. */
   testMqtt: (expectedRevision: number) => post<MQTTTestResult>('/integrations/mqtt/test', { expected_revision: expectedRevision }),
   firmware: () => get<FirmwareInventory>('/firmware'),

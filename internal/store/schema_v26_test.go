@@ -22,6 +22,7 @@ func TestSchema26AddsPauseAndKeepsItAcrossReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.SQL().ExecContext(ctx, `
+ALTER TABLE devices DROP COLUMN discovery_token;
 ALTER TABLE devices DROP COLUMN paused_at;
 UPDATE schema_version SET version=25 WHERE version=(SELECT MAX(version) FROM schema_version)`); err != nil {
 		t.Fatal(err)

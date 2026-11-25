@@ -1,14 +1,18 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -335,5 +339,230 @@ func TestMQTTAlertsCarryNoNames(t *testing.T) {
 	}
 	if out[1].Subject != "device" || out[1].Event != "resolved" || out[1].DeviceID == nil || *out[1].DeviceID != 3 {
 		t.Fatalf("device alert: %+v", out[1])
+	}
+}
+
+// Discovery is its own switch: off when publishing is turned on, and each
+// change to it (on, off, a new prefix) leaves one audit record; a request
+// that changes nothing leaves none. Turning it on needs a saved broker and
+// the revision the owner was shown; turning it off is never stale.
+func TestMQTTDiscoveryIsOffByDefaultAndAudited(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	h.srv.MQTT.Dial = func(context.Context, integrations.MQTTConfig, func(net.Conn) error) (net.Conn, error) {
+		return nil, errors.New("no broker in this test")
+	}
+	discovery := func(enabled bool, prefix string, revision any) *httptest.ResponseRecorder {
+		return h.do(http.MethodPut, "/api/v1/integrations/mqtt/discovery",
+			map[string]any{"enabled": enabled, "prefix": prefix, "expected_revision": revision})
+	}
+	if w := discovery(true, "", 0); w.Code != http.StatusConflict {
+		t.Fatalf("on with no broker: %d %s", w.Code, w.Body)
+	}
+	saved := h.json(h.do(http.MethodPost, "/api/v1/integrations/mqtt", mqttRequest(0)))
+	on := h.json(h.do(http.MethodPut, "/api/v1/integrations/mqtt/enabled", map[string]any{"enabled": true, "expected_revision": saved["revision"]}))
+	if d := on["discovery"].(map[string]any); d["enabled"] != false || d["prefix"] != "homeassistant" {
+		t.Fatalf("discovery with publishing on: %v", d)
+	}
+	if w := discovery(true, "", saved["revision"]); w.Code != http.StatusConflict || h.json(w)["code"] != "stale" {
+		t.Fatalf("on from before publishing was turned on: %d %s", w.Code, w.Body)
+	}
+	if w := discovery(true, "home/#", on["revision"]); w.Code != http.StatusBadRequest {
+		t.Fatalf("wildcard prefix: %d %s", w.Code, w.Body)
+	}
+	w := discovery(true, "", on["revision"])
+	enabled := h.json(w)
+	if w.Code != http.StatusOK || enabled["changed"] != true || enabled["discovery"].(map[string]any)["enabled"] != true {
+		t.Fatalf("on: %d %s", w.Code, w.Body)
+	}
+	if w := discovery(true, "homeassistant", enabled["revision"]); w.Code != http.StatusOK || h.json(w)["changed"] != false {
+		t.Fatalf("unchanged: %d %s", w.Code, w.Body)
+	}
+	w = discovery(true, "ha/test", enabled["revision"])
+	moved := h.json(w)
+	if w.Code != http.StatusOK || moved["discovery"].(map[string]any)["topic"] != "ha/test/device/+/config" {
+		t.Fatalf("new prefix: %d %s", w.Code, w.Body)
+	}
+	if w := discovery(false, "ha/test", 0); w.Code != http.StatusOK || h.json(w)["discovery"].(map[string]any)["enabled"] != false {
+		t.Fatalf("off from an outdated form: %d %s", w.Code, w.Body)
+	}
+	for event, want := range map[string]int{store.MQTTDiscoveryEnabledEvent: 1, store.MQTTDiscoveryDisabledEvent: 1,
+		store.MQTTDiscoveryPrefixEvent: 1} {
+		if n := h.auditCount(event); n != want {
+			t.Errorf("%s records = %d, want %d", event, n, want)
+		}
+	}
+	if v := h.json(h.do(http.MethodGet, "/api/v1/integrations/mqtt", nil)); v["enabled"] != true {
+		t.Fatalf("turning discovery off turned publishing off: %v", v)
+	}
+}
+
+// pipeBroker accepts the publisher's connections over net.Pipe, answers
+// CONNECT and PINGREQ, and records every PUBLISH in order.
+type pipeBroker struct {
+	mu       sync.Mutex
+	messages []pipeMessage
+	conns    []net.Conn
+}
+
+type pipeMessage struct {
+	topic   string
+	payload []byte
+}
+
+func (b *pipeBroker) dial(_ context.Context, _ integrations.MQTTConfig, hold func(net.Conn) error) (net.Conn, error) {
+	client, server := net.Pipe()
+	if err := hold(client); err != nil {
+		client.Close()
+		server.Close()
+		return nil, err
+	}
+	b.mu.Lock()
+	b.conns = append(b.conns, server)
+	b.mu.Unlock()
+	go b.serve(server)
+	return client, nil
+}
+
+func (b *pipeBroker) serve(conn net.Conn) {
+	defer conn.Close()
+	r := bufio.NewReader(conn)
+	for {
+		first, err := r.ReadByte()
+		if err != nil {
+			return
+		}
+		length, shift := 0, 0
+		for {
+			c, err := r.ReadByte()
+			if err != nil {
+				return
+			}
+			length |= int(c&0x7f) << shift
+			if c&0x80 == 0 {
+				break
+			}
+			shift += 7
+		}
+		body := make([]byte, length)
+		if _, err := io.ReadFull(r, body); err != nil {
+			return
+		}
+		switch first >> 4 {
+		case 1: // CONNECT
+			if _, err := conn.Write([]byte{0x20, 2, 0, 0}); err != nil {
+				return
+			}
+		case 3: // PUBLISH at QoS 0: topic, then payload
+			n := int(body[0])<<8 | int(body[1])
+			b.mu.Lock()
+			b.messages = append(b.messages, pipeMessage{string(body[2 : 2+n]), body[2+n:]})
+			b.mu.Unlock()
+		case 12: // PINGREQ
+			if _, err := conn.Write([]byte{0xd0, 0}); err != nil {
+				return
+			}
+		case 14: // DISCONNECT
+			return
+		}
+	}
+}
+
+func (b *pipeBroker) on(topic string) []pipeMessage {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []pipeMessage
+	for _, m := range b.messages {
+		if m.topic == topic {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (b *pipeBroker) dropAll() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, c := range b.conns {
+		c.Close()
+	}
+}
+
+// A router renamed through the API keeps its Home Assistant device and
+// entities: its discovery topic and message, sent again on the next
+// connection, are the same as before, and neither name is ever sent.
+func TestMQTTDiscoveryKeepsEntitiesAcrossARename(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	dev := h.seedDevice("Alice's office AP", true, nil)
+	broker := &pipeBroker{}
+	h.srv.MQTT.Dial = broker.dial
+	h.srv.MQTT.ReconnectMin, h.srv.MQTT.ReconnectMax = 20*time.Millisecond, 200*time.Millisecond
+	saved := h.json(h.do(http.MethodPost, "/api/v1/integrations/mqtt", mqttRequest(0)))
+	on := h.json(h.do(http.MethodPut, "/api/v1/integrations/mqtt/enabled", map[string]any{"enabled": true, "expected_revision": saved["revision"]}))
+	if w := h.do(http.MethodPut, "/api/v1/integrations/mqtt/discovery",
+		map[string]any{"enabled": true, "prefix": "", "expected_revision": on["revision"]}); w.Code != http.StatusOK {
+		t.Fatalf("discovery on: %d %s", w.Code, w.Body)
+	}
+	setting, err := h.db.LoadMQTTSetting(context.Background())
+	if err != nil || setting.DiscoveryNode == "" {
+		t.Fatalf("setting: %+v %v", setting, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); h.srv.MQTT.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	// The router's discovery topic carries its number and an adoption token.
+	routerPrefix := fmt.Sprintf("homeassistant/device/oonfeewrt_%s_router_%d_", setting.DiscoveryNode, dev.ID)
+	find := func() string {
+		broker.mu.Lock()
+		defer broker.mu.Unlock()
+		for _, m := range broker.messages {
+			if strings.HasPrefix(m.topic, routerPrefix) && strings.HasSuffix(m.topic, "/config") {
+				return m.topic
+			}
+		}
+		return ""
+	}
+	wait := func(what string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !cond() {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	wait("the discovery message", func() bool { return find() != "" })
+	topic := find()
+	object := strings.TrimSuffix(strings.TrimPrefix(topic, "homeassistant/device/"), "/config")
+	before := broker.on(topic)[0].payload
+
+	if w := h.do(http.MethodPost, fmt.Sprintf("/api/v1/devices/%d/name", dev.ID), map[string]string{"name": "Bob's den AP"}); w.Code != http.StatusOK {
+		t.Fatalf("rename: %d %s", w.Code, w.Body)
+	}
+	broker.dropAll()
+	wait("the discovery message again", func() bool { return len(broker.on(topic)) == 2 })
+	if after := broker.on(topic)[1].payload; !bytes.Equal(after, before) {
+		t.Fatalf("the discovery message changed with the rename:\n%s\n%s", before, after)
+	}
+	var got struct {
+		Dev struct {
+			IDs []string `json:"ids"`
+		} `json:"dev"`
+	}
+	if err := json.Unmarshal(before, &got); err != nil || len(got.Dev.IDs) != 1 || got.Dev.IDs[0] != object {
+		t.Fatalf("device identifiers: %s %v", before, err)
+	}
+	broker.mu.Lock()
+	defer broker.mu.Unlock()
+	for _, m := range broker.messages {
+		for _, leak := range []string{"Alice", "Bob", dev.MAC, dev.Host} {
+			if strings.Contains(string(m.payload), leak) || strings.Contains(m.topic, leak) {
+				t.Fatalf("%q published on %s: %s", leak, m.topic, m.payload)
+			}
+		}
 	}
 }

@@ -557,14 +557,16 @@ FROM api_tokens t LEFT JOIN mcp_tokens m ON m.token_id=t.id ORDER BY t.id`)
 }
 
 // RevokeAllAPITokensOffline removes every API token from a stopped
-// controller's database file, and turns MQTT publishing off. It is the
-// supported step after putting a filesystem copy back: the copy holds every
-// token that existed when it was taken, including ones revoked since, and
-// whether it was publishing to the owner's broker; an ordinary startup cannot
-// tell that the files were restored. The caller must hold the data
-// directory's process lock. It opens no keyring and needs no passphrase: it
-// touches only the token table, the MQTT on/off flag and the audit history.
-// mqttPaused reports whether publishing had been on.
+// controller's database file, turns MQTT publishing and Home Assistant
+// discovery off, and gives discovery a new identifier. It is the supported
+// step after putting a filesystem copy back: the copy holds every token that
+// existed when it was taken, including ones revoked since, whether it was
+// publishing to the owner's broker, and the original's discovery
+// identifiers; an ordinary startup cannot tell that the files were restored.
+// The caller must hold the data directory's process lock. It opens no
+// keyring and needs no passphrase: it touches only the token table, the MQTT
+// flags and identifiers, and the audit history. mqttPaused reports whether
+// publishing or discovery had been on.
 func RevokeAllAPITokensOffline(ctx context.Context, driverName, path string) (_ int, mqttPaused bool, retErr error) {
 	existing, err := existingDatabase(path)
 	if err != nil {

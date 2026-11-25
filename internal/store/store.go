@@ -28,7 +28,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the migration level this build expects.
-const schemaVersion = 35
+const schemaVersion = 36
 
 // secretSchemaVersion is the one-time plaintext-to-ciphertext migration. Keep
 // it explicit: a future schema bump must never re-run it against already
@@ -61,6 +61,9 @@ var migrations = map[int][]string{
 	34: mcpMigration,
 	// The owner's MQTT broker connection and whether it publishes (D31).
 	35: mqttMigration,
+	// Home Assistant discovery: its switch, prefix, identifier and what is
+	// retained under it (D31, Phase 20).
+	36: mqttDiscoveryMigration,
 	2: {
 		// The address a client was last seen at, as observed. Distinct from
 		// fixed_ip, which is a reservation an operator asked for — conflating
@@ -1024,6 +1027,11 @@ type Device struct {
 	// when it is polled. A pause is not a reachability fact: a paused device
 	// is never offline, because nothing is asking it (migration 26).
 	PausedAt *int64
+	// DiscoveryToken tells this adoption from any other under the same
+	// number for Home Assistant discovery (migration 36). UpsertDevice makes
+	// it, at random, for an adopted device that has none and keeps it while
+	// the device stays adopted; it is empty while the device is pending.
+	DiscoveryToken string
 }
 
 // Paused reports whether an operator has paused polling of this device.
@@ -1098,11 +1106,23 @@ func (db *DB) UpsertDevice(ctx context.Context, d *Device) error {
 	if d.CapsJSON == "" {
 		d.CapsJSON = "{}"
 	}
+	// A pending row has no token. An adopted one gets a fresh candidate every
+	// time; the upsert keeps the stored token only while the row stays
+	// adopted, so a token loaded earlier can never come back after the row
+	// went pending and is adopted again.
+	var token any
+	if d.AdoptedAt != nil {
+		fresh, err := newDiscoveryToken()
+		if err != nil {
+			return err
+		}
+		token = fresh
+	}
 	res, err := db.sql.ExecContext(ctx, `
 INSERT INTO devices (mac, host, port, scheme, cert_fp, host_key_fp, name, role, functions_json, management_mode,
                      adopted_at, cred_enc, class, caps_json, fw_release,
-                     last_seen, poll_state)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     last_seen, poll_state, discovery_token)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(mac) DO UPDATE SET
   host=excluded.host, port=excluded.port, scheme=excluded.scheme,
   cert_fp=excluded.cert_fp, name=excluded.name, role=excluded.role,
@@ -1112,6 +1132,12 @@ ON CONFLICT(mac) DO UPDATE SET
   class=excluded.class, caps_json=excluded.caps_json,
   fw_release=excluded.fw_release, last_seen=excluded.last_seen,
   poll_state=excluded.poll_state,
+  -- One adoption keeps its discovery token across every later upsert, so a
+  -- rename or a re-adoption of the same router keeps its Home Assistant
+  -- entities; a pending row has none.
+  discovery_token=CASE WHEN excluded.adopted_at IS NULL THEN NULL
+    WHEN devices.adopted_at IS NOT NULL AND devices.discovery_token IS NOT NULL THEN devices.discovery_token
+    ELSE excluded.discovery_token END,
   -- The pin is set on INSERT and never replaced by an upsert. COALESCE on the
   -- stored value, not on the incoming one, so a caller that does not carry the
   -- field cannot blank it and a caller that carries a DIFFERENT one cannot
@@ -1123,7 +1149,7 @@ ON CONFLICT(mac) DO UPDATE SET
 		d.MAC, d.Host, d.Port, d.Scheme, nullString(d.CertFP),
 		nullString(d.HostKeyFP), d.Name, d.Role, string(functionsJSON), d.ManagementMode,
 		d.AdoptedAt, d.CredEnc, nullString(d.Class), d.CapsJSON,
-		nullString(d.FWRelease), d.LastSeen, d.PollState)
+		nullString(d.FWRelease), d.LastSeen, d.PollState, token)
 	if err != nil {
 		return fmt.Errorf("store: upsert device %s: %w", d.MAC, err)
 	}
@@ -1171,10 +1197,11 @@ func (db *DB) Devices(ctx context.Context) ([]*Device, error) {
 
 // mqttDeviceCols reads an adopted device for the MQTT publisher: no
 // identity, no credential, no capability probe and no certificate or
-// host-key pin. MAC, host and name come back empty.
+// host-key pin. MAC, host and name come back empty; the discovery token,
+// random per adoption, is the only identifier beside the number.
 const mqttDeviceCols = `SELECT id, '', '', 0, '', '', '', '', role, management_mode, adopted_at,
  NULL, COALESCE(class,''), '', COALESCE(fw_release,''), last_seen, poll_state, COALESCE(poll_interval_s,0),
- COALESCE(functions_json,''), paused_at FROM devices WHERE adopted_at IS NOT NULL`
+ COALESCE(functions_json,''), paused_at, COALESCE(discovery_token,'') FROM devices WHERE adopted_at IS NOT NULL`
 
 // AdoptedDevicesAfter lists up to limit adopted devices with an ID above
 // afterID, in ID order, for the MQTT publisher's sweep (mqttDeviceCols). A
@@ -1218,7 +1245,7 @@ func (db *DB) mqttDevices(ctx context.Context, query string, args ...any) ([]*De
 const deviceCols = `SELECT id, mac, host, port, scheme, COALESCE(cert_fp,''),
  COALESCE(host_key_fp,''), name, role, management_mode, adopted_at, cred_enc,
  COALESCE(class,''), caps_json, COALESCE(fw_release,''), last_seen, poll_state,
- COALESCE(poll_interval_s,0), COALESCE(functions_json,''), paused_at FROM devices`
+ COALESCE(poll_interval_s,0), COALESCE(functions_json,''), paused_at, COALESCE(discovery_token,'') FROM devices`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -1228,7 +1255,7 @@ func scanDevice(s scanner) (*Device, error) {
 	err := s.Scan(&d.ID, &d.MAC, &d.Host, &d.Port, &d.Scheme, &d.CertFP,
 		&d.HostKeyFP, &d.Name, &d.Role, &d.ManagementMode, &d.AdoptedAt, &d.CredEnc, &d.Class,
 		&d.CapsJSON, &d.FWRelease, &d.LastSeen, &d.PollState, &d.PollInterval,
-		&functionsJSON, &d.PausedAt)
+		&functionsJSON, &d.PausedAt, &d.DiscoveryToken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

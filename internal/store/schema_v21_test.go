@@ -17,6 +17,7 @@ func TestSchema21AddsDeviceManagementModeAndManagedGatewayConstraint(t *testing.
 	}
 	if _, err := db.SQL().ExecContext(ctx, `
 DROP INDEX devices_one_managed_gateway;
+ALTER TABLE devices DROP COLUMN discovery_token;
 ALTER TABLE devices DROP COLUMN paused_at;
 ALTER TABLE devices DROP COLUMN management_mode;
 UPDATE schema_version SET version=20

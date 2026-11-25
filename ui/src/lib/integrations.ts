@@ -29,8 +29,15 @@ export interface MQTTSetting {
   changed_at: number | null; changed_by: string
   topics: { status: string; devices: string; wan: string; alerts: string; test: string }
   status: MQTTStatus
-  /** Exactly what the broker receives, one line each, as the form shows it. */
-  disclosure: string[]; caveat: string; default_topic_prefix: string
+  /** Exactly what the broker receives, one line each, as the form shows it; then who can read it, what stays and when anything is sent, a paragraph each. */
+  disclosure: string[]; caveats: string[]; default_topic_prefix: string
+  /** Home Assistant discovery: its own switch, off by default even while publishing is on. */
+  discovery: MQTTDiscovery
+}
+/** Home Assistant MQTT discovery (D31, Phase 20). `topic` is the discovery topic pattern under `prefix`; `retained_prefix` is where announced messages are still kept on the broker, empty when none are. */
+export interface MQTTDiscovery {
+  enabled: boolean; prefix: string; default_prefix: string; topic: string; retained_prefix: string
+  disclosure: string[]; caveats: string[]
 }
 export interface MQTTBrokerInput {
   host: string; port: number; tls: boolean; tls_fingerprint: string; username: string; topic_prefix: string

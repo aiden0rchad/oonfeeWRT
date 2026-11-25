@@ -39,19 +39,29 @@ type fixture struct {
 	revision int64
 	devices  []Device
 	retained []int64
+
+	discovery         bool
+	discoveryPrefix   string
+	discoveryRecorded string
+	discoveryRetained []string
+	// failDiscoveryRecord makes every discovery record write fail, as a
+	// database error would.
+	failDiscoveryRecord bool
 }
 
 func newFixture(t *testing.T, enabled bool) *fixture {
 	t.Helper()
-	f := &fixture{broker: startBroker(t), enabled: enabled, revision: 1}
+	f := &fixture{broker: startBroker(t), enabled: enabled, revision: 1, discoveryPrefix: "homeassistant"}
 	config := testConfig()
 	f.config = &config
-	f.devices = []Device{{ID: 1, Role: "ap", Functions: []string{"ap"}, Status: "online", FirmwareVersion: ptr("24.10.0")}}
+	f.devices = []Device{{ID: 1, Role: "ap", Functions: []string{"ap"}, Status: "online", FirmwareVersion: ptr("24.10.0"), DiscoveryToken: "00000000000003e9"}}
 	f.p = &Publisher{
 		Load: func(context.Context) (Setting, error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			return Setting{Config: f.config, Enabled: f.enabled, Revision: f.revision, Retained: slices.Clone(f.retained)}, nil
+			return Setting{Config: f.config, Enabled: f.enabled, Revision: f.revision, Retained: slices.Clone(f.retained),
+				Discovery: f.discovery, DiscoveryPrefix: f.discoveryPrefix, DiscoveryNode: testNode,
+				DiscoveryRetainedPrefix: f.discoveryRecorded, DiscoveryRetained: slices.Clone(f.discoveryRetained)}, nil
 		},
 		Devices: func(_ context.Context, q DeviceQuery) ([]Device, error) {
 			f.mu.Lock()
@@ -75,6 +85,18 @@ func newFixture(t *testing.T, enabled bool) *fixture {
 				return errors.New("the setting moved on")
 			}
 			f.retained = slices.Clone(ids)
+			return nil
+		},
+		DiscoveryRetained: func(_ context.Context, revision int64, prefix string, ids []string) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if revision != f.revision {
+				return errors.New("the setting moved on")
+			}
+			if f.failDiscoveryRecord {
+				return errors.New("the database is unavailable")
+			}
+			f.discoveryRecorded, f.discoveryRetained = prefix, slices.Clone(ids)
 			return nil
 		},
 		Dial:  f.broker.dial,

@@ -18,6 +18,57 @@ import (
 // DefaultMQTTTopicPrefix is the first topic level when the owner names none.
 const DefaultMQTTTopicPrefix = "oonfeewrt"
 
+// DefaultMQTTDiscoveryPrefix is the topic level Home Assistant listens on for
+// MQTT discovery messages unless its MQTT options change it ("The default
+// prefix for the discovery topic is homeassistant",
+// https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery).
+const DefaultMQTTDiscoveryPrefix = "homeassistant"
+
+// NormalizeMQTTDiscoveryPrefix trims prefix, gives the default for an empty
+// one, and refuses one that is not plain topic levels, as the topic prefix.
+func NormalizeMQTTDiscoveryPrefix(prefix string) (string, error) {
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" {
+		return DefaultMQTTDiscoveryPrefix, nil
+	}
+	if !validTopicPrefix(prefix) {
+		return "", errors.New("the discovery prefix must be 1 to 64 letters, digits, hyphens or underscores, in levels separated by single slashes")
+	}
+	return prefix, nil
+}
+
+// MQTTDiscoveryControllerKey is the controller's entry in the record of
+// retained discovery messages.
+const MQTTDiscoveryControllerKey = "controller"
+
+// ValidMQTTDiscoveryKey accepts an entry of the record of retained discovery
+// messages: the controller's, or router_<device id>_<16 lowercase hexadecimal
+// digits> for one adoption of a router, the digits being that adoption's
+// random token. Each is part of a discovery topic level and identifier, so it
+// stays within Home Assistant's [a-zA-Z0-9_-].
+func ValidMQTTDiscoveryKey(key string) bool {
+	if key == MQTTDiscoveryControllerKey {
+		return true
+	}
+	_, ok := MQTTDiscoveryKeyDevice(key)
+	return ok
+}
+
+// MQTTDiscoveryKeyDevice is the device ID of a router's discovery key.
+func MQTTDiscoveryKeyDevice(key string) (int64, bool) {
+	rest, ok := strings.CutPrefix(key, "router_")
+	if !ok {
+		return 0, false
+	}
+	digits, token, ok := strings.Cut(rest, "_")
+	if !ok || len(token) != 16 || strings.Trim(token, "0123456789abcdef") != "" ||
+		digits == "" || digits[0] == '0' || len(digits) > 19 || strings.Trim(digits, "0123456789") != "" {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(digits, 10, 64)
+	return id, err == nil
+}
+
 // MQTTConfig is the owner's broker connection (D31). It is encrypted as a
 // whole; never return this type from an API.
 type MQTTConfig struct {

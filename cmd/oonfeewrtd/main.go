@@ -55,8 +55,8 @@ func runWithConfig(cfg daemon.Config, args []string) error {
 		checkHealth = flags.Bool("healthcheck", false,
 			"check the configured controller health endpoint and exit")
 		revokeTokens = flags.Bool("revoke-all-api-tokens", false,
-			"remove every API token from the stopped controller's database, turn MQTT publishing off, and exit; "+
-				"run after putting a filesystem backup back")
+			"remove every API token from the stopped controller's database, turn MQTT publishing and Home Assistant "+
+				"discovery off, give discovery a new identifier, and exit; run after putting a filesystem backup back")
 		logLevel = flags.String("log-level", "info", "debug|info|warn|error")
 	)
 	flags.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir,
@@ -92,7 +92,7 @@ func runWithConfig(cfg daemon.Config, args []string) error {
 		}
 		fmt.Printf("removed %d API token(s); the table is empty\n", n)
 		if paused {
-			fmt.Println("MQTT publishing was on and is now off; turn it on again in Settings, Integrations")
+			fmt.Println("MQTT publishing or Home Assistant discovery was on and is now off; turn it on again in Settings, Integrations")
 		}
 		return nil
 	}

@@ -60,6 +60,10 @@ type Device struct {
 	LastSeen        *int64   `json:"last_seen"`
 	ManagementMode  string   `json:"management_mode"`
 	WirelessClients *int     `json:"wireless_clients"`
+	// DiscoveryToken tells one adoption of the router from another for
+	// discovery identifiers: random, made when the router is adopted. It is
+	// never in the state message. A router without one is not announced.
+	DiscoveryToken string `json:"-"`
 }
 
 // openWrtRelease is the only firmware description understood: an OpenWrt
@@ -132,12 +136,21 @@ type WAN struct {
 
 // Setting is what the publisher loads: the saved connection, whether
 // publishing is on, its revision, and the devices whose state is retained on
-// that broker.
+// that broker; and Home Assistant discovery: whether it is on, its prefix,
+// the controller's identifier part, and the discovery keys (controller, or
+// one adoption of a router) whose message is retained under
+// DiscoveryRetainedPrefix.
 type Setting struct {
 	Config   *integrations.MQTTConfig
 	Enabled  bool
 	Revision int64
 	Retained []int64
+
+	Discovery               bool
+	DiscoveryPrefix         string
+	DiscoveryNode           string
+	DiscoveryRetainedPrefix string
+	DiscoveryRetained       []string
 }
 
 // Status is what the publisher is doing, for the settings screen.
@@ -207,6 +220,9 @@ type Publisher struct {
 	// unreachable, or while the controller was stopped, is still cleared. It
 	// fails once the setting has moved on. nil records nothing.
 	Retained func(ctx context.Context, revision int64, ids []int64) error
+	// DiscoveryRetained records, in the same way, the discovery keys whose
+	// message is retained under prefix. nil records nothing.
+	DiscoveryRetained func(ctx context.Context, revision int64, prefix string, keys []string) error
 	// Dial replaces the broker connection in tests; nil uses the config's.
 	// Like MQTTConfig.Dial it hands the TCP connection to hold before any
 	// TLS handshake.
@@ -228,12 +244,17 @@ type Publisher struct {
 	// PingEvery is how long a session may stay silent before it pings.
 	PingEvery time.Duration
 
-	mu      sync.Mutex
-	gen     uint64
-	fence   chan struct{}
-	closed  bool
-	links   map[*link]struct{}
-	active  bool
+	mu     sync.Mutex
+	gen    uint64
+	fence  chan struct{}
+	closed bool
+	links  map[*link]struct{}
+	active bool
+	// epoch changes on every Revoke but not on Reload: alert sinks handed out
+	// under it stay good across a discovery-only change. carry tells the next
+	// session to keep what is queued.
+	epoch   uint64
+	carry   bool
 	dirty   map[int64]struct{}
 	all     bool
 	alerts  []queuedAlert
@@ -297,7 +318,20 @@ func (p *Publisher) Revoke(on bool) {
 		return
 	}
 	p.init()
-	p.revoke(on, false)
+	p.revoke(on, false, false)
+}
+
+// Reload is Revoke for a change that leaves the broker, the topic prefix and
+// publishing as they were: Home Assistant discovery turned on or off, or its
+// prefix. Connections are cut and fenced alike, so the next one works from
+// the new setting, but queued alert transitions and device states, the
+// counts, and alert sinks already handed out carry over to it.
+func (p *Publisher) Reload(on bool) {
+	if p == nil {
+		return
+	}
+	p.init()
+	p.revoke(on, false, on)
 }
 
 // Close is Revoke for shutdown: every connection is cut and none opens again,
@@ -307,10 +341,10 @@ func (p *Publisher) Close() {
 		return
 	}
 	p.init()
-	p.revoke(false, true)
+	p.revoke(false, true, false)
 }
 
-func (p *Publisher) revoke(on, closing bool) {
+func (p *Publisher) revoke(on, closing, keep bool) {
 	p.mu.Lock()
 	defer signal(p.reload)
 	defer p.mu.Unlock()
@@ -325,6 +359,13 @@ func (p *Publisher) revoke(on, closing bool) {
 		l.cutLocked()
 	}
 	clear(p.links)
+	if keep && p.active && !p.closed {
+		p.carry = true
+		p.status.State = "connecting"
+		return
+	}
+	p.epoch++
+	p.carry = false
 	p.active = false
 	p.dirty, p.all, p.alerts = map[int64]struct{}{}, false, nil
 	// The counts describe the current setting only: figures from a broker
@@ -360,6 +401,27 @@ func (p *Publisher) DevicePolled(id int64) {
 	}
 }
 
+// Refresh asks the session for a sweep now: every adopted device's state and
+// discovery message is checked, and those of a device no longer adopted are
+// cleared. The API calls it after an adoption or an un-adoption, so neither
+// waits for the next sweep. It does nothing while publishing is off, and
+// never waits.
+func (p *Publisher) Refresh() {
+	if p == nil {
+		return
+	}
+	p.init()
+	p.mu.Lock()
+	on := p.active
+	if on {
+		p.all = true
+	}
+	p.mu.Unlock()
+	if on {
+		signal(p.wake)
+	}
+}
+
 // AlertSink is taken before an alert evaluation starts. It is nil while
 // publishing is off; otherwise it queues that evaluation's transitions only
 // if publishing is still on under the same setting when they arrive, so a
@@ -371,15 +433,15 @@ func (p *Publisher) AlertSink() func([]Alert) {
 	}
 	p.init()
 	p.mu.Lock()
-	gen, active := p.gen, p.active
+	epoch, active := p.epoch, p.active
 	p.mu.Unlock()
 	if !active {
 		return nil
 	}
-	return func(items []Alert) { p.queueAlerts(gen, items) }
+	return func(items []Alert) { p.queueAlerts(epoch, items) }
 }
 
-func (p *Publisher) queueAlerts(gen uint64, items []Alert) {
+func (p *Publisher) queueAlerts(epoch uint64, items []Alert) {
 	if len(items) == 0 {
 		return
 	}
@@ -391,7 +453,7 @@ func (p *Publisher) queueAlerts(gen uint64, items []Alert) {
 		}
 	}
 	p.mu.Lock()
-	if !p.active || p.gen != gen {
+	if !p.active || p.epoch != epoch {
 		p.mu.Unlock()
 		return
 	}
@@ -492,18 +554,25 @@ func isTimeout(err error) bool {
 }
 
 // activate starts or stops accepting hooks for gen; nothing queued before it
-// carries over, nor an earlier session's error. It does nothing, and reports
-// false, once gen is revoked.
+// carries over, nor an earlier session's error, unless Reload asked for it.
+// It does nothing, and reports false, once gen is revoked.
 func (p *Publisher) activate(gen uint64, on bool) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if gen != p.gen || p.closed {
 		return false
 	}
+	carry := p.carry && on
+	p.carry = false
 	p.active = on
-	p.dirty = map[int64]struct{}{}
 	p.all = on
-	p.alerts = nil
+	if !carry {
+		p.dirty = map[int64]struct{}{}
+		p.alerts = nil
+		if !on {
+			p.epoch++
+		}
+	}
 	p.status.LastError, p.status.LastErrorAt = "", nil
 	if on {
 		p.status.State = "connecting"
@@ -817,11 +886,20 @@ func read(client *mqtt.Client, l *link, out chan<- error, done chan<- struct{}) 
 }
 
 // destination is where a session publishes: the topic prefix, the revision
-// of the setting it belongs to, and the devices recorded as retained there.
+// of the setting it belongs to, and the devices recorded as retained there;
+// and for Home Assistant discovery whether it is on, its prefix, the
+// controller's identifier part, and the devices whose discovery message is
+// recorded as retained under discoveryRecorded.
 type destination struct {
 	prefix   string
 	revision int64
 	retained map[int64]struct{}
+
+	discovery         bool
+	discoveryPrefix   string
+	node              string
+	discoveryRecorded string
+	discoveryRetained map[string]struct{}
 }
 
 // session publishes under gen until gen is revoked or ctx ends, connecting
@@ -831,9 +909,14 @@ func (p *Publisher) session(ctx context.Context, gen uint64, setting Setting) {
 	if !p.activate(gen, true) {
 		return
 	}
-	dest := &destination{prefix: config.TopicPrefix, revision: setting.Revision, retained: map[int64]struct{}{}}
+	dest := &destination{prefix: config.TopicPrefix, revision: setting.Revision, retained: map[int64]struct{}{},
+		discovery: setting.Discovery && setting.DiscoveryNode != "", discoveryPrefix: setting.DiscoveryPrefix,
+		node: setting.DiscoveryNode, discoveryRecorded: setting.DiscoveryRetainedPrefix, discoveryRetained: map[string]struct{}{}}
 	for _, id := range setting.Retained {
 		dest.retained[id] = struct{}{}
+	}
+	for _, key := range setting.DiscoveryRetained {
+		dest.discoveryRetained[key] = struct{}{}
 	}
 	backoff := p.ReconnectMin
 	for {
@@ -925,12 +1008,15 @@ func (p *Publisher) connection(ctx context.Context, gen uint64, config integrati
 	p.markAll(gen)
 	sent := map[int64][32]byte{}
 	var wanSent *[32]byte
+	// Discovery messages go out again on every connection: retained, they
+	// are also what Home Assistant reads when it starts.
+	discoverySent := map[string][32]byte{}
 	sweep := time.NewTicker(p.Sweep)
 	defer sweep.Stop()
 	ping := time.NewTicker(p.pingEvery())
 	defer ping.Stop()
 	for {
-		if err := p.flush(lctx, gen, l, client, dest, sent, &wanSent); err != nil {
+		if err := p.flush(lctx, gen, l, client, dest, sent, &wanSent, discoverySent); err != nil {
 			return fail(err)
 		}
 		select {
@@ -1008,35 +1094,67 @@ func (p *Publisher) publish(ctx context.Context, gen uint64, client *mqtt.Client
 }
 
 // flush sends the queued alert transitions, oldest first, then every queued
-// device whose state changed since this connection last sent it. On a sweep
-// it also clears the retained state of every recorded device no longer
-// adopted and sends the internet state if it changed. A failure leaves what
+// device whose state changed since this connection last sent it, each
+// before its discovery message while discovery is on. On a sweep it also
+// clears the discovery message and the retained state of every recorded
+// device no longer adopted, clears every recorded discovery message once
+// discovery is off or its prefix changed, sends the controller's discovery
+// message, and sends the internet state if it changed. A failure leaves what
 // was not sent queued. A database failure keeps the connection: what could
-// not be read is tried again at the next sweep.
+// not be read or recorded is tried again at the next sweep.
 func (p *Publisher) flush(ctx context.Context, gen uint64, l *link, client *mqtt.Client, dest *destination,
-	sent map[int64][32]byte, wanSent **[32]byte) error {
+	sent map[int64][32]byte, wanSent **[32]byte, discoverySent map[string][32]byte) error {
 	topics := Topics(dest.prefix)
-	for {
-		p.mu.Lock()
-		cutoff := p.now().Add(-AlertMaxAge)
-		for len(p.alerts) > 0 && p.alerts[0].at.Before(cutoff) {
-			p.alerts = p.alerts[1:]
-			p.status.DroppedAlerts++
-		}
-		if len(p.alerts) == 0 {
-			p.mu.Unlock()
-			break
-		}
-		next := p.alerts[0]
-		p.mu.Unlock()
-		if err := p.publish(ctx, gen, client, topics.Alerts, next.payload, false); err != nil {
+	p.mu.Lock()
+	sweeping := p.all
+	p.mu.Unlock()
+	if sweeping {
+		// The controller is announced before the alert transitions, after
+		// any clear of an earlier prefix: on a first connection its Alerts
+		// entity is then announced before the first alert arrives.
+		if err := p.clearDiscovery(ctx, gen, l, client, dest, discoverySent); err != nil {
 			return err
 		}
-		p.mu.Lock()
-		if len(p.alerts) > 0 && p.alerts[0].seq == next.seq {
-			p.alerts = p.alerts[1:]
+		if err := p.sendDiscovery(ctx, gen, client, dest, []discoveryEntry{{key: controllerKey}}, discoverySent); err != nil {
+			if !errors.Is(err, errNotRecorded) {
+				return err
+			}
+			if ctx.Err() != nil || p.revoked(gen) {
+				return errRevoked
+			}
+			if p.Log != nil {
+				p.Log.Warn("MQTT retained discovery messages could not be recorded", "err", err)
+			}
 		}
-		p.mu.Unlock()
+	}
+	// While discovery is on, the alert transitions wait for the controller's
+	// discovery message on this connection, which holds their Alerts entity:
+	// sent before it, a transition would reach no entity. When it could not
+	// be sent (its record failed, or the clears of an earlier prefix are not
+	// recorded yet) they stay queued, and the next sweep tries again.
+	if _, announced := discoverySent[controllerKey]; !dest.discovery || announced {
+		for {
+			p.mu.Lock()
+			cutoff := p.now().Add(-AlertMaxAge)
+			for len(p.alerts) > 0 && p.alerts[0].at.Before(cutoff) {
+				p.alerts = p.alerts[1:]
+				p.status.DroppedAlerts++
+			}
+			if len(p.alerts) == 0 {
+				p.mu.Unlock()
+				break
+			}
+			next := p.alerts[0]
+			p.mu.Unlock()
+			if err := p.publish(ctx, gen, client, topics.Alerts, next.payload, false); err != nil {
+				return err
+			}
+			p.mu.Lock()
+			if len(p.alerts) > 0 && p.alerts[0].seq == next.seq {
+				p.alerts = p.alerts[1:]
+			}
+			p.mu.Unlock()
+		}
 	}
 
 	p.mu.Lock()
@@ -1069,6 +1187,23 @@ func (p *Publisher) flush(ctx context.Context, gen uint64, l *link, client *mqtt
 		}
 		return nil
 	}
+	// discoveryFailed ends a flush on a broker error. A discovery record that
+	// could not be written only logs: the states and the internet state still
+	// go out, and the next sweep announces again.
+	discoveryFailed := func(err error) error {
+		if !errors.Is(err, errNotRecorded) {
+			requeue()
+			return err
+		}
+		if ctx.Err() != nil || p.revoked(gen) {
+			requeue()
+			return errRevoked
+		}
+		if p.Log != nil {
+			p.Log.Warn("MQTT retained discovery messages could not be recorded", "err", err)
+		}
+		return nil
+	}
 	if !all {
 		// Only the polled devices, read by number.
 		ids := make([]int64, 0, len(dirty))
@@ -1081,12 +1216,24 @@ func (p *Publisher) flush(ctx context.Context, gen uint64, l *link, client *mqtt
 			if err != nil {
 				return failed("MQTT device states could not be read", err)
 			}
+			// A router's state goes before its discovery message: a router
+			// added under a removed router's number then has its own state
+			// retained by the time Home Assistant subscribes for it.
+			if err := p.clearReplaced(ctx, gen, l, client, dest, page, discoverySent); err != nil {
+				requeue()
+				return err
+			}
 			if err := p.sendDevices(ctx, gen, client, dest, page, sent, dirty); err != nil {
 				if errors.Is(err, errNotRecorded) {
 					return failed("MQTT retained device states could not be recorded", err)
 				}
 				requeue()
 				return err
+			}
+			if err := p.sendDiscovery(ctx, gen, client, dest, withState(dest.discoveryEntries(page), sent), discoverySent); err != nil {
+				if err := discoveryFailed(err); err != nil {
+					return err
+				}
 			}
 			for _, id := range chunk {
 				// Not adopted any more: the sweep clears it.
@@ -1096,7 +1243,17 @@ func (p *Publisher) flush(ctx context.Context, gen uint64, l *link, client *mqtt
 		return nil
 	}
 
+	if err := p.clearDiscovery(ctx, gen, l, client, dest, discoverySent); err != nil {
+		requeue()
+		return err
+	}
+	if err := p.sendDiscovery(ctx, gen, client, dest, []discoveryEntry{{key: controllerKey}}, discoverySent); err != nil {
+		if err := discoveryFailed(err); err != nil {
+			return err
+		}
+	}
 	present := map[int64]bool{}
+	presentKeys := map[string]bool{controllerKey: true}
 	var after int64
 	for {
 		page, err := p.readDevices(ctx, DeviceQuery{AfterID: after, Limit: DevicePage})
@@ -1106,6 +1263,14 @@ func (p *Publisher) flush(ctx context.Context, gen uint64, l *link, client *mqtt
 		for _, d := range page {
 			present[d.ID], after = true, d.ID
 		}
+		entries := dest.discoveryEntries(page)
+		for _, e := range entries {
+			presentKeys[e.key] = true
+		}
+		if err := p.clearReplaced(ctx, gen, l, client, dest, page, discoverySent); err != nil {
+			requeue()
+			return err
+		}
 		if err := p.sendDevices(ctx, gen, client, dest, page, sent, nil); err != nil {
 			if errors.Is(err, errNotRecorded) {
 				return failed("MQTT retained device states could not be recorded", err)
@@ -1113,8 +1278,27 @@ func (p *Publisher) flush(ctx context.Context, gen uint64, l *link, client *mqtt
 			requeue()
 			return err
 		}
+		if err := p.sendDiscovery(ctx, gen, client, dest, withState(entries, sent), discoverySent); err != nil {
+			if err := discoveryFailed(err); err != nil {
+				return err
+			}
+		}
 		if len(page) < DevicePage {
 			break
+		}
+	}
+	// A removed router's discovery message is cleared before its state:
+	// Home Assistant then removes its entities, and none of them is left to
+	// read the empty state.
+	if dest.discoveryActive() {
+		var discoveryGone []string
+		for key := range dest.discoveryRetained {
+			if !presentKeys[key] {
+				discoveryGone = append(discoveryGone, key)
+			}
+		}
+		if err := p.clearDiscoveryKeys(ctx, gen, l, client, dest, discoveryGone, discoverySent); err != nil {
+			return err
 		}
 	}
 	gone := make([]int64, 0)

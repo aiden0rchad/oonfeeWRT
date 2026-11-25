@@ -23,7 +23,39 @@ var mqttDisclosure = []string{
 	"No client MAC address, client name or client address is ever sent, and no router name, MAC address or IP address.",
 }
 
-const mqttDisclosureCaveat = "Anyone the broker allows to subscribe to these topics can read every message described above; the username and password go to the broker only, to log in. Router and internet states are kept on the broker. A removed router's state is cleared at a later sweep while connected, with no deadline; a new broker or topic prefix leaves the old one's kept states for you to clear there. Messages are sent at most once: the broker confirms none of them. Nothing is published until you turn publishing on (only Test connection logs in before that); then every router's current state is sent at once, including when each was last seen."
+// mqttDisclosureCaveats follow the disclosure, one paragraph each: who can
+// read the messages, what stays on the broker, and when anything is sent.
+var mqttDisclosureCaveats = []string{
+	"Anyone the broker allows to subscribe to these topics can read every message described above. The username and password go to the broker only, to log in.",
+	"Router and internet states are kept on the broker. A removed router's state is cleared at a later sweep while connected, with no deadline; a new broker or topic prefix leaves the old one's kept states for you to clear there.",
+	"Messages are sent at most once: the broker confirms none of them. Nothing is published until you turn publishing on (only Test connection logs in before that); then every router's current state is sent at once, including when each was last seen.",
+}
+
+// mqttDiscoveryDisclosure says what Home Assistant discovery adds (D31,
+// Phase 20): descriptions of the topics above, and nothing else.
+var mqttDiscoveryDisclosure = []string{
+	"One kept message for the controller, describing six Home Assistant entities: five read the internet topic (internet reachable, latency, loss, download and upload, each shown as unknown once its measurement is no longer fresh), and Alerts reads the alerts topic as alerts open and resolve.",
+	"One kept message for each adopted router, describing its state topic as three entities: status, number of wireless clients and OpenWrt release. A router is named \"oonfeeWRT router\" and its number, never by the name you gave it, and keeps its entities when you rename it. A router removed and later replaced under the same number gets new entities.",
+	"Each message carries a random identifier for this controller, made when discovery is first turned on, a router's message also a random identifier made when that router was adopted, and the topic names above. No client MAC address, client name or client address is ever sent, and no router name, MAC address or IP address.",
+}
+
+var mqttDiscoveryCaveats = []string{
+	"Anyone the broker allows to subscribe to the discovery topic can read these messages. Home Assistant can add these devices when its MQTT discovery is enabled and listening on this prefix.",
+	"Discovery messages are kept on the broker, under the discovery prefix, while discovery is on. Removing a router from the fleet, turning discovery off or changing the prefix clears them at a later sweep while publishing is on and connected; while publishing is off they are cleared when it is next turned on. A new broker, or removing the broker connection, leaves them for you to clear on the old broker, as it leaves the router states.",
+}
+
+type mqttDiscoveryView struct {
+	Enabled       bool   `json:"enabled"`
+	Prefix        string `json:"prefix"`
+	DefaultPrefix string `json:"default_prefix"`
+	Topic         string `json:"topic"`
+	// RetainedPrefix is the prefix discovery messages were last announced
+	// under and are still recorded as kept on the broker, or empty when none
+	// are: what the next connection clears before announcing anew.
+	RetainedPrefix string   `json:"retained_prefix"`
+	Disclosure     []string `json:"disclosure"`
+	Caveats        []string `json:"caveats"`
+}
 
 type mqttTopicsView struct {
 	Status  string `json:"status"`
@@ -34,29 +66,30 @@ type mqttTopicsView struct {
 }
 
 type mqttView struct {
-	Configured     bool           `json:"configured"`
-	Host           string         `json:"host"`
-	Port           int            `json:"port"`
-	TLS            bool           `json:"tls"`
-	TLSFingerprint string         `json:"tls_fingerprint"`
-	Username       string         `json:"username"`
-	HasPassword    bool           `json:"has_password"`
-	TopicPrefix    string         `json:"topic_prefix"`
-	ClientID       string         `json:"client_id"`
-	Enabled        bool           `json:"enabled"`
-	Revision       int64          `json:"revision"`
-	ChangedAt      *int64         `json:"changed_at"`
-	ChangedBy      string         `json:"changed_by"`
-	Topics         mqttTopicsView `json:"topics"`
-	Status         mqttpub.Status `json:"status"`
-	Disclosure     []string       `json:"disclosure"`
-	Caveat         string         `json:"caveat"`
-	DefaultPrefix  string         `json:"default_topic_prefix"`
+	Configured     bool              `json:"configured"`
+	Host           string            `json:"host"`
+	Port           int               `json:"port"`
+	TLS            bool              `json:"tls"`
+	TLSFingerprint string            `json:"tls_fingerprint"`
+	Username       string            `json:"username"`
+	HasPassword    bool              `json:"has_password"`
+	TopicPrefix    string            `json:"topic_prefix"`
+	ClientID       string            `json:"client_id"`
+	Enabled        bool              `json:"enabled"`
+	Revision       int64             `json:"revision"`
+	ChangedAt      *int64            `json:"changed_at"`
+	ChangedBy      string            `json:"changed_by"`
+	Topics         mqttTopicsView    `json:"topics"`
+	Status         mqttpub.Status    `json:"status"`
+	Disclosure     []string          `json:"disclosure"`
+	Caveats        []string          `json:"caveats"`
+	DefaultPrefix  string            `json:"default_topic_prefix"`
+	Discovery      mqttDiscoveryView `json:"discovery"`
 }
 
 func (s *Server) viewMQTT(setting store.MQTTSetting) mqttView {
 	v := mqttView{Enabled: setting.Enabled, Revision: setting.Revision, ChangedAt: setting.ChangedAt, ChangedBy: setting.ChangedBy,
-		Status: s.MQTT.Status(), Disclosure: mqttDisclosure, Caveat: mqttDisclosureCaveat,
+		Status: s.MQTT.Status(), Disclosure: mqttDisclosure, Caveats: mqttDisclosureCaveats,
 		DefaultPrefix: integrations.DefaultMQTTTopicPrefix}
 	prefix := integrations.DefaultMQTTTopicPrefix
 	if c := setting.Config; c != nil {
@@ -66,6 +99,12 @@ func (s *Server) viewMQTT(setting store.MQTTSetting) mqttView {
 	}
 	t := mqttpub.Topics(prefix)
 	v.Topics = mqttTopicsView{Status: t.Status, Devices: t.Devices, WAN: t.WAN, Alerts: t.Alerts, Test: t.Test}
+	v.Discovery = mqttDiscoveryView{Enabled: setting.Discovery, Prefix: setting.DiscoveryPrefix,
+		DefaultPrefix: integrations.DefaultMQTTDiscoveryPrefix, Topic: setting.DiscoveryPrefix + "/device/+/config",
+		Disclosure: mqttDiscoveryDisclosure, Caveats: mqttDiscoveryCaveats}
+	if len(setting.DiscoveryRetained) > 0 {
+		v.Discovery.RetainedPrefix = setting.DiscoveryRetainedPrefix
+	}
 	return v
 }
 
@@ -258,6 +297,64 @@ func (s *Server) handleSetMQTTEnabled(w http.ResponseWriter, r *http.Request) {
 	}{s.viewMQTT(setting), changed})
 }
 
+// handleSetMQTTDiscovery turns Home Assistant discovery on or off and sets
+// its prefix, each change with its audit record. Turning it on or changing
+// the prefix needs expected_revision, the revision the confirmation was
+// shown for, and is refused as stale if the settings moved since; turning
+// it off alone is never refused as stale. A change cuts every connection
+// made under the old setting before it answers, keeping queued alerts; the
+// next connection clears what the old setting announced.
+func (s *Server) handleSetMQTTDiscovery(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Enabled          *bool   `json:"enabled"`
+		Prefix           *string `json:"prefix"`
+		ExpectedRevision *int64  `json:"expected_revision"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.Enabled == nil || body.Prefix == nil {
+		writeErr(w, http.StatusBadRequest, "enabled and prefix are required")
+		return
+	}
+	if _, err := integrations.NormalizeMQTTDiscoveryPrefix(*body.Prefix); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sess, ok := sessionFrom(r.Context())
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "not signed in")
+		return
+	}
+	var expected int64
+	if body.ExpectedRevision != nil {
+		expected = *body.ExpectedRevision
+	}
+	if !s.lockMQTTChange(w, r) {
+		return
+	}
+	until, _ := s.sessions.reauthenticatedUntil(sess, s.now())
+	setting, changed, err := s.Store.SetMQTTDiscovery(r.Context(), accountActor(sess, r),
+		s.sessions.reauthCredential(sess), time.Now().Add(until.Sub(s.now())),
+		store.MQTTDiscoveryChange{Enabled: *body.Enabled, Prefix: *body.Prefix, ExpectedRevision: expected})
+	if err == nil && changed {
+		s.MQTT.Reload(setting.Enabled)
+	}
+	s.unlockMQTTChange()
+	if err != nil {
+		if errors.Is(err, store.ErrMQTTNotConfigured) {
+			writeErr(w, http.StatusConflict, "save a broker before turning discovery on or changing its prefix")
+			return
+		}
+		mqttWriteError(w, err, "the MQTT discovery setting could not be saved or audited")
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		mqttView
+		Changed bool `json:"changed"`
+	}{s.viewMQTT(setting), changed})
+}
+
 // handleMQTTTest connects to the saved broker with its own client
 // identifier. While publishing is on it sends one message to the test topic;
 // while it is off it sends nothing, only logs in and disconnects. It needs
@@ -327,7 +424,8 @@ func (s *Server) mqttDevices(ctx context.Context, q mqttpub.DeviceQuery) ([]mqtt
 	for _, d := range devices {
 		v := s.viewDevice(d, now)
 		device := mqttpub.Device{ID: v.ID, Role: v.Role, Functions: v.Functions, Status: v.Status,
-			FirmwareVersion: mqttpub.FirmwareVersion(d.FWRelease), LastSeen: v.LastSeen, ManagementMode: v.ManagementMode}
+			FirmwareVersion: mqttpub.FirmwareVersion(d.FWRelease), LastSeen: v.LastSeen, ManagementMode: v.ManagementMode,
+			DiscoveryToken: d.DiscoveryToken}
 		if v.Vitals != nil && v.Status == "online" {
 			device.WirelessClients = v.Vitals.Clients
 		}

@@ -1629,6 +1629,17 @@ trust boundaries are not optional:
   Retained device topics are recorded in `retained_json` so a router removed
   while the broker was away is still cleared. Portable restore pauses it and
   makes a new client identifier; `-revoke-all-api-tokens` pauses it offline.
+  Home Assistant discovery (schema 36, Phase 20, `internal/mqttpub/discovery.go`)
+  is a second switch, off by default: retained device discovery messages under
+  `<prefix>/device/oonfeewrt_<node>_{controller,router_<id>_<token>}/config`,
+  keyed by a random per-controller node, the device ID and a random token made
+  per adoption (`devices.discovery_token`, so a replacement under a reused
+  number gets new entities), never a name, describing only
+  the topics above. They are sent on every connection and after adoption, and
+  cleared with empty retained messages after un-adoption, a prefix change or
+  discovery turned off; `discovery_retained_json` records what is retained so
+  the clears survive a restart. Portable restore turns discovery off and
+  empties the node.
   It has been checked only against an in-process MQTT 3.1.1 fake broker;
 - controller speed tests are explicitly started, bounded and cancellable and
   make no router management/API/SSH call or write/install. Their traffic follows
