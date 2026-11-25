@@ -1641,6 +1641,20 @@ trust boundaries are not optional:
   the clears survive a restart. Portable restore turns discovery off and
   empties the node.
   It has been checked only against an in-process MQTT 3.1.1 fake broker;
+- AdGuard Home history (schema 37, D32, `internal/integrations/adguard_history.go`)
+  is an Owner switch, off by default, with one audit row per on, off and interval
+  change. While on, a poller with no Fleet reference reads
+  `GET /control/stats/config` and `GET /control/stats?recent=` (at most 24 h)
+  on the Owner's interval, decodes only `time_units`, `dns_queries` and
+  `blocked_filtering`, places the per-hour series with the answer's `Date`
+  header, drops the hour in progress and stores completed hours in
+  `adguard_history` (first reading kept, 90-day retention). Top lists are never
+  decoded. Removing the connection, a portable restore or `-revoke-all-api-tokens`
+  turns it off, and turning it off answers only once a poll in progress has
+  stopped. Connection saves and removals and schedule changes share one
+  revision, so a stale form changes nothing and an in-flight poll stores
+  nothing; hours carry the connection's opaque source id, and another origin
+  clears them with the last poll's status. Checked only against a fake AdGuard Home built from the OpenAPI file;
 - controller speed tests are explicitly started, bounded and cancellable and
   make no router management/API/SSH call or write/install. Their traffic follows
   the controller host's normal route and may saturate its gateway/

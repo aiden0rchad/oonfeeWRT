@@ -60,6 +60,15 @@ An exported CSV is a local downloaded copy outside controller retention and
 access controls. Firmware and integration check results shown in a browser
 are not a durable firmware history, VPN history, or AdGuard query-log archive.
 
+AdGuard Home history (schema 37) is the one stored integration series, and it
+is off until an Owner turns it on. It keeps one row per completed hour: the
+hour's start, its DNS-query count, its count blocked by filtering rules, and
+when it was read. Rows older than 90 days are removed by the ordinary pruning
+pass, so the table holds at most 2,160 rows. Removing the AdGuard Home
+connection, or saving one to a different server origin, deletes the stored
+hours. No domain, client or query-log entry is stored. See
+[Integrations](../guide/integrations.md#history).
+
 ### Browser-local appearance state
 
 Since v0.1.7, the browser saves theme, navigation expansion, Devices Cards/List

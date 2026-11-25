@@ -443,6 +443,30 @@ CREATE TABLE IF NOT EXISTS controller_mqtt_config (
  CHECK (config_enc IS NOT NULL OR enabled=0)
 );
 
+-- AdGuard Home history (migration v37, Phase 21, D32). No row in
+-- adguard_history_setting means off. adguard_history holds completed hours of
+-- AdGuard Home's own per-hour counts, aggregate only, first reading kept;
+-- they belong to the connection whose SourceID is source_id.
+-- Keep in step with schema_v37.go.
+CREATE TABLE IF NOT EXISTS adguard_history_setting (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+ interval_s INTEGER NOT NULL CHECK (interval_s IN (900,3600,21600)),
+ revision INTEGER NOT NULL CHECK (revision>=0),
+ changed_at INTEGER,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64),
+ source_id TEXT CHECK (source_id IS NULL OR length(source_id)=32),
+ last_attempt_at INTEGER,
+ last_success_at INTEGER,
+ last_outcome TEXT CHECK (last_outcome IS NULL OR last_outcome IN ('ok','unreachable','invalid','statistics_off','daily_only','no_server_time','deferred','clock_skew','window_too_short'))
+);
+CREATE TABLE IF NOT EXISTS adguard_history (
+ hour INTEGER NOT NULL PRIMARY KEY CHECK (hour>0 AND hour%3600=0),
+ queries INTEGER NOT NULL CHECK (queries>=0 AND queries<=9007199254740991),
+ blocked INTEGER NOT NULL CHECK (blocked>=0 AND blocked<=queries),
+ observed_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
 -- ===== explicit RF scans =====
 -- radio_key is the UCI wifi-device section (radio0, radio1, ...), never a
 -- runtime phy/interface. Scans are operator-triggered; no schedule lives here.

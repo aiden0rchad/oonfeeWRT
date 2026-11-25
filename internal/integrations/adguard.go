@@ -26,6 +26,10 @@ type AdGuardConfig struct {
 	Username       string `json:"username"`
 	Password       string `json:"password"`
 	TLSFingerprint string `json:"tls_fingerprint"`
+	// SourceID is an opaque random identifier of the server origin, assigned
+	// by the store; stored AdGuard Home history carries the same one. Empty
+	// in a connection saved before Phase 21.
+	SourceID string `json:"source_id,omitempty"`
 }
 
 func (c *AdGuardConfig) Normalize() error {
@@ -33,17 +37,23 @@ func (c *AdGuardConfig) Normalize() error {
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" || (u.Path != "" && u.Path != "/") || u.RawPath != "" || strings.Contains(u.Host, "%") || len(u.Host) > 253 {
 		return errors.New("use an HTTPS server origin without credentials, path, query, or fragment")
 	}
-	if port := u.Port(); port != "" {
-		p, err := strconv.Atoi(port)
+	port := 443
+	if raw := u.Port(); raw != "" {
+		p, err := strconv.Atoi(raw)
 		if err != nil || p < 1 || p > 65535 {
 			return errors.New("the HTTPS port must be between 1 and 65535")
 		}
+		port = p
 	}
 	if strings.HasSuffix(u.Host, ":") {
 		return errors.New("the HTTPS port is empty")
 	}
-	if address, err := netip.ParseAddr(u.Hostname()); err == nil && !allowedServiceIP(address) {
-		return errors.New("loopback, link-local, cloud-metadata, shared-address, and multicast targets are not allowed")
+	host := strings.ToLower(u.Hostname())
+	if address, err := netip.ParseAddr(host); err == nil {
+		if !allowedServiceIP(address) {
+			return errors.New("loopback, link-local, cloud-metadata, shared-address, and multicast targets are not allowed")
+		}
+		host = address.String()
 	}
 	if len(c.Username) > 256 || strings.ContainsAny(c.Username, ":\r\n\x00") || len(c.Password) > 4096 || strings.ContainsAny(c.Password, "\r\n\x00") {
 		return errors.New("the username or password is invalid or too long")
@@ -58,8 +68,24 @@ func (c *AdGuardConfig) Normalize() error {
 			return errors.New("the certificate fingerprint must be a SHA-256 value (64 hexadecimal characters)")
 		}
 	}
+	if c.SourceID != "" {
+		if id, err := hex.DecodeString(c.SourceID); err != nil || len(id) != 16 || c.SourceID != strings.ToLower(c.SourceID) {
+			return errors.New("the integration source identifier is invalid")
+		}
+	}
+	// One origin, one spelling: the host in lower case, an IP address in its
+	// canonical form (RFC 5952 for IPv6), the port in plain decimal and the
+	// default HTTPS port left out, so https://DNS.example:0443 is
+	// https://dns.example and https://[2001:db8:0::1]:443 is https://[2001:db8::1].
 	u.Path, u.RawPath = "", ""
-	u.Host = strings.ToLower(u.Host)
+	if port == 443 {
+		u.Host = host
+		if strings.Contains(host, ":") {
+			u.Host = "[" + host + "]"
+		}
+	} else {
+		u.Host = net.JoinHostPort(host, strconv.Itoa(port))
+	}
 	c.URL = u.String()
 	return nil
 }
@@ -162,7 +188,11 @@ func newAdGuardClient(config AdGuardConfig) *http.Client {
 		Transport: &http.Transport{
 			Proxy: nil, DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10,
 			DialContext: func(ctx context.Context, _ string, address string) (net.Conn, error) {
-				return dialService(ctx, address, net.DefaultResolver.LookupIPAddr, dialer.DialContext)
+				conn, err := dialService(ctx, address, net.DefaultResolver.LookupIPAddr, dialer.DialContext)
+				if err != nil {
+					return nil, err
+				}
+				return gateConn(ctx, conn)
 			},
 			TLSClientConfig: serviceTLS(config.TLSFingerprint), TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 5 * time.Second,
 		},
@@ -185,10 +215,20 @@ type AdGuardResult struct {
 type AdGuardChecker struct {
 	clientFactory func(AdGuardConfig) *http.Client
 	slots         chan struct{}
+	// now is the controller's clock, against which ReadHistory checks
+	// AdGuard Home's.
+	now func() time.Time
 }
 
 func NewAdGuardChecker() *AdGuardChecker {
-	return &AdGuardChecker{clientFactory: newAdGuardClient, slots: make(chan struct{}, 4)}
+	return &AdGuardChecker{clientFactory: newAdGuardClient, slots: make(chan struct{}, 4), now: time.Now}
+}
+
+func (c *AdGuardChecker) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
 }
 
 func (c *AdGuardChecker) Check(ctx context.Context, config AdGuardConfig) AdGuardResult {
@@ -216,7 +256,7 @@ func (c *AdGuardChecker) Check(ctx context.Context, config AdGuardConfig) AdGuar
 		Running           *bool  `json:"running"`
 		ProtectionEnabled *bool  `json:"protection_enabled"`
 	}
-	if err := readAdGuardJSON(ctx, client, config, "/control/status", &status); err != nil {
+	if _, err := readAdGuardJSON(ctx, client, config, "/control/status", &status); err != nil {
 		out.Notes = append(out.Notes, "Status could not be read. Check the HTTPS address, certificate, authentication, and network reachability.")
 	} else {
 		if len(status.Version) <= 128 {
@@ -229,7 +269,7 @@ func (c *AdGuardChecker) Check(ctx context.Context, config AdGuardConfig) AdGuar
 		Blocked    *int64   `json:"num_blocked_filtering"`
 		Processing *float64 `json:"avg_processing_time"`
 	}
-	if err := readAdGuardJSON(ctx, client, config, "/control/stats", &stats); err != nil {
+	if _, err := readAdGuardJSON(ctx, client, config, "/control/stats", &stats); err != nil {
 		out.Notes = append(out.Notes, "Statistics could not be read. Check AdGuard Home's statistics settings and API access; missing figures are not zero.")
 	} else {
 		if stats.Queries != nil && *stats.Queries >= 0 && *stats.Queries <= 1<<53-1 {
@@ -255,10 +295,20 @@ func (c *AdGuardChecker) Check(ctx context.Context, config AdGuardConfig) AdGuar
 	return out
 }
 
-func readAdGuardJSON(ctx context.Context, client *http.Client, config AdGuardConfig, path string, out any) error {
+// errAdGuardJSON is readAdGuardJSON's error for an answer that arrived but
+// did not decode, as opposed to one that never arrived.
+var errAdGuardJSON = errors.New("integration response did not contain usable JSON")
+
+// errAdGuardNotFound is readAdGuardJSON's error for a 404 answer: the
+// endpoint does not exist on that server.
+var errAdGuardNotFound = errors.New("integration endpoint was not found")
+
+// readAdGuardJSON decodes one GET into out and returns the response's Date
+// header (RFC 9110 section 6.6.1), the server's clock at the time it answered.
+func readAdGuardJSON(ctx context.Context, client *http.Client, config AdGuardConfig, path string, out any) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, config.URL+path, nil)
 	if err != nil {
-		return errors.New("invalid integration request")
+		return "", errors.New("invalid integration request")
 	}
 	req.Header.Set("Accept", "application/json")
 	if config.Username != "" {
@@ -266,18 +316,21 @@ func readAdGuardJSON(ctx context.Context, client *http.Client, config AdGuardCon
 	}
 	response, err := client.Do(req)
 	if err != nil {
-		return errors.New("integration request failed")
+		return "", errors.New("integration request failed")
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return "", errAdGuardNotFound
+	}
 	if response.StatusCode != http.StatusOK {
-		return errors.New("integration response was not successful")
+		return "", errors.New("integration response was not successful")
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, (2<<20)+1))
 	if err != nil || len(body) > 2<<20 {
-		return errors.New("integration response exceeded its limit or could not be read")
+		return "", errors.New("integration response exceeded its limit or could not be read")
 	}
 	if json.Unmarshal(body, out) != nil {
-		return errors.New("integration response did not contain usable JSON")
+		return "", errAdGuardJSON
 	}
-	return nil
+	return response.Header.Get("Date"), nil
 }

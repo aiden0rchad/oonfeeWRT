@@ -48,6 +48,7 @@ it does not perform an external catalogue or service check.
 | Check firmware catalogue | Administrator/Owner explicitly contacts the official OpenWrt service using stored target/release information; no router call, image download, or flash |
 | Save/remove AdGuard connection | Reauthenticated Owner changes encrypted controller configuration; saving does not contact AdGuard |
 | Check AdGuard | Administrator/Owner explicitly reads aggregate service observations; no DNS configuration change or client query-log collection |
+| Turn AdGuard Home history on, off or change its interval | Reauthenticated Owner; off by default. While on, the controller reads AdGuard Home's statistics with the saved connection on that schedule and stores only hourly totals of DNS queries and of queries blocked by filtering rules; never domains or clients. No router contact |
 | Check WireGuard | Administrator/Owner requests narrow helper-backed peer/counter reads; missing access stays unavailable, with no automatic install or permission grant |
 | Save the MQTT broker or turn publishing on | Reauthenticated Owner; while on, router state, internet state and alert transitions are sent to the owner's broker by number, never with client identities, router names, addresses or rule names. Publish only: nothing is subscribed, and no router is contacted. Every change cuts the old connection before it is answered |
 | Turn Home Assistant discovery on, off or change its prefix | Reauthenticated Owner; off by default even while publishing is on. Sends retained descriptions of the topics above under the discovery prefix, keyed by a random controller identifier, router numbers and a random per-adoption token; no name or address. Publish only, no router contact |
@@ -295,7 +296,8 @@ encrypted destination remain for review. An Owner explicitly re-enables only
 future delivery after checking the restored environment; resuming router
 writes does not resume notifications. Missing observations cannot manufacture
 a recovery event. Saved AdGuard settings are not an instruction to poll it
-automatically after restore. Restore turns MQTT publishing off; the broker
+automatically after restore: restore turns AdGuard Home history off and keeps
+its stored hours. Restore turns MQTT publishing off; the broker
 settings stay, sealed, until an Owner turns publishing on again.
 
 ## Security limits to keep visible

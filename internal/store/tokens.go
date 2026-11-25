@@ -556,55 +556,69 @@ FROM api_tokens t LEFT JOIN mcp_tokens m ON m.token_id=t.id ORDER BY t.id`)
 	return len(tokens), nil
 }
 
+// OfflineRecovery is what RevokeAllAPITokensOffline did.
+type OfflineRecovery struct {
+	// TokensRemoved is how many API tokens were removed.
+	TokensRemoved int
+	// MQTTPaused: MQTT publishing or Home Assistant discovery had been on.
+	MQTTPaused bool
+	// AdGuardHistoryPaused: the AdGuard Home history schedule had been on.
+	AdGuardHistoryPaused bool
+}
+
 // RevokeAllAPITokensOffline removes every API token from a stopped
-// controller's database file, turns MQTT publishing and Home Assistant
-// discovery off, and gives discovery a new identifier. It is the supported
-// step after putting a filesystem copy back: the copy holds every token that
-// existed when it was taken, including ones revoked since, whether it was
-// publishing to the owner's broker, and the original's discovery
-// identifiers; an ordinary startup cannot tell that the files were restored.
-// The caller must hold the data directory's process lock. It opens no
-// keyring and needs no passphrase: it touches only the token table, the MQTT
-// flags and identifiers, and the audit history. mqttPaused reports whether
-// publishing or discovery had been on.
-func RevokeAllAPITokensOffline(ctx context.Context, driverName, path string) (_ int, mqttPaused bool, retErr error) {
+// controller's database file, turns MQTT publishing, Home Assistant
+// discovery and the AdGuard Home history schedule off, and gives discovery a
+// new identifier. It is the supported step after putting a filesystem copy
+// back: the copy holds every token that existed when it was taken, including
+// ones revoked since, whether it was publishing to the owner's broker or
+// polling AdGuard Home with the saved credentials, and the original's
+// discovery identifiers; an ordinary startup cannot tell that the files were
+// restored. The caller must hold the data directory's process lock. It opens
+// no keyring and needs no passphrase: it touches only the token table, the
+// MQTT flags and identifiers, the AdGuard Home history schedule's on/off
+// flag and revision, and the audit history.
+func RevokeAllAPITokensOffline(ctx context.Context, driverName, path string) (_ OfflineRecovery, retErr error) {
 	existing, err := existingDatabase(path)
 	if err != nil {
-		return 0, false, err
+		return OfflineRecovery{}, err
 	}
 	if !existing {
-		return 0, false, fmt.Errorf("store: no controller database at %s", path)
+		return OfflineRecovery{}, fmt.Errorf("store: no controller database at %s", path)
 	}
 	dsn, err := dsnWithPragmas(path)
 	if err != nil {
-		return 0, false, err
+		return OfflineRecovery{}, err
 	}
 	sqldb, err := sql.Open(driverName, dsn)
 	if err != nil {
-		return 0, false, fmt.Errorf("store: open %s: %w", path, err)
+		return OfflineRecovery{}, fmt.Errorf("store: open %s: %w", path, err)
 	}
 	sqldb.SetMaxOpenConns(1)
 	defer func() { retErr = errors.Join(retErr, sqldb.Close()) }()
 	current, err := currentSchema(ctx, sqldb)
 	if err != nil {
-		return 0, false, err
+		return OfflineRecovery{}, err
 	}
 	if current != schemaVersion {
-		return 0, false, fmt.Errorf("store: database is at schema v%d; this build purges tokens only at v%d. "+
+		return OfflineRecovery{}, fmt.Errorf("store: database is at schema v%d; this build purges tokens only at v%d. "+
 			"Use the oonfeewrtd binary that matches the database", current, schemaVersion)
 	}
 	if err := verifyCurrentSchema(ctx, sqldb); err != nil {
-		return 0, false, err
+		return OfflineRecovery{}, err
 	}
 	if err := RefuseTriggers(ctx, sqldb); err != nil {
-		return 0, false, err
+		return OfflineRecovery{}, err
 	}
-	n, err := revokeAllAPITokens(ctx, sqldb, "offline_recovery")
-	if err != nil {
-		return 0, false, err
+	var done OfflineRecovery
+	if done.TokensRemoved, err = revokeAllAPITokens(ctx, sqldb, "offline_recovery"); err != nil {
+		return OfflineRecovery{}, err
 	}
-	paused, err := pauseMQTTOffline(ctx, sqldb)
-	return n, paused, err
+	if done.MQTTPaused, err = pauseMQTTOffline(ctx, sqldb); err != nil {
+		return done, err
+	}
+	done.AdGuardHistoryPaused, err = pauseAdGuardHistoryOffline(ctx, sqldb)
+	return done, err
 }
 
 // APITokenCount reports how many token rows exist. Restore preparation uses it

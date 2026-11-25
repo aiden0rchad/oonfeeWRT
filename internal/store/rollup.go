@@ -35,6 +35,9 @@ type Retention struct {
 	// history by router log time; zero leaves that bound off.
 	AssociationEvents    time.Duration
 	MaxAssociationEvents int
+	// AdGuardHistory bounds the stored AdGuard Home hours by their start
+	// time; zero leaves that bound off.
+	AdGuardHistory time.Duration
 }
 
 // DefaultRetention returns the shipped policy.
@@ -52,6 +55,7 @@ func DefaultRetention() Retention {
 		MaxMCPCallEvents:          20_000,
 		AssociationEvents:         DefaultAssociationRetention,
 		MaxAssociationEvents:      DefaultMaxAssociationEvents,
+		AdGuardHistory:            DefaultAdGuardHistoryRetention,
 	}
 }
 
@@ -414,6 +418,8 @@ type PruneResult struct {
 	Events     int64
 	Topology   int64
 	RadioScans int64
+	// AdGuardHistory counts the AdGuard Home hours removed.
+	AdGuardHistory int64
 }
 
 // PruneEvents enforces event retention in its own transaction. Daemon startup
@@ -499,6 +505,14 @@ DELETE FROM radio_scans WHERE id IN (
 			return out, fmt.Errorf("store: prune RF scans: %w", err)
 		}
 		out.RadioScans, _ = res.RowsAffected()
+	}
+	if r.AdGuardHistory > 0 {
+		res, err := tx.ExecContext(ctx, `DELETE FROM adguard_history WHERE hour < ?`,
+			now.Add(-r.AdGuardHistory).Unix())
+		if err != nil {
+			return out, fmt.Errorf("store: prune AdGuard history: %w", err)
+		}
+		out.AdGuardHistory, _ = res.RowsAffected()
 	}
 	// Rollups whose series is gone, collected only when one actually can be.
 	//

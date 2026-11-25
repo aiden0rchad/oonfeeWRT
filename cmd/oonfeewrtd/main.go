@@ -55,8 +55,9 @@ func runWithConfig(cfg daemon.Config, args []string) error {
 		checkHealth = flags.Bool("healthcheck", false,
 			"check the configured controller health endpoint and exit")
 		revokeTokens = flags.Bool("revoke-all-api-tokens", false,
-			"remove every API token from the stopped controller's database, turn MQTT publishing and Home Assistant "+
-				"discovery off, give discovery a new identifier, and exit; run after putting a filesystem backup back")
+			"remove every API token from the stopped controller's database, turn MQTT publishing, Home Assistant "+
+				"discovery and AdGuard Home history polling off, give discovery a new identifier, and exit; run after "+
+				"putting a filesystem backup back")
 		logLevel = flags.String("log-level", "info", "debug|info|warn|error")
 	)
 	flags.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir,
@@ -86,13 +87,16 @@ func runWithConfig(cfg daemon.Config, args []string) error {
 		return healthcheck(cfg.Listen)
 	}
 	if *revokeTokens {
-		n, paused, err := daemon.RevokeAllAPITokens(context.Background(), cfg)
+		done, err := daemon.RevokeAllAPITokens(context.Background(), cfg)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("removed %d API token(s); the table is empty\n", n)
-		if paused {
+		fmt.Printf("removed %d API token(s); the table is empty\n", done.TokensRemoved)
+		if done.MQTTPaused {
 			fmt.Println("MQTT publishing or Home Assistant discovery was on and is now off; turn it on again in Settings, Integrations")
+		}
+		if done.AdGuardHistoryPaused {
+			fmt.Println("AdGuard Home history polling was on and is now off; turn it on again in Settings, Integrations")
 		}
 		return nil
 	}

@@ -38,6 +38,25 @@ func TestAdGuardConfigAllowsExplicitLANButRejectsUnsafeTargets(t *testing.T) {
 	}
 }
 
+// Every spelling of one origin normalizes to one string, which is what
+// decides whether a saved change keeps the stored history.
+func TestAdGuardConfigSpellsOneOriginOneWay(t *testing.T) {
+	for want, spellings := range map[string][]string{
+		"https://dns.example.test":      {"https://DNS.example.test", "https://dns.example.test:443/", "https://dns.example.test:0443"},
+		"https://dns.example.test:3000": {"https://dns.example.test:03000", "https://Dns.Example.Test:3000/"},
+		"https://[fd12::1]":             {"https://[fd12:0:0:0:0:0:0:1]", "https://[FD12::0001]:443", "https://[fd12::1]:00443/"},
+		"https://[fd12::1]:8443":        {"https://[fd12:0000::1]:8443"},
+		"https://10.0.0.2":              {"https://10.0.0.2:443"},
+	} {
+		for _, spelling := range spellings {
+			config := AdGuardConfig{URL: spelling}
+			if err := config.Normalize(); err != nil || config.URL != want {
+				t.Errorf("%s normalized to %q (%v), want %s", spelling, config.URL, err, want)
+			}
+		}
+	}
+}
+
 func TestAdGuardDialValidatesEveryDNSAnswerBeforeConnecting(t *testing.T) {
 	for _, addresses := range [][]net.IPAddr{
 		{{IP: net.ParseIP("0.0.0.1")}}, {{IP: net.ParseIP("255.255.255.255")}},

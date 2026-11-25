@@ -537,6 +537,14 @@ func (d *Daemon) StartMaintenance(ctx context.Context) {
 			}
 		}()
 		defer func() { <-mqttDone }()
+		adguardDone := make(chan struct{})
+		go func() {
+			defer close(adguardDone)
+			if d.api != nil && d.api.AdGuardHistory != nil {
+				d.api.AdGuardHistory.Run(mctx)
+			}
+		}()
+		defer func() { <-adguardDone }()
 		m.Run(mctx)
 		<-alertDone
 	}()

@@ -28,7 +28,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the migration level this build expects.
-const schemaVersion = 36
+const schemaVersion = 37
 
 // secretSchemaVersion is the one-time plaintext-to-ciphertext migration. Keep
 // it explicit: a future schema bump must never re-run it against already
@@ -64,6 +64,9 @@ var migrations = map[int][]string{
 	// Home Assistant discovery: its switch, prefix, identifier and what is
 	// retained under it (D31, Phase 20).
 	36: mqttDiscoveryMigration,
+	// The owner's AdGuard Home history schedule and the hourly aggregate
+	// counts it reads (D32, Phase 21).
+	37: adguardHistoryMigration,
 	2: {
 		// The address a client was last seen at, as observed. Distinct from
 		// fixed_ip, which is a reservation an operator asked for — conflating

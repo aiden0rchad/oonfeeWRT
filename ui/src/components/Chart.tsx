@@ -69,6 +69,7 @@ export function TimeChart({
   minSpan,
   floor,
   ceiling,
+  summary,
 }: {
   points: TimeChartPoint[]
   label: string
@@ -108,6 +109,10 @@ export function TimeChart({
    *  closing it is what stops the collection. Any chart whose series is not
    *  written on every baseline poll has to say so itself. */
   emptyNote?: string
+  /** The text alternative while there is something to draw, for a series
+   *  that is not a min/max/average rollup (the default summary speaks of
+   *  buckets, averages and ranges). */
+  summary?: string
 }) {
   const host = useRef<HTMLDivElement>(null)
   const plot = useRef<uPlot | null>(null)
@@ -222,7 +227,8 @@ export function TimeChart({
           stroke,
           width: 2,
           spanGaps: false,
-          points: { show: false, filter: isolated.length ? isolated : null, size: 4, width: 0, fill: stroke },
+          // 7 px: a lone hour near the edge of a mostly empty plot must still be seen.
+          points: { show: false, filter: isolated.length ? isolated : null, size: 7, width: 0, fill: stroke },
           value: (_u, v) => (v == null ? 'no data' : format(v)),
         },
       ],
@@ -270,7 +276,7 @@ export function TimeChart({
     const [start] = yRange(Math.min(...observed.map((point) => point.min)), Math.max(...observed.map((point) => point.max)), { floor, minSpan, ceiling })
     if (start > 0) axisNote = ` The axis starts at ${format(start)}, not zero.`
   }
-  const chartSummary = observed.length > 0
+  const chartSummary = observed.length > 0 && summary ? summary : observed.length > 0
     ? `${label}: ${decimal(observed.length)} observed rollup bucket${observed.length === 1 ? '' : 's'} from ${dateTime(observed[0].ts, { seconds: true })} to ${dateTime(observed.at(-1)!.ts, { seconds: true })}. Latest average ${format(observed.at(-1)!.avg)}; observed range ${format(Math.min(...observed.map((point) => point.min)))} to ${format(Math.max(...observed.map((point) => point.max)))}.${axisNote}`
     : `${label}: ${emptyNote ?? 'No data yet — telemetry is written every five minutes'}.`
 

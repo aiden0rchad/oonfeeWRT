@@ -59,6 +59,7 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"GET /api/v1/firmware",
 		"GET /api/v1/updates",
 		"GET /api/v1/integrations/adguard",
+		"GET /api/v1/integrations/adguard/history",
 		"GET /api/v1/speedtests",
 		"GET /api/v1/speedtests/{id}",
 		"GET /api/v1/live",
@@ -131,6 +132,7 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 	add(store.RoleOwner,
 		"POST /api/v1/integrations/adguard",
 		"DELETE /api/v1/integrations/adguard",
+		"PUT /api/v1/integrations/adguard/history",
 		"POST /api/v1/alerts/rules",
 		"PUT /api/v1/alerts/rules/{id}",
 		"PUT /api/v1/alerts/rules/{id}/enabled",
@@ -238,6 +240,7 @@ func TestEveryOwnerSensitiveMutationRequiresRecentReauthentication(t *testing.T)
 	want := map[string]bool{
 		"POST /api/v1/integrations/adguard":                  true,
 		"DELETE /api/v1/integrations/adguard":                true,
+		"PUT /api/v1/integrations/adguard/history":           true,
 		"PUT /api/v1/alerts/private-ntfy":                    true,
 		"POST /api/v1/accounts":                              true,
 		"PATCH /api/v1/accounts/{id}/role":                   true,

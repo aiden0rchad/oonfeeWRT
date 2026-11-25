@@ -22,7 +22,8 @@ their operational boundaries:
    Re-probe changed device identity first. No installation runs from this page.
 4. Use **Settings → Integrations** for explicit AdGuard or WireGuard observations. Checks
    are not automatically scheduled, do not configure services, and may require
-   a separately installed/granted read helper for WireGuard.
+   a separately installed/granted read helper for WireGuard. AdGuard Home
+   history is the one scheduled read, and only after an Owner turns it on.
 5. Keep the [schema-23 recovery unit](../installation/upgrades.md#evaluate-development-without-losing-a-stable-rollback)
    before upgrading from v0.1.5 to schema 25. Document endpoint changes and external
    notification destinations as well as router desired state.

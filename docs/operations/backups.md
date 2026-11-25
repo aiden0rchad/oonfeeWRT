@@ -65,8 +65,9 @@ Only future transitions may send; cancelled historical outbox entries are not
 replayed. Resuming **router writes** is a separate decision and does not
 automatically re-enable webhooks. Review restored AdGuard connection settings
 before requesting a check; saving/restoring them does not poll the service.
+Restore turns AdGuard Home history off and keeps its stored hours.
 Restore turns MQTT publishing off and keeps the sealed broker settings; an
-Owner turns it on again under **Settings → Integrations** after review.
+Owner turns either on again under **Settings → Integrations** after review.
 
 The export passphrase:
 
@@ -233,7 +234,7 @@ For a named Compose volume, use portable export or established volume-backup too
 
 ### Putting a filesystem backup back
 
-A filesystem copy keeps every [API token](accounts.md#api-tokens) that existed when it was taken, including tokens revoked since, and whether MQTT publishing was on. Portable restore removes the tokens and turns publishing off; a filesystem copy does neither, so run this after putting the copy back and before the controller starts on it. The controller must be stopped; the command refuses while it runs or while a controller restore is pending, needs no passphrase, records one `auth.api_token_revoked` audit event per removed token, and turns MQTT publishing off with an `integration.mqtt.disabled` audit event if it was on:
+A filesystem copy keeps every [API token](accounts.md#api-tokens) that existed when it was taken, including tokens revoked since, whether MQTT publishing was on, and whether AdGuard Home history was polling. Portable restore removes the tokens and turns publishing and history off; a filesystem copy does none of that, so run this after putting the copy back and before the controller starts on it. The controller must be stopped; the command refuses while it runs or while a controller restore is pending, needs no passphrase, records one `auth.api_token_revoked` audit event per removed token, turns MQTT publishing off with an `integration.mqtt.disabled` audit event if it was on, and turns AdGuard Home history off with an `integration.adguard.history.disabled` audit event (reason `offline_recovery`) if it was on, keeping the stored hours and the interval:
 
 ```sh
 # standalone binary, with the same data directory the service uses
@@ -244,7 +245,7 @@ docker compose stop oonfeewrt
 docker compose run --rm --no-deps oonfeewrt -revoke-all-api-tokens
 ```
 
-It prints `removed N API token(s); the table is empty`, and, when publishing was on, that it is now off. Then start the controller, issue new tokens to the scripts that still need them, and turn MQTT publishing on again under **Settings → Integrations** if you want it. A copy taken before the controller had API tokens (database schema below 27) holds none; the command refuses it with a schema message, nothing needs removing, and the next start migrates it with an empty token table.
+It prints `removed N API token(s); the table is empty`, and, when publishing or AdGuard Home history was on, that it is now off. Then start the controller, issue new tokens to the scripts that still need them, and turn MQTT publishing or AdGuard Home history on again under **Settings → Integrations** if you want it. A copy taken before the controller had API tokens (database schema below 27) holds none; the command refuses it with a schema message, nothing needs removing, and the next start migrates it with an empty token table.
 
 ## Important recovery rules
 
@@ -252,7 +253,7 @@ It prints `removed N API token(s); the table is empty`, and, when publishing was
 - Always pair the database with its exact `keyring.json`.
 - Preserve the runtime passphrase separately.
 - Do not mix files from two controllers even when their runtime passphrases match; each keyring contains a random data key.
-- Run `oonfeewrtd -revoke-all-api-tokens` on a filesystem copy before a controller serves from it; otherwise a token revoked after the copy was taken works again, and the copy starts publishing to the MQTT broker the original publishes to.
+- Run `oonfeewrtd -revoke-all-api-tokens` on a filesystem copy before a controller serves from it; otherwise a token revoked after the copy was taken works again, the copy starts publishing to the MQTT broker the original publishes to, and it polls AdGuard Home with the saved credentials.
 - Do not delete old pre-schema-14 backups casually. They may contain plaintext WLAN/mesh keys and ownership verifiers that later migration cannot scrub outside the live store.
 - Do not point an older daemon at a newer unsupported schema.
 - Do not manually edit restore markers, suppression records, schema versions, or safety-artifact names.

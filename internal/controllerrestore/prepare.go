@@ -236,6 +236,12 @@ func prepare(ctx context.Context, artifactPath, dataDir string, live *secrets.Ke
 		}
 		return nil, errors.New("restore preparation: MQTT publishing could not be paused")
 	}
+	if err := db.PausePortableRestoreAdGuardHistory(ctx); err != nil {
+		if contextErr := canceledError(err); contextErr != nil {
+			return nil, contextErr
+		}
+		return nil, errors.New("restore preparation: the AdGuard Home history schedule could not be paused")
+	}
 	if _, err := db.RevokePortableRestoreAPITokens(ctx); err != nil {
 		if contextErr := canceledError(err); contextErr != nil {
 			return nil, contextErr

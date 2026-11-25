@@ -1,5 +1,17 @@
+/** One completed hour of AdGuard Home's own per-hour counts. `hour` is its start in unix milliseconds; every figure covers exactly that one hour. */
+export interface AdGuardHour { hour: number; queries: number; blocked: number }
+export type AdGuardHistoryRange = '24h' | '7d' | '30d' | '90d'
+export type AdGuardHistoryOutcome = '' | 'ok' | 'unreachable' | 'invalid' | 'statistics_off' | 'daily_only' | 'no_server_time' | 'deferred' | 'clock_skew' | 'window_too_short'
+/** The Owner's history schedule (off by default), its latest poll and the stored hours of one range. Times are unix milliseconds.
+ *  `revision` moves on every schedule change and connection save or removal; a change must name the one it was made against. */
+export interface AdGuardHistory {
+  enabled: boolean; interval_s: number; revision: number; changed_at: number | null; changed_by: string
+  last_attempt_at: number | null; last_success_at: number | null; last_outcome: AdGuardHistoryOutcome
+  bucket_s: number; retention_days: number; range: AdGuardHistoryRange; from: number; to: number; points: AdGuardHour[]
+}
+/** The saved connection, without its password. `revision` is the AdGuard Home settings revision it was read at (the history schedule's, which also moves on every connection save or removal): a save or removal must send it back, and a stale one is refused with 409. */
 export interface AdGuardConfig {
-  configured: boolean; url: string; username: string; has_password: boolean; tls_fingerprint: string
+  configured: boolean; url: string; username: string; has_password: boolean; tls_fingerprint: string; revision: number
 }
 export interface AdGuardResult {
   state: 'observed' | 'partial' | 'unavailable'; checked_at: number; source_url: string

@@ -151,10 +151,11 @@ func (m *Maintainer) tick(ctx context.Context, final bool) {
 	} else if n > 0 {
 		m.Log.Debug("forgot inactive clients", "count", n)
 	}
-	if res.FiveMinute+res.Hourly+res.Events+res.Topology+res.RadioScans > 0 {
+	if res.FiveMinute+res.Hourly+res.Events+res.Topology+res.RadioScans+res.AdGuardHistory > 0 {
 		m.Log.Debug("pruned telemetry", "rollup_5m", res.FiveMinute,
 			"rollup_1h", res.Hourly, "events", res.Events,
-			"topology_intervals", res.Topology, "radio_scans", res.RadioScans)
+			"topology_intervals", res.Topology, "radio_scans", res.RadioScans,
+			"adguard_history_hours", res.AdGuardHistory)
 	}
 	if m.AfterTick != nil {
 		m.AfterTick()

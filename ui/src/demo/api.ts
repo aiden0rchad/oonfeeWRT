@@ -155,7 +155,13 @@ const readers = {
     return reply(event)
   },
   alerts: (signal?: AbortSignal) => reply(alerts, signal),
-  adguard: () => reply({ configured: false, url: '', username: '', has_password: false, tls_fingerprint: '' }),
+  adguard: () => reply({ configured: false, url: '', username: '', has_password: false, tls_fingerprint: '', revision: 0 }),
+  adguardHistory: (range: '24h' | '7d' | '30d' | '90d' = '24h') => {
+    const to = Math.floor(Date.now() / 3_600_000) * 3_600_000
+    const span = { '24h': 24, '7d': 168, '30d': 720, '90d': 2160 }[range] * 3_600_000
+    return reply({ enabled: false, interval_s: 3600, revision: 0, changed_at: null, changed_by: '', last_attempt_at: null, last_success_at: null,
+      last_outcome: '' as const, bucket_s: 3600, retention_days: 90, range, from: to - span, to, points: [] })
+  },
   speedTests: (limit = 500) => reply({ ...speedTests, jobs: speedTests.jobs.slice(0, boundedInteger(limit, 500, 1, 500)) }),
   firmware: () => reply({ devices: devices.map((device) => ({ device_id: device.id, name: device.name, status: device.status, management_mode: 'managed',
     identity: { board_name: 'demo-reference', target: 'demo/generic', rootfs_type: 'squashfs', release: '25.12.0' }, identity_source: 'stored_capability_probe' as const })),

@@ -28,17 +28,20 @@ UI source before tagging. No service was connected for these captures.
 | Action | Controller role | Effect |
 | --- | --- | --- |
 | View connection settings | Any signed-in role | Reads redacted controller-local settings. Passwords are never returned. |
-| Save or remove AdGuard Home settings | Owner, with recent reauthentication | Changes only the controller's encrypted connection record and its audit log. |
+| Save or remove AdGuard Home settings | Owner, with recent reauthentication | Changes only the controller's encrypted connection record and its audit log. Saving a different server origin, or removing the connection, also deletes the stored AdGuard Home history (removal turns history off too); if history is on, its next poll uses the connection now saved. |
 | Check AdGuard Home | Admin or Owner | Makes two HTTPS GET requests to the explicitly configured server. |
+| View AdGuard Home history | Any signed-in role | Reads the hourly totals already stored in the controller. Does not contact AdGuard Home. |
+| Turn AdGuard Home history on or off, or change its interval | Owner; every change needs recent reauthentication | Changes only the controller's schedule record; one audit record for turning it on or off and one for changing the interval. While it is on, the controller makes two HTTPS GET requests to the saved server on that schedule. |
 | Check WireGuard | Admin or Owner | Reads one fixed method from the manually installed helper on the selected router. |
 | View, save, remove, turn on or off MQTT publishing | Owner; every change needs recent reauthentication | Changes only the controller's encrypted broker record and its audit log. |
 | Test the MQTT connection | Owner | Connects to the saved broker. Sends one message to the test topic only while publishing is on. |
 | Turn Home Assistant discovery on or off, or change its prefix | Owner; every change needs recent reauthentication | Changes only the controller's MQTT record and its audit log; one record per change. |
 
 No external service is contacted merely because a connection was saved or a
-page was opened. AdGuard Home connection changes are saved and audited in one
-transaction. Check results identify the endpoint or device actually checked
-and include the observation time.
+page was opened. The one scheduled read is AdGuard Home history, which only an
+Owner can turn on and which is off by default. AdGuard Home connection changes
+are saved and audited in one transaction. Check results identify the endpoint
+or device actually checked and include the observation time.
 
 ## AdGuard Home
 
@@ -86,7 +89,7 @@ connection record and stored credentials; it does not stop or alter AdGuard Home
 
 ### What is shown
 
-The adapter calls only:
+**Check AdGuard** calls only:
 
 ```text
 GET /control/status
@@ -115,6 +118,113 @@ or store query logs, queried domains, top-client lists, or raw upstream response
 A reported `false` protection state means protection was reported disabled; a
 missing protection field means it was not observed. Likewise, zero DNS queries
 is a valid measured zero only when the service actually returned it.
+
+### History
+
+History is a separate Owner switch, off by default. Turning it on needs a saved
+connection and your controller password, and you choose how often the
+controller reads AdGuard Home: every 15 minutes, every hour (the default) or
+every 6 hours. Turning it on, turning it off and changing the interval each
+leave their own audit record (`integration.adguard.history.enabled`,
+`integration.adguard.history.disabled`,
+`integration.adguard.history.interval_changed`). A change is made against the
+settings as they were when you opened the form: if another Owner changed the
+schedule, or saved or removed the connection, since, the change is refused,
+nothing is changed or audited, and the panel shows the schedule as it is now.
+Saving or removing the connection works the same way, so a form opened before
+another Owner's change cannot switch servers back or delete the hours stored
+since. Turning history off, or removing the connection, is answered only once a
+scheduled poll in progress has stopped: after the answer no request of that poll
+is sent, and it stores nothing. This promise covers scheduled polls only: a
+**Check AdGuard** already running when the connection is removed can still send
+its second request with the old connection. Removing the saved
+connection turns history off, with its own audit record, and deletes the stored
+hours. Saving a connection to a different server origin also deletes them,
+with the last poll's status, and its audit record says how many; new
+credentials or a new pin for the same origin keep them. Origins are compared as
+the controller spells them: the host in lower case, an IP address in its
+canonical form, the port in plain decimal and port 443 left out, so
+`https://DNS.example:0443`, `https://dns.example:443` and `https://dns.example`
+are the same, as are `https://[fd12:0::1]` and `https://[fd12::1]`. The schedule
+itself is kept, so the next poll reads the server now saved, and until it has
+the panel says it is waiting for that server's first poll; nothing from the
+previous server stays on screen. Turning history on is sent with the revision of
+the connection shown above it, and the confirmation names that server, so it is
+refused if the connection changed since. History stays visible, and can be
+turned off, even when the saved connection cannot be read.
+
+Each poll makes two requests:
+
+```text
+GET /control/stats/config
+GET /control/stats?recent=<window>
+```
+
+The first reads whether AdGuard Home's statistics are on and how long its
+statistics window is. The second asks for at most the last 24 hours (or the
+whole window when it is shorter). Versions from v0.107.27 to before v0.107.72
+have the first request but ignore `recent` and answer for the whole window; the
+controller then keeps only the last 24 hours of it. AdGuard Home answers with its own per-hour
+series: `time_units` is `hours`, and `dns_queries` and `blocked_filtering`
+carry one count per hour, oldest first, the last being the hour in progress
+([`Stats` in the official API description](https://github.com/AdguardTeam/AdGuardHome/blob/master/openapi/openapi.yaml)).
+The series carries no times of its own, so the controller places it with the
+`Date` header of AdGuard Home's answer. If that clock and the controller's
+differ by more than 5 minutes, nothing is stored, and the controller never
+stores an hour that would not have ended by its own clock plus 5 minutes. The
+hour in progress is never stored, because its count is not final. An answer in
+the first minute of an hour is not stored either, as AdGuard Home starts the
+new hour's count only when its once-a-second flush notices the hour changed;
+the controller tries again two minutes later and reads the same hours. If that
+flush is held up for more than a minute, one poll's hours can be placed an hour
+late, and as first readings they stay so.
+
+Only four numbers are stored for each completed hour: its start, its DNS
+queries, its queries blocked by filtering rules, and when the controller read
+it. The answer's top-domain, top-client and other lists are never read, and
+nothing that names a domain or a client is stored. An hour already stored keeps
+its first reading. These are AdGuard Home's own counts for that one hour, not
+totals over its statistics window, so they are drawn as they are: never
+differenced, and with no counter-reset handling. An hour with no stored figure
+is a gap in the chart, never a zero.
+
+Stored hours are kept for 90 days, the longest preset statistics window AdGuard
+Home offers; that is at most 2,160 rows. Turning history off keeps them until
+they age out.
+
+The History panel shows the schedule, the last poll and, when it failed, why:
+
+- AdGuard Home could not be reached, refused the credentials, or did not answer
+  with its statistics.
+- It answered, but not with the documented shape.
+- Its statistics are turned off.
+- It answered with per-day figures. Versions before v0.107.72 do this when
+  their statistics window is longer than seven days, because they ignore the
+  `recent` parameter. Days are not stored: update AdGuard Home, or set its
+  window to seven days or less.
+- Its answer did not say what time it was.
+- Its clock and the controller's differ by more than 5 minutes.
+- Its statistics window is one hour, which holds only the hour in progress, so
+  there is no completed hour to store. Set it to 24 hours or more.
+
+A failed poll keeps the hours already stored. Versions before v0.107.27 have no
+`/control/stats/config` and answer it with 404; only then does the controller
+ask for the whole window, which is per hour one day or seven days, and stores
+its completed hours. A series of any other length, an empty one included, is
+not the documented shape. A refused
+credential, a server error or an answer that is not the documented shape is a
+failed poll, never taken as an old version.
+
+Restoring a controller backup, or running `oonfeewrtd -revoke-all-api-tokens`
+on a filesystem copy, turns history off and keeps the stored hours and the
+interval: a copy of the controller does not inherit the permission to poll
+AdGuard Home with the saved credentials. A restore is refused, before history
+is turned off in the restored copy, when the backup's stored hours or a schedule
+left on do not belong to its saved connection, or when a stored hour is not what
+a poll writes (four whole numbers, for an hour that had ended when it was read
+and by the time of the restore). History has been tested only against
+a fake AdGuard Home built from the official API description; a real AdGuard Home
+has not been tested.
 
 ### Connection safety
 

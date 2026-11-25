@@ -161,6 +161,10 @@ type Server struct {
 	FirmwareChecker FirmwareChecker
 	UpdateChecker   UpdateChecker
 	AdGuardChecker  AdGuardChecker
+	// AdGuardHistory polls AdGuard Home's per-hour statistics on the owner's
+	// schedule, which is off by default (D32). It has no Fleet reference, so
+	// it cannot make a router call.
+	AdGuardHistory *integrations.AdGuardHistoryPoller
 	// MQTT publishes device state and alert transitions to the owner's
 	// broker while publishing is on (D31). It has no Fleet reference, so it
 	// cannot make a router call, and it never subscribes.
@@ -339,7 +343,10 @@ func New(db *store.DB, fleet Fleet, enroll Enroller, log *slog.Logger) *Server {
 	srv.Alerts.Now = srv.now
 	srv.FirmwareChecker = firmware.NewChecker()
 	srv.UpdateChecker = updates.NewChecker()
-	srv.AdGuardChecker = integrations.NewAdGuardChecker()
+	adguard := integrations.NewAdGuardChecker()
+	srv.AdGuardChecker = adguard
+	srv.AdGuardHistory = newAdGuardHistoryPoller(db, adguard, srv.now)
+	srv.AdGuardHistory.Log = log
 	srv.MQTT = mqttpub.New(log, func(ctx context.Context) (mqttpub.Setting, error) {
 		setting, err := db.LoadMQTTSetting(ctx)
 		return mqttpub.Setting{Config: setting.Config, Enabled: setting.Enabled, Revision: setting.Revision,
@@ -543,6 +550,7 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"POST /api/v1/updates/check", store.RoleAdmin, s.handleCheckUpdates},
 		{"POST /api/v1/devices/{id}/firmware/check", store.RoleAdmin, s.handleFirmwareCheck},
 		{"GET /api/v1/integrations/adguard", store.RoleViewer, s.handleAdGuardConfig},
+		{"GET /api/v1/integrations/adguard/history", store.RoleViewer, s.handleAdGuardHistory},
 		{"GET /api/v1/integrations/mqtt", store.RoleOwner, s.handleMQTT},
 		{"POST /api/v1/integrations/mqtt/test", store.RoleOwner, s.handleMQTTTest},
 		{"POST /api/v1/integrations/adguard/check", store.RoleAdmin, s.handleAdGuardCheck},
@@ -586,6 +594,7 @@ func (s *Server) reauthenticatedRoutes() []protectedRoute {
 	return []protectedRoute{
 		{"POST /api/v1/integrations/adguard", store.RoleOwner, s.handleSaveAdGuard},
 		{"DELETE /api/v1/integrations/adguard", store.RoleOwner, s.handleDeleteAdGuard},
+		{"PUT /api/v1/integrations/adguard/history", store.RoleOwner, s.handleSetAdGuardHistory},
 		{"PUT /api/v1/alerts/private-ntfy", store.RoleOwner, s.handleSetPrivateNtfy},
 		{"POST /api/v1/accounts", store.RoleOwner, s.handleCreateAccount},
 		{"PATCH /api/v1/accounts/{id}/role", store.RoleOwner, s.handleSetAccountRole},

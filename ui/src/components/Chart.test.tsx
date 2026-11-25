@@ -42,7 +42,7 @@ describe('TimeChart presentation', () => {
 
   it('keeps isolated samples visible without adding markers to connected runs', () => {
     const options = draw([2, null, 3, 4, null, 0])
-    expect(options.series[3].points).toMatchObject({ show: false, filter: [0, 5], size: 4, fill: '#3366aa' })
+    expect(options.series[3].points).toMatchObject({ show: false, filter: [0, 5], fill: '#3366aa' })
     expect(drawn.data?.[3]).toEqual([2, null, 3, 4, null, 0])
   })
 

@@ -65,6 +65,10 @@ type recoveryBound struct {
 var recoveryBounds = []recoveryBound{
 	{"controller alerts", "controller_alert_state", "", bytesOf("state_json"), 1, alerts.MaxStateBytes, alerts.MaxStateBytes},
 	{"AdGuard Home configuration", "controller_adguard_config", "", bytesOf("config_enc"), 1, 16384, 16384},
+	{"AdGuard Home history schedule", "adguard_history_setting", "", bytesOf("id", "enabled", "interval_s", "revision", "changed_at", "changed_by",
+		"source_id", "last_attempt_at", "last_success_at", "last_outcome"), 1, recoveryMaxAdminRowBytes, recoveryMaxAdminRowBytes},
+	{"AdGuard Home history", "adguard_history", "", bytesOf("hour", "queries", "blocked", "observed_at"),
+		MaxAdGuardHistoryRows, MaxAdGuardHistoryRows * 128, 128},
 	{"controller accounts", "admins", "", bytesOf("id", "username", "pass_hash", "created_at", "last_login", "role", "enabled", "deleted_at"), recoveryMaxAdmins, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
 	{"API tokens", "api_tokens", "", bytesOf("id", "admin_id", "name", "secret_hash", "role", "created_at", "expires_at", "last_used_at"), recoveryMaxAPITokens, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
 	{"assistant tokens", "mcp_tokens", "", bytesOf("token_id"), recoveryMaxAPITokens, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},

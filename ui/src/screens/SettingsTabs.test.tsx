@@ -62,7 +62,7 @@ describe('Settings sections', () => {
     })
     mocks.adguard.mockResolvedValue({
       configured: true, url: 'https://dns.example', username: 'service', has_password: true,
-      tls_fingerprint: '',
+      tls_fingerprint: '', revision: 1,
     })
     mocks.diagnostics.mockResolvedValue({
       mode: 'stored', router_management_calls: false, router_changes: false,

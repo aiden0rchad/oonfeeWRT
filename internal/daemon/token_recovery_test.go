@@ -77,23 +77,27 @@ func TestRevokeAllAPITokensClearsARestoredFilesystemCopy(t *testing.T) {
 	if _, err := d.Store.AuthenticateAPIToken(ctx, digest, time.Now()); err != nil {
 		t.Fatalf("the copy should carry the revoked token: %v", err)
 	}
-	if _, _, err := RevokeAllAPITokens(ctx, cfg); err == nil {
+	if _, err := RevokeAllAPITokens(ctx, cfg); err == nil {
 		t.Fatal("purge ran while the controller held the data directory")
 	}
-	// The copy was publishing to the owner's broker.
+	// The copy was publishing to the owner's broker and polling AdGuard Home.
 	if _, err := d.Store.SQL().ExecContext(ctx, `INSERT INTO controller_mqtt_config (id,config_enc,enabled,changed_at,changed_by)
 VALUES (1,x'00',1,1,'owner')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Store.SQL().ExecContext(ctx, `INSERT INTO adguard_history_setting (id,enabled,interval_s,revision,changed_at,changed_by)
+VALUES (1,1,3600,4,1,'owner')`); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	if n, paused, err := RevokeAllAPITokens(ctx, cfg); err != nil || n != 1 || !paused {
-		t.Fatalf("removed=%d paused=%v err=%v", n, paused, err)
+	if done, err := RevokeAllAPITokens(ctx, cfg); err != nil || done.TokensRemoved != 1 || !done.MQTTPaused || !done.AdGuardHistoryPaused {
+		t.Fatalf("first run %+v err=%v", done, err)
 	}
-	if _, paused, err := RevokeAllAPITokens(ctx, cfg); err != nil || paused {
-		t.Fatalf("second run paused=%v err=%v", paused, err)
+	if done, err := RevokeAllAPITokens(ctx, cfg); err != nil || done.MQTTPaused || done.AdGuardHistoryPaused {
+		t.Fatalf("second run %+v err=%v", done, err)
 	}
 	d, err = Open(ctx, cfg, quietLogger())
 	if err != nil {
@@ -115,5 +119,13 @@ WHERE event='auth.api_token_revoked' ORDER BY id DESC LIMIT 1`).Scan(&reason); e
 	if err := d.Store.SQL().QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.reason') FROM events
 WHERE event=? ORDER BY id DESC LIMIT 1`, store.MQTTDisabledEvent).Scan(&reason); err != nil || reason != "offline_recovery" {
 		t.Fatalf("MQTT pause audit reason=%q err=%v", reason, err)
+	}
+	setting, err := d.Store.AdGuardHistorySetting(ctx)
+	if err != nil || setting.Enabled || setting.Revision <= 4 {
+		t.Fatalf("AdGuard history after the offline purge: %+v err=%v", setting, err)
+	}
+	if err := d.Store.SQL().QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.reason') FROM events
+WHERE event=? ORDER BY id DESC LIMIT 1`, store.AdGuardHistoryDisabledEvent).Scan(&reason); err != nil || reason != "offline_recovery" {
+		t.Fatalf("AdGuard history pause audit reason=%q err=%v", reason, err)
 	}
 }

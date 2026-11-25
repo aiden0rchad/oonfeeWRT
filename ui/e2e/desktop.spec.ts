@@ -1153,7 +1153,13 @@ async function installControllerFixture(
       '/api/v1/firmware': firmwareFixture,
       '/api/v1/integrations/adguard': {
         configured: true, url: 'https://dns.example', username: 'service',
-        has_password: true, tls_fingerprint: '',
+        has_password: true, tls_fingerprint: '', revision: 1,
+      },
+      // History off (the default): the panel reads only the controller's own store.
+      '/api/v1/integrations/adguard/history': {
+        enabled: false, interval_s: 3600, revision: 1, changed_at: null, changed_by: '', last_attempt_at: null,
+        last_success_at: null, last_outcome: '', bucket_s: 3600, retention_days: 90, range: '24h',
+        from: 1_787_914_000_000, to: 1_788_000_400_000, points: [],
       },
       '/api/v1/integrations/mqtt': {
         configured: false, host: '', port: 0, tls: false, tls_fingerprint: '', username: '', has_password: false,

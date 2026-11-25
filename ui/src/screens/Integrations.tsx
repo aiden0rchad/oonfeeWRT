@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, isDemo } from '../lib/api'
+import { ApiError, api, isDemo } from '../lib/api'
 import type { Device, SessionInfo } from '../lib/api'
 import type { AdGuardConfig, AdGuardResult, WireGuardResult } from '../lib/integrations'
 import { Banner, Button, Field } from '../components/ui'
@@ -7,10 +7,15 @@ import { Disclosure, Group, Row } from '../components/SettingsParts'
 import { dateTimeMs, decimal, latency, volume } from '../lib/format'
 import { Quantity } from '../components/Quantity'
 import { MQTTPublish } from './MQTTPublish'
+import { AdGuardHistory } from './AdGuardHistory'
 import './Integrations.css'
 
 const bytes = (value: number | null) => (value == null || !Number.isFinite(value) || value < 0 ? 'Unavailable' : volume(value))
 const flag = (value: boolean | null) => value === true ? 'Enabled' : value === false ? 'Disabled' : 'Unavailable'
+/** Whether what is typed names the saved origin, spelled the way the controller spells it (host case, IPv6 form, port 443 and leading zeros do not matter); null while it is not an origin yet. */
+export function sameOrigin(typed: string, saved: string): boolean | null {
+  try { return new URL(typed.trim()).origin === new URL(saved).origin } catch { return null }
+}
 
 export function Integrations({ devices, session }: { devices: Device[]; session: SessionInfo }) {
   const owner = session.role === 'owner' && !isDemo
@@ -32,6 +37,12 @@ export function Integrations({ devices, session }: { devices: Device[]; session:
   const [checkRunning, setCheckRunning] = useState(false)
   const [notice, setNotice] = useState('')
   const [revision, setRevision] = useState(0)
+  /** The settings revision the failed connection read came with, for removing that connection, and only it, while it cannot be read. */
+  const [fallbackRevision, setFallbackRevision] = useState<number | null>(null)
+  /** The revision the open form was opened with; a change made since by anyone refuses the form. */
+  const [formRevision, setFormRevision] = useState<number | null>(null)
+  /** Changes when the server is replaced or removed, or changed by someone else: the history panel starts over, so no figure of the previous server stays on screen. */
+  const [historyEpoch, setHistoryEpoch] = useState(0)
   const [deviceID, setDeviceID] = useState(0)
   const [wireguard, setWireguard] = useState<WireGuardResult | null>(null)
   const [wgError, setWGError] = useState('')
@@ -41,9 +52,14 @@ export function Integrations({ devices, session }: { devices: Device[]; session:
 
   useEffect(() => {
     const current = ++generation.current
-    setConfig(null); setConfigError(''); setResult(null)
+    setConfig(null); setConfigError(''); setResult(null); setFallbackRevision(null)
     api.adguard().then((value) => { if (current === generation.current) setConfig(value) })
-      .catch((cause) => { if (current === generation.current) setConfigError(cause instanceof Error ? cause.message : String(cause)) })
+      .catch((cause) => {
+        if (current !== generation.current) return
+        setConfigError(cause instanceof Error ? cause.message : String(cause))
+        const body = cause instanceof ApiError ? cause.body as { revision?: unknown } | undefined : undefined
+        if (typeof body?.revision === 'number') setFallbackRevision(body.revision)
+      })
     return () => { generation.current++ }
   }, [revision])
   useEffect(() => {
@@ -55,20 +71,43 @@ export function Integrations({ devices, session }: { devices: Device[]; session:
   }, [deviceID])
   function beginEdit(remove = false) {
     setURL(config?.url ?? ''); setUsername(config?.username ?? ''); setFingerprint(config?.tls_fingerprint ?? '')
+    setFormRevision(config?.revision ?? fallbackRevision)
     setPassword(''); setControllerPassword(''); setReplacePassword(false); setEditing(true); setRemoving(remove); setError(''); setNotice('')
+  }
+  /** The history panel saved a schedule change from revision `from` to `to`. The connection shown is still the current one only if it was read at `from`; a form already open keeps its own revision. */
+  function scheduleSaved(from: number, to: number) {
+    if (config?.revision === from) setConfig({ ...config, revision: to })
+    else setRevision((value) => value + 1)
   }
   async function save(event: React.FormEvent) {
     event.preventDefault()
+    const expected = formRevision
+    if (expected == null) { setError('The current settings have not loaded yet. Refresh settings and try again.'); return }
     const current = ++generation.current
     setBusy(true); setError(''); setCheckError(''); setNotice(''); setResult(null)
     try {
       await api.reauthenticate(controllerPassword)
-      if (removing) await api.deleteAdguard()
-      else await api.saveAdguard({ url, username, tls_fingerprint: fingerprint,
-        ...(!config?.configured || replacePassword ? { password } : {}) })
-      if (current === generation.current) { setEditing(false); setNotice(removing ? 'AdGuard connection removed.' : 'AdGuard connection saved. No service request has been made.'); setRevision((value) => value + 1) }
-    } catch (cause) { if (current === generation.current) setError(cause instanceof Error ? cause.message : String(cause)) }
-    finally { setPassword(''); setControllerPassword(''); setBusy(false) }
+      let replaced = removing
+      if (removing) await api.deleteAdguard(expected)
+      else {
+        const saved = await api.saveAdguard({ url, username, tls_fingerprint: fingerprint, revision: expected,
+          ...(!config?.configured || replacePassword ? { password } : {}) })
+        replaced = saved.url !== config?.url
+      }
+      if (replaced) setHistoryEpoch((value) => value + 1)
+      if (current === generation.current) {
+        setEditing(false)
+        setNotice(removing ? 'AdGuard connection removed. History is off and its stored hours are deleted.'
+          : 'AdGuard connection saved. Saving does not test it; if history is on, its polls use this connection from now on.')
+        setRevision((value) => value + 1)
+      }
+    } catch (cause) {
+      if (current !== generation.current) return
+      const message = cause instanceof Error ? cause.message : String(cause)
+      // Someone changed the connection or the history schedule since the form opened: nothing was changed. Show what is true now.
+      if (cause instanceof ApiError && cause.status === 409) { setEditing(false); setError(`Nothing was changed: ${message}`); setHistoryEpoch((value) => value + 1); setRevision((value) => value + 1) }
+      else setError(message)
+    } finally { setPassword(''); setControllerPassword(''); setBusy(false) }
   }
   async function checkAdGuard() {
     const current = ++generation.current
@@ -95,19 +134,19 @@ export function Integrations({ devices, session }: { devices: Device[]; session:
     : result ? (result.state === 'observed' ? 'Last check: observed' : result.state === 'partial' ? 'Last check: partial' : 'Last check: service unavailable')
     : 'Configured endpoint, not checked'
   return <div className="integrations-page settings-sections">
-    <p className="settings-note">These checks do not create VPN tunnels, change DNS protection, install packages, or alter your network. Nothing is polled automatically, and nothing is published until the Owner turns MQTT publishing on.</p>
+    <p className="settings-note">These checks do not create VPN tunnels, change DNS protection, install packages, or alter your network. Nothing is polled automatically until the Owner turns AdGuard Home history on, and nothing is published until the Owner turns MQTT publishing on.</p>
 
     <Group title="AdGuard Home" anchor="integrations-adguard"
       description={<>Review DNS protection and aggregate statistics from your own AdGuard Home service. <strong className="integration-state">{adguardState}</strong></>}>
       <Disclosure summary="What this reads: AdGuard Home">
-        <p>Domain lists and client query logs are not collected. The controller asks your AdGuard Home service for its running state, whether protection is on and aggregate counters, only when you press Check AdGuard.</p>
+        <p>Domain lists and client query logs are not collected. The controller asks your AdGuard Home service for its running state, whether protection is on and aggregate counters when you press Check AdGuard. If the Owner turns history on, it also reads the statistics on that schedule and stores only the hourly totals of DNS queries and of queries blocked by filtering rules. Top domains and top clients in AdGuard Home’s answer are never read or stored.</p>
       </Disclosure>
       {configError && <>
         <div role="alert"><Banner tone="critical">Connection settings unavailable: {configError}</Banner></div>
         <p className="settings-note">The controller could not read the saved settings. This does not mean the connection is unconfigured. Retry, or ask the Owner to remove the saved connection and set it up again.</p>
         <div className="settings-actions">
           <Button disabled={busy || editing} onClick={() => setRevision((value) => value + 1)}>Retry loading settings</Button>
-          {owner && <Button disabled={busy || editing} onClick={() => beginEdit(true)}>Remove saved connection</Button>}
+          {owner && <Button disabled={busy || editing || fallbackRevision == null} onClick={() => beginEdit(true)}>Remove saved connection</Button>}
         </div>
       </>}
       {!config && !configError && <div role="status" className="settings-loading">Loading connection settings…</div>}
@@ -140,8 +179,9 @@ export function Integrations({ devices, session }: { devices: Device[]; session:
           {(!config?.configured || replacePassword) && <Field label="AdGuard password" type="password" value={password} autoComplete="new-password" onChange={(event) => setPassword(event.target.value)} />}
           <Field label="TLS certificate SHA-256 pin (optional)" value={fingerprint} autoComplete="off" onChange={(event) => setFingerprint(event.target.value)} />
           <p className="settings-note">Use a trusted HTTPS origin without a path, query, or embedded credentials. A pin explicitly trusts one certificate; obtain it through a trusted channel. Blank uses normal certificate validation. Changing origin, username, or pin requires an explicit replacement password.</p>
+          {config?.configured && sameOrigin(url, config.url) === false && <p className="settings-note"><strong>Saving a different server deletes the AdGuard Home history stored from the current one.</strong> New credentials or a new pin for the same server keep it.</p>}
         </fieldset>}
-        <p className="settings-note">{removing ? 'This removes only the controller connection and saved credentials. AdGuard keeps running unchanged.' : 'Credentials are encrypted by the controller keyring. Saving does not test or change AdGuard. Confirm your controller identity to continue.'}</p>
+        <p className="settings-note">{removing ? 'This removes only the controller connection and saved credentials, turns history off and deletes the stored AdGuard Home history. AdGuard keeps running unchanged.' : 'Credentials are encrypted by the controller keyring. Saving does not test or change AdGuard. Confirm your controller identity to continue.'}</p>
         <Field label="Your controller password" type="password" required disabled={busy} value={controllerPassword} autoComplete="current-password" onChange={(event) => setControllerPassword(event.target.value)} />
         <div className="settings-actions"><Button type="submit" kind="primary" disabled={busy}>{busy ? 'Saving…' : removing ? 'Confirm removal' : 'Save connection'}</Button><Button disabled={busy} onClick={() => { setEditing(false); setError(''); setPassword(''); setControllerPassword('') }}>Cancel</Button></div>
       </form>}
@@ -158,6 +198,10 @@ export function Integrations({ devices, session }: { devices: Device[]; session:
         <p className="settings-note">Counts cover the statistics window configured by AdGuard Home; they are not lifetime totals or a controller-selected reporting window.</p>
         {result.notes?.length > 0 && <ul className="integration-notes">{result.notes.map((note) => <li key={note}>{note}</li>)}</ul>}
       </section>}
+      {/* Its own read: a connection that cannot be read must not hide the history, or the switch that turns it off. */}
+      <AdGuardHistory key={historyEpoch} session={session} connection={configError ? 'unreadable' : !config ? 'loading' : config.configured ? 'configured' : 'none'}
+        endpoint={config?.configured ? config.url : undefined} connectionRevision={config?.configured ? config.revision : undefined}
+        onScheduleSaved={scheduleSaved} onConflict={() => setRevision((value) => value + 1)} refresh={revision} />
     </Group>
 
     <MQTTPublish session={session} />
