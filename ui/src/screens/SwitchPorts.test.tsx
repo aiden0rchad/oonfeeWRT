@@ -10,12 +10,13 @@ vi.mock('uplot', () => ({ default: class { setSize() {} destroy() {} } }))
 
 const port = (name: string, link: SwitchPort['link'], extra: Partial<SwitchPort> = {}): SwitchPort => ({
   key: name, name, interface: name, link, wan: false, rx_bytes: null, tx_bytes: null, rx_rate: null, tx_rate: null, trend: [],
-  connected_to: [], speed_mbps: null, duplex: null, ...extra,
+  connected_to: [], speed_mbps: null, duplex: null, faults: [], transitions: null, expected_speed_mbps: null,
+  alert_setting: { speed_mbps: null, expect_empty: false, ghost_opt_out: false, revision: 0, changed_at: null }, ...extra,
 })
 const result = (ports: SwitchPort[], extra: Partial<SwitchPortsResult> = {}): SwitchPortsResult => ({
   device_id: 5, device_name: 'Core switch', device_mac: '02:00:00:00:28:01', kind: 'dsa', state: 'ok', reason: 'Every port’s link state was read.', read_at: 1_800_000_000,
   paused: false, interval_seconds: 300, stale_after_seconds: 900, ports,
-  order: { custom: false, revision: 0, changed_at: null, missing: [] }, ...extra,
+  order: { custom: false, revision: 0, changed_at: null, missing: [] }, port_alert_rules: [], ...extra,
 })
 
 describe('SwitchPortsView', () => {

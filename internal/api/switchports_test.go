@@ -168,3 +168,30 @@ func TestDeviceSwitchPortsFollowsTheSwitchFunctionAndTheProbe(t *testing.T) {
 		t.Fatalf("unadopted device: %q", got)
 	}
 }
+
+// A swconfig port has no interface of its own, so a ghost rule there could
+// never decide and is refused; flapping and degraded rules are still allowed.
+func TestGhostRuleNeedsADSASwitch(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	dev := h.seedDevice("swconfig-switch", true, nil)
+	r := capability.NewRegistry()
+	r.Set(capability.FeatSwitchPorts, capability.Present)
+	r.Set(capability.FeatDSA, capability.Absent)
+	b, _ := json.Marshal(r)
+	dev.Functions, dev.CapsJSON = []string{"switch"}, string(b)
+	if err := h.db.UpsertDevice(context.Background(), dev); err != nil {
+		t.Fatal(err)
+	}
+	rule := func(condition string, threshold float64) map[string]any {
+		return map[string]any{"name": condition, "condition": condition, "device_id": dev.ID, "threshold": threshold,
+			"hold_seconds": 900, "cooldown_seconds": 3600, "urgency": "warning", "enabled": true}
+	}
+	if res := h.do(http.MethodPost, "/api/v1/alerts/rules", rule("port_ghost", 0)); res.Code != http.StatusBadRequest ||
+		!strings.Contains(res.Body.String(), "DSA") {
+		t.Fatalf("ghost rule on a swconfig switch: %d %s", res.Code, res.Body.String())
+	}
+	if res := h.do(http.MethodPost, "/api/v1/alerts/rules", rule("port_flapping", 4)); res.Code != http.StatusCreated {
+		t.Fatalf("flapping rule on a swconfig switch: %d %s", res.Code, res.Body.String())
+	}
+}

@@ -2440,9 +2440,10 @@ describe('Devices — re-probe panel', () => {
   it('offers a Ports tab only for a device with a switch the controller can read', async () => {
     const { DeviceDetailPanel } = await import('./Devices')
     api.switchPorts.mockResolvedValue({ device_id: 1, device_name: 'sw', kind: 'swconfig', state: 'ok', reason: '', read_at: 1, paused: false,
-      interval_seconds: 300, stale_after_seconds: 900, order: { custom: false, revision: 0, changed_at: null, missing: [] },
+      interval_seconds: 300, stale_after_seconds: 900, order: { custom: false, revision: 0, changed_at: null, missing: [] }, port_alert_rules: [],
       ports: [{ key: 'switch0:0', name: 'lan1', switch: 'switch0', number: 0, link: 'up', wan: false, rx_bytes: null, tx_bytes: null,
-        rx_rate: null, tx_rate: null, trend: [], connected_to: [] }] })
+        rx_rate: null, tx_rate: null, trend: [], connected_to: [], faults: [], transitions: null, expected_speed_mbps: null,
+        alert_setting: { speed_mbps: null, expect_empty: false, ghost_opt_out: false, revision: 0, changed_at: null } }] })
     const props = { onClose: vi.fn(), onChanged: vi.fn(), onRemoved: vi.fn(), unreachableSince: new Map<number, number>() }
     api.device.mockResolvedValue({ ...detail, id: 1, name: 'ap-only' })
     const { unmount } = render(<DeviceDetailPanel id={1} tab="ports" {...props} />)

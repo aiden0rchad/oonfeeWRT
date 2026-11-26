@@ -137,6 +137,7 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"DELETE /api/v1/integrations/adguard",
 		"PUT /api/v1/integrations/adguard/history",
 		"PUT /api/v1/speedtests/provider",
+		"PUT /api/v1/devices/{id}/ports/{key}/setting",
 		"POST /api/v1/alerts/rules",
 		"PUT /api/v1/alerts/rules/{id}",
 		"PUT /api/v1/alerts/rules/{id}/enabled",

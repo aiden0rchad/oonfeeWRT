@@ -86,6 +86,39 @@ type SwitchPort struct {
 	// Upstream marks the port the device's default route leaves by, from
 	// the topology's measured uplink edge.
 	Upstream bool `json:"upstream,omitempty"`
+
+	// The port alerts (Phase 29). AlertSetting is the owner's settings for
+	// the port (revision 0: never saved). ExpectedSpeedMbps is the speed a
+	// degraded-link rule expects: the owner's override ("owner"), else the
+	// highest stored in the last seven days ("history"); null with neither.
+	// Transitions is the link changes observed between consecutive reads in
+	// the last hour, a floor; null with no reading in that hour. Faults are
+	// the enabled port rules of this device the port is past now.
+	AlertSetting        store.PortSetting `json:"alert_setting"`
+	ExpectedSpeedMbps   *int              `json:"expected_speed_mbps"`
+	ExpectedSpeedSource string            `json:"expected_speed_source,omitempty"`
+	Transitions         *int              `json:"transitions"`
+	Faults              []PortFault       `json:"faults"`
+}
+
+// PortFault is one enabled port rule a port is past now, in words.
+type PortFault struct {
+	RuleID    int64  `json:"rule_id"`
+	RuleName  string `json:"rule_name"`
+	Condition string `json:"condition"`
+	// RuleState is the rule's state as last evaluated: "firing" once the
+	// hold has passed, "pending" before.
+	RuleState string `json:"rule_state"`
+	Text      string `json:"text"`
+}
+
+// PortAlertRule is one port rule of the device, enabled or not.
+type PortAlertRule struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Condition string `json:"condition"`
+	Enabled   bool   `json:"enabled"`
+	State     string `json:"state"`
 }
 
 // PortRatePoint is one five-minute bucket: Unix seconds, receive and
@@ -153,6 +186,12 @@ type SwitchPortsResult struct {
 	// then name order (numbers compared as numbers).
 	Ports []SwitchPort  `json:"ports"`
 	Order PortOrderView `json:"order"`
+	// PortAlertRules are the port rules of this device; AlertsReason says,
+	// when set, why no port could be judged for them, and GhostReason why
+	// no ghost can be decided.
+	PortAlertRules []PortAlertRule `json:"port_alert_rules"`
+	AlertsReason   string          `json:"alerts_reason,omitempty"`
+	GhostReason    string          `json:"ghost_reason,omitempty"`
 }
 
 // ErrNoSuchDevice is what a SwitchPorts hook returns for an unknown device.
@@ -192,12 +231,22 @@ func (s *Server) handleSwitchPorts(w http.ResponseWriter, r *http.Request) {
 			// The audit event that names the account is admin-only; so is this.
 			res.Order.ChangedBy = ""
 		}
-		if err := s.addPortNeighbours(r.Context(), res); err != nil {
+		// One topology read serves both what is connected and the ghost rules.
+		snap := &fdbSnapshot{}
+		if err := s.addPortNeighbours(r.Context(), res, snap); err != nil {
 			for i := range res.Ports {
 				res.Ports[i].ConnectedReason = "Connected devices are unknown because the controller could not read its own topology record."
 			}
 		}
 		s.addPortRates(r.Context(), res)
+		s.addPortAlerts(r.Context(), res, snap)
+		if !sessionHasRole(r.Context(), store.RoleAdmin) {
+			for i := range res.Ports {
+				res.Ports[i].AlertSetting.ChangedBy = ""
+			}
+		}
+	} else {
+		res.PortAlertRules = []PortAlertRule{}
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -270,7 +319,7 @@ func (s *Server) addPortOrder(ctx context.Context, res *SwitchPortsResult) {
 // Topology names a DSA port by its interface; a swconfig port has no
 // interface of its own (the switch reaches the CPU through one VLAN device
 // per VLAN), so no edge can name it.
-func (s *Server) addPortNeighbours(ctx context.Context, res *SwitchPortsResult) error {
+func (s *Server) addPortNeighbours(ctx context.Context, res *SwitchPortsResult, snap *fdbSnapshot) error {
 	if res.Kind != "dsa" {
 		for i := range res.Ports {
 			res.Ports[i].ConnectedTo = []PortNeighbour{}
@@ -282,7 +331,7 @@ func (s *Server) addPortNeighbours(ctx context.Context, res *SwitchPortsResult) 
 	for i := range res.Ports {
 		res.Ports[i].ConnectedTo = []PortNeighbour{}
 	}
-	edges, sources, err := s.Store.CurrentTopologySnapshot(ctx)
+	edges, sources, err := snap.load(ctx, s.Store)
 	if err != nil {
 		return err
 	}
@@ -535,6 +584,70 @@ func (s *Server) handleSetPortOrder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"changed": changed, "order": nonNilStrings(saved.Keys), "revision": saved.Revision,
 	})
+}
+
+// handleSetPortSetting saves one port's alert settings: an expected-speed
+// override, "nothing should be connected here", and the ghost opt-out.
+// Owner only, as the alert rules are, since each changes what a rule
+// decides. Controller-side only: no router is contacted. The port must be
+// one the controller currently reads.
+func (s *Server) handleSetPortSetting(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	key := r.PathValue("key")
+	var body struct {
+		store.PortSettingInput
+		Revision *int64 `json:"revision"`
+		// Device is the device_mac the editor was opened with.
+		Device *string `json:"device"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.Revision == nil || body.Device == nil {
+		writeErr(w, http.StatusBadRequest, "revision and device are required")
+		return
+	}
+	res, ok := s.switchPorts(w, r, id)
+	if !ok {
+		return
+	}
+	if !slices.ContainsFunc(res.Ports, func(p SwitchPort) bool { return p.Key == key }) {
+		writeErr(w, http.StatusConflict, "this device has no port "+strconv.Quote(key)+" now; reload and try again")
+		return
+	}
+	sess, ok := sessionFrom(r.Context())
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "not signed in")
+		return
+	}
+	saved, changed, err := s.Store.SetPortSetting(r.Context(), accountActor(sess, r), id, *body.Device, key,
+		*body.Revision, body.PortSettingInput)
+	switch {
+	case errors.Is(err, store.ErrPortSettingChanged):
+		writeErr(w, http.StatusConflict, "this port's settings were changed since this editor was opened; nothing "+
+			"was changed. Review the current settings and try again")
+		return
+	case errors.Is(err, store.ErrPortOrderDeviceReplaced):
+		writeErr(w, http.StatusConflict, "this device was removed and another took its place since the editor was "+
+			"opened; nothing was changed")
+		return
+	case errors.Is(err, store.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "no such device")
+		return
+	case errors.Is(err, store.ErrAccountActorInactive):
+		writeErr(w, http.StatusForbidden, "only an enabled account can change a port's settings")
+		return
+	case errors.Is(err, store.ErrAccountActorForbidden):
+		writeErr(w, http.StatusForbidden, "only the owner can change a port's settings")
+		return
+	case err != nil:
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"changed": changed, "setting": saved})
 }
 
 func nonNilStrings(v []string) []string {

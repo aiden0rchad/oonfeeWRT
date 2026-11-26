@@ -51,6 +51,7 @@ export function Devices({
   onOpenDeviceHandled,
   devicesLoadedAt,
   canOrderPorts = false,
+  canSetPortAlerts = false,
   onOpenPorts,
 }: {
   devices: Device[]
@@ -69,6 +70,8 @@ export function Devices({
   onOpenDeviceHandled?: () => void
   /** Admin or owner: may correct a switch's port order (saved on the controller only). */
   canOrderPorts?: boolean
+  /** The owner: may set a port's alert settings (saved on the controller only). */
+  canSetPortAlerts?: boolean
   /** Opens a device's ports full width (/devices/<id>/ports). */
   onOpenPorts?: (id: number) => void
 }) {
@@ -418,6 +421,7 @@ export function Devices({
           listed={listed}
           tab={panelTab}
           canOrderPorts={canOrderPorts}
+          canSetPortAlerts={canSetPortAlerts}
           onOpenPorts={onOpenPorts && (() => onOpenPorts(openID))}
           onTab={(next) => show(openID, next)}
           onPrevious={step(-1)}
@@ -750,6 +754,7 @@ export function DeviceDetailPanel({
   unreachableSince,
   extra,
   canOrderPorts = false,
+  canSetPortAlerts = false,
   onOpenPorts,
 }: {
   id: number
@@ -774,6 +779,8 @@ export function DeviceDetailPanel({
   extra?: ReactNode
   /** Admin or owner: the Ports tab offers to correct the port order. */
   canOrderPorts?: boolean
+  /** The owner: the Ports tab offers a port's alert settings. */
+  canSetPortAlerts?: boolean
   /** Opens this device's ports full width; without it the Ports tab has no such link (Topology). */
   onOpenPorts?: () => void
 }) {
@@ -1520,7 +1527,7 @@ export function DeviceDetailPanel({
       {/* Keyed on the device: an acknowledgement ticked for one device never shows, even for a frame, on the next. */}
       <Fragment key={id}>
         {tab === 'overview' ? overview : tab === 'insights' ? insights
-          : tab === 'ports' ? <SwitchPortsView deviceID={id} canOrder={canOrderPorts && !isDemo} onOpenFull={onOpenPorts} /> : null}
+          : tab === 'ports' ? <SwitchPortsView deviceID={id} canOrder={canOrderPorts && !isDemo} canSetAlerts={canSetPortAlerts && !isDemo} onOpenFull={onOpenPorts} /> : null}
         {/* Mounted while hidden: an ACL refresh, LLDP step or re-probe keeps its receipt across tab switches. */}
         <div hidden={tab !== 'manage'}>
           {isDemo && <p className="panel-vitals-note">Sample controls: the demo cannot rename, pause, refresh, inspect or remove a device, so every control here is off.</p>}

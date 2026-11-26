@@ -567,7 +567,20 @@ SWITCH_FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
                                "internal", "collector", "testdata", "switchports")
 SWITCH_MODES = ("default", "dsa", "swconfig", "swconfig-ar8327", "swconfig-ip17xx",
                 "swconfig-denied", "swconfig-garbage")
-switch_ports = {"mode": "default", "down": set(), "reads": 0}
+# flap: DSA ports whose link drops on every other port read; speeds: DSA
+# ports' netifd speed strings ("100H"); fdb: DSA port -> MACs the bridge
+# forwarding table holds there (Phase 29). With fdb set, those ports join
+# br-lan and brctl showstp/showmacs answer from this state.
+switch_ports = {"mode": "default", "down": set(), "reads": 0, "flap": set(), "speeds": {}, "fdb": {}}
+
+
+def switch_link_down(name):
+    return name in switch_ports["down"] or (name in switch_ports["flap"] and switch_ports["reads"] % 2 == 0)
+
+
+def switch_bridge_ports(devs):
+    ports = list(devs["br-lan"].get("ports") or [])
+    return ports + [p for p in sorted(switch_ports["fdb"]) if p not in ports]
 
 
 def switch_fixture(name):
@@ -583,8 +596,21 @@ def switch_network_devices():
         switch_ports["reads"] += 1
         devs["lan2"]["stats"]["rx_errors"] += 3 * switch_ports["reads"]
         devs["lan2"]["stats"]["tx_errors"] += switch_ports["reads"]
-        for name in switch_ports["down"]:
+        if switch_ports["fdb"]:
+            # A port the forwarding table holds a MAC on is a running bridge
+            # member (IFF_UP), with or without link.
+            for name in switch_ports["fdb"]:
+                if name in devs and devs[name].get("master") != "br-lan":
+                    devs[name].update(master="br-lan")
+                    devs[name]["flags"]["up"] = True
+                    devs[name]["link"].update(carrier=False, speed=-1, duplex="unknown")
+            devs["br-lan"]["ports"] = switch_bridge_ports(devs)
+        for name, speed in switch_ports["speeds"].items():
             if name in devs:
+                devs[name]["link"].update(carrier=True, speed=int(speed[:-1]),
+                                          duplex="half" if speed.endswith("H") else "full")
+        for name in devs:
+            if switch_link_down(name):
                 # A running DSA port with no link: phylink reports
                 # SPEED_UNKNOWN, printed -1, and duplex "unknown"
                 # (phase-28b/refs/linux/phylink.c, net-sysfs.c).
@@ -709,6 +735,9 @@ def reset_fixture(sid):
         switch_ports["mode"] = "default"
         switch_ports["down"] = set()
         switch_ports["reads"] = 0
+        switch_ports["flap"] = set()
+        switch_ports["speeds"] = {}
+        switch_ports["fdb"] = {}
         info_calls = 0
         survey_calls = 0
         nft_runtime_mode = "live"
@@ -1091,6 +1120,22 @@ def exec_cmd(rid, cmd, params):
             if switch_ports["mode"] == "swconfig-garbage":
                 return out(0, "Port 0:\n\tlink: port:0 link:up\n")
             return out(0, switch_show())
+    if cmd == "brctl" and len(params) == 2 and params[0] in ("showmacs", "showstp") and \
+            switch_ports["mode"] == "dsa" and switch_ports["fdb"] and params[1] == "br-lan":
+        devs = json.loads(switch_fixture("getnetworkdevices-dsa.json"))
+        ports = switch_bridge_ports(devs)
+        if params[0] == "showstp":
+            text = "br-lan\n bridge id\t\t8000.020000aabbcc\n\n"
+            for n, name in enumerate(ports, 1):
+                linked = name in switch_ports["speeds"] or devs.get(name, {}).get("link", {}).get("carrier", False)
+                state = "forwarding" if linked and not switch_link_down(name) else "disabled"
+                text += f"{name} ({n})\n port id\t\t80{n:02x}\t\t\tstate\t\t     {state}\n\n"
+            return out(0, text)
+        text = "port no mac addr is local? ageing timer\n  1 aa:bb:cc:11:22:33 no 12.34\n"
+        for name, macs in sorted(switch_ports["fdb"].items()):
+            for mac in macs:
+                text += f"  {ports.index(name) + 1} {mac} no 250.00\n"
+        return out(0, text)
     if cmd == "brctl" and len(params) == 2 and params[0] == "showmacs":
         return out(0, "port no mac addr is local? ageing timer\n"
                       "  1 aa:bb:cc:11:22:33 no 12.34\n")
@@ -1417,6 +1462,9 @@ def handle_one(req):
             return err(rid, 2)
         switch_ports["mode"] = mode
         switch_ports["down"] = {str(v) for v in (args.get("down") or [])}
+        switch_ports["flap"] = {str(v) for v in (args.get("flap") or [])}
+        switch_ports["speeds"] = {str(k): str(v) for k, v in (args.get("speeds") or {}).items()}
+        switch_ports["fdb"] = {str(k): [str(m) for m in v] for k, v in (args.get("fdb") or {}).items()}
         return ok(rid, {"mode": mode})
     if obj == "__test" and meth == "set_procstat":
         # mode as above; cores; busy (per-core base shares); reboot (uptime,
@@ -1694,8 +1742,14 @@ def handle_one(req):
             # The same kernel counters LuCI reports (switch_network_devices).
             status["lan2"]["statistics"]["rx_errors"] += 3 * switch_ports["reads"]
             status["lan2"]["statistics"]["tx_errors"] += switch_ports["reads"]
-            for name in switch_ports["down"]:
-                if name in status:
+            for name in switch_ports["fdb"]:
+                if name not in status:
+                    status[name] = copy.deepcopy(status["lan3"])
+            for name, speed in switch_ports["speeds"].items():
+                status.setdefault(name, {"up": True, "statistics": {}})
+                status[name].update(carrier=True, speed=speed)
+            for name in list(status):
+                if switch_link_down(name):
                     # netifd since f429bd9 leaves "speed" out when unknown.
                     status[name]["carrier"] = False
                     status[name].pop("speed", None)

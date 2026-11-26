@@ -73,6 +73,57 @@ const (
 	ClientOfflineDefaultHold = 30 * 60
 )
 
+// The port conditions (Phase 29, D35). Each targets one switch device and
+// judges every port it reports; a rule's value counts what is wrong now and
+// its evidence reason names the ports. All three are built on what the polls
+// already store: the Phase 28b link, speed and error series and the bridge
+// forwarding table the topology keeps. None reads a router.
+//
+// PortFlapping counts the link changes observed between consecutive port
+// reads, five minutes apart, in the last PortFlapWindow, on the port with the
+// most. A link that drops and returns between two reads is not seen, so the
+// count is a floor, and a gap in the readings is never bridged. The value is
+// that count; the rule fires above a threshold of at least 2, so one drop and
+// return (two changes) never fires.
+//
+// PortDegraded counts the ports whose link is up below the speed expected of
+// them (the owner's override, else the highest the port negotiated in the
+// last seven days), or whose receive and transmit errors in the last
+// PortFlapWindow exceed the rule's threshold. It fires when any port is.
+//
+// PortGhost counts the MACs the bridge forwarding table holds on a port whose
+// link is down, or on a port the owner expects nothing on, in a read at least
+// one forwarding-table read cycle after that began (D35: longer than one poll
+// window), excluding ports opted out. It fires when any is, for longer than
+// the hold, which is at least one port-read window.
+const (
+	PortFlapping   = "port_flapping"
+	PortDegraded   = "port_degraded"
+	PortGhost      = "port_ghost"
+	PortFlapWindow = time.Hour
+	// PortHoldMin is one port-read window (collector.SwitchPortsInterval):
+	// a hold shorter than the reads that carry the evidence could not be met.
+	PortHoldMin = 5 * 60
+	// PortFlapMax and PortErrorsMax bound the thresholds. Twelve five-minute
+	// buckets in an hour show at most 12 changes, so a flapping rule above 11
+	// could never fire.
+	PortFlapMax   = 11
+	PortErrorsMax = 1_000_000_000
+)
+
+func portCondition(condition string) bool {
+	return condition == PortFlapping || condition == PortDegraded || condition == PortGhost
+}
+
+// portCountCondition fires on any count above zero; its threshold, if any,
+// is applied inside the evidence.
+func portCountCondition(condition string) bool {
+	return condition == PortDegraded || condition == PortGhost
+}
+
+// MaxIncidentDetail bounds the words an incident keeps about what fired it.
+const MaxIncidentDetail = 400
+
 // Urgency ranks a rule and every incident it opens (owner decision D23).
 // It changes how an incident is drawn and ordered, never the hold, cooldown
 // or evidence rules.
@@ -82,7 +133,7 @@ const (
 	UrgencyInfo     = "info"
 )
 
-// The six categories of D23. Port has no condition yet; a rule's category
+// The six categories of D23. A rule's category
 // follows from its condition and is never chosen apart from it, so a rule
 // cannot be filed where its evidence does not come from.
 const (
@@ -101,7 +152,8 @@ const (
 // Roam rate is Wi-Fi: its subject is one access point, its evidence that
 // access point's hostapd log, and what changes it is the radio side (cell
 // overlap, transmit power, 802.11r/k/v), not any one client. Client offline
-// is client: its subject is the one client a rule follows.
+// is client: its subject is the one client a rule follows. The port
+// conditions are port: their subject is a switch's ports.
 var conditionClasses = map[string]struct{ category, urgency string }{
 	"device_offline": {CategoryDevice, UrgencyCritical},
 	"wan_latency":    {CategoryInternet, UrgencyWarning},
@@ -111,6 +163,9 @@ var conditionClasses = map[string]struct{ category, urgency string }{
 	CPUUse:           {CategorySystem, UrgencyWarning},
 	RoamRate:         {CategoryWiFi, UrgencyWarning},
 	ClientOffline:    {CategoryClient, UrgencyWarning},
+	PortFlapping:     {CategoryPort, UrgencyWarning},
+	PortDegraded:     {CategoryPort, UrgencyWarning},
+	PortGhost:        {CategoryPort, UrgencyWarning},
 }
 
 // CategoryOf is the category of a condition, empty for an unknown one.
@@ -182,6 +237,9 @@ func (c Config) Validate() error {
 		if c.HoldSeconds < 60 || c.HoldSeconds > 86400 {
 			return errors.New("hold_seconds must be between 60 and 86400")
 		}
+		if portCondition(c.Condition) && c.HoldSeconds < PortHoldMin {
+			return fmt.Errorf("a port rule's hold_seconds must be at least %d, one port-read window", PortHoldMin)
+		}
 	}
 	if c.Condition != ClientOffline && c.MAC != "" {
 		return errors.New("mac is only for client_offline rules")
@@ -229,8 +287,21 @@ func (c Config) Validate() error {
 		if c.Threshold < 1 || c.Threshold > RoamRateMax || c.Threshold != math.Trunc(c.Threshold) {
 			return fmt.Errorf("roam threshold must be a whole number of roams from 1 to %d", RoamRateMax)
 		}
+	case PortFlapping:
+		// Above 2, so one drop and return (two changes) never fires.
+		if c.Threshold < 2 || c.Threshold > PortFlapMax || c.Threshold != math.Trunc(c.Threshold) {
+			return fmt.Errorf("flapping threshold must be a whole number of link changes from 2 to %d", PortFlapMax)
+		}
+	case PortDegraded:
+		if c.Threshold < 1 || c.Threshold > PortErrorsMax || c.Threshold != math.Trunc(c.Threshold) {
+			return fmt.Errorf("degraded-link threshold must be a whole number of errors in an hour from 1 to %d", PortErrorsMax)
+		}
+	case PortGhost:
+		if c.Threshold != 0 {
+			return errors.New("port_ghost threshold must be zero")
+		}
 	default:
-		return errors.New("condition must be device_offline, client_offline, wan_latency, wan_loss, memory_use, cpu_use, roam_rate, or speed_below_plan")
+		return errors.New("condition must be device_offline, client_offline, wan_latency, wan_loss, memory_use, cpu_use, roam_rate, speed_below_plan, port_flapping, port_degraded, or port_ghost")
 	}
 	return nil
 }
@@ -385,6 +456,18 @@ func (r *RuleRecord) notifiedAt(channel, now int64) {
 	}
 }
 
+// clipDetail cuts s to MaxIncidentDetail bytes on a rune boundary.
+func clipDetail(s string) string {
+	if len(s) <= MaxIncidentDetail {
+		return s
+	}
+	cut := MaxIncidentDetail - len("…")
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
+}
+
 type Incident struct {
 	ID         int64  `json:"id"`
 	RuleID     int64  `json:"rule_id"`
@@ -402,6 +485,9 @@ type Incident struct {
 	Value         *float64 `json:"value"`
 	DeliveryState string   `json:"delivery_state"`
 	DeliveryError string   `json:"delivery_error"`
+	// Detail is, for a port incident, the evidence's words when it opened:
+	// which ports and what each showed. At most MaxIncidentDetail bytes.
+	Detail string `json:"detail,omitempty"`
 	// Channels is each ntfy or Telegram channel's state for the latest event
 	// queued; DeliveryState stays the webhook's. A channel that was off when
 	// the event was queued has no entry. Notices carry no copy of it, so the
@@ -531,6 +617,7 @@ type Evidence struct {
 	PlanRevision int64
 	ValidUntilMS int64
 	// HoldFrom is when a client_offline rule's client was last seen, or a
+	// port_ghost rule's oldest current ghost became one, or a
 	// witness it needs first answered again after a failed read if that is
 	// later, in Unix seconds. A time after a hold began restarts the hold from
 	// it, so a phone that wakes and sleeps again between two evaluations, or a
@@ -1515,7 +1602,8 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	}
 	percentOnly := r.Condition == "wan_loss" || r.Condition == MemoryUse || r.Condition == CPUUse
 	offline := r.Condition == "device_offline" || r.Condition == ClientOffline
-	if offline && e.Value != 0 && e.Value != 1 || (percentOnly || r.Condition == SpeedBelowPlan || r.Condition == RoamRate) && (e.Value < 0 || percentOnly && e.Value > 100) {
+	counted := r.Condition == SpeedBelowPlan || r.Condition == RoamRate || portCondition(r.Condition)
+	if offline && e.Value != 0 && e.Value != 1 || (percentOnly || counted) && (e.Value < 0 || percentOnly && e.Value > 100) {
 		e.Known, e.Reason = false, "The observed value is outside the condition's valid range"
 	}
 	gap := e.MaxGap
@@ -1541,9 +1629,10 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 		return
 	}
 	// A client rule's evidence says in words who saw the client and when, or
-	// which devices that last saw it are reachable; that is its reason in
-	// every known state but the wait for a newer observation.
-	if r.Condition == ClientOffline && e.Reason != "" {
+	// which devices that last saw it are reachable, and a port rule's names
+	// the ports and what each shows; that is its reason in every known state
+	// but the wait for a newer observation.
+	if (r.Condition == ClientOffline || portCondition(r.Condition)) && e.Reason != "" {
 		defer func() {
 			if r.State != "unknown" {
 				r.Reason = e.Reason
@@ -1564,6 +1653,8 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 		breached = e.Value == 1
 	case SpeedBelowPlan:
 		breached = e.Value < r.Threshold
+	case PortDegraded, PortGhost:
+		breached = e.Value >= 1
 	}
 	if !breached {
 		if r.IncidentID != 0 && !newer {
@@ -1607,8 +1698,14 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	if !continuous || r.PendingSince == 0 || e.ObservedAt-r.LastEvidence > gap || e.ObservedAt < r.LastEvidence {
 		r.PendingSince = e.ObservedAt
 	}
-	if r.Condition == ClientOffline && e.HoldFrom > r.PendingSince {
+	if (r.Condition == ClientOffline || r.Condition == PortGhost) && e.HoldFrom > r.PendingSince {
 		r.PendingSince = min(e.HoldFrom, e.ObservedAt)
+		// A ghost that became one only after the last read seen past the
+		// threshold was first confirmed by this read: its hold starts here,
+		// never backdated to when it could have qualified between reads.
+		if r.Condition == PortGhost && e.HoldFrom > r.LastEvidence {
+			r.PendingSince = e.ObservedAt
+		}
 	}
 	r.LastEvidence, r.LastSequence = e.ObservedAt, e.Sequence
 	r.State, r.Reason, r.Since = "pending", "Waiting for sustained, fresh evidence", &r.PendingSince
@@ -1628,6 +1725,9 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	incident := Incident{ID: r.IncidentID, RuleID: r.ID, RuleName: r.Name, DeviceID: r.DeviceID,
 		DeviceName: e.DeviceName, Condition: r.Condition, Category: r.Category, Urgency: r.Urgency,
 		State: "firing", StartedAt: now, Value: &e.Value, DeliveryState: "not_configured"}
+	if portCondition(r.Condition) {
+		incident.Detail = clipDetail(e.Reason)
+	}
 	queueFiring(s, r, &incident, e, now)
 	if r.Condition == SpeedBelowPlan {
 		for _, box := range s.outboxes() {

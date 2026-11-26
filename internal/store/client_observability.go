@@ -139,6 +139,38 @@ func (db *DB) QueryObservabilityRollups(ctx context.Context, q ObservabilityRoll
 	return rows, resolution, bucketMS, dbRows.Err()
 }
 
+// SeriesMaxima is, per key, the highest value one device's series of kind
+// held in any five-minute bucket wholly in [from, to) (Unix ms), computed in
+// SQLite. Five-minute buckets are kept 14 days by default, so a range of up
+// to a week sees every reading the hourly fold may not have reached yet.
+func (db *DB) SeriesMaxima(ctx context.Context, deviceID int64, kind string, from, to int64) (map[string]float64, error) {
+	if deviceID <= 0 || kind == "" || from <= 0 || to <= from {
+		return nil, errors.New("store: series maxima need a device, a kind and 0 < from < to")
+	}
+	fromBucket, ok := ceilMultiple(from, observabilityFiveMinuteMS)
+	if !ok {
+		return map[string]float64{}, nil
+	}
+	toBucket := to / observabilityFiveMinuteMS * observabilityFiveMinuteMS
+	rows, err := db.sql.QueryContext(ctx, `SELECT s.key, MAX(r.max) FROM rollup_5m r JOIN series s ON s.id=r.series_id
+ WHERE s.device_id=? AND s.kind=? AND r.ts >= ? AND r.ts < ? AND r.cnt > 0 GROUP BY s.key`,
+		deviceID, kind, fromBucket/1000, toBucket/1000)
+	if err != nil {
+		return nil, fmt.Errorf("store: query series maxima: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]float64{}
+	for rows.Next() {
+		var key string
+		var v float64
+		if err := rows.Scan(&key, &v); err != nil {
+			return nil, err
+		}
+		out[key] = v
+	}
+	return out, rows.Err()
+}
+
 // ClientEventsBetween returns exact durable rows sourced for one client plus
 // device/site incidents on that client's observed path, oldest first.
 // truncated is explicit; silently dropping an incident would turn a bounded

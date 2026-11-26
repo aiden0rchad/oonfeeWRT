@@ -2039,6 +2039,41 @@ export interface SwitchPort {
   stp_state?: string
   /** The port the device's default route leaves by (the topology's measured uplink). */
   upstream?: boolean
+  /** The owner's alert settings for the port (Phase 29); revision 0 is never saved. Controller-side only. */
+  alert_setting: PortSetting
+  /** The speed a degraded-link rule expects: the owner's override ('owner'), else the highest stored in the last
+   *  seven days ('history'); null with neither. */
+  expected_speed_mbps: number | null
+  expected_speed_source?: 'owner' | 'history'
+  /** Link changes observed between consecutive reads in the last hour, a floor; null with no reading in that hour. */
+  transitions: number | null
+  /** The enabled port rules of the device this port is past now, in words. */
+  faults: PortFault[]
+}
+
+export interface PortSettingInput {
+  /** Overrides the expected speed in Mb/s; null keeps the default, the highest negotiated in the last seven days. */
+  speed_mbps: number | null
+  /** Nothing should be connected: a MAC held on the port is a ghost while its link is up too. */
+  expect_empty: boolean
+  /** Leaves the port out of every ghost rule on its device. */
+  ghost_opt_out: boolean
+}
+export interface PortSetting extends PortSettingInput {
+  /** When expect_empty last became true, Unix seconds; a ghost on an expected-empty port is judged from it. */
+  expect_empty_since?: number | null
+  revision: number
+  changed_at: number | null
+  /** Shown to admins and the owner only. */
+  changed_by?: string
+}
+export interface PortFault {
+  rule_id: number
+  rule_name: string
+  condition: 'port_flapping' | 'port_degraded' | 'port_ghost'
+  /** 'firing' once the rule's hold has passed, 'pending' before. */
+  rule_state: string
+  text: string
 }
 
 export interface SwitchPortsResult {
@@ -2056,6 +2091,12 @@ export interface SwitchPortsResult {
   /** In the owner's order when one is saved, else WAN first and then name order. */
   ports: SwitchPort[]
   order: { custom: boolean; revision: number; changed_at: number | null; changed_by?: string; missing: string[]; error?: string }
+  /** The device's port rules, enabled or not. */
+  port_alert_rules: Array<{ id: number; name: string; condition: PortFault['condition']; enabled: boolean; state: string }>
+  /** Why no port could be judged for the port rules, when none could. */
+  alerts_reason?: string
+  /** Why no ghost can be decided on this device. */
+  ghost_reason?: string
 }
 
 export interface SteeringStatusResult {
@@ -2818,6 +2859,12 @@ export const api = {
   setPortOrder: (id: number, order: string[], revision: number, device: string) =>
     request<{ changed: boolean; order: string[]; revision: number }>(`/devices/${id}/ports/order`, {
       method: 'PUT', body: JSON.stringify({ order, revision, device }),
+    }),
+  /** Owner only. One port's alert settings, saved on the controller and audited; never sent to a router. `revision` is
+   *  the setting's when the editor opened: a stale one is refused with 409 and changes nothing. */
+  setPortSetting: (id: number, key: string, setting: PortSettingInput, revision: number, device: string) =>
+    request<{ changed: boolean; setting: PortSetting }>(`/devices/${id}/ports/${encodeURIComponent(key)}/setting`, {
+      method: 'PUT', body: JSON.stringify({ ...setting, revision, device }),
     }),
   setPollInterval: (id: number, seconds: number) =>
     post<{ poll_interval_s: number }>(`/devices/${id}/poll-interval`, { seconds }),

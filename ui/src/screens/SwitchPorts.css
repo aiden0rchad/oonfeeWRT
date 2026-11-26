@@ -40,15 +40,28 @@
 .ports-port[data-selected] .ports-port-name { color: var(--text-primary); font-weight: var(--weight-medium); }
 
 [data-link='up'] > .ports-port-box, .ports-legend-mark[data-link='up'] { border-color: var(--text-secondary); background: var(--text-secondary); }
-/* Administratively down: the outline with one diagonal stroke, drawn as a border so forced colours keep it. */
-[data-link='disabled'] > .ports-port-box, .ports-legend-mark[data-link='disabled'] { position: relative; overflow: hidden; }
+/* Administratively down: the outline with one corner-to-corner stroke, drawn as a border so forced colours keep it.
+ * The stroke is sized to the inner box's diagonal (26 by 22 px) rather than clipped, so a fault bar drawn below the box
+ * is never cut off. */
+[data-link='disabled'] > .ports-port-box, .ports-legend-mark[data-link='disabled'] { position: relative; }
 [data-link='disabled'] > .ports-port-box::after, .ports-legend-mark[data-link='disabled']::after {
-  content: ''; position: absolute; left: 50%; top: 50%; width: 150%; border-top: 1.5px solid var(--border-strong);
-  transform: translate(-50%, -50%) rotate(-40deg);
+  content: ''; position: absolute; left: 50%; top: 50%; width: 131%; border-top: 1.5px solid var(--border-strong);
+  transform: translate(-50%, -50%) rotate(-40.2deg);
 }
 /* Not reported: a dashed outline, never a guessed fill. */
 [data-link='unknown'] > .ports-port-box, .ports-legend-mark[data-link='unknown'] { border-style: dashed; border-color: var(--text-muted); }
 .ports-port[data-selected] > .ports-port-box { outline: 1.5px solid var(--accent); outline-offset: 2px; }
+/* Fault (4.7): a 2 px critical bar in a gap reserved under every port's drawing, so it never replaces the drawing's own
+ * edge (a hollow "no link" port stays hollow) and never sits on a filled mark. It clears the selection outline. The
+ * words are in the port's name, its table row and the legend; the bar is never the only sign. */
+.ports-port > .ports-port-box { margin-bottom: 5px; }
+[data-fault] > .ports-port-box { position: relative; }
+[data-fault] > .ports-port-box::before {
+  content: ''; position: absolute; left: -1px; right: -1px; bottom: -6px; border-bottom: 2px solid var(--critical);
+}
+.ports-legend-bar { display: block; width: 14px; height: 0; border-bottom: 2px solid var(--critical); }
+.ports-fault { color: var(--text-primary); }
+.ports-table small.ports-fault { color: var(--text-primary); }
 
 .ports-caption { color: var(--text-secondary); font-size: var(--text-xs); }
 .ports-legend {
@@ -122,6 +135,17 @@
 .ports-history-cell { display: grid; gap: var(--space-1); min-width: 0; align-content: start; }
 .ports-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .ports-table td.ports-speed { white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* The source of an expected speed wraps at narrow widths; the speed and its unit stay together. */
+.ports-table td.ports-speed small { white-space: normal; }
+.ports-speed-value { white-space: nowrap; }
+.ports-alerts { display: grid; gap: var(--space-2); min-width: 0; }
+.ports-alerts-facts { display: grid; gap: var(--space-1); margin: 0; padding: 0 0 0 var(--space-4); color: var(--text-primary); font-size: var(--text-sm); }
+.ports-alerts-facts li { overflow-wrap: anywhere; }
+.ports-alerts-form { display: grid; gap: var(--space-2); justify-items: start; }
+.ports-alerts-fields { display: grid; gap: var(--space-2); margin: 0; padding: 0; border: 0; min-width: 0; font-size: var(--text-sm); }
+.ports-alerts-fields > label:not(.ports-alerts-check) { display: grid; gap: var(--space-1); color: var(--text-secondary); }
+.ports-alerts-fields select { max-width: 100%; min-height: 32px; color: var(--text-primary); }
+.ports-alerts-check { display: inline-flex; align-items: center; gap: var(--space-2); }
 
 /* The panel tab is 440 px wide: the table drops to cards there and on phones. */
 .ports:not([data-full]) .ports-table, .ports:not([data-full]) .ports-table tbody, .ports:not([data-full]) .ports-table tr { display: block; }
@@ -169,6 +193,8 @@
   .ports-port { min-width: 44px; min-height: 44px; }
   /* A card line holding an "Unknown" is a full 44 px tall, so the 44 px targets of two such lines never overlap. */
   .ports-table tbody td:has(.unknown-value-trigger) { min-height: 44px; align-items: center; }
+  .ports-alerts-check { min-height: 44px; }
+  .ports-alerts-fields select { min-height: 44px; }
 }
 
 /* Forced colours drop backgrounds and shadows: the solid mark keeps a system-colour fill, and selection is an outline. */
@@ -180,6 +206,7 @@
   .ports-table tbody tr[data-selected] { outline: 2px solid Highlight; outline-offset: -2px; }
   .ports-panel:focus-visible .ports-port[data-cursor] { outline-color: Highlight; }
   .ports-chip[aria-pressed='true'] { border-width: 3px; }
+  [data-fault] > .ports-port-box::before, .ports-legend-bar { border-bottom-color: CanvasText; }
 }
 
 .ports-page { display: grid; gap: var(--space-4); max-width: 1200px; }

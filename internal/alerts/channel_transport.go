@@ -345,7 +345,8 @@ var categoryWords = map[string]string{CategoryDevice: "Device", CategoryInternet
 // The condition names the Alerts screen uses.
 var conditionWords = map[string]string{"device_offline": "Device offline", "wan_latency": "High WAN latency",
 	"wan_loss": "WAN packet loss", MemoryUse: "High memory use", CPUUse: "High CPU use", RoamRate: "Frequent roaming", SpeedBelowPlan: "Speed below plan",
-	ClientOffline: "Client offline"}
+	ClientOffline: "Client offline", PortFlapping: "Port flapping (observed between polls)", PortDegraded: "Degraded port link",
+	PortGhost: "Ghost device on a port"}
 
 func wordOr(words map[string]string, key string) string {
 	if word, ok := words[key]; ok {
@@ -380,6 +381,22 @@ func noticeValue(incident Incident) string {
 			return "1 roam in an hour"
 		}
 		return fmt.Sprintf("%.0f roams in an hour", v)
+	case PortFlapping:
+		// The count is of changes seen between five-minute reads, a floor.
+		if v == 1 {
+			return "at least 1 link change seen between polls in an hour"
+		}
+		return fmt.Sprintf("at least %.0f link changes seen between polls in an hour", v)
+	case PortDegraded:
+		if v == 1 {
+			return "1 port degraded"
+		}
+		return fmt.Sprintf("%.0f ports degraded", v)
+	case PortGhost:
+		if v == 1 {
+			return "1 ghost MAC"
+		}
+		return fmt.Sprintf("%.0f ghost MACs", v)
 	case SpeedBelowPlan:
 		if v >= 1000 {
 			return "1,000% or more of plan, measured from the controller host"
@@ -428,12 +445,15 @@ func noticeText(n Notification) (string, []string) {
 	if value != "" {
 		subject += ": " + value
 	}
-	return title, []string{
-		subject,
-		wordOr(categoryWords, incident.Category) + " · " + strings.ToLower(wordOr(urgencyWords, incident.Urgency)) + " urgency",
+	lines := []string{subject}
+	if incident.Detail != "" && n.Event != "resolved" {
+		lines = append(lines, incident.Detail)
+	}
+	return title, append(lines,
+		wordOr(categoryWords, incident.Category)+" · "+strings.ToLower(wordOr(urgencyWords, incident.Urgency))+" urgency",
 		times,
 		fmt.Sprintf("Incident %d", incident.ID),
-	}
+	)
 }
 
 // TelegramHTML is n as Telegram HTML text: a bold title, then the lines.

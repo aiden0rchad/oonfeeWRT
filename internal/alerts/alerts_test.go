@@ -1115,6 +1115,84 @@ func TestRuleValidationBounds(t *testing.T) {
 	}
 }
 
+// A flapping rule fires above at least 2 changes, so one drop and return can
+// never fire; a port rule's hold is at least one port-read window; a
+// degraded or ghost rule fires on any port, and its incident keeps the words
+// that name the ports.
+func TestPortRuleBoundsAndCountConditions(t *testing.T) {
+	port := func(condition string, threshold float64, hold int64) Config {
+		c := ruleConfig()
+		c.Condition, c.Threshold, c.HoldSeconds = condition, threshold, hold
+		return c
+	}
+	for _, c := range []Config{port(PortFlapping, 1, 300), port(PortFlapping, 2.5, 300), port(PortFlapping, 4, 299),
+		port(PortDegraded, 0, 600), port(PortGhost, 1, 900)} {
+		if err := c.Validate(); err == nil {
+			t.Errorf("invalid port rule accepted: %+v", c)
+		}
+	}
+	for _, c := range []Config{port(PortFlapping, 2, 300), port(PortDegraded, 1, 300), port(PortGhost, 0, 900)} {
+		if err := c.Validate(); err != nil {
+			t.Errorf("valid port rule refused: %+v: %v", c, err)
+		}
+	}
+	s := &PersistentState{}
+	r := &RuleRecord{Rule: Rule{Config: port(PortGhost, 0, 300), Category: CategoryPort, ID: 1}}
+	r.Enabled = true
+	words := "lan2 (link down): 00:11:22:33:44:66"
+	evaluate(s, r, Evidence{Known: true, Value: 1, ObservedAt: 1000, MaxGap: 600, MaxAge: 900, Reason: words}, 1000)
+	if r.State != "pending" || r.IncidentID != 0 {
+		t.Fatalf("first observation: %s %d", r.State, r.IncidentID)
+	}
+	// The evaluator runs every minute; the port evidence moves on every five.
+	for now := int64(1060); now <= 1300; now += 60 {
+		observed := int64(1000)
+		if now == 1300 {
+			observed = 1300
+		}
+		evaluate(s, r, Evidence{Known: true, Value: 1, ObservedAt: observed, MaxGap: 600, MaxAge: 900, Reason: words}, now)
+		if now < 1300 && r.State != "pending" {
+			t.Fatalf("at %d before the hold: %s", now, r.State)
+		}
+	}
+	if r.State != "firing" || len(s.Incidents) != 1 || s.Incidents[0].Detail != words || r.Reason != words {
+		t.Fatalf("after the hold: %s %+v", r.State, s.Incidents)
+	}
+}
+
+// A ghost that replaces one that aged out starts the hold again at the read
+// that first shows it, even when it could have qualified between two reads.
+func TestReplacementGhostStartsItsHoldAtItsFirstRead(t *testing.T) {
+	s := &PersistentState{}
+	c := ruleConfig()
+	c.Condition, c.Threshold, c.HoldSeconds = PortGhost, 0, 300
+	r := &RuleRecord{Rule: Rule{Config: c, Category: CategoryPort, ID: 1}}
+	r.Enabled = true
+	ev := func(observed, holdFrom int64) Evidence {
+		return Evidence{Known: true, Value: 1, ObservedAt: observed, HoldFrom: holdFrom, MaxGap: 1800, MaxAge: 2400, Reason: "lan2 (link down)"}
+	}
+	// MAC B is a ghost in the read at 1000; the evaluator runs every minute.
+	for now := int64(1000); now < 2260; now += 60 {
+		evaluate(s, r, ev(1000, 1000), now)
+	}
+	// The next read, at 2260, no longer holds B; MAC A, first read at 1000,
+	// became one at 1900, between the two reads.
+	evaluate(s, r, ev(2260, 1900), 2260)
+	if r.State != "pending" || r.PendingSince != 2260 {
+		t.Fatalf("replacement ghost fired or was backdated: %s since %d", r.State, r.PendingSince)
+	}
+	for now := int64(2320); now <= 2560; now += 60 {
+		observed := int64(2260)
+		if now == 2560 {
+			observed = 2560
+		}
+		evaluate(s, r, ev(observed, 1900), now)
+	}
+	if r.State != "firing" {
+		t.Fatalf("replacement ghost after its own hold: %s %s", r.State, r.Reason)
+	}
+}
+
 func TestDeliveryCanBeDisabledAndClearedWithoutDecrypting(t *testing.T) {
 	m, _, _, _ := testManager(t)
 	url := "https://hooks.example.com/fixture-secret"

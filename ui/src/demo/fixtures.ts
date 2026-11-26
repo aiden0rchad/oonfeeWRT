@@ -1,5 +1,5 @@
 import type {
-  Client, ClientReport, ClientReportRow, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow, InferredType, SwitchPort, SwitchPortsResult,
+  Client, ClientReport, ClientReportRow, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow, InferredType, PortFault, PortSetting, SwitchPort, SwitchPortsResult,
   NeighbourBSS, NeighbourDevice, NeighbourResult, PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadioClientCount, RadiosResponse, RadioScanBSS, ReportFigure, RoamPair, RoamReport, RoamRow, RouterReport, Series, Site, SpeedTestCollection,
   MeshHealthResult, RoamingAP, RoamingFlag, RoamingFlags, RoamingStatusResult, RoamingTally, SteeringNode, SteeringStatusResult, TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
 } from '../lib/api'
@@ -244,9 +244,12 @@ function metricValue(kind: string, ts: number, id: number, key = '') {
       // The Lab switch's history is from before it stopped answering: its first four ports had link.
       const link = id === LAB ? (Number(key.split(':')[1]) < 4 ? 'up' : 'down') : demoPortLink(id, key)
       if (link !== 'up') return 0
+      // Phase 29: the half-duplex core port flaps in the last hour, dropping on every third read.
+      if (id === CORE && key === 'lan8' && ts >= demoSeconds - 3900) return Math.floor(ts / 300) % 3 === 0 ? 0 : 1
       return id === CORE && key === 'lan8' && Math.floor(ts / 300) % 37 === 0 ? 0 : 1
     }
-    case 'port_speed_mbps': return demoPortSpeed(id, key).speed_mbps ?? 0
+    // Phase 29: the core switch's lan6 negotiated 1 Gb/s until two days ago and 100 Mb/s since.
+    case 'port_speed_mbps': return id === CORE && key === 'lan6' && ts < demoSeconds - 2 * day ? 1000 : demoPortSpeed(id, key).speed_mbps ?? 0
     case 'port_rx_errors': return demoPortSpeed(id, key).duplex === 'half' ? Math.round(1 + rush * 6 + Math.max(0, wave) * 4) : 0
     case 'port_tx_errors': return demoPortSpeed(id, key).duplex === 'half' ? Math.round(rush * 3) : 0
     case 'sys_load1': return .25 + rush * .35 + wave * .12
@@ -512,6 +515,69 @@ function demoPortSpeed(id: number, key: string): Pick<SwitchPort, 'speed_mbps' |
   return demoSpeeds[`${id}:${key}`] ?? { speed_mbps: 1000, duplex: 'full' }
 }
 
+/**
+ * The port alerts (Phase 29), on the core switch: lan8 flaps in the last hour, lan6 fell from 1 Gb/s to 100 Mb/s two
+ * days ago, lan12 (no link) still holds a device address, lan11 (no link, an address too) is left out of ghost rules,
+ * and the owner set lan3's expected speed. All three rules fire; each has an earlier incident that recovered.
+ */
+const PORT_RULES = { flapping: 12, degraded: 13, ghost: 14 } as const
+const demoPortSettingAt = demoSeconds - 3 * day
+const demoPortSettings: Record<string, Partial<PortSetting>> = {
+  [`${CORE}:lan3`]: { speed_mbps: 1000, revision: 1, changed_at: demoPortSettingAt, changed_by: 'demo-owner' },
+  [`${CORE}:lan11`]: { ghost_opt_out: true, revision: 1, changed_at: demoPortSettingAt + 600, changed_by: 'demo-owner' },
+}
+const demoGhostMAC = '02:00:00:29:00:12'
+
+function demoPortSetting(id: number, key: string): PortSetting {
+  return { speed_mbps: null, expect_empty: false, ghost_opt_out: false, revision: 0, changed_at: null, ...demoPortSettings[`${id}:${key}`] }
+}
+
+/** The link changes the last hour's stored readings show between consecutive reads, as the controller counts them;
+ *  null with no reading in that hour. */
+function demoTransitions(id: number, key: string): number | null {
+  if (demoPortLink(id, key) === 'unknown') return null
+  const points = series('port_carrier', id, key, demoSeconds - 3600, demoSeconds).points
+  if (points.length === 0) return null
+  let n = 0
+  points.forEach((p, i) => {
+    if (p.min !== p.max) n++
+    const prev = points[i - 1]
+    if (prev && p.ts - prev.ts === 300 && prev.min === prev.max && p.min === p.max && prev.min !== p.min) n++
+  })
+  return n
+}
+
+function demoExpected(id: number, key: string): Pick<SwitchPort, 'expected_speed_mbps' | 'expected_speed_source'> {
+  const owner = demoPortSetting(id, key).speed_mbps
+  if (owner != null) return { expected_speed_mbps: owner, expected_speed_source: 'owner' }
+  const speeds = series('port_speed_mbps', id, key, demoSeconds - 7 * day, demoSeconds, true).points
+  return speeds.length ? { expected_speed_mbps: Math.max(...speeds.map((p) => p.max)), expected_speed_source: 'history' } : { expected_speed_mbps: null }
+}
+
+function demoFaults(id: number, key: string): PortFault[] {
+  if (id !== CORE) return []
+  if (key === 'lan8') return [{ rule_id: PORT_RULES.flapping, rule_name: 'Core switch flapping', condition: 'port_flapping', rule_state: 'firing',
+    text: `lan8: at least ${demoTransitions(id, key)} link changes seen between polls` }]
+  if (key === 'lan6') return [{ rule_id: PORT_RULES.degraded, rule_name: 'Core switch degraded links', condition: 'port_degraded', rule_state: 'firing',
+    text: 'lan6 at 100 Mb/s, expected 1 Gb/s (the highest in the last 7 days)' }]
+  if (key === 'lan12') return [{ rule_id: PORT_RULES.ghost, rule_name: 'Core switch ghosts', condition: 'port_ghost', rule_state: 'firing',
+    text: `lan12 (link down): ${demoGhostMAC}` }]
+  return []
+}
+
+/** What the port alerts add to one demo port. */
+function demoPortAlerts(id: number, key: string): Pick<SwitchPort, 'alert_setting' | 'expected_speed_mbps' | 'expected_speed_source' | 'transitions' | 'faults'> {
+  return { alert_setting: demoPortSetting(id, key), ...demoExpected(id, key), transitions: demoTransitions(id, key), faults: demoFaults(id, key) }
+}
+
+function demoPortRules(id: number): SwitchPortsResult['port_alert_rules'] {
+  return id === CORE ? [
+    { id: PORT_RULES.flapping, name: 'Core switch flapping', condition: 'port_flapping', enabled: true, state: 'firing' },
+    { id: PORT_RULES.degraded, name: 'Core switch degraded links', condition: 'port_degraded', enabled: true, state: 'firing' },
+    { id: PORT_RULES.ghost, name: 'Core switch ghosts', condition: 'port_ghost', enabled: true, state: 'firing' },
+  ] : []
+}
+
 export function catalog(id: number): { series: Record<string, string[]> } {
   const device = devices.find((item) => item.id === id)
   const radio = device != null && isAP(device)
@@ -584,7 +650,8 @@ export function switchPortsReport(id: number): SwitchPortsResult {
   const device = devices.find((item) => item.id === id)
   if (!device) throw new Error('Unknown demo device.')
   const base = { device_id: id, device_name: device.name, device_mac: device.mac, paused: false, interval_seconds: 300, stale_after_seconds: 900,
-    order: { custom: false, revision: 0, changed_at: null, missing: [] } }
+    order: { custom: false, revision: 0, changed_at: null, missing: [] }, port_alert_rules: demoPortRules(id) }
+  const swconfigGhost = 'A swconfig switch port has no interface of its own, so the forwarding table cannot place a MAC on it'
   const source = switchSource[id]
   if (!source) {
     return { ...base, kind: '', ports: [], read_at: null,
@@ -592,8 +659,13 @@ export function switchPortsReport(id: number): SwitchPortsResult {
         ? { state: 'no_switch' as const, reason: 'When this device was last probed it had neither DSA switch ports nor a swconfig switch.' }
         : { state: 'no_switch_function' as const, reason: 'This device is not given the switch function, so the controller does not read its ports.' }) }
   }
-  const children = (port: string) => Object.entries(uplinkOf).filter(([, [parent, at]]) => parent === id && at === port)
-    .map(([child]) => { const d = devices[Number(child) - 1]; return { node: `device:${d.mac}`, kind: 'device' as const, label: d.name, mac: d.mac, device_id: d.id, confidence: 'measured' } })
+  // The core switch's lan11 and lan12 have no link, yet the bridge's forwarding table still places an address on each.
+  const held = (port: string) => id === CORE && (port === 'lan11' || port === 'lan12')
+    ? [{ node: `client:${port === 'lan12' ? demoGhostMAC : '02:00:00:29:00:11'}`, kind: 'other' as const, label: port === 'lan12' ? demoGhostMAC : '02:00:00:29:00:11',
+      mac: port === 'lan12' ? demoGhostMAC : '02:00:00:29:00:11', confidence: 'inferred' }]
+    : []
+  const children = (port: string) => [...Object.entries(uplinkOf).filter(([, [parent, at]]) => parent === id && at === port)
+    .map(([child]) => { const d = devices[Number(child) - 1]; return { node: `device:${d.mac}`, kind: 'device' as const, label: d.name, mac: d.mac, device_id: d.id, confidence: 'measured' } }), ...held(port)]
   const none = { rx_bytes: null, tx_bytes: null, rx_rate: null, tx_rate: null, trend: [], speed_mbps: null, duplex: null }
   if (source === 'dsa') {
     const names = switchPorts[id]
@@ -611,7 +683,7 @@ export function switchPortsReport(id: number): SwitchPortsResult {
         ...(recorded ? {} : { rate_reason: name === 'wan'
           ? 'No rate is recorded for this port: the router reports traffic only for the ports its network configuration uses.'
           : 'No rate is recorded for this port: the router has not reported its traffic yet.' }),
-        connected_to: children(name) }
+        connected_to: children(name), ...demoPortAlerts(id, name) }
     }).sort((a, b) => Number(b.wan) - Number(a.wan) || a.name.localeCompare(b.name, undefined, { numeric: true }))
     return { ...base, kind: 'dsa', state: 'ok', reason: 'Every port\u2019s link state was read.', read_at: demoSeconds - 140, ports }
   }
@@ -621,13 +693,14 @@ export function switchPortsReport(id: number): SwitchPortsResult {
     const hours = Math.round(offlineFor / 3600)
     const ports = Array.from({ length: 8 }, (_, n): SwitchPort => ({ key: `switch0:${n}`, name: `lan${n + 1}`, switch: 'switch0', number: n,
       link: 'unknown', link_reason: `Last read ${hours} hours ago; the router has not answered a port read since.`, wan: false, ...none,
-      rate_reason: rateReason, connected_to: [], connected_reason: swconfigReason }))
-    return { ...base, kind: 'swconfig', state: 'stale', read_at: demoSeconds - offlineFor, ports,
+      rate_reason: rateReason, connected_to: [], connected_reason: swconfigReason, ...demoPortAlerts(id, `switch0:${n}`) }))
+    return { ...base, kind: 'swconfig', state: 'stale', read_at: demoSeconds - offlineFor, ports, ghost_reason: swconfigGhost,
       reason: `The newest port read is ${hours} hours old; the router has not answered a port read since, so no port\u2019s state is shown as known.` }
   }
   const byKey = new Map(annexLabels.map((name, n): [string, SwitchPort] => [`switch0:${n}`, { key: `switch0:${n}`, name, switch: 'switch0', number: n,
-    link: annexLinks[n], wan: name === 'wan', ...none, ...demoPortSpeed(id, `switch0:${n}`), rate_reason: rateReason, connected_to: [], connected_reason: swconfigReason }]))
-  return { ...base, kind: 'swconfig', state: 'ok', reason: 'Every port\u2019s link state was read.', read_at: demoSeconds - 95,
+    link: annexLinks[n], wan: name === 'wan', ...none, ...demoPortSpeed(id, `switch0:${n}`), rate_reason: rateReason, connected_to: [], connected_reason: swconfigReason,
+    ...demoPortAlerts(id, `switch0:${n}`) }]))
+  return { ...base, kind: 'swconfig', state: 'ok', reason: 'Every port\u2019s link state was read.', read_at: demoSeconds - 95, ghost_reason: swconfigGhost,
     ports: annexOrder.map((key) => byKey.get(key)!),
     order: { custom: true, revision: 1, changed_at: annexOrderAt, changed_by: 'demo-owner', missing: [] } }
 }
@@ -1275,15 +1348,43 @@ export const alerts: AlertResponse = {
       reason: 'No fresh, valid five-minute CPU reading is stored for this device (the router may not allow the read, or has just restarted); existing incidents are not resolved' },
     { id: 6, name: 'Lounge roaming', condition: 'roam_rate', category: 'wifi', urgency: 'warning', device_id: 3, threshold: 30, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
       state: 'clear', since: null, value: 2, observed_at: demoSeconds, reason: clearReason },
+    // The port alerts (Phase 29), on the core switch: each fires now, and each had an earlier incident that recovered.
+    { id: PORT_RULES.flapping, name: 'Core switch flapping', condition: 'port_flapping', category: 'port', urgency: 'warning', device_id: CORE, threshold: 4, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
+      state: 'firing', since: demoSeconds - 1500, get value() { return demoTransitions(CORE, 'lan8') }, observed_at: demoSeconds - 140, open_incident_id: 8,
+      get reason() { return `lan8: at least ${demoTransitions(CORE, 'lan8')} link changes seen between polls in the last hour (changes between two polls are not seen)` } },
+    { id: PORT_RULES.degraded, name: 'Core switch degraded links', condition: 'port_degraded', category: 'port', urgency: 'warning', device_id: CORE, threshold: 50, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
+      state: 'firing', since: demoSeconds - 2 * day + 300, value: 1, observed_at: demoSeconds - 140, open_incident_id: 7,
+      reason: 'lan6 at 100 Mb/s, expected 1 Gb/s (the highest in the last 7 days)' },
+    { id: PORT_RULES.ghost, name: 'Core switch ghosts', condition: 'port_ghost', category: 'port', urgency: 'warning', device_id: CORE, threshold: 0, hold_seconds: 900, cooldown_seconds: 3600, enabled: true,
+      state: 'firing', since: demoSeconds - 4 * 3600, value: 1, observed_at: demoSeconds - 140, open_incident_id: 6,
+      reason: `lan12 (link down): ${demoGhostMAC}; lan11 is left out of ghost rules` },
   ],
   incidents: [
     { id: 2, rule_id: 7, rule_name: 'Lab switch offline', device_id: LAB, device_name: devices[LAB - 1].name, condition: 'device_offline', category: 'device', urgency: 'critical',
       state: 'firing', started_at: demoSeconds - offlineFor + 300, resolved_at: null, value: 1, delivery_state: 'not_configured', delivery_error: '',
       channels: [{ channel: 1, state: 'sent' }] },
+    { id: 8, rule_id: PORT_RULES.flapping, rule_name: 'Core switch flapping', device_id: CORE, device_name: devices[CORE - 1].name, condition: 'port_flapping', category: 'port', urgency: 'warning',
+      state: 'firing', started_at: demoSeconds - 1500, resolved_at: null, value: 6, delivery_state: 'not_configured', delivery_error: '',
+      detail: 'lan8: at least 6 link changes seen between polls in the last hour', channels: [{ channel: 1, state: 'sent' }] },
+    { id: 7, rule_id: PORT_RULES.degraded, rule_name: 'Core switch degraded links', device_id: CORE, device_name: devices[CORE - 1].name, condition: 'port_degraded', category: 'port', urgency: 'warning',
+      state: 'firing', started_at: demoSeconds - 2 * day + 300, resolved_at: null, value: 1, delivery_state: 'not_configured', delivery_error: '',
+      detail: 'lan6 at 100 Mb/s, expected 1 Gb/s (the highest in the last 7 days)', channels: [{ channel: 1, state: 'sent' }] },
+    { id: 6, rule_id: PORT_RULES.ghost, rule_name: 'Core switch ghosts', device_id: CORE, device_name: devices[CORE - 1].name, condition: 'port_ghost', category: 'port', urgency: 'warning',
+      state: 'firing', started_at: demoSeconds - 4 * 3600, resolved_at: null, value: 1, delivery_state: 'not_configured', delivery_error: '',
+      detail: `lan12 (link down): ${demoGhostMAC}`, channels: [{ channel: 1, state: 'sent' }] },
     { id: 1, rule_id: 2, rule_name: 'Sustained WAN latency', device_id: 1, device_name: devices[0].name, condition: 'wan_latency', category: 'internet', urgency: 'warning',
       // Buckets are judged when complete: the second breached bucket ends the 300 s hold, the first recovered one ends it.
       state: 'resolved', started_at: latencySpike + 600, resolved_at: latencySpikeEnd + 300, value: Math.round(metricValue('site_wan_latency_ms', latencySpikeEnd, 1) * 10) / 10, delivery_state: 'not_configured', delivery_error: '',
       channels: [{ channel: 1, state: 'sent' }] },
+    { id: 5, rule_id: PORT_RULES.flapping, rule_name: 'Core switch flapping', device_id: CORE, device_name: devices[CORE - 1].name, condition: 'port_flapping', category: 'port', urgency: 'warning',
+      state: 'resolved', started_at: demoSeconds - 3 * day, resolved_at: demoSeconds - 3 * day + 2400, value: 1, delivery_state: 'not_configured', delivery_error: '',
+      detail: 'lan8: at least 5 link changes seen between polls in the last hour', channels: [{ channel: 1, state: 'sent' }] },
+    { id: 4, rule_id: PORT_RULES.degraded, rule_name: 'Core switch degraded links', device_id: CORE, device_name: devices[CORE - 1].name, condition: 'port_degraded', category: 'port', urgency: 'warning',
+      state: 'resolved', started_at: demoSeconds - 5 * day, resolved_at: demoSeconds - 5 * day + 3600, value: 0, delivery_state: 'not_configured', delivery_error: '',
+      detail: 'lan8: 212 errors in the last hour', channels: [{ channel: 1, state: 'sent' }] },
+    { id: 3, rule_id: PORT_RULES.ghost, rule_name: 'Core switch ghosts', device_id: CORE, device_name: devices[CORE - 1].name, condition: 'port_ghost', category: 'port', urgency: 'warning',
+      state: 'resolved', started_at: demoSeconds - 6 * day, resolved_at: demoSeconds - 6 * day + 1800, value: 0, delivery_state: 'not_configured', delivery_error: '',
+      detail: 'lan9 (link down): 02:00:00:29:00:09', channels: [{ channel: 1, state: 'sent' }] },
   ],
   delivery: { configured: false, host: '', enabled: false, last_attempt_at: null, last_success_at: null, last_error: '' },
   channels: [{ id: 1, kind: 'ntfy', name: 'Studio alerts', host: 'ntfy.example.net', revision: 'demo-1', enabled: true, queued: 0,

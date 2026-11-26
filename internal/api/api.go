@@ -482,6 +482,7 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"GET /api/v1/devices/{id}/overhead", store.RoleViewer, s.handleOverhead},
 		{"GET /api/v1/devices/{id}/ports", store.RoleViewer, s.handleSwitchPorts},
 		{"PUT /api/v1/devices/{id}/ports/order", store.RoleAdmin, s.handleSetPortOrder},
+		{"PUT /api/v1/devices/{id}/ports/{key}/setting", store.RoleOwner, s.handleSetPortSetting},
 		{"POST /api/v1/devices/{id}/focus", store.RoleViewer, s.handleFocus},
 		{"POST /api/v1/devices/{id}/poll-interval", store.RoleAdmin, s.handlePollInterval},
 		{"POST /api/v1/devices/{id}/paused", store.RoleAdmin, s.handlePause},

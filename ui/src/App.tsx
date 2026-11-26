@@ -1238,6 +1238,7 @@ export function App() {
                 deviceID={portsDevice}
                 deviceName={devices.find((device) => device.id === portsDevice)?.name}
                 canOrder={(session?.role === 'owner' || session?.role === 'admin') && !isDemo}
+                canSetAlerts={session?.role === 'owner' && !isDemo}
                 onBack={() => closePorts(portsDevice)}
               />
             )}
@@ -1254,6 +1255,7 @@ export function App() {
                 openDeviceID={itemRequest?.type === 'device' ? itemRequest.id : null}
                 onOpenDeviceHandled={clearItemRequest}
                 canOrderPorts={session?.role === 'owner' || session?.role === 'admin'}
+                canSetPortAlerts={session?.role === 'owner'}
                 onOpenPorts={openPorts}
               />
             )}

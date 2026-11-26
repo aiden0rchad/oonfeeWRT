@@ -525,6 +525,10 @@ func (tx *adminTx) QueryRowContext(ctx context.Context, query string, args ...an
 	return tx.conn.QueryRowContext(ctx, query, args...)
 }
 
+func (tx *adminTx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return tx.conn.QueryContext(ctx, query, args...)
+}
+
 func (tx *adminTx) Commit(ctx context.Context) error {
 	if _, err := tx.conn.ExecContext(ctx, `COMMIT`); err != nil {
 		return err

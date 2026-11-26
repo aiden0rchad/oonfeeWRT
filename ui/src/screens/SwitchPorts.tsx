@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, Ref } from 'react'
 import { api, ApiError } from '../lib/api'
-import type { Point, Series, SwitchPort, SwitchPortsResult } from '../lib/api'
+import type { Point, PortFault, PortSettingInput, Series, SwitchPort, SwitchPortsResult } from '../lib/api'
 import { dateTime, decimal, linkSpeed, linkSpeedShort, percent, rate, volume } from '../lib/format'
 import { Banner, Button, Unknown } from '../components/ui'
 import { Age } from '../components/Quantity'
@@ -22,11 +22,13 @@ type Link = SwitchPort['link']
 const LINK_WORD: Record<Link, string> = { up: 'Link up', down: 'No link', disabled: 'Disabled', unknown: 'Unknown' }
 const LINK_ORDER: Link[] = ['up', 'down', 'disabled', 'unknown']
 /** Full width at /devices/<id>/ports: the same view with room for a long front panel and an unfolded table. */
-export function SwitchPortsPage({ deviceID, deviceName, canOrder, onBack }: {
+export function SwitchPortsPage({ deviceID, deviceName, canOrder, canSetAlerts, onBack }: {
   deviceID: number
   /** From the device list; absent while it loads or when no device has the id. */
   deviceName?: string
   canOrder: boolean
+  /** The owner: may set a port's alert settings (saved on the controller only). */
+  canSetAlerts: boolean
   /** Back to the device's panel on its Ports tab. */
   onBack: () => void
 }) {
@@ -41,7 +43,7 @@ export function SwitchPortsPage({ deviceID, deviceName, canOrder, onBack }: {
         }}>Back to {deviceName ?? 'the device'}</a>
         <h2>{deviceName ? `${deviceName}: ports` : 'Ports'}</h2>
       </div>
-      <SwitchPortsView deviceID={deviceID} full canOrder={canOrder} />
+      <SwitchPortsView deviceID={deviceID} full canOrder={canOrder} canSetAlerts={canSetAlerts} />
     </div>
   )
 }
@@ -51,7 +53,16 @@ const REFRESH_MS = 60_000
 
 function portLabel(port: SwitchPort) {
   const speed = port.link === 'up' ? `, ${speedWords(port)}` : ''
-  return `${port.name}${port.wan ? ' (WAN)' : ''}${port.upstream ? ', towards the internet' : ''}, ${LINK_WORD[port.link].toLowerCase()}${speed}`
+  const faults = port.faults.length ? `, fault: ${port.faults.map(faultWords).join('; ')}` : ''
+  return `${port.name}${port.wan ? ' (WAN)' : ''}${port.upstream ? ', towards the internet' : ''}, ${LINK_WORD[port.link].toLowerCase()}${speed}${faults}`
+}
+
+/** A port rule the port is past now, in words, with what its alert is doing: only a pending rule is timing a hold. */
+function faultWords(fault: PortFault) {
+  const state = fault.rule_state === 'firing' ? ' (alert firing)'
+    : fault.rule_state === 'pending' ? ' (within the rule\u2019s sustained time)'
+    : fault.rule_state === 'unknown' ? ' (rule awaiting evidence)' : ''
+  return `${fault.rule_name}: ${fault.text}${state}`
 }
 
 /** An up port's speed and duplex in words: "1 Gbps full duplex", "speed unknown, half duplex". */
@@ -80,17 +91,19 @@ function expireRetained(result: SwitchPortsResult, receivedAt: number, now: numb
     reason: 'The controller has not given a newer reading, and the last one is too old to show these ports as known.',
     ports: result.ports.map((p) => expired(p)
       ? { ...p, link: 'unknown', link_reason: 'This reading is too old to rely on.', fresh_for_seconds: undefined, rx_rate: null, tx_rate: null,
-          speed_mbps: null, duplex: null, speed_reason: undefined }
+          speed_mbps: null, duplex: null, speed_reason: undefined, faults: [], transitions: null }
       : p),
   }
 }
 
-export function SwitchPortsView({ deviceID, full = false, canOrder = false, onOpenFull }: {
+export function SwitchPortsView({ deviceID, full = false, canOrder = false, canSetAlerts = false, onOpenFull }: {
   deviceID: number
   /** Full width at /devices/<id>/ports rather than the 440 px panel tab. */
   full?: boolean
   /** Admin or owner: may set the port order (saved on the controller only). */
   canOrder?: boolean
+  /** The owner: may set a port's alert settings (saved on the controller only). */
+  canSetAlerts?: boolean
   /** Opens the full-width view; absent on the full-width view itself. */
   onOpenFull?: () => void
 }) {
@@ -221,7 +234,8 @@ export function SwitchPortsView({ deviceID, full = false, canOrder = false, onOp
               chart.current?.focus()
             }}
           />
-          {selectedPort && <PortChart deviceID={deviceID} port={selectedPort} swconfig={shownResult.kind === 'swconfig'} ref={chart} />}
+          {selectedPort && <PortChart deviceID={deviceID} port={selectedPort} result={shownResult} canSetAlerts={canSetAlerts}
+            onSettingSaved={() => load()} ref={chart} />}
         </>
       )}
     </div>
@@ -321,6 +335,7 @@ function FrontPanel({ ports, selected, highlighted, onSelect, onHover, onActive,
             data-selected={selected === port.key || undefined}
             data-highlight={highlighted === port.key || undefined}
             data-cursor={(focused && index === at) || undefined}
+            data-fault={port.faults.length > 0 || undefined}
             onMouseEnter={() => onHover(port.key)}
             onMouseLeave={() => onHover(null)}
             onClick={() => { setCursor(index); onSelect(selected === port.key ? null : port.key) }}
@@ -358,6 +373,9 @@ function Legend({ ports }: { ports: SwitchPort[] }) {
       {present.map((link) => (
         <li key={link}><span className="ports-legend-mark" data-link={link} aria-hidden />{LINK_WORD[link]}</li>
       ))}
+      {ports.some((p) => p.faults.length > 0) && (
+        <li><span className="ports-legend-bar" aria-hidden />Port alert condition met</li>
+      )}
     </ul>
   )
 }
@@ -664,9 +682,18 @@ function PortTable({ ports, swconfig, filter, onFilter, selected, highlighted, o
                     : LINK_WORD[port.link]}
                   {port.link !== 'unknown' && port.link_reason && <small>{port.link_reason}</small>}
                   {port.stp_state && <small>Spanning tree: {port.stp_state}</small>}
+                  {port.faults.map((fault) => (
+                    <small key={fault.rule_id} className="ports-fault">{faultWords(fault)}</small>
+                  ))}
+                  {/* Opting out wins: an expect-empty setting on an opted-out port decides nothing, so it is not shown. */}
+                  {port.alert_setting.expect_empty && !port.alert_setting.ghost_opt_out && <small>Nothing should be connected here</small>}
+                  {port.alert_setting.ghost_opt_out && <small>Left out of ghost rules</small>}
                 </td>
                 {/* A port with no link has no speed or duplex: the desktop cells stay blank, and a card leaves the lines out. */}
-                <td data-label="Speed" className="ports-speed" data-empty={!speedApplies(port) || undefined}>{speedCell(port, 'speed')}</td>
+                <td data-label="Speed" className="ports-speed" data-empty={!speedApplies(port) || undefined}>
+                  {speedCell(port, 'speed')}
+                  {port.link === 'up' && expectedNote(port)}
+                </td>
                 <td data-label="Duplex" data-empty={!speedApplies(port) || undefined}>{speedCell(port, 'duplex')}</td>
                 {!noNeighbours && <td data-label="Connected to"><ConnectedTo port={port} /></td>}
                 {!noRates && <>
@@ -703,6 +730,15 @@ function speedCell(port: SwitchPort, which: 'speed' | 'duplex') {
   // speed_reason speaks of the duplex only when the speed was given; otherwise it is the speed's reason.
   const why = port.speed_mbps != null && port.speed_reason ? port.speed_reason : 'The router reported a link but not its duplex.'
   return <Unknown label="Unknown" why={why} />
+}
+
+/** Beside an up port's speed: what a degraded-link rule expects of it, when that is not simply the speed it has now, or
+ *  when the owner set it. */
+function expectedNote(port: SwitchPort) {
+  if (port.expected_speed_mbps == null) return null
+  const owner = port.expected_speed_source === 'owner'
+  if (!owner && port.speed_mbps === port.expected_speed_mbps) return null
+  return <small>Expected <span className="ports-speed-value">{linkSpeed(port.expected_speed_mbps)}</span>{owner ? ', set by the owner' : ', the highest in 7 days'}</small>
 }
 
 function portRate(value: number | null, port: SwitchPort) {
@@ -789,7 +825,10 @@ interface HistoryLoad {
  * receive and transmit errors and (DSA) its traffic. swconfig gives no counters, so a swconfig port has the first two.
  * 7 and 30 days read hourly points, which a chart this narrow can draw.
  */
-function PortChart({ deviceID, port, swconfig, ref }: { deviceID: number; port: SwitchPort; swconfig: boolean; ref?: Ref<HTMLElement> }) {
+function PortChart({ deviceID, port, result, canSetAlerts, onSettingSaved, ref }: {
+  deviceID: number; port: SwitchPort; result: SwitchPortsResult; canSetAlerts: boolean; onSettingSaved: () => void; ref?: Ref<HTMLElement>
+}) {
+  const swconfig = result.kind === 'swconfig'
   const [range, setRange] = useState<PortRangeID>('24h')
   const [revision, setRevision] = useState(0)
   const [loaded, setLoaded] = useState<HistoryLoad | null>(null)
@@ -853,8 +892,12 @@ function PortChart({ deviceID, port, swconfig, ref }: { deviceID: number; port: 
     format: (v: number, step?: number) => string
     value?: (p: Point) => number
     ceiling?: number
+    /** The least span the axis shows from zero: 100 keeps a percentage axis at 0–100% whatever the readings. */
+    minSpan?: number
     band?: string
     empty: string
+    /** Moments to mark on the chart, from the stored points as read, and what the marks mean. */
+    marks?: { at: (points: Point[], resolution: string) => number[]; meaning: (n: number, resolution: string) => string }
   }) => {
     if (!queries.some((q) => q.id === id)) return null
     let body
@@ -871,6 +914,8 @@ function PortChart({ deviceID, port, swconfig, ref }: { deviceID: number; port: 
         ? raw.map((p) => { const v = opts.value!(p); return { ...p, avg: v, min: v, max: v } })
         : raw
       const plotted = win ? alignChartPoints(mapped, win, resolution) : []
+      const marks = opts.marks && win ? opts.marks.at(raw, resolution).filter((t) => t >= win[0] && t <= win[1]) : undefined
+      const marksNote = marks && opts.marks ? opts.marks.meaning(marks.length, resolution) : ''
       // The summary says what the chart draws, so a reading outside the drawn window is in neither.
       const drawn = plotted.filter((p): p is TimeChartPoint & { avg: number; min: number; max: number } =>
         p.avg != null && p.min != null && p.max != null)
@@ -884,13 +929,14 @@ function PortChart({ deviceID, port, swconfig, ref }: { deviceID: number; port: 
             </p>
           )}
           {drawn.length === 0 ? <p className="ports-note">{opts.empty}</p> : (
-            <TimeChart points={plotted} label={what}
-              format={opts.format} height={120} floor="zero" ceiling={opts.ceiling} window={win}
-              note={[`${step} points`, opts.band].filter(Boolean).join(' · ')} emptyNote={opts.empty}
+            <TimeChart points={plotted} label={what} marks={marks}
+              format={opts.format} height={120} floor="zero" ceiling={opts.ceiling} minSpan={opts.minSpan} window={win}
+              note={[`${step} points`, opts.band, marksNote].filter(Boolean).join(' · ')} emptyNote={opts.empty}
               // A point is a bucket, not one reading: the summary names the bucket it stands for.
               summary={last && `${what} over the last ${option.label}, ${step} points: latest ${opts.format(last.avg)} in ` +
                 `the ${resolution === '1h' ? 'hour' : '5 minutes'} from ${dateTime(last.ts)}; lowest ` +
-                `${opts.format(Math.min(...drawn.map((p) => p.min)))}, highest ${opts.format(Math.max(...drawn.map((p) => p.max)))}.`} />
+                `${opts.format(Math.min(...drawn.map((p) => p.min)))}, highest ${opts.format(Math.max(...drawn.map((p) => p.max)))}.` +
+                (marksNote ? ` ${marksNote}.` : '')} />
           )}
         </>
       )
@@ -940,6 +986,8 @@ function PortChart({ deviceID, port, swconfig, ref }: { deviceID: number; port: 
         </p>
       )}
       {swconfig && <p className="ports-note">A swconfig switch gives no error or traffic counters for a port, so only link and speed are recorded.</p>}
+      <PortAlerts key={`${port.key}:${port.alert_setting.revision}:${result.device_mac}`} deviceID={deviceID} port={port} result={result}
+        canSet={canSetAlerts} onSaved={onSettingSaved} />
       {/* One live region, always mounted, so a refresh that fails is announced; the details and Retry stay by each chart. */}
       <p className="ports-sr-only" role="status">{historyStatus}</p>
       {nothingStored ? (
@@ -951,8 +999,15 @@ function PortChart({ deviceID, port, swconfig, ref }: { deviceID: number; port: 
         <p className="ports-note">A gap in a line is a time with no reading, not a zero.</p>
         <div className="ports-history">
           {chart('carrier', 'Readings with link up (%)', {
-            format: (v) => percent(v), value: (p) => p.avg * 100, ceiling: 100,
+            format: (v) => percent(v), value: (p) => p.avg * 100, ceiling: 100, minSpan: 100,
             empty: 'No link reading was recorded in this range.',
+            marks: {
+              // The rule counts changes between five-minute reads; an hourly point cannot show them, so it marks none.
+              at: (points, resolution) => resolution === '1h' ? [] : linkChanges(points, resolution),
+              meaning: (n, resolution) => resolution === '1h' ? 'link changes are marked only on 5-minute points, in the 6-hour and 24-hour ranges'
+                : n === 0 ? 'no link change seen between reads'
+                : `\u25BC marks at least ${n === 1 ? '1 link change' : `${decimal(n)} link changes`} seen between reads, about 5 minutes apart; brief drops between two reads are missed, and close marks are drawn as one with a count and a line over the time they span`,
+            },
           })}
           {chart('speed', 'Average reported speed', {
             // The axis's zero is no speed anyone negotiated; it reads in the chart's own unit rather than "0 bps".
@@ -966,5 +1021,141 @@ function PortChart({ deviceID, port, swconfig, ref }: { deviceID: number; port: 
         </div>
       </>}
     </section>
+  )
+}
+
+/**
+ * The link changes stored link readings show, as the controller counts them for the flapping rule: a bucket that holds
+ * both states has at least one (marked at its middle), and two buckets one read apart that each hold one state,
+ * different, have one between them (marked where the later begins). A change across a gap is not marked, since when
+ * and whether it happened is not known. Only changes seen between reads: a drop and return between two reads leaves
+ * no trace.
+ */
+export function linkChanges(points: Point[], resolution: string): number[] {
+  const step = resolution === '1h' ? 3600 : 300
+  const out: number[] = []
+  points.forEach((p, i) => {
+    if (p.min !== p.max) out.push(p.ts + step / 2)
+    const prev = points[i - 1]
+    // Only between buckets exactly one apart: a change across a missing bucket is never marked, as the rule counts.
+    if (prev && p.ts - prev.ts === step && prev.min === prev.max && p.min === p.max && prev.min !== p.min) out.push(p.ts)
+  })
+  return out.sort((a, b) => a - b)
+}
+
+/** The usual negotiated speeds offered as an expected speed, in Mb/s. */
+const SPEEDS = [10, 100, 1000, 2500, 5000, 10000, 25000, 40000, 100000, 200000, 400000]
+
+/**
+ * What the port alert rules make of the selected port: the link changes seen in the last hour, the speed expected of
+ * it, the owner's settings and the rules it is past now. The owner can change the settings here; they are saved on this
+ * controller and audited, and nothing is sent to the router.
+ */
+function PortAlerts({ deviceID, port, result, canSet, onSaved }: {
+  deviceID: number; port: SwitchPort; result: SwitchPortsResult; canSet: boolean; onSaved: () => void
+}) {
+  // The setting the draft is compared with: the PUT's answer once saved, so the form settles even if the refresh fails.
+  const [setting, setSetting] = useState(port.alert_setting)
+  const [draft, setDraft] = useState<PortSettingInput>({ speed_mbps: setting.speed_mbps, expect_empty: setting.expect_empty, ghost_opt_out: setting.ghost_opt_out })
+  // The revision and device the draft was made against: a background refresh must not move them; a save does.
+  const [revision, setRevision] = useState(setting.revision)
+  const [device] = useState(result.device_mac)
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState<{ tone: 'critical' | 'warning'; text: string } | null>(null)
+  const headingID = useId()
+  const ghostNoteID = useId()
+  // Only a DSA switch's forwarding table can place an address on a port, so only there do ghost settings mean anything.
+  const ghostable = result.kind === 'dsa'
+  const changed = draft.speed_mbps !== setting.speed_mbps || draft.expect_empty !== setting.expect_empty || draft.ghost_opt_out !== setting.ghost_opt_out
+  const rules = result.port_alert_rules
+  const enabled = rules.filter((rule) => rule.enabled)
+  const history = port.expected_speed_source === 'history' ? port.expected_speed_mbps : null
+  const save = () => {
+    setSaving(true)
+    setMessage(null)
+    api.setPortSetting(deviceID, port.key, draft, revision, device).then((answer) => {
+      setSetting(answer.setting)
+      setRevision(answer.setting.revision)
+      setSaving(false)
+      onSaved()
+    }).catch((e: unknown) => {
+      setSaving(false)
+      if (e instanceof ApiError && e.status === 409) {
+        setMessage({ tone: 'warning', text: `${e.message} The current settings are being loaded.` })
+        onSaved()
+        return
+      }
+      setMessage({ tone: 'critical', text: e instanceof Error ? e.message : String(e) })
+    })
+  }
+  return (
+    <div className="ports-alerts" role="group" aria-labelledby={headingID}>
+      <h4 id={headingID} className="ports-chart-title">Port alerts</h4>
+      {result.alerts_reason && <p className="ports-note">No port can be judged now: {result.alerts_reason}.</p>}
+      <ul className="ports-alerts-facts">
+        {port.faults.map((fault) => <li key={fault.rule_id} className="ports-fault">{faultWords(fault)}</li>)}
+        <li>
+          Link changes seen between reads in the last hour:{' '}
+          {port.transitions != null ? `at least ${decimal(port.transitions)}` : 'unknown, no current reading'}. Reads are about five minutes
+          apart, so a brief drop and return between two reads is missed.
+        </li>
+        <li>
+          Expected speed:{' '}
+          {port.expected_speed_mbps == null ? 'none yet; no speed was stored for this port in the last 7 days'
+            : `${linkSpeed(port.expected_speed_mbps)}, ${port.expected_speed_source === 'owner' ? 'set by the owner' : 'the highest it negotiated in the last 7 days'}`}.
+        </li>
+        {setting.ghost_opt_out
+          ? <li>Left out of ghost rules{setting.expect_empty ? '; this wins over “nothing should be connected here”, so no address held here is a ghost' : ''}.</li>
+          : setting.expect_empty && <li>Nothing should be connected here: a device address held on this port is a ghost.</li>}
+        {result.ghost_reason && !setting.ghost_opt_out && <li>Ghosts cannot be decided on this switch: {result.ghost_reason}.</li>}
+      </ul>
+      <p className="ports-note">
+        {rules.length === 0 ? 'No port alert rule is set for this switch, so nothing here alerts. Rules are created on Alerts.'
+          : enabled.length === 0 ? `This switch has ${rules.length === 1 ? 'a port rule' : `${rules.length} port rules`}, none enabled, so nothing here alerts.`
+          : `Enabled port rules on this switch: ${enabled.map((rule) => rule.name).join(', ')}.`}
+      </p>
+      {setting.revision > 0 && setting.changed_at != null && (
+        <p className="ports-note">
+          Settings changed{setting.changed_by ? ` by ${setting.changed_by}` : ''}, <Age seconds={setting.changed_at} />. Saved on this controller only; the router is not changed.
+        </p>
+      )}
+      {canSet && (
+        <form className="ports-alerts-form" onSubmit={(event) => { event.preventDefault(); save() }}>
+          <fieldset disabled={saving} className="ports-alerts-fields">
+            <legend className="ports-visually-hidden">{port.name} alert settings</legend>
+            <label>
+              Expected speed
+              <select value={draft.speed_mbps ?? ''} onChange={(event) => setDraft({ ...draft, speed_mbps: event.target.value === '' ? null : Number(event.target.value) })}>
+                <option value="">{history != null ? `Highest in the last 7 days (now ${linkSpeed(history)})` : 'Highest in the last 7 days'}</option>
+                {[...new Set([...SPEEDS, ...(draft.speed_mbps != null ? [draft.speed_mbps] : [])])].sort((a, b) => a - b)
+                  .map((mbps) => <option key={mbps} value={mbps}>{linkSpeed(mbps)}</option>)}
+              </select>
+            </label>
+            {/* Only a DSA switch can place an address on a port; a setting already saved can still be cleared. */}
+            <label className="ports-alerts-check">
+              <input type="checkbox" checked={draft.expect_empty} disabled={!ghostable && !draft.expect_empty} aria-describedby={ghostable ? undefined : ghostNoteID}
+                onChange={(event) => setDraft({ ...draft, expect_empty: event.target.checked })} />
+              Nothing should be connected here
+            </label>
+            <label className="ports-alerts-check">
+              <input type="checkbox" checked={draft.ghost_opt_out} disabled={!ghostable && !draft.ghost_opt_out} aria-describedby={ghostable ? undefined : ghostNoteID}
+                onChange={(event) => setDraft({ ...draft, ghost_opt_out: event.target.checked })} />
+              Leave this port out of ghost rules
+            </label>
+            {ghostable
+              ? draft.expect_empty && draft.ghost_opt_out && <p className="ports-note">Leaving the port out wins: no address held here is counted as a ghost.</p>
+              : <p className="ports-note" id={ghostNoteID}>Ghost settings need a DSA switch: a swconfig switch port has no interface of its own, so the forwarding table cannot place an address on it.</p>}
+          </fieldset>
+          <p className="ports-note">Saved on this controller and recorded in the audit log; nothing is sent to the router.</p>
+          {message && <div role="alert"><Banner tone={message.tone}>{message.text}</Banner></div>}
+          {result.device_mac !== device
+            ? <p className="ports-note" role="status">This device was removed and another took its place; nothing can be saved here.</p>
+            : <div className="ports-editor-actions">
+              <Button kind="primary" type="submit" disabled={saving || !changed}>Save port settings</Button>
+              {changed && <Button disabled={saving} onClick={() => setDraft({ speed_mbps: setting.speed_mbps, expect_empty: setting.expect_empty, ghost_opt_out: setting.ghost_opt_out })}>Undo changes</Button>}
+            </div>}
+        </form>
+      )}
+    </div>
   )
 }

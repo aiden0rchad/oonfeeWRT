@@ -1,6 +1,12 @@
 import type { StatusTone } from '../components/ui'
 
 export type AlertCondition = 'device_offline' | 'wan_latency' | 'wan_loss' | 'memory_use' | 'cpu_use' | 'roam_rate' | 'speed_below_plan' | 'client_offline'
+  | 'port_flapping' | 'port_degraded' | 'port_ghost'
+/** The conditions judged on a switch's ports (Phase 29): their device must have the switch function. */
+export const PORT_CONDITIONS: readonly AlertCondition[] = ['port_flapping', 'port_degraded', 'port_ghost']
+export const isPortCondition = (condition: AlertCondition) => PORT_CONDITIONS.includes(condition)
+/** One port-read window: a port rule's shortest hold, since the readings it judges arrive this often. */
+export const PORT_HOLD_MIN_SECONDS = 300
 /** Owner decision D23. Urgency colours and orders an incident; it never changes the hold, cooldown or evidence rules. */
 export type AlertUrgency = 'critical' | 'warning' | 'info'
 /** Owner decision D23. A rule's category follows from its condition; the server sets it. */
@@ -26,6 +32,8 @@ export interface AlertIncident {
   value: number | null; delivery_state: 'not_configured' | 'pending' | 'sent' | 'failed' | 'cooldown' | 'cancelled'; delivery_error: string
   /** Each ntfy or Telegram channel's state for the latest event queued; `delivery_state` stays the webhook's. A channel that was off then has no entry. */
   channels?: { channel: number; state: 'pending' | 'sent' | 'failed' | 'cancelled' }[]
+  /** A port incident's words when it opened: which ports and what each showed. */
+  detail?: string
 }
 export interface AlertDelivery {
   configured: boolean; host: string; enabled: boolean
@@ -89,13 +97,13 @@ export function urgencyRank(value: string): number {
 /** The urgency a new rule starts with for each condition: what a rule stored before urgency existed migrated to. */
 export const DEFAULT_URGENCY: Record<AlertCondition, AlertUrgency> = {
   device_offline: 'critical', wan_latency: 'warning', wan_loss: 'warning', memory_use: 'warning', cpu_use: 'warning', roam_rate: 'warning', speed_below_plan: 'warning',
-  client_offline: 'warning',
+  client_offline: 'warning', port_flapping: 'warning', port_degraded: 'warning', port_ghost: 'warning',
 }
 
 /** The category the server files each condition under; shown in a new rule's form before it is saved. */
 export const CATEGORY_OF: Record<AlertCondition, AlertCategory> = {
   device_offline: 'device', wan_latency: 'internet', wan_loss: 'internet', memory_use: 'system', cpu_use: 'system', roam_rate: 'wifi', speed_below_plan: 'internet',
-  client_offline: 'client',
+  client_offline: 'client', port_flapping: 'port', port_degraded: 'port', port_ghost: 'port',
 }
 
 /** In D23's order. Port has no condition yet, so no rule is filed under it. */

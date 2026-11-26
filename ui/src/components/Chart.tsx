@@ -70,6 +70,7 @@ export function TimeChart({
   floor,
   ceiling,
   summary,
+  marks,
 }: {
   points: TimeChartPoint[]
   label: string
@@ -113,6 +114,10 @@ export function TimeChart({
    *  that is not a min/max/average rollup (the default summary speaks of
    *  buckets, averages and ranges). */
   summary?: string
+  /** Moments to mark along the top of the plot (Unix seconds), each a small downward triangle in the text colour,
+   *  never a status colour: an event such as a link change seen between two reads. The caller says what they mean in
+   *  `note` and `summary`, since a mark has no words of its own. */
+  marks?: number[]
 }) {
   const host = useRef<HTMLDivElement>(null)
   const plot = useRef<uPlot | null>(null)
@@ -233,7 +238,12 @@ export function TimeChart({
         },
       ],
       bands: [{ series: [1, 2], fill: hexWithAlpha(stroke, BAND_ALPHA) }],
-      hooks: floor === 'break' ? { draw: [(u) => drawAxisBreak(u, ink)] } : undefined,
+      hooks: floor === 'break' || marks?.length ? {
+        draw: [(u) => {
+          if (floor === 'break') drawAxisBreak(u, ink)
+          if (marks?.length) drawMarks(u, marks, css('--text-primary'))
+        }],
+      } : undefined,
     }
 
     plot.current = new uPlot(opts, [xs, hi, lo, avg], el)
@@ -246,7 +256,7 @@ export function TimeChart({
       plot.current?.destroy()
       plot.current = null
     }
-  }, [points, label, format, height, colour, window, minSpan, floor, ceiling])
+  }, [points, label, format, height, colour, window, minSpan, floor, ceiling, marks])
 
   const observed = points.filter((point): point is TimeChartPoint & {
     avg: number
@@ -376,6 +386,68 @@ function drawAxisBreak(u: uPlot, ink: string) {
   ctx.moveTo(x - 5 * r, y - 7 * r)
   ctx.lineTo(x + 5 * r, y - 11 * r)
   ctx.stroke()
+  ctx.restore()
+}
+
+/**
+ * A downward triangle along the top of the plot at each mark inside the x range. Marks whose triangles or counts
+ * would touch are drawn as one triangle at their middle with their count beside it, and a line along the top over the
+ * stretch they span.
+ */
+function drawMarks(u: uPlot, marks: number[], ink: string) {
+  const r = uPlot.pxRatio
+  const top = u.bbox.top
+  const left = u.bbox.left
+  const right = u.bbox.left + u.bbox.width
+  const xs = marks.map((mark) => Math.round(u.valToPos(mark, 'x', true))).filter((x) => x >= left && x <= right).sort((a, b) => a - b)
+  const ctx = u.ctx
+  ctx.save()
+  ctx.fillStyle = ink
+  ctx.font = `${11 * r}px system-ui, sans-serif`
+  ctx.textBaseline = 'top'
+  const half = 4 * r
+  const gap = 6 * r
+  // A group is drawn at its middle with its count beside it, on the side the plot has room for. Its extent is
+  // measured after that placement; two groups whose extents touch are merged and placed again, until none do, so a
+  // count flipped to the left near the edge can never sit on its neighbour.
+  type Group = { first: number, last: number, n: number, x: number, left: boolean, from: number, to: number }
+  const place = (first: number, last: number, n: number): Group => {
+    const x = Math.round((first + last) / 2)
+    // The count and the space before it; it goes to the left only when it would run past the plot's right edge.
+    const width = n > 1 ? gap + ctx.measureText(String(n)).width : 0
+    const left = x + width > right
+    return { first, last, n, x, left, from: left ? x - Math.max(width, half) : x - half, to: left ? x + half : x + Math.max(width, half) }
+  }
+  let groups = xs.map((x) => place(x, x, 1))
+  for (let merged = true; merged;) {
+    merged = false
+    const next: Group[] = []
+    for (const g of groups) {
+      const prev = next.at(-1)
+      if (prev && g.from - prev.to < 2 * r) {
+        next[next.length - 1] = place(prev.first, g.last, prev.n + g.n)
+        merged = true
+      } else next.push(g)
+    }
+    groups = next
+  }
+  for (const g of groups) {
+    // A group wider than one triangle also gets a line along the top from its first mark to its last, so its one
+    // triangle reads as the changes in that stretch rather than one moment at its middle.
+    if (g.last - g.first > 2 * half) {
+      ctx.fillRect(g.first, top, g.last - g.first, Math.max(1, Math.round(1.5 * r)))
+    }
+    ctx.beginPath()
+    ctx.moveTo(g.x - half, top)
+    ctx.lineTo(g.x + half, top)
+    ctx.lineTo(g.x, top + 6 * r)
+    ctx.closePath()
+    ctx.fill()
+    if (g.n > 1) {
+      ctx.textAlign = g.left ? 'right' : 'left'
+      ctx.fillText(String(g.n), g.left ? g.x - gap : g.x + gap, top)
+    }
+  }
   ctx.restore()
 }
 

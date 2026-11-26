@@ -490,6 +490,23 @@ CREATE TABLE IF NOT EXISTS device_port_order (
  changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
 );
 
+-- The owner's per-port alert settings (migration v40, Phase 29, D35): an
+-- expected-speed override, "nothing should be connected here", and a ghost
+-- opt-out. Controller-side only; never sent to a router. No row means no
+-- override, not expected empty, not opted out. Keep in step with schema_v40.go.
+CREATE TABLE IF NOT EXISTS device_port_setting (
+ device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+ port_key TEXT NOT NULL CHECK (length(port_key) BETWEEN 1 AND 19),
+ speed_mbps INTEGER CHECK (speed_mbps IS NULL OR speed_mbps BETWEEN 1 AND 400000),
+ expect_empty INTEGER NOT NULL CHECK (expect_empty IN (0,1)),
+ expect_empty_since INTEGER CHECK ((expect_empty=1) = (expect_empty_since IS NOT NULL)),
+ ghost_opt_out INTEGER NOT NULL CHECK (ghost_opt_out IN (0,1)),
+ revision INTEGER NOT NULL CHECK (revision>=1),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64),
+ PRIMARY KEY (device_id, port_key)
+);
+
 -- ===== explicit RF scans =====
 -- radio_key is the UCI wifi-device section (radio0, radio1, ...), never a
 -- runtime phy/interface. Scans are operator-triggered; no schedule lives here.

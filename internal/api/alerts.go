@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
+	"github.com/aiden0rchad/oonfeewrt/internal/capability"
 	"github.com/aiden0rchad/oonfeewrt/internal/speedtest"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
 	"github.com/aiden0rchad/oonfeewrt/internal/telemetry"
@@ -55,6 +56,21 @@ func (s *Server) handleSaveAlertRule(w http.ResponseWriter, r *http.Request) {
 		var ok bool
 		id, ok = pathID(w, r, "id")
 		if !ok {
+			return
+		}
+	}
+	// A port rule judges a switch's ports, so its device must have them.
+	if config.Condition == alerts.PortFlapping || config.Condition == alerts.PortDegraded || config.Condition == alerts.PortGhost {
+		device, err := s.Store.DeviceByID(r.Context(), config.DeviceID)
+		if err == nil && device.Adopted() && DeviceSwitchPorts(device) == "" {
+			writeErr(w, http.StatusBadRequest, "port rules need a device with the switch function whose ports the controller reads")
+			return
+		}
+		// Only a DSA switch port has an interface of its own for the
+		// forwarding table to name: on a swconfig switch, or one whose kind is
+		// not yet known, a ghost rule could never decide.
+		if err == nil && device.Adopted() && config.Condition == alerts.PortGhost && DeviceSwitchPorts(device) != capability.SwitchPortsDSA {
+			writeErr(w, http.StatusBadRequest, "ghost rules need a switch the controller has confirmed as DSA: a swconfig switch port has no interface of its own, so the forwarding table cannot place a MAC on it")
 			return
 		}
 	}
@@ -352,7 +368,13 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 	roams, roamErr := s.roamRates(ctx, rules)
 	var speed *alerts.Evidence
 	names := s.clientNames(ctx, followed)
+	if err := s.portEvidence(ctx, rules, byID, now, out); err != nil {
+		return nil, err
+	}
 	for _, rule := range rules {
+		if _, decided := out[rule.ID]; decided {
+			continue
+		}
 		if rule.Condition == alerts.SpeedBelowPlan {
 			if speed == nil {
 				e, _, err := s.speedBelowPlanEvidence(ctx, now)
