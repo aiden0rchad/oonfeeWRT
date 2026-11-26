@@ -184,14 +184,15 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
       await expect(cells('Studio gateway').first()).toHaveAccessibleName('Studio gateway online')
       await expect(cells('Lab switch').first()).toHaveAccessibleName('Lab switch offline')
     } else {
-      // List rows: line one holds the name with the state word at its right; line two holds the facts (the
-      // functions, then the client count, an unknown count, or the age of the poll). Read as drawn, left to right,
-      // whichever cells or elements carry the words.
+      // List rows: line one holds the name with the state word at its right; line two holds the facts (the client
+      // count or an unknown count, then CPU use, or its state word beside the load average, then the functions; while
+      // the device is not online, the age of the poll and the functions). Read as drawn, left to right, whichever
+      // cells or elements carry the words.
       const expected = {
-        'Studio gateway': { one: 'Studio gateway online', two: 'Gateway · Switch 0 clients' },
-        'Workspace access point': { one: 'Workspace access point online', two: 'Access point 23 clients' },
-        'Lounge access point': { one: 'Lounge access point online', two: 'Access point — clients' },
-        'Lab switch': { one: 'Lab switch offline', two: 'Switch polled 3 h ago' },
+        'Studio gateway': { one: 'Studio gateway online', two: '0 clients · CPU 23% · Gateway · Switch' },
+        'Workspace access point': { one: 'Workspace access point online', two: '23 clients · CPU next poll · load 0.18 · Access point' },
+        'Lounge access point': { one: 'Lounge access point online', two: '— clients · CPU unavailable · load 0.09 · Access point' },
+        'Lab switch': { one: 'Lab switch offline', two: 'polled 3 h ago · Switch' },
       }
       for (const [name, lines] of Object.entries(expected)) {
         const drawn = await drawnText(page, name)
@@ -243,8 +244,8 @@ for (const theme of ['dark', 'light'] as const) {
     await openDevices(page, 1440, 900, theme)
     const muted = await resolveColour(page, 'var(--text-muted)')
     const colour = (name: string, text: string) => row(page, name).getByText(text).evaluate((node) => getComputedStyle(node).color)
-    expect(await colour('Lab switch', '0.03')).toBe(muted)
-    expect(await colour('Studio gateway', '0.42')).not.toBe(muted)
+    expect(await colour('Lab switch', '4%')).toBe(muted)
+    expect(await colour('Studio gateway', '23%')).not.toBe(muted)
   })
 }
 
@@ -291,7 +292,7 @@ function inkRow(r: Raster, box: { left: number; right: number; top: number; bott
 
 test('1440 px: the sorted column, and only it, shows which way it is sorted', async ({ page }) => {
   await openDevices(page, 1440, 900, 'dark')
-  const load = page.getByRole('columnheader', { name: 'Load' })
+  const load = page.getByRole('columnheader', { name: 'CPU' })
   const memory = page.getByRole('columnheader', { name: 'Memory' })
   // Pixels as a person sees them, with no hover, focus ring or transition in the way, once fonts and layout have settled.
   const look = async () => {
@@ -356,7 +357,7 @@ test('1440 px: the panel docks beside a list that stays usable; the arrow keys m
   const [panelBox, mainBox] = [await panel.boundingBox(), await page.locator('#main-content').boundingBox()]
   expect(panelBox!.width).toBe(440)
   expect(mainBox!.x + mainBox!.width).toBeLessThanOrEqual(panelBox!.x)
-  await expect(page.getByRole('columnheader', { name: 'Load' })).toHaveCount(0)
+  await expect(page.getByRole('columnheader', { name: 'CPU' })).toHaveCount(0)
   await expect(page.getByRole('columnheader', { name: 'Memory' })).toHaveCount(1)
 
   await page.keyboard.press('Escape')
@@ -369,7 +370,7 @@ test('1440 px: the panel docks beside a list that stays usable; the arrow keys m
   await page.keyboard.press('Escape')
   await expect(page.locator('.property-panel')).toHaveCount(0)
   await expect(page).toHaveURL(/\/devices$/)
-  await expect(page.getByRole('columnheader', { name: 'Load' })).toHaveCount(1)
+  await expect(page.getByRole('columnheader', { name: 'CPU' })).toHaveCount(1)
 })
 
 test('1440 px: Escape closes the docked panel of a device the list does not hold, and focus goes to the table', async ({ page }) => {
@@ -407,7 +408,7 @@ test('1024 px: the panel is a modal overlay; closing it keeps the filter and the
   await main.evaluate((node) => { node.scrollTop = 40 })
   expect(await main.evaluate((node) => node.scrollTop)).toBeGreaterThan(0)
 
-  await row(page, 'Lounge access point').click()
+  await row(page, 'Lounge access point').getByText('Lounge access point').click()
   const dialog = page.getByRole('dialog', { name: 'Lounge access point' })
   await expect(dialog).toBeVisible()
   await expect(main).toHaveJSProperty('inert', true)

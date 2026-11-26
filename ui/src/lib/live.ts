@@ -19,6 +19,12 @@ export interface LiveStats {
   uptime: number | null
   load1: number | null
   mem_pct?: number
+  /** Set only when cpu_state is 'measured'; null otherwise, never 0 for none. */
+  cpu_pct?: number | null
+  cpu_state?: '' | 'measured' | 'settling' | 'unavailable'
+  cpu_reason?: string
+  /** Each core's share, kernel order; null for a core the last reading lacked. */
+  cpu_cores?: { name: string; pct: number | null }[]
   poll_ms: number
   /** null when an AP's count could not be read — never zero for "unknown". */
   clients: number | null

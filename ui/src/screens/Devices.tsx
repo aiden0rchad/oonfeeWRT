@@ -247,10 +247,21 @@ export function Devices({
       render: (d) => <BandCounts device={d} />,
     },
     {
+      // D16 settled by Phase 26: CPU on the face. Where a device has no CPU figure the cell says why and keeps
+      // its load average beside it, so nothing the face showed before is lost.
+      key: 'cpu',
+      header: 'CPU',
+      kind: 'number',
+      priority: 2,
+      width: 168,
+      render: (d) => <CPUCell device={d} />,
+      sortBy: (d) => d.vitals?.cpu_state === 'measured' && typeof d.vitals.cpu_pct === 'number' ? d.vitals.cpu_pct : -1,
+    },
+    {
       key: 'load',
       header: 'Load',
       kind: 'number',
-      priority: 2,
+      defaultHidden: true,
       render: (d) => {
         const load = d.vitals?.load1
         if (typeof load !== 'number') return vitalGap(d, 'the device did not report its load average')
@@ -369,7 +380,7 @@ export function Devices({
         empty="No devices have been adopted."
         list={{
           state: { header: 'State', render: (d) => <Status value={d.status} /> },
-          facts: ['functions', { header: 'Clients', render: phoneClients }],
+          facts: [{ header: 'Clients, CPU and functions', render: phoneFacts, wide: true }],
         }}
         panel={{
           key: adoptOpen ? null : openKey,
@@ -431,6 +442,42 @@ function isDeviceTab(value: string): value is DeviceTab {
 const DEVICE_STATES: Device['status'][] = ['online', 'offline', 'pending', 'paused', 'unknown']
 /** Memory use at or above this share is drawn in the warning colour. */
 const MEMORY_WARN = 90
+/** CPU use at or above this share is drawn in the warning colour. */
+const CPU_WARN = 90
+
+const CPU_WORD = { settling: 'next poll', unavailable: 'unavailable' } as const
+
+/** A CPU share, in the warning colour from CPU_WARN. */
+function cpuShare(pct: number) {
+  return pct >= CPU_WARN ? <span className="device-warn">{percent(pct)}</span> : percent(pct)
+}
+
+/**
+ * The CPU state word for a reading with no figure, its reason behind it: "next poll" while the first reading
+ * after a start, restart or gap waits for a second, "unavailable" when the router refused or lacks the read.
+ * Never 0.
+ */
+function CPUGap({ state, reason }: { state: 'settling' | 'unavailable'; reason?: string }) {
+  const why = reason || (state === 'settling'
+    ? 'CPU use is the change between two readings; it follows on the next poll'
+    : 'the router could not read /proc/stat')
+  return <Unknown label={CPU_WORD[state]} why={why} />
+}
+
+/** The face's CPU cell: the share when measured, else why not, with the load average beside it. */
+function CPUCell({ device }: { device: Device }) {
+  const v = device.vitals
+  if (!v) return vitalGap(device, 'the device did not report CPU use')
+  if (v.cpu_state === 'measured' && typeof v.cpu_pct === 'number') return <Stale device={device}>{cpuShare(v.cpu_pct)}</Stale>
+  const load = typeof v.load1 === 'number'
+    ? <span className="device-cpu-load" title="One-minute load average, shown while there is no CPU figure">load {loadAverage(v.load1)}</span>
+    : null
+  if (v.cpu_state === 'settling' || v.cpu_state === 'unavailable') {
+    return <Stale device={device}><span className="device-cpu-gap"><CPUGap state={v.cpu_state} reason={v.cpu_reason} />{load}</span></Stale>
+  }
+  // Not read by this poll or this controller: the load average alone, as before Phase 26.
+  return load ? <Stale device={device}>{load}</Stale> : vitalGap(device, 'the device reported neither CPU use nor its load average')
+}
 /** The trend series are 5-minute buckets, so asking more often returns the same data. */
 const TREND_REFRESH_MS = 5 * 60_000
 
@@ -488,12 +535,33 @@ function Stale({ device, children }: { device: Device; children: ReactNode }) {
   )
 }
 
-/** What the second line of a phone row says: the client count, or, while the device is not online, how old its figures are. */
-function phoneClients(device: Device) {
-  if (device.status !== 'online') return device.vitals ? <Age seconds={device.vitals.as_of} prefix="polled " /> : vitalGap(device, '')
-  const clients = device.vitals?.clients
-  if (typeof clients !== 'number') return <span className="unknown-fact">{vitalGap(device, 'the poll could not count associated stations')} clients</span>
-  return `${decimal(clients)} ${clients === 1 ? 'client' : 'clients'}`
+/**
+ * Line two of a phone row, given the whole width: the client count, CPU use, then the functions. CPU is the share
+ * when measured; otherwise the CPU state word (the trigger for its reason) with the load average beside it, so a
+ * refused read never looks like a device that was never asked; or the load average alone where CPU was not read.
+ * The functions come last because they are the fact the line may cut; the panel names them too. While the device
+ * is not online the line says how old its figures are instead.
+ */
+function phoneFacts(device: Device) {
+  const sep = <span aria-hidden="true"> · </span>
+  const functions = functionNames(deviceFunctions(device))
+  if (device.status !== 'online') {
+    return <span className="phone-facts">{device.vitals ? <Age seconds={device.vitals.as_of} prefix="polled " /> : vitalGap(device, '')}{sep}<span>{functions}</span></span>
+  }
+  const v = device.vitals
+  const clients = v?.clients
+  const count = typeof clients !== 'number'
+    ? <span className="unknown-fact">{vitalGap(device, 'the poll could not count associated stations')} clients</span>
+    : `${decimal(clients)} ${clients === 1 ? 'client' : 'clients'}`
+  const load = v && typeof v.load1 === 'number'
+    ? <span title="One-minute load average, shown while there is no CPU figure">load {loadAverage(v.load1)}</span>
+    : null
+  let cpu: ReactNode = load
+  if (v?.cpu_state === 'measured' && typeof v.cpu_pct === 'number') cpu = <span>CPU {cpuShare(v.cpu_pct)}</span>
+  else if (v?.cpu_state === 'settling' || v?.cpu_state === 'unavailable') {
+    cpu = <><span>CPU <CPUGap state={v.cpu_state} reason={v.cpu_reason} /></span>{load && <>{sep}{load}</>}</>
+  }
+  return <span className="phone-facts"><span>{count}</span>{cpu && <>{sep}{cpu}</>}{sep}<span>{functions}</span></span>
 }
 
 const BAND_ORDER = ['2g', '5g', '6g', '']
@@ -852,11 +920,14 @@ export function DeviceDetailPanel({
   // The row's name heads the panel while the detail loads, so the subject is
   // never "Device" when the list already knows what it is.
   const row = listed?.id === id ? listed : undefined
-  // The list's client total and band split, unless a failed poll reported
-  // since is newer than the poll they come from: the server has withdrawn
-  // them, and the list on screen may not have been refreshed yet.
-  const polled = row?.vitals && unreachableAt !== null && row.vitals.as_of <= unreachableAt
-    ? { ...row, vitals: { ...row.vitals, clients: null, radio_clients: null } }
+  // The list's client total, band split and CPU figure, unless a failed poll
+  // reported since is newer than the poll they come from: the server has
+  // withdrawn them, and the list on screen may not have been refreshed yet.
+  const withdrawn = row?.vitals && unreachableAt !== null && row.vitals.as_of <= unreachableAt
+  const polled = withdrawn && row?.vitals
+    ? { ...row, vitals: { ...row.vitals, clients: null, radio_clients: null,
+        ...(row.vitals.cpu_state === 'measured' ? { cpu_pct: null, cpu_state: 'settling' as const,
+          cpu_reason: 'the router did not answer the last poll, so there is no current CPU reading; the figure follows two answered polls later' } : {}) } }
     : row
   const face = detail ?? row
   const name = face ? face.name || face.mac : 'Device'
@@ -1291,6 +1362,24 @@ export function DeviceDetailPanel({
     ))}
     <PanelSection>
       <ChartBlock
+        title="CPU in use"
+        deviceID={id}
+        kind="sys_cpu_pct"
+        seriesKey=""
+        format={axisPercent}
+        floor="zero"
+        ceiling={100}
+        minSpan={1}
+        colour="var(--accent)"
+        note="busy over total across all cores, between two /proc/stat readings"
+        emptyNote={pausedEmpty ?? (listed?.vitals?.cpu_state === 'unavailable'
+          ? `Nothing recorded: ${listed.vitals.cpu_reason || 'the router could not read /proc/stat'}. Current load is on Overview.`
+          : 'Nothing in this window. A point needs two readings in a row, so the first poll after a start, a restart or a gap adds none.')}
+        range={range}
+      />
+    </PanelSection>
+    <PanelSection>
+      <ChartBlock
         title="Load average"
         deviceID={id}
         kind="sys_load1"
@@ -1458,6 +1547,10 @@ function PanelVitals({ stats, listed }: { stats: LiveStats | null; listed?: Devi
         <dd>{cell(stats?.clients, listed?.vitals?.clients, stats ? 'an access point could not report its client count' : 'the poll could not count associated stations', decimal)}</dd>
       </div>
       <div>
+        <dt>CPU</dt>
+        <dd><PanelCPU stats={stats} listed={listed} /></dd>
+      </div>
+      <div>
         <dt>Load</dt>
         <dd>{cell(stats?.load1, listed?.vitals?.load1, 'the device did not report its load average', loadAverage)}</dd>
       </div>
@@ -1470,8 +1563,40 @@ function PanelVitals({ stats, listed }: { stats: LiveStats | null; listed?: Devi
         {/* An uptime from an old poll is not today's uptime: it stands in only while the device is online. */}
         <dd>{cell(stats?.uptime, listed?.status === 'online' ? listed.vitals?.uptime_s : null, listed?.status === 'online' ? 'the device did not report its uptime' : listed?.status === 'paused' ? 'polling is paused, so its last uptime is not current' : 'the device is not online, so its last uptime is not current', duration)}</dd>
       </div>
+      <PanelCores stats={stats} />
     </dl>
   )
+}
+
+/** Per-core CPU, a full-width row under the vitals so the overall share keeps its cell's weight. Live frames only. */
+function PanelCores({ stats }: { stats: LiveStats | null }) {
+  const cores = stats?.cpu_state === 'measured' && typeof stats.cpu_pct === 'number' ? stats.cpu_cores ?? [] : []
+  if (cores.length < 2) return null
+  return (
+    <div className="panel-vitals-wide">
+      <dt>Per-core CPU</dt>
+      <dd className="panel-vitals-cores">
+        {cores.map((core) => <span key={core.name}>{core.name.replace(/^cpu/, 'core ')} {core.pct == null
+          ? <Unknown why="this core was not in the previous reading, so it has no share yet" />
+          : percent(core.pct)}</span>)}
+      </dd>
+    </div>
+  )
+}
+
+/** The panel's CPU vital: the live frame first, then the list's last poll. */
+function PanelCPU({ stats, listed }: { stats: LiveStats | null; listed?: Device }) {
+  if (stats && stats.cpu_state !== undefined) {
+    if (stats.cpu_state === 'measured' && typeof stats.cpu_pct === 'number') return cpuShare(stats.cpu_pct)
+    if (stats.cpu_state === 'settling' || stats.cpu_state === 'unavailable') return <CPUGap state={stats.cpu_state} reason={stats.cpu_reason} />
+    return <Unknown why="this poll did not read CPU use; see the load average" />
+  }
+  if (!listed) return <Unknown why="no live reading yet; it appears on the next poll" />
+  const v = listed.vitals
+  if (!v) return vitalGap(listed, 'the device did not report CPU use')
+  if (v.cpu_state === 'measured' && typeof v.cpu_pct === 'number') return <Stale device={listed}>{cpuShare(v.cpu_pct)}</Stale>
+  if (v.cpu_state === 'settling' || v.cpu_state === 'unavailable') return <CPUGap state={v.cpu_state} reason={v.cpu_reason} />
+  return <Unknown why="CPU use is not read on this device; see the load average" />
 }
 
 /** Older inventory rows carry one role. Preserve their historical behavior

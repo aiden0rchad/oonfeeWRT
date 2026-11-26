@@ -33,9 +33,14 @@ type Kind string
 
 const (
 	// Device-level, always collected (baseline tier).
-	KindLoad1     Kind = "sys_load1"      // 1-minute load average
-	KindMemUsed   Kind = "sys_mem_used"   // bytes in use, kernel's own "available" preferred
-	KindMemPct    Kind = "sys_mem_pct"    // percent of total in use
+	KindLoad1   Kind = "sys_load1"    // 1-minute load average
+	KindMemUsed Kind = "sys_mem_used" // bytes in use, kernel's own "available" preferred
+	KindMemPct  Kind = "sys_mem_pct"  // percent of total in use
+	// CPU busy over total between two /proc/stat readings, all cores, in
+	// percent. Recorded only for a poll whose reading was compared with the
+	// previous poll's (collector.CPUReading): the first reading, and the
+	// first after a restart, a counter reset or a gap, record nothing.
+	KindCPUPct    Kind = "sys_cpu_pct"
 	KindIfaceRx   Kind = "iface_rx_bps"   // bytes/sec, keyed by interface
 	KindIfaceTx   Kind = "iface_tx_bps"   // bytes/sec, keyed by interface
 	KindAPClients Kind = "ap_clients"     // associated stations, keyed by interface

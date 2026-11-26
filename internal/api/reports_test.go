@@ -156,6 +156,36 @@ func TestRouterReportWithNoPollHistoryHasNoAvailability(t *testing.T) {
 	}
 }
 
+// CPU with no stored point (every poll settling or unavailable) is no figure;
+// a router that really was idle is 0 %, observed. The two never merge.
+func TestRouterReportCPUNoSamplesIsNotZero(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	h.srv.Now = func() time.Time { return reportNow }
+	from := reportNow.Add(-time.Hour)
+	unread := reportDevice(t, h, "02:00:5e:00:00:01", "Unread", from.Add(-24*time.Hour).Unix())
+	idle := reportDevice(t, h, "02:00:5e:00:00:02", "Idle", from.Add(-24*time.Hour).Unix())
+	var rows []store.RollupRow
+	for ts := from; ts.Before(reportNow); ts = ts.Add(5 * time.Minute) {
+		rows = append(rows, polls(unread.ID, ts, 5, 5)...)
+		rows = append(rows, polls(idle.ID, ts, 5, 5)...)
+		rows = append(rows, store.RollupRow{DeviceID: idle.ID, Kind: string(telemetry.KindCPUPct), TS: ts.Unix(), Cnt: 5})
+	}
+	if err := h.db.WriteRollups(context.Background(), rows); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]routerReportRow{}
+	for _, row := range getRouterReport(t, h, from, reportNow).Routers {
+		byName[row.Name] = row
+	}
+	if c := byName["Unread"].CPU; c.Average != nil || c.Peak != nil || c.Observed != 0 {
+		t.Fatalf("unread CPU = %+v, want no figure and nothing observed", c)
+	}
+	if c := byName["Idle"].CPU; c.Average == nil || *c.Average != 0 || c.Peak == nil || *c.Peak != 0 || c.Observed != 12 {
+		t.Fatalf("idle CPU = %+v, want 0 %% observed in all 12 intervals", c)
+	}
+}
+
 // Thirty days reads the hourly table, and availability still weights each
 // five-minute window once: six windows of five answered polls and five of
 // one unanswered poll (backoff) are 6/11 on either grid, not the 30/35 = 86 %

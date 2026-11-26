@@ -233,6 +233,16 @@ type Snapshot struct {
 	Load          [3]float64 // 1/5/15 minute, already unscaled from /65536
 	LoadUnknown   [3]bool
 	Memory        Memory
+	// CPU is this poll's CPU utilisation, or why it has none (cpustat.go).
+	CPU CPUReading
+	// cpuSample is this poll's decoded /proc/stat and cpuAsked whether the
+	// poll asked for it; settleCPU turns them into CPU.
+	cpuSample *cpuSample
+	cpuAsked  bool
+	// cpuBootBefore and cpuBootAfter are the kernel boot ID read just before
+	// and just after /proc/stat; the reading counts only when they agree.
+	cpuBootBefore string
+	cpuBootAfter  string
 	Interfaces    map[string]Interface
 
 	// NetDevsFresh records that network.device status ANSWERED on this poll.

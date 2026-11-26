@@ -427,6 +427,39 @@ func TestObserveMapsAPoll(t *testing.T) {
 	}
 }
 
+// Only a CPU reading that compared two polls is a sample. A settling or
+// unavailable poll records nothing, so a chart and the CPU alert see a gap
+// there, never a 0 % that would read as an idle router.
+func TestObserveRecordsOnlyMeasuredCPU(t *testing.T) {
+	s := testStore()
+	ctx := context.Background()
+	for i, reading := range []collector.CPUReading{
+		{State: collector.CPUSettling, Reason: "first reading"},
+		{State: collector.CPUMeasured, Total: 40},
+		{State: collector.CPUUnavailable, Reason: "denied"},
+		{State: collector.CPUMeasured, Total: 20},
+		{},
+	} {
+		snap := snapshot(1, int64(100+60*i), 1000+int64(60*i))
+		snap.CPU = reading
+		s.Observe(ctx, snap)
+	}
+	var values []float64
+	for _, r := range s.Flush(at(600)) {
+		if r.Kind == KindCPUPct {
+			if r.Key != "" {
+				t.Errorf("cpu rollup under key %q, want the device key", r.Key)
+			}
+			for range r.Cnt {
+				values = append(values, r.Avg)
+			}
+		}
+	}
+	if len(values) != 2 || values[0] != 40 || values[1] != 20 {
+		t.Fatalf("cpu points = %v, want only the measured 40 and 20", values)
+	}
+}
+
 func TestObserveDetectsRebootThroughTheFullPath(t *testing.T) {
 	s := testStore()
 	ctx := context.Background()

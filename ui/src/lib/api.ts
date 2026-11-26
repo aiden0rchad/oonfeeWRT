@@ -235,6 +235,15 @@ export interface DeviceVitals {
   load1: number | null
   /** `null` when the device reported no memory total: unknown, not 0. */
   mem_pct: number | null
+  /** CPU busy over total between this poll's /proc/stat reading and the
+   *  previous one, in percent. Set only when `cpu_state` is 'measured'. */
+  cpu_pct?: number | null
+  /** 'settling' after a first reading (start, restart, counter reset, gap);
+   *  'unavailable' when the read was refused, missing or unreadable. Absent
+   *  when this controller or poll did not read CPU: the load average stands in. */
+  cpu_state?: CPUState
+  /** Why there is no figure, for 'settling' and 'unavailable'. */
+  cpu_reason?: string
   /** `null` when the poll could not count associated stations: unknown, never
    *  0. A device with no wireless interfaces answers a known 0. */
   clients: number | null
@@ -250,6 +259,8 @@ export interface RadioClientCount {
   band?: '2g' | '5g' | '6g'
   clients: number
 }
+
+export type CPUState = 'measured' | 'settling' | 'unavailable'
 
 /** One device's 24 h series for the Devices table. A device with no suitable
  *  series has `kind: null`, no values and a `reason` to show instead. */
@@ -497,6 +508,8 @@ export interface RouterReportRow {
   /** The controller-to-router poll round trip, in milliseconds. Never called latency. */
   poll_round_trip_ms: ReportFigure
   memory_pct: ReportFigure
+  /** Absent from controllers older than Phase 26. */
+  cpu_pct?: ReportFigure
   /** One entry per interface with retained history, never summed (a bridge and its members carry the same bytes). */
   interfaces: Array<{ key: string; rx_bps: ReportFigure; tx_bps: ReportFigure }>
 }

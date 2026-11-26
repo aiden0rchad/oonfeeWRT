@@ -21,6 +21,7 @@ package collector
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
 	"log/slog"
 	"math/rand/v2"
@@ -261,11 +262,30 @@ func (c *Collector) Add(t Target) {
 		p.clockFallback = false
 		p.clockUnavailable = false
 		p.clockAttemptOK = false
+		if changed {
+			// Another router, or one the controller cannot prove is the
+			// same: its CPU counters are not the old baseline's.
+			p.cpuPrev = nil
+			p.cpuGen++
+			// A refusal by the old router says nothing about the new one.
+			p.cpuDeniedAt, p.cpuDeniedReason = time.Time{}, ""
+		}
+		if scheduleChanged && p.cpuPrev != nil {
+			// The next full poll moves with the new schedule; the saved
+			// reading stays the next poll's baseline rather than expiring
+			// on the old interval.
+			p.cpuPrev.maxGap = p.cpuMaxGapLocked()
+		}
 		p.mu.Unlock()
 		if changed {
 			// The endpoint/auth identity changed, or the caller could not prove it
 			// stayed the same. A cached token/socket is not portable across either.
 			p.closeClient()
+			// Wait out any emit already past its generation check, so nothing
+			// the old target produced is published after Add returns. The sink
+			// takes no collector lock, so holding c.mu here cannot deadlock.
+			p.emitMu.Lock()
+			p.emitMu.Unlock()
 		}
 		if scheduleChanged && c.started {
 			p.pokeSchedule()
@@ -310,6 +330,7 @@ func (c *Collector) RefreshAccess(deviceID int64) bool {
 	p.topologyAt = time.Time{}
 	p.netAt = time.Time{}
 	p.steeringAt = time.Time{}
+	p.cpuDeniedAt = time.Time{}
 	p.mu.Unlock()
 	return true
 }
@@ -1205,7 +1226,19 @@ type poller struct {
 	logInterval time.Duration
 	// steeringAt stamps the last usteer read attempt (takeSteering).
 	steeringAt time.Time
-	wanProbeAt time.Time
+	// cpuPrev is the last /proc/stat reading, which the next full poll's
+	// reading is compared with (settleCPU); nil after any poll that did not
+	// leave a usable one, a skipped full poll, or a target replacement.
+	// cpuDeniedAt and cpuDeniedReason hold a permanent refusal of the read
+	// until it is due again (takeCPU). cpuGen counts target replacements;
+	// cpuCycleGen is its value when the running full poll started, so a poll
+	// in flight across a replacement is not compared or kept.
+	cpuPrev         *cpuBaseline
+	cpuDeniedAt     time.Time
+	cpuDeniedReason string
+	cpuGen          uint64
+	cpuCycleGen     uint64
+	wanProbeAt      time.Time
 	// wanInterval is zero in production, which means the fixed one-minute
 	// contract. Tests shorten it without exposing a rate-raising option.
 	wanInterval          time.Duration
@@ -1419,9 +1452,13 @@ func (p *poller) tick(ctx context.Context) {
 
 	p.mu.Lock()
 	if p.quiesce > 0 {
+		// A skipped full poll breaks the chain of CPU readings.
+		p.cpuPrev = nil
 		p.mu.Unlock()
 		return // an apply owns this device; §4.6
 	}
+	p.cpuCycleGen = p.cpuGen
+	gen := p.cpuGen
 	tier := p.tierLocked()
 	target := p.target
 	ifaces := p.ifaces
@@ -1434,7 +1471,13 @@ func (p *poller) tick(ctx context.Context) {
 	pctx, cancel := context.WithTimeout(ctx, p.pollTimeout(tier))
 	defer cancel()
 
-	client, err := p.dial(pctx, target)
+	client, err := p.dial(pctx, target, gen)
+	if errors.Is(err, errTargetReplaced) {
+		p.mu.Lock()
+		p.cpuPrev = nil
+		p.mu.Unlock()
+		return // superseded by Add, not an outage: the next tick polls the new target
+	}
 	if err != nil {
 		p.fail(ctx, Snapshot{
 			DeviceID: target.DeviceID, MAC: target.MAC, Name: target.Name,
@@ -1577,6 +1620,7 @@ func (p *poller) tickAux(ctx context.Context) {
 		return
 	}
 	target := p.target
+	gen := p.cpuGen
 	p.mu.Unlock()
 	calls, wan, logs := p.buildAuxCalls()
 	if len(calls) == 0 {
@@ -1585,7 +1629,10 @@ func (p *poller) tickAux(ctx context.Context) {
 
 	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	client, err := p.dial(pctx, target)
+	client, err := p.dial(pctx, target, gen)
+	if errors.Is(err, errTargetReplaced) {
+		return // superseded by Add, not an outage
+	}
 	var snap Snapshot
 	if err != nil {
 		snap = Snapshot{DeviceID: target.DeviceID, MAC: target.MAC, Name: target.Name,
@@ -1605,9 +1652,15 @@ func (p *poller) tickAux(ctx context.Context) {
 	p.emit(ctx, snap)
 }
 
-// dial returns the cached session, opening one if needed.
-func (p *poller) dial(ctx context.Context, t Target) (*ubus.Client, error) {
+// dial returns the cached session, opening one if needed. gen is the target
+// generation read together with t: a session opened under an older one is
+// never cached or used.
+func (p *poller) dial(ctx context.Context, t Target, gen uint64) (*ubus.Client, error) {
 	p.mu.Lock()
+	if gen != p.cpuGen {
+		p.mu.Unlock()
+		return nil, errTargetReplaced
+	}
 	if c := p.client; c != nil {
 		p.mu.Unlock()
 		return c, nil
@@ -1620,7 +1673,14 @@ func (p *poller) dial(ctx context.Context, t Target) (*ubus.Client, error) {
 	}
 	p.mu.Lock()
 	// Another tick cannot race here — one goroutine per device — but Add can
-	// replace the target concurrently, so re-check rather than assume.
+	// replace the target concurrently. A session opened to the replaced
+	// target is never cached: later polls under the new target would
+	// otherwise keep talking to the old router.
+	if gen != p.cpuGen {
+		p.mu.Unlock()
+		c.Close()
+		return nil, errTargetReplaced
+	}
 	if p.client == nil {
 		p.client = c
 	} else {
@@ -1630,6 +1690,10 @@ func (p *poller) dial(ctx context.Context, t Target) (*ubus.Client, error) {
 	p.mu.Unlock()
 	return c, nil
 }
+
+// errTargetReplaced fails a poll whose connection was opened to a target
+// that Add replaced meanwhile; the next tick dials the new one.
+var errTargetReplaced = errors.New("the device's connection changed while connecting; the next poll uses the new one")
 
 func (p *poller) fail(ctx context.Context, snap Snapshot) {
 	p.mu.Lock()
@@ -1650,6 +1714,9 @@ func (p *poller) fail(ctx context.Context, snap Snapshot) {
 		p.dropClientLocked()
 	}
 	p.lastPoll = p.c.now()
+	// A poll that failed broke the chain of readings: the next one is the
+	// first after a gap.
+	p.cpuPrev = nil
 	p.mu.Unlock()
 
 	if n == 1 {
@@ -1664,6 +1731,16 @@ func (p *poller) fail(ctx context.Context, snap Snapshot) {
 func (p *poller) emit(ctx context.Context, snap Snapshot) {
 	p.emitMu.RLock()
 	defer p.emitMu.RUnlock()
+	// A CPU figure from a full poll that started under a replaced target
+	// is not published: it may be the old router's.
+	if snap.CPU.State == CPUMeasured {
+		p.mu.Lock()
+		if p.cpuCycleGen != p.cpuGen {
+			snap.CPU = CPUReading{State: CPUSettling,
+				Reason: "the device's connection changed during this poll, so this poll starts a new pair of readings"}
+		}
+		p.mu.Unlock()
+	}
 	select {
 	case <-p.done:
 		return

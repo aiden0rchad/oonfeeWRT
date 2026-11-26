@@ -167,6 +167,7 @@ export function routerFigureRows(report: RouterReport): RouterFigureRow[] {
     }
     figure('round-trip', 'Poll round trip', 'ms', router.poll_round_trip_ms, roundTrip, true)
     figure('memory', 'Memory in use', '%', router.memory_pct, (n) => percent(n, 0), false)
+    if (router.cpu_pct) figure('cpu', 'CPU in use', '%', router.cpu_pct, (n) => percent(n, 0), false)
     for (const iface of router.interfaces) {
       figure(`rx:${iface.key}`, `Receive on ${iface.key}`, 'B/s', iface.rx_bps, rateFromBytes, false, iface.key)
       figure(`tx:${iface.key}`, `Send on ${iface.key}`, 'B/s', iface.tx_bps, rateFromBytes, false, iface.key)

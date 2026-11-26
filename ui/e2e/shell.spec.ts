@@ -1015,7 +1015,7 @@ test.describe('touch targets on a coarse pointer', () => {
     await expect(panel).toHaveCount(0)
   })
 
-  test('an Unknown inside a phone row fact, or standing for a missing band split, is a whole 44 px target', async ({ page }) => {
+  test('an Unknown inside a phone row fact, the CPU state word beside it, or standing for a missing band split, is a whole 44 px target', async ({ page }) => {
     // The trigger sits in a wrapper inside the clipped grid cell; the cell must let its target out. (The "Band
     // unknown" label inside a populated split is checked on the controller fixtures in desktop.spec.ts.)
     const reach = (trigger: import('@playwright/test').Locator) => trigger.evaluate((button) => {
@@ -1026,10 +1026,13 @@ test.describe('touch targets on a coarse pointer', () => {
     })
     await page.goto('/devices')
     expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
-    const count = page.locator('tr[data-row]', { hasText: 'Lounge access point' })
-      .getByRole('button', { name: 'Unknown: the poll could not count associated stations' })
+    const lounge = page.locator('tr[data-row]', { hasText: 'Lounge access point' })
+    const count = lounge.getByRole('button', { name: 'Unknown: the poll could not count associated stations' })
     await expect(count).toBeVisible()
     expect(await reach(count)).toEqual([true, true, true, true])
+    const cpu = lounge.getByRole('button', { name: /^unavailable: / })
+    await expect(cpu).toBeVisible()
+    expect(await reach(cpu)).toEqual([true, true, true, true])
 
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.evaluate(() => localStorage.setItem('oonfee.columns.devices', JSON.stringify({ hidden: [], order: [], shown: ['bands'] })))

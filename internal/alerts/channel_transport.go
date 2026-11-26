@@ -344,7 +344,7 @@ var categoryWords = map[string]string{CategoryDevice: "Device", CategoryInternet
 
 // The condition names the Alerts screen uses.
 var conditionWords = map[string]string{"device_offline": "Device offline", "wan_latency": "High WAN latency",
-	"wan_loss": "WAN packet loss", MemoryUse: "High memory use", RoamRate: "Frequent roaming", SpeedBelowPlan: "Speed below plan",
+	"wan_loss": "WAN packet loss", MemoryUse: "High memory use", CPUUse: "High CPU use", RoamRate: "Frequent roaming", SpeedBelowPlan: "Speed below plan",
 	ClientOffline: "Client offline"}
 
 func wordOr(words map[string]string, key string) string {
@@ -373,7 +373,7 @@ func noticeValue(incident Incident) string {
 			return fmt.Sprintf("%.1f ms", v)
 		}
 		return fmt.Sprintf("%.0f ms", v)
-	case "wan_loss", MemoryUse:
+	case "wan_loss", MemoryUse, CPUUse:
 		return fmt.Sprintf("%.1f%%", v)
 	case RoamRate:
 		if v == 1 {

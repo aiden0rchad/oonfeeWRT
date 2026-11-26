@@ -38,6 +38,11 @@ const (
 // (telemetry sys_mem_pct) with a threshold in percent.
 const MemoryUse = "memory_use"
 
+// CPUUse compares a device's stored five-minute CPU share (telemetry
+// sys_cpu_pct, busy over total between /proc/stat readings) with a threshold
+// in percent. Evidence follows the memory rule exactly.
+const CPUUse = "cpu_use"
+
 // RoamRate counts the roams to or from one access point in the last hour of
 // its router log (RoamRateWindow), read from the retained association
 // history, against a threshold in roams. The hour must lie wholly inside one
@@ -103,6 +108,7 @@ var conditionClasses = map[string]struct{ category, urgency string }{
 	"wan_loss":       {CategoryInternet, UrgencyWarning},
 	SpeedBelowPlan:   {CategoryInternet, UrgencyWarning},
 	MemoryUse:        {CategorySystem, UrgencyWarning},
+	CPUUse:           {CategorySystem, UrgencyWarning},
 	RoamRate:         {CategoryWiFi, UrgencyWarning},
 	ClientOffline:    {CategoryClient, UrgencyWarning},
 }
@@ -202,10 +208,13 @@ func (c Config) Validate() error {
 		if c.Threshold <= 0 || c.Threshold > 100 {
 			return errors.New("WAN loss threshold must be greater than zero and at most 100 percent")
 		}
-	case MemoryUse:
+	case MemoryUse, CPUUse:
 		// A share is at most 100 % and the rule fires above the threshold,
 		// so 100 could never fire.
 		if c.Threshold <= 0 || c.Threshold >= 100 {
+			if c.Condition == CPUUse {
+				return errors.New("CPU threshold must be greater than zero and below 100 percent")
+			}
 			return errors.New("memory threshold must be greater than zero and below 100 percent")
 		}
 	case SpeedBelowPlan:
@@ -221,7 +230,7 @@ func (c Config) Validate() error {
 			return fmt.Errorf("roam threshold must be a whole number of roams from 1 to %d", RoamRateMax)
 		}
 	default:
-		return errors.New("condition must be device_offline, client_offline, wan_latency, wan_loss, memory_use, roam_rate, or speed_below_plan")
+		return errors.New("condition must be device_offline, client_offline, wan_latency, wan_loss, memory_use, cpu_use, roam_rate, or speed_below_plan")
 	}
 	return nil
 }
@@ -1504,7 +1513,7 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 		r.State, r.Reason = "disabled", "Rule is disabled"
 		return
 	}
-	percentOnly := r.Condition == "wan_loss" || r.Condition == MemoryUse
+	percentOnly := r.Condition == "wan_loss" || r.Condition == MemoryUse || r.Condition == CPUUse
 	offline := r.Condition == "device_offline" || r.Condition == ClientOffline
 	if offline && e.Value != 0 && e.Value != 1 || (percentOnly || r.Condition == SpeedBelowPlan || r.Condition == RoamRate) && (e.Value < 0 || percentOnly && e.Value > 100) {
 		e.Known, e.Reason = false, "The observed value is outside the condition's valid range"

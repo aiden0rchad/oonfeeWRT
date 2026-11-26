@@ -22,10 +22,13 @@ const CONDITIONS: Record<AlertCondition, { label: string; unit: string; remedy: 
   wan_latency: { label: 'High WAN latency', unit: 'ms', remedy: 'Check WAN utilization and wired latency. Compare Statistics with local gateway reachability before changing your ISP or QoS settings.' },
   wan_loss: { label: 'WAN packet loss', unit: '%', remedy: 'Check the WAN cable, modem and provider status. The probe target may also limit ICMP; packet loss is not a diagnosis on its own.' },
   memory_use: { label: 'High memory use', unit: '%', remedy: 'Compare the device’s memory trend in Statistics with recent changes: added packages, large block lists and many tracked connections all use memory. A restart frees memory only until the cause returns.' },
+  cpu_use: { label: 'High CPU use', unit: '%', remedy: 'Open the device on the Devices screen and look at its CPU chart on the Insights tab to see when it rose: a busy VPN, traffic shaping (SQM), a large block list reload or a package doing work in the background are common causes. Short peaks are normal; the rule only fires on a sustained average. If the device says CPU is unavailable because its access list refuses the read, open its Manage tab and use "Review or refresh controller access payload" ("Review or refresh read-only observation ACL" on a monitor-only device).' },
   roam_rate: { label: 'Frequent roaming', unit: 'roams', remedy: 'Open Reports → Roaming to see which clients and which access-point pairs the roams are between. Clients moving back and forth between two access points usually means their cells overlap at similar strength: compare channel and transmit power in Radios. A busy corridor also roams a lot, so a count is not a diagnosis on its own.' },
   speed_below_plan: { label: 'Speed below plan', unit: '%', remedy: 'Check that the controller uses the same internet connection as your network, then compare with the provider’s line status. A test run while the network is quiet is the fairest comparison. One result is not a diagnosis.' },
   client_offline: { label: 'Client offline', unit: '', remedy: 'Check the client’s power and its Wi-Fi or cable, then open it on the Clients screen to see when and where it was last seen. A client that sleeps or leaves on purpose also goes offline; raise the sustained time if that is normal for it.' },
 }
+/** A device-wide share that fires above its threshold, so 100 % could never fire. */
+const shareCondition = (condition: AlertCondition) => condition === 'memory_use' || condition === 'cpu_use'
 
 const DELIVERY: Record<AlertIncident['delivery_state'], string> = {
   not_configured: 'Not configured', pending: 'Pending', sent: 'Sent', failed: 'Failed', cooldown: 'In cooldown', cancelled: 'Cancelled',
@@ -102,7 +105,7 @@ const fromHost = (condition: AlertCondition) => condition === 'speed_below_plan'
 const observed = (condition: AlertCondition, value: number | null, missing: string, long = false): ReactNode =>
   isOffline(condition) ? ''
     : value == null ? <Unknown why={missing} />
-    : condition === 'wan_latency' ? latency(value) : condition === 'wan_loss' || condition === 'memory_use' ? percent(value, 1)
+    : condition === 'wan_latency' ? latency(value) : condition === 'wan_loss' || condition === 'memory_use' || condition === 'cpu_use' ? percent(value, 1)
     : condition === 'roam_rate' ? (long ? `${roams(value)} in an hour` : `${roams(value)}/h`)
     : condition === 'speed_below_plan' ? `${planPercent(value)} of plan` : ''
 /** The same value in a panel row, where a missing one is said inline rather than behind a small popover target (4.12). */
@@ -762,8 +765,9 @@ function RulePanel({
       return
     }
     if (!locked && !isOffline(draft.condition) && draft.condition !== 'speed_below_plan' && draft.condition !== 'roam_rate' && (!(draft.threshold > 0) ||
-      (draft.condition === 'memory_use' && draft.threshold >= 100) || (draft.condition === 'wan_loss' && draft.threshold > 100))) {
+      (shareCondition(draft.condition) && draft.threshold >= 100) || (draft.condition === 'wan_loss' && draft.threshold > 100))) {
       setError(draft.condition === 'memory_use' ? 'The memory threshold must be greater than zero and below 100%.'
+        : draft.condition === 'cpu_use' ? 'The CPU threshold must be greater than zero and below 100%.'
         : draft.condition === 'wan_loss' ? 'The loss threshold must be greater than zero and at most 100%.' : 'The latency threshold must be greater than zero.')
       return
     }
@@ -784,19 +788,23 @@ function RulePanel({
   const client = draft.condition === 'client_offline'
 
   const enabledBox = <label className="alerts-checkbox"><input type="checkbox" checked={draft.enabled} disabled={busy} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />Enable this rule</label>
-  // What the condition reads and when it awaits evidence, beside the threshold it qualifies.
+  // What the condition reads and when it awaits evidence, beside the threshold it qualifies; the threshold and
+  // sustained-time fields name it as their description.
+  const evidenceID = `${formID}-evidence`
   const evidenceHelp = speed
     ? <>
-      <p className="alerts-text">The latest completed Cloudflare test is compared with the plan it ran under, as a whole percentage rounded down: 79.6% is 79%, below an 80% threshold. The lower of download and upload decides; a direction the plan leaves empty is ignored. A test against the Owner’s own LibreSpeed server measures the path to that server, not the internet connection, so it is never used.</p>
+      <p className="alerts-text" id={evidenceID}>The latest completed Cloudflare test is compared with the plan it ran under, as a whole percentage rounded down: 79.6% is 79%, below an 80% threshold. The lower of download and upload decides; a direction the plan leaves empty is ignored. A test against the Owner’s own LibreSpeed server measures the path to that server, not the internet connection, so it is never used.</p>
       <details className="alerts-details">
         <summary>Which tests count?</summary>
         <p className="alerts-text">At each evaluation, about once a minute, the rule uses the latest completed test someone ran, so it says nothing about the line between tests. A failed or cancelled test is skipped and never opens or recovers an incident. 24 hours after the latest completed test the rule awaits evidence until someone runs another. After the plan changes, an earlier test is not compared with the new plan: the rule says so and waits for a new test.</p>
       </details>
     </>
-    : <p className="alerts-text">{client
+    : <p className="alerts-text" id={evidenceID}>{client
       ? 'Offline when no access point or router has a current sighting of this client, as the Clients screen counts online, while every one that last saw it can still be read. When one of them can’t be reached, the controller can’t tell whether the client is online: no new incident opens, and an open one stays open. A phone that leaves Wi-Fi while asleep is offline until it rejoins, so keep the sustained time longer than its sleep.'
       : draft.condition === 'memory_use'
       ? 'The device’s stored memory share, averaged over five minutes. Only the newest complete reading from the last ten minutes counts; a missing, old or invalid reading leaves the rule awaiting evidence.'
+      : draft.condition === 'cpu_use'
+      ? 'The device’s stored CPU share (busy over total across all cores), averaged over five minutes. The rule fires when the newest complete five-minute average stays above the threshold (greater than 0% and below 100%) for the whole sustained time; only a reading from the last ten minutes counts. A router that does not allow the /proc/stat read, or has just restarted, has no reading, so the rule awaits evidence rather than reading 0%.'
       : roaming
         ? 'Roams to or from this access point in the last hour, counted from the retained association history. A roam is logged by the access point the client joins, so every Wi-Fi router’s log must have been read without a break for that hour, and this access point must log Wi-Fi associations (hostapd), or the rule awaits evidence. A wired router therefore never fires, and a gap, a stale read, a router removed within the hour or history removed by retention never opens or recovers an incident.'
       : draft.condition === 'device_offline'
@@ -827,7 +835,7 @@ function RulePanel({
           setDraft({
             ...draft,
             condition: next,
-            threshold: next === 'device_offline' ? 0 : next === 'wan_latency' ? 100 : toSpeed ? 80 : next === 'memory_use' ? 90 : next === 'roam_rate' ? 30 : 5,
+            threshold: next === 'device_offline' ? 0 : next === 'wan_latency' ? 100 : toSpeed ? 80 : shareCondition(next) ? 90 : next === 'roam_rate' ? 30 : 5,
             // A below-plan rule has no device and no hold; a device rule needs both.
             device_id: toSpeed ? 0 : draft.device_id || (devices[0]?.id ?? 0),
             hold_seconds: toSpeed ? 0 : draft.hold_seconds || 300,
@@ -846,16 +854,17 @@ function RulePanel({
           <option value="" disabled>Select a device</option>{devices.map((device) => <option key={device.id} value={device.id}>{device.name || device.host}</option>)}
         </select></label>}
       {speed
-        ? <Field label="Below (whole % of plan)" type="number" required min="1" max="100" step="1"
+        ? <Field label="Below (whole % of plan)" type="number" required min="1" max="100" step="1" aria-describedby={evidenceID}
           value={draft.threshold} onChange={(event) => setDraft({ ...draft, threshold: Number(event.target.value) })} />
         : roaming
-          ? <Field label="Above (roams in an hour)" type="number" required min="1" max="100000" step="1"
+          ? <Field label="Above (roams in an hour)" type="number" required min="1" max="100000" step="1" aria-describedby={evidenceID}
             value={draft.threshold} onChange={(event) => setDraft({ ...draft, threshold: Number(event.target.value) })} />
-          : !isOffline(draft.condition) && <Field label={draft.condition === 'memory_use' ? 'Above (% average over five minutes)' : `Above (${condition.unit})`}
-            type="number" required min="0" max={draft.condition === 'wan_loss' || draft.condition === 'memory_use' ? 100 : 60000} step="any"
+          : !isOffline(draft.condition) && <Field label={shareCondition(draft.condition) ? 'Above (% average over five minutes)' : `Above (${condition.unit})`}
+            type="number" required min="0" max={draft.condition === 'wan_loss' || shareCondition(draft.condition) ? 100 : 60000} step="any"
+            aria-describedby={evidenceID}
             value={draft.threshold} onChange={(event) => setDraft({ ...draft, threshold: Number(event.target.value) })} />}
       {evidenceHelp}
-      {!speed && <Field label="Sustained for (minutes)" type="number" required min="1" max="1440" step="1" value={draft.hold_seconds / 60}
+      {!speed && <Field label="Sustained for (minutes)" type="number" required min="1" max="1440" step="1" aria-describedby={evidenceID} value={draft.hold_seconds / 60}
         onChange={(event) => setDraft({ ...draft, hold_seconds: Number(event.target.value) * 60 })} />}
       <Field label="Notification cooldown (minutes)" type="number" required min="1" max="10080" step="1" value={draft.cooldown_seconds / 60}
         onChange={(event) => setDraft({ ...draft, cooldown_seconds: Number(event.target.value) * 60 })} />

@@ -1078,7 +1078,7 @@ func TestRefreshAccessForcesFreshLoginAndSlowSourceRetryAfterACLRefresh(t *testi
 	if !c.RefreshAccess(1) {
 		t.Fatal("registered device was not invalidated")
 	}
-	got, err := p.dial(context.Background(), p.target)
+	got, err := p.dial(context.Background(), p.target, p.cpuGen)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2388,7 +2388,7 @@ func TestAPsFreshComesFromTheAnswerNotTheIntent(t *testing.T) {
 	c := New(newRecorder(), fastOptions())
 	c.Add(Target{DeviceID: 1, MAC: "aa", Name: "d", Connect: mockConnect(t)})
 	p := c.pollers[1]
-	client, err := p.dial(ctx, p.target)
+	client, err := p.dial(ctx, p.target, p.cpuGen)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

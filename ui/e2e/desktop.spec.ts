@@ -717,7 +717,8 @@ test('an arriving controller update waits for an existing editor and Escape clos
   await page.goto('/devices')
 
   const device = page.locator('tr[data-row]', { hasText: 'Gateway' })
-  await device.click()
+  // The name: since Phase 26 a row can hold CPU reason triggers, and a click on one opens its note, not the panel.
+  await device.locator('.device-face-name').click()
   const editor = page.getByRole('dialog', { name: 'Gateway' })
   const editorHeading = editor.getByRole('heading', { name: 'Gateway' })
   await expect(editor).toBeVisible()

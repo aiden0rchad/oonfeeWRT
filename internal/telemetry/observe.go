@@ -110,6 +110,9 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 		gauge(KindMemUsed, "", float64(used))
 		gauge(KindMemPct, "", float64(used)*100/float64(snap.Memory.Total))
 	}
+	if pct, ok := snap.CPU.Measured(); ok {
+		gauge(KindCPUPct, "", pct)
+	}
 	observeWAN()
 
 	for name, iface := range snap.Interfaces {

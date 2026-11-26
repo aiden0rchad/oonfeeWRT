@@ -150,24 +150,32 @@ export const clients: Client[] = [...namedClients, ...generatedClients].map((cli
   return { ...rest, band_unknown: 'incomplete_read' as const }
 })
 
+/** The demo device whose access list predates the /proc/stat grant (the Lounge access point). */
+const CPU_REFUSED = 3
+
 /** What each device's newest successful poll measured, relative to the demo clock. The Workspace access point has no memory
  *  total, the Lounge access point could not count its stations (so it has no split by band either), the offline switch's
  *  values are the older ones it last reported, and the paused access point's are from its last poll before the pause.
- *  Demo radio0 is 5 GHz and radio1 2.4 GHz. */
+ *  Demo radio0 is 5 GHz and radio1 2.4 GHz. CPU: the Lounge access point is on an older access list that does not grant
+ *  /proc/stat (unavailable), the Workspace access point has just restarted (first reading only), the rest are measured. */
 function demoVitals(id: number, functions: NonNullable<Device['functions']>): DeviceVitals {
   const online = clients.filter((client) => client.online && client.device_id === id)
   const on = (band: string) => online.filter((client) => client.band === band).length
   const split: RadioClientCount[] = [{ radio_key: 'radio0', band: '5g', clients: on('5g') }, { radio_key: 'radio1', band: '2g', clients: on('2g') }]
   const uptime = (12 + id * 3) * day + id * 1800
+  const cpu = (pct: number) => ({ cpu_pct: pct, cpu_state: 'measured' as const })
   switch (id) {
-    case 1: return { as_of: demoSeconds - 20, uptime_s: 41 * day + 5 * 3600, load1: 0.42, mem_pct: 38, clients: 0, radio_clients: [] }
-    case 2: return { as_of: demoSeconds - 35, uptime_s: uptime, load1: 0.18, mem_pct: null, clients: online.length, radio_clients: split }
-    case 3: return { as_of: demoSeconds - 50, uptime_s: uptime, load1: 0.09, mem_pct: 47, clients: null, radio_clients: null }
-    case LAB: return { as_of: demoSeconds - offlineFor, uptime_s: 6 * day + 1800, load1: 0.03, mem_pct: 31, clients: 0, radio_clients: [] }
-    case GALLERY: return { as_of: demoPausedAt, uptime_s: 9 * day, load1: 0.11, mem_pct: 44, clients: 0, radio_clients: split.map((radio) => ({ ...radio, clients: 0 })) }
+    case 1: return { as_of: demoSeconds - 20, uptime_s: 41 * day + 5 * 3600, load1: 0.42, mem_pct: 38, ...cpu(23), clients: 0, radio_clients: [] }
+    case 2: return { as_of: demoSeconds - 35, uptime_s: 95, load1: 0.18, mem_pct: null, cpu_state: 'settling',
+      cpu_reason: 'the router restarted since the last reading; CPU use follows on the next poll', clients: online.length, radio_clients: split }
+    case CPU_REFUSED: return { as_of: demoSeconds - 50, uptime_s: uptime, load1: 0.09, mem_pct: 47, cpu_state: 'unavailable',
+      cpu_reason: 'the router’s access list does not let the controller read /proc/stat; refreshing controller access on this device installs the current list, which grants it',
+      clients: null, radio_clients: null }
+    case LAB: return { as_of: demoSeconds - offlineFor, uptime_s: 6 * day + 1800, load1: 0.03, mem_pct: 31, ...cpu(4), clients: 0, radio_clients: [] }
+    case GALLERY: return { as_of: demoPausedAt, uptime_s: 9 * day, load1: 0.11, mem_pct: 44, ...cpu(7), clients: 0, radio_clients: split.map((radio) => ({ ...radio, clients: 0 })) }
     default: return functions.includes('ap')
-      ? { as_of: demoSeconds - 15 - id * 4, uptime_s: uptime, load1: Math.round((.08 + online.length * .02) * 100) / 100, mem_pct: 36 + id * 2, clients: online.length, radio_clients: split }
-      : { as_of: demoSeconds - 15 - id * 4, uptime_s: uptime, load1: 0.05 + id / 100, mem_pct: 22 + id, clients: 0, radio_clients: [] }
+      ? { as_of: demoSeconds - 15 - id * 4, uptime_s: uptime, load1: Math.round((.08 + online.length * .02) * 100) / 100, mem_pct: 36 + id * 2, ...cpu(Math.min(96, 6 + online.length * 2 + (id === WORKSHOP ? 86 : 0))), clients: online.length, radio_clients: split }
+      : { as_of: demoSeconds - 15 - id * 4, uptime_s: uptime, load1: 0.05 + id / 100, mem_pct: 22 + id, ...cpu(3 + id % 5), clients: 0, radio_clients: [] }
   }
 }
 
@@ -192,7 +200,7 @@ export function assertRange(from: number, to: number, unit = 1) {
 
 const metricKinds = new Set([
   'iface_rx_bps', 'iface_tx_bps', 'site_wan_latency_ms', 'site_wan_loss_pct', 'site_wan_up',
-  'sys_load1', 'sys_mem_pct', 'radio_utilization_pct', 'radio_interference_pct',
+  'sys_load1', 'sys_mem_pct', 'sys_cpu_pct', 'radio_utilization_pct', 'radio_interference_pct',
   'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm', 'radio_clients',
 ])
 
@@ -228,6 +236,7 @@ function metricValue(kind: string, ts: number, id: number, key = '') {
     case 'site_wan_up': return 1
     case 'sys_load1': return .25 + rush * .35 + wave * .12
     case 'sys_mem_pct': return 30 + (id % 7) * 4 + rush * 7 + wave * 2
+    case 'sys_cpu_pct': return Math.min(97, (6 + (id % 5) * 2 + rush * 14 + wave * 3) * (id === 1 ? 1.6 : 1))
     case 'radio_utilization_pct': return (14 + (id % 5) * 3 + rush * 15 + wave * 4) * busy
     case 'radio_interference_pct': return 3.5 + rush * 2 + wave
     case 'radio_retry_delta_pct': return (2.5 + rush * 3 + wave) * (id === GARDEN || id === WORKSHOP ? 1.8 : 1)
@@ -247,6 +256,9 @@ function metricValue(kind: string, ts: number, id: number, key = '') {
 export function series(kind: string, deviceID: number, key: string, from: number, to: number): Series {
   assertRange(from, to)
   if (!devices.some((device) => device.id === deviceID) || !metricKinds.has(kind)) throw new Error('Unknown demo series source.')
+  // The Lounge access point's access list refuses /proc/stat: a CPU chart asked for it gets no points, as the
+  // controller answers for a kind it never stored, rather than a figure.
+  if (kind === 'sys_cpu_pct' && deviceID === CPU_REFUSED) return { device_id: deviceID, kind, key, resolution: to - from > 7 * day ? '1h' : '5m', points: [] }
   const keys = catalog(deviceID).series[kind]
   if (!keys?.includes(key)) throw new Error('Unknown demo series key.')
   const hourly = to - from > 7 * day
@@ -278,6 +290,7 @@ function reportFigure(kind: string, deviceID: number, key: string, from: number,
   for (let ts = start; ts + step <= end; ts += step) {
     if (Math.floor(ts / step) % 211 === 0) continue
     if (ts + step > silentFrom(deviceID)) continue
+    if (kind === 'sys_cpu_pct' && deviceID === CPU_REFUSED) continue
     const cnt = step === 3600 ? 60 : 5
     const avg = kind === 'poll_round_trip_ms' ? 38 + deviceID * 9 + Math.sin(ts / 3600 + deviceID) * 6 : metricValue(kind, ts, deviceID, key)
     observed++
@@ -314,6 +327,7 @@ export function routerReport(from: number, to: number): RouterReport {
           interval_seconds: window, polls, answered: polls - silent * 5, silent: step === window ? silent : null },
         poll_round_trip_ms: reportFigure('poll_round_trip_ms', device.id, '', since, to, step),
         memory_pct: reportFigure('sys_mem_pct', device.id, '', from, to, step),
+        cpu_pct: reportFigure('sys_cpu_pct', device.id, '', from, to, step),
         interfaces: catalog(device.id).series.iface_rx_bps.map((key) => ({ key,
           rx_bps: reportFigure('iface_rx_bps', device.id, key, from, to, step), tx_bps: reportFigure('iface_tx_bps', device.id, key, from, to, step) })),
       }
@@ -425,6 +439,8 @@ export function catalog(id: number): { series: Record<string, string[]> } {
   return { series: {
     iface_rx_bps: ifaces, iface_tx_bps: ifaces,
     sys_load1: [''], sys_mem_pct: [''],
+    // The Lounge access point's access list refuses /proc/stat, so it has never stored a CPU series.
+    ...(id === CPU_REFUSED ? {} : { sys_cpu_pct: [''] }),
     ...(id === 1 ? { site_wan_latency_ms: [''], site_wan_loss_pct: [''], site_wan_up: [''] } : {}),
     ...(radio ? Object.fromEntries(['radio_utilization_pct', 'radio_interference_pct', 'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm', 'radio_clients'].map((kind) => [kind, ['radio0', 'radio1']])) : {}),
   } }
@@ -1094,6 +1110,12 @@ export const alerts: AlertResponse = {
       state: 'clear', since: null, value: Math.round(metricValue('sys_mem_pct', demoSeconds - 300, 1) * 10) / 10, observed_at: demoSeconds, reason: clearReason },
     { id: 9, name: 'Workshop memory', condition: 'memory_use', category: 'system', urgency: 'warning', device_id: WORKSHOP, threshold: 85, hold_seconds: 900, cooldown_seconds: 3600, enabled: false,
       state: 'disabled', since: null, value: null, observed_at: null, reason: 'Rule is disabled' },
+    { id: 10, name: 'Gateway CPU', condition: 'cpu_use', category: 'system', urgency: 'warning', device_id: 1, threshold: 85, hold_seconds: 900, cooldown_seconds: 3600, enabled: true,
+      state: 'clear', since: null, value: Math.round(metricValue('sys_cpu_pct', demoSeconds - 300, 1) * 10) / 10, observed_at: demoSeconds, reason: clearReason },
+    // A refused /proc/stat read stores nothing, so the rule waits: never a 0 % that reads as clear.
+    { id: 11, name: 'Lounge CPU', condition: 'cpu_use', category: 'system', urgency: 'warning', device_id: CPU_REFUSED, threshold: 85, hold_seconds: 900, cooldown_seconds: 3600, enabled: true,
+      state: 'unknown', since: null, value: null, observed_at: null,
+      reason: 'No fresh, valid five-minute CPU reading is stored for this device (the router may not allow the read, or has just restarted); existing incidents are not resolved' },
     { id: 6, name: 'Lounge roaming', condition: 'roam_rate', category: 'wifi', urgency: 'warning', device_id: 3, threshold: 30, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
       state: 'clear', since: null, value: 2, observed_at: demoSeconds, reason: clearReason },
   ],

@@ -71,6 +71,11 @@ type deviceView struct {
 // apply that changed the radios and a pause withdraw Clients and RadioClients,
 // which describe now rather than that poll.
 //
+// CPU is that poll's CPU reading: a figure only when it was compared with
+// the previous poll's reading, otherwise why there is none (settling after a
+// first reading, a restart, a counter reset or a gap; unavailable when the
+// read was refused, missing or unreadable). Never a 0 standing for "none".
+//
 // RadioClientsUntil is when RadioClients stops being current: the earliest
 // expiry of the inventory entries it rests on (Snapshot.RadioClientsUntil),
 // the same deadline a client's band carries. Zero means it rests on none.
@@ -79,6 +84,7 @@ type DeviceVitals struct {
 	UptimeSeconds     *int64
 	Load1             *float64
 	MemPct            *float64
+	CPU               collector.CPUReading
 	Clients           *int
 	RadioClients      []collector.RadioClients
 	RadioClientsUntil time.Time
@@ -90,7 +96,14 @@ type deviceVitals struct {
 	UptimeS *int64   `json:"uptime_s"`
 	Load1   *float64 `json:"load1"`
 	MemPct  *float64 `json:"mem_pct"`
-	Clients *int     `json:"clients"`
+	// CPUPct is present only when CPUState is "measured". CPUState is
+	// "measured", "settling" or "unavailable", and CPUReason says why for
+	// the last two. A poll that did not read CPU, and a controller that
+	// predates CPU, send none of the three: the load average stands in.
+	CPUPct    *float64 `json:"cpu_pct,omitempty"`
+	CPUState  string   `json:"cpu_state,omitempty"`
+	CPUReason string   `json:"cpu_reason,omitempty"`
+	Clients   *int     `json:"clients"`
 	// RadioClients is null when unknown and [] for a device with no BSS.
 	RadioClients []radioClientsView `json:"radio_clients"`
 }
@@ -177,7 +190,11 @@ func (s *Server) viewDevice(d *store.Device, now time.Time) deviceView {
 		v.Quiesced = s.Fleet.Quiesced(d.ID)
 		if vitals, ok := s.Fleet.Vitals(d.ID); ok {
 			v.Vitals = &deviceVitals{AsOf: vitals.At.Unix(), UptimeS: vitals.UptimeSeconds,
-				Load1: vitals.Load1, MemPct: vitals.MemPct, Clients: vitals.Clients}
+				Load1: vitals.Load1, MemPct: vitals.MemPct, Clients: vitals.Clients,
+				CPUState: string(vitals.CPU.State), CPUReason: vitals.CPU.Reason}
+			if pct, ok := vitals.CPU.Measured(); ok {
+				v.Vitals.CPUPct = &pct
+			}
 			// A split whose radio mapping expired between polls is no longer
 			// an answer: the next poll may find the interfaces moved.
 			current := vitals.RadioClientsUntil.IsZero() || now.Before(vitals.RadioClientsUntil)
@@ -519,7 +536,7 @@ func (s *Server) handleDeviceSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kinds := []telemetry.Kind{
-		telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct,
+		telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct, telemetry.KindCPUPct,
 		telemetry.KindIfaceRx, telemetry.KindIfaceTx,
 		telemetry.KindAPClients, telemetry.KindDeviceClients, telemetry.KindAPAirtime, telemetry.KindChanBusy,
 		telemetry.KindStaRSSI, telemetry.KindStaRx, telemetry.KindStaTx,
@@ -586,7 +603,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 
 func knownKind(k string) bool {
 	switch telemetry.Kind(k) {
-	case telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct,
+	case telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct, telemetry.KindCPUPct,
 		telemetry.KindIfaceRx, telemetry.KindIfaceTx,
 		telemetry.KindAPClients, telemetry.KindDeviceClients, telemetry.KindAPAirtime, telemetry.KindChanBusy,
 		telemetry.KindStaRSSI, telemetry.KindStaRx, telemetry.KindStaTx,
@@ -783,6 +800,11 @@ func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
 	// needs a store read, and one that fails must not leave it polled.
 	if *req.Paused && s.Park != nil {
 		s.Park(id)
+	}
+	if changed && s.Hub != nil {
+		// Other sessions' inventories still show the last poll's figures as
+		// current; tell them to re-read the list.
+		s.Hub.Broadcast(map[string]any{"type": "fleet.changed", "device_id": id})
 	}
 	// Re-register whether or not this request changed the row: the daemon reads
 	// the stored pause, so this also repairs a poller left by a lost race.

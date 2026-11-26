@@ -347,7 +347,8 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 		_, gateway = s.dashboardGatewayTopology(ctx, devices, now)
 		wan = s.dashboardWANTelemetry(ctx, gateway, now)
 	}
-	memory, memoryErr := s.memoryReadings(ctx, rules, now)
+	memory, memoryErr := s.shareReadings(ctx, rules, alerts.MemoryUse, telemetry.KindMemPct, now)
+	cpu, cpuErr := s.shareReadings(ctx, rules, alerts.CPUUse, telemetry.KindCPUPct, now)
 	roams, roamErr := s.roamRates(ctx, rules)
 	var speed *alerts.Evidence
 	names := s.clientNames(ctx, followed)
@@ -436,6 +437,22 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 			// the moment before the next one is published breaks nothing.
 			evidence.Known, evidence.Value, evidence.ObservedAt = true, reading.value, reading.asOf/1000
 			evidence.MaxGap, evidence.MaxAge = 300, int64(dashboardWANFreshness/time.Second)
+		case alerts.CPUUse:
+			if cpuErr != nil {
+				evidence.Reason = "Stored CPU readings could not be read; existing incidents are not resolved"
+				break
+			}
+			reading, ok := cpu[device.ID]
+			if !ok {
+				// A router whose /proc/stat read is refused or missing, or that
+				// only took a first reading after a restart, stores nothing for
+				// the bucket: unknown, never a 0 % that would resolve a rule.
+				evidence.Reason = "No fresh, valid five-minute CPU reading is stored for this device (the router may not allow the read, or has just restarted); existing incidents are not resolved"
+				break
+			}
+			// Exactly the memory rule's evidence (above).
+			evidence.Known, evidence.Value, evidence.ObservedAt = true, reading.value, reading.asOf/1000
+			evidence.MaxGap, evidence.MaxAge = 300, int64(dashboardWANFreshness/time.Second)
 		case alerts.RoamRate:
 			evidence.Reason, evidence.Known, evidence.Value, evidence.ObservedAt = roamRateEvidence(roams, roamErr, device.ID, byID)
 			// The router log is read about once a minute. A log read more
@@ -505,25 +522,26 @@ func roamRateEvidence(rates store.RoamEvidence, err error, deviceID int64,
 	return "", true, float64(rates.Roams[deviceID]), rates.EndMS / 1000
 }
 
-type memoryReading struct {
+type shareReading struct {
 	value float64
 	asOf  int64 // Unix milliseconds: the end of the bucket.
 }
 
-// memoryReadings is the newest complete five-minute sys_mem_pct bucket of
-// each device a memory_use rule targets that ended at most
+// shareReadings is the newest complete five-minute bucket of a device-wide
+// percentage (sys_mem_pct for memory_use, sys_cpu_pct for cpu_use) for each
+// device a rule of that condition targets, ended at most
 // dashboardWANFreshness ago (the WAN rule). The newest bucket is chosen
 // first and only then checked: when it holds no samples or no valid share,
 // the device is absent rather than answered by an older bucket, and absence
-// leaves its rules unknown. One store query serves every rule.
-func (s *Server) memoryReadings(ctx context.Context, rules []alerts.RuleRecord, now time.Time) (map[int64]memoryReading, error) {
+// leaves its rules unknown. One store query serves every rule of the condition.
+func (s *Server) shareReadings(ctx context.Context, rules []alerts.RuleRecord, condition string, kind telemetry.Kind, now time.Time) (map[int64]shareReading, error) {
 	var ids []int64
 	for _, rule := range rules {
-		if rule.Condition == alerts.MemoryUse && !slices.Contains(ids, rule.DeviceID) {
+		if rule.Condition == condition && !slices.Contains(ids, rule.DeviceID) {
 			ids = append(ids, rule.DeviceID)
 		}
 	}
-	out := map[int64]memoryReading{}
+	out := map[int64]shareReading{}
 	if len(ids) == 0 {
 		return out, nil
 	}
@@ -532,7 +550,7 @@ func (s *Server) memoryReadings(ctx context.Context, rules []alerts.RuleRecord, 
 	from := to.Add(-dashboardWANFreshness - telemetry.DefaultWindow)
 	key := ""
 	rows, _, bucketMS, err := s.Store.QueryObservabilityRollups(ctx, store.ObservabilityRollupQuery{
-		DeviceIDs: ids, Kinds: []string{string(telemetry.KindMemPct)}, Key: &key,
+		DeviceIDs: ids, Kinds: []string{string(kind)}, Key: &key,
 		From: from.UnixMilli(), To: to.UnixMilli(),
 	})
 	if err != nil {
@@ -544,7 +562,7 @@ func (s *Server) memoryReadings(ctx context.Context, rules []alerts.RuleRecord, 
 	newest := map[int64]store.ObservabilityRollup{}
 	for _, row := range rows {
 		age := now.UnixMilli() - (row.TS + bucketMS)
-		if row.Kind != string(telemetry.KindMemPct) || row.Key != "" || row.TS%bucketMS != 0 || age < 0 || age > dashboardWANFreshness.Milliseconds() {
+		if row.Kind != string(kind) || row.Key != "" || row.TS%bucketMS != 0 || age < 0 || age > dashboardWANFreshness.Milliseconds() {
 			continue
 		}
 		if prior, ok := newest[row.DeviceID]; !ok || row.TS > prior.TS {
@@ -555,7 +573,7 @@ func (s *Server) memoryReadings(ctx context.Context, rules []alerts.RuleRecord, 
 		if row.Cnt <= 0 || math.IsNaN(row.Avg) || math.IsInf(row.Avg, 0) || row.Avg < 0 || row.Avg > 100 {
 			continue
 		}
-		out[id] = memoryReading{value: row.Avg, asOf: row.TS + bucketMS}
+		out[id] = shareReading{value: row.Avg, asOf: row.TS + bucketMS}
 	}
 	return out, nil
 }

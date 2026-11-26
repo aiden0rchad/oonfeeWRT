@@ -39,10 +39,12 @@ import hashlib
 import http.server
 import ipaddress
 import json
+import math
 import secrets
 import socketserver
 import threading
 import time
+import uuid
 
 PASSWORD = "good"
 
@@ -220,6 +222,56 @@ held_waiting = {}
 # session on its first local_info (answering -32002, as rpcd does for a dead
 # session) and then behaves as "present". See USTEER_LOCAL.
 usteer = {"mode": "absent"}
+
+# /proc/stat and system.info uptime share one clock, as on a router: uptime
+# advances with wall time from `boot`, and the CPU counters are jiffies (USER_HZ
+# 100) accumulated since `epoch`, which is `boot` except after `wrap`, when the
+# counters restart while uptime carries on. The WRT3200ACM this mock follows is
+# dual-core. Each core's busy share wanders a little around its base so a
+# chart is not a flat line; the counters stay monotonic because the share is
+# always positive and the counters are its integral.
+#   mode: present | missing (no such file, status 4) | denied (rpcd's path
+#   ACL refusal, status 6) | garbage (answers, but not counters)
+PROCSTAT_START = time.time() - 400000
+PROCSTAT_DEFAULT = {"mode": "present", "cores": 2, "busy": [0.12, 0.31],
+                    "boot": PROCSTAT_START, "epoch": PROCSTAT_START,
+                    "boot_id": True}
+procstat = copy.deepcopy(PROCSTAT_DEFAULT)
+
+
+def proc_uptime():
+    return int(time.time() - procstat["boot"])
+
+
+def proc_boot_id():
+    # The kernel's boot ID: one per boot, so a mock reboot changes it.
+    return str(uuid.uuid5(uuid.NAMESPACE_OID, "mock-boot-%.6f" % procstat["boot"]))
+
+
+def proc_stat_text():
+    now = time.time()
+    t = now - procstat["epoch"]
+    hz = 100
+    rows = []
+    for i in range(procstat["cores"]):
+        base = procstat["busy"][i % len(procstat["busy"])]
+        period = 97.0 + 31 * i
+        busy_s = base * t + 0.04 * period * (1 - math.cos(t / period))
+        busy = int(busy_s * hz)
+        idle_all = max(int(t * hz) - busy, 0)
+        iowait = idle_all // 100
+        user = busy * 6 // 10
+        system = busy * 3 // 10
+        softirq = busy - user - system
+        rows.append([user, 0, system, idle_all - iowait, iowait, 0, softirq, 0, 0, 0])
+    total = [sum(col) for col in zip(*rows)] if rows else [0] * 10
+    out = "cpu  " + " ".join(str(v) for v in total) + "\n"
+    for i, row in enumerate(rows):
+        out += f"cpu{i} " + " ".join(str(v) for v in row) + "\n"
+    out += f"intr 0\nctxt 0\nbtime {int(procstat['boot'])}\nprocesses 1\n"
+    return out
+
+
 rollback = {}        # {"snapshot", "staged_snapshot", "owner", "deadline"}
 survey_calls = 0     # drives the reproduced mwlwifi survey-noise instability
 info_calls = 0       # ditto for iwinfo.info, which is just as unstable
@@ -584,6 +636,8 @@ def reset_fixture(sid):
         reject_logins.clear()
         acl_gaps.clear()
         usteer["mode"] = "absent"
+        procstat.clear()
+        procstat.update(copy.deepcopy(PROCSTAT_DEFAULT))
         distinct_bss["on"] = False
         distinct_bss["ids"].clear()
         for gate in held_calls.values():
@@ -1195,7 +1249,7 @@ def handle_one(req):
     if obj == "system" and meth == "board":
         return ok(rid, copy.deepcopy(board))
     if obj == "system" and meth == "info":
-        return ok(rid, {"uptime": 400000, "load": [8000, 9000, 8500],
+        return ok(rid, {"uptime": proc_uptime(), "load": [8000, 9000, 8500],
                         "memory": {"total": 536870912, "free": 340000000,
                                    "buffered": 20000000, "cached": 60000000}})
 
@@ -1205,9 +1259,20 @@ def handle_one(req):
         if meth == "read":
             requested_path = args.get("path", "")
             if requested_path == "/proc/stat":
-                t = int(time.time() * 100)
-                return ok(rid, {"data": f"cpu  {t % 100000} 0 {t % 50000} "
-                                        f"{t % 900000} 0 0 0 0\n"})
+                mode = procstat["mode"]
+                if mode == "missing":
+                    return err(rid, 4)
+                if mode == "denied":
+                    # rpcd's file plugin checks the path against the session's
+                    # "file" ACL scope and answers PERMISSION_DENIED itself.
+                    return err(rid, 6)
+                if mode == "garbage":
+                    return ok(rid, {"data": "cpu  twelve\n"})
+                return ok(rid, {"data": proc_stat_text()})
+            if requested_path == "/proc/sys/kernel/random/boot_id":
+                if not procstat.get("boot_id", True):
+                    return err(rid, 4)
+                return ok(rid, {"data": proc_boot_id() + "\n"})
             if requested_path == DNSMASQ_RUNTIME_CONFIG:
                 return ok(rid, {"data": dnsmasq_runtime_config()})
             prefix, suffix = "/sys/class/net/", "/brport/isolated"
@@ -1277,6 +1342,32 @@ def handle_one(req):
             return err(rid, 2)
         usteer["mode"] = mode
         return ok(rid, {"mode": mode})
+    if obj == "__test" and meth == "set_procstat":
+        # mode as above; cores; busy (per-core base shares); reboot (uptime,
+        # counters and boot ID start again); wrap (counters start again,
+        # uptime does not); boot_id (false: the boot ID file is missing);
+        # defaults (everything back as the mock started).
+        mode = args.get("mode", procstat["mode"])
+        if mode not in ("present", "missing", "denied", "garbage"):
+            return err(rid, 2)
+        with lock:
+            if args.get("defaults"):
+                procstat.clear()
+                procstat.update(copy.deepcopy(PROCSTAT_DEFAULT))
+            procstat["mode"] = mode
+            if isinstance(args.get("cores"), int) and 1 <= args["cores"] <= 64:
+                procstat["cores"] = args["cores"]
+            if isinstance(args.get("busy"), list) and args["busy"]:
+                procstat["busy"] = [min(max(float(b), 0.001), 0.95) for b in args["busy"]]
+            now = time.time()
+            if args.get("reboot"):
+                procstat["boot"] = procstat["epoch"] = now - 30
+            if args.get("wrap"):
+                procstat["epoch"] = now
+            if isinstance(args.get("boot_id"), bool):
+                procstat["boot_id"] = args["boot_id"]
+        return ok(rid, {"mode": procstat["mode"], "cores": procstat["cores"],
+                        "uptime": proc_uptime()})
     if obj == "__test" and meth == "hold":
         held_calls[(args.get("object"), args.get("method"))] = threading.Event()
         return ok(rid, {})

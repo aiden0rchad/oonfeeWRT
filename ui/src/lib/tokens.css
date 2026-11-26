@@ -360,9 +360,10 @@ table .unknown-value-trigger {
  * Grid cells clip to their one-line box, so a cell holding the trigger lets it
  * overflow: the target may reach over the row's padding into its neighbours'
  * margins, the dash itself still sits on the line. The same holds for a
- * trigger inside a wrapper: a phone row's "— clients" fact, and the "Band
- * unknown" label inside a device's per-band split (whose column is never
- * narrower than the split, so nothing needs the ellipsis). */
+ * trigger inside a wrapper: a phone row's "— clients" fact and its CPU state
+ * word, a desktop CPU cell's state word, and the "Band unknown" label inside
+ * a device's per-band split (whose column is never narrower than the split,
+ * so nothing needs the ellipsis). */
 @media (pointer: coarse) {
   .unknown-value-trigger::before {
     width: 44px;
@@ -372,6 +373,8 @@ table .unknown-value-trigger {
   .dg-cell:has(> .unknown-value),
   td:has(> .dg-cell > .unknown-fact),
   .dg-cell:has(.unknown-fact),
+  .dg-table td:has(.unknown-value-trigger),
+  .dg-cell:has(.unknown-value-trigger),
   td:has(.band-counts .unknown-value),
   .dg-cell:has(.band-counts .unknown-value) { overflow: visible; }
   .unknown-value-trigger { z-index: 1; }

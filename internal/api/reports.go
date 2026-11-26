@@ -81,6 +81,10 @@ type routerReportRow struct {
 	Availability reportAvailability `json:"availability"`
 	RoundTrip    reportFigure       `json:"poll_round_trip_ms"`
 	Memory       reportFigure       `json:"memory_pct"`
+	// CPU is busy over total from /proc/stat; a poll that only took its
+	// first reading (after a restart, a counter reset or a gap) adds
+	// nothing, so such a bucket is unobserved rather than 0 %.
+	CPU reportFigure `json:"cpu_pct"`
 	// Interfaces are reported one by one and never summed: a bridge and its
 	// members carry the same bytes.
 	Interfaces []reportInterface `json:"interfaces"`
@@ -143,7 +147,7 @@ func (s *Server) handleRouterReport(w http.ResponseWriter, r *http.Request) {
 
 	kinds := []string{
 		string(telemetry.KindPollAnswered), string(telemetry.KindPollWindowAnswered), string(telemetry.KindPollRoundTrip),
-		string(telemetry.KindMemPct), string(telemetry.KindIfaceRx), string(telemetry.KindIfaceTx),
+		string(telemetry.KindMemPct), string(telemetry.KindCPUPct), string(telemetry.KindIfaceRx), string(telemetry.KindIfaceTx),
 	}
 	byDevice := map[int64][]store.ObservabilityRollup{}
 	for chunkStart := 0; chunkStart < len(adopted); chunkStart += 512 {
@@ -180,7 +184,7 @@ func (s *Server) handleRouterReport(w http.ResponseWriter, r *http.Request) {
 			pollSince = max(since, first/step*step)
 			pollWindowSince = max(start, *dev.AdoptedAt/pollWindowSeconds*pollWindowSeconds, first/pollWindowSeconds*pollWindowSeconds)
 		}
-		var answered, windows, roundTrip, memory []store.ObservabilityRollup
+		var answered, windows, roundTrip, memory, cpu []store.ObservabilityRollup
 		rx, tx := map[string][]store.ObservabilityRollup{}, map[string][]store.ObservabilityRollup{}
 		for _, row := range byDevice[dev.ID] {
 			switch {
@@ -192,6 +196,8 @@ func (s *Server) handleRouterReport(w http.ResponseWriter, r *http.Request) {
 				roundTrip = append(roundTrip, row)
 			case row.Kind == string(telemetry.KindMemPct) && row.Key == "":
 				memory = append(memory, row)
+			case row.Kind == string(telemetry.KindCPUPct) && row.Key == "":
+				cpu = append(cpu, row)
 			case row.Kind == string(telemetry.KindIfaceRx):
 				rx[row.Key] = append(rx[row.Key], row)
 			case row.Kind == string(telemetry.KindIfaceTx):
@@ -235,6 +241,7 @@ func (s *Server) handleRouterReport(w http.ResponseWriter, r *http.Request) {
 			Availability: summarizeAvailability(answered, windows, pollSince, pollWindowSince, end, step),
 			RoundTrip:    summarizeReportFigure(roundTrip, pollSince, end, step, 0, math.MaxFloat64),
 			Memory:       summarizeReportFigure(memory, since, end, step, 0, 100),
+			CPU:          summarizeReportFigure(cpu, since, end, step, 0, 100),
 			Interfaces:   interfaces,
 		})
 	}

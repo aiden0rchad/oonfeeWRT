@@ -244,8 +244,9 @@
 .prop-copy-button:focus-visible { outline-offset: -2px; }
 .prop-copy-message { color: var(--text-secondary); font-size: var(--text-xs); }
 
-/* The four vitals under the tabs: equal cells, a 12 px label over a 15 px / 600 value. */
-.panel-vitals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); margin: 0; }
+/* The vitals under the tabs (clients, CPU, load, memory, uptime): equal cells, a 12 px label over a 15 px / 600
+ * value, wrapping onto a second line in a narrow panel rather than squeezing a value into an ellipsis. */
+.panel-vitals { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.5rem, 1fr)); gap: var(--space-4); margin: 0; }
 .panel-vitals > div { min-width: 0; }
 .panel-vitals dt { color: var(--text-secondary); font-size: var(--text-xs); line-height: 1.3333334; }
 .panel-vitals dd {
@@ -257,6 +258,9 @@
   overflow-wrap: anywhere;
 }
 .panel-vitals-note { color: var(--text-secondary); font-size: var(--text-xs); line-height: 1.3333334; }
+/* Per-core CPU, a full-width row under the vitals, in secondary text: the overall share is what the eye should land on. */
+.panel-vitals > .panel-vitals-wide { grid-column: 1 / -1; }
+.panel-vitals dd.panel-vitals-cores { display: flex; flex-wrap: wrap; column-gap: var(--space-3); color: var(--text-secondary); font-size: var(--text-sm); font-weight: var(--weight-regular); }
 
 /* One range control for every chart of a tab; the same option buttons choose the poll interval. */
 .panel-range { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }

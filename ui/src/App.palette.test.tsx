@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
     setupState: vi.fn(), session: vi.fn(), updates: vi.fn(), checkUpdates: vi.fn(), dashboard: vi.fn(),
     devices: vi.fn(), logout: vi.fn(), clients: vi.fn(), alerts: vi.fn(),
   },
-  live: { connect: vi.fn(), close: vi.fn() },
+  live: { connect: vi.fn(), close: vi.fn(), on: vi.fn(() => () => {}) },
 }))
 
 vi.mock('./lib/api', async (importOriginal) => ({

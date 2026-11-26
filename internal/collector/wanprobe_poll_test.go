@@ -273,7 +273,7 @@ func TestDefaultMinuteBaselineAbsorbsWANProbeWithoutExtraRequest(t *testing.T) {
 	c.Add(Target{DeviceID: 1, MAC: "aa:bb:cc:dd:ee:ff", Name: "gateway",
 		Gateway: true, Connect: mockConnect(t)})
 	p := c.pollers[1]
-	if _, err := p.dial(context.Background(), p.target); err != nil {
+	if _, err := p.dial(context.Background(), p.target, p.cpuGen); err != nil {
 		t.Fatal(err)
 	}
 	p.wanInterval = 40 * time.Millisecond

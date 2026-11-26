@@ -640,6 +640,15 @@ describe('App session boundaries', () => {
     }
   })
 
+  it('re-reads the inventory at once when the server says a device’s figures were withdrawn', async () => {
+    signedIn()
+    render(<App />)
+    await waitFor(() => expect(mocks.api.devices).toHaveBeenCalledTimes(1))
+    const handlers = mocks.live.on.mock.calls.map((call) => (call as unknown as [(msg: Record<string, unknown>) => void])[0])
+    await act(async () => { handlers.forEach((handler) => handler({ type: 'fleet.changed', device_id: 7 })) })
+    await waitFor(() => expect(mocks.api.devices).toHaveBeenCalledTimes(2))
+  })
+
   it('marks Insights while an alert incident is open and keeps the mark when a later load fails', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {

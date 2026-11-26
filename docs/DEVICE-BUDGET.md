@@ -470,6 +470,22 @@ current poll interval — with a control to loosen it.
 > milliseconds attributable to one poll, so class C correctly still gets no
 > derived figure and a sentence saying why.
 >
+> **Since Phase 26 these figures are a floor, not today's cost.** Every full
+> poll now also reads `/proc/stat` through rpcd `file.read` for CPU use, with
+> a read of the kernel boot ID on each side of it (two equal IDs prove the
+> counters come from one boot, even when a batch splits). All three ride the
+> same batch: they add no request of their own, but their bytes count toward
+> the 48 KiB at which `ubus.Batch` splits a batch, so a poll already that close
+> to the limit would go out as two requests. (Session recovery and the usteer
+> read are separate exchanges, as before.) The table above was measured before
+> that and has not been re-measured on hardware. On the mock router the
+> `/proc/stat` read added about 10 µs to a batch's median round trip (inside
+> noise), 127 request bytes and 227–341 response bytes; each boot ID read is
+> about 144 request and 95 response bytes. That is the mock's Python cost and
+> says nothing about rpcd or the kernel on a small router, whose `/proc/stat`
+> also carries a long per-interrupt line the mock omits.
+> `internal/collector/cpucost.go` keeps the measured constants and says so.
+>
 > **Packages we installed.** Empty, and reported rather than omitted: "the
 > controller installs no packages" is the claim ARCHITECTURE §0 makes, and a
 > field that only appears once it is non-empty cannot be used to check it.

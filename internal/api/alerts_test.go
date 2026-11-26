@@ -278,3 +278,48 @@ func TestAlertMemoryEvidenceReadsOnlyAFreshCompleteBucket(t *testing.T) {
 		t.Fatal("reused device ID retargeted a memory rule")
 	}
 }
+
+// A CPU rule reads only its own series: a device whose /proc/stat read is
+// refused stores no sys_cpu_pct, so a fresh memory bucket must not answer
+// for it and the rule stays unknown rather than reading 0 %.
+func TestAlertCPUEvidenceReadsOnlyTheCPUSeries(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	now := time.Now()
+	recent := now.Unix()
+	device := h.seedDevice("cpu-fixture", true, &recent)
+	rules := []alerts.RuleRecord{
+		{Rule: alerts.Rule{Config: alerts.Config{DeviceID: device.ID, Condition: alerts.CPUUse}, ID: 1}, TargetIdentity: device.MAC},
+		{Rule: alerts.Rule{Config: alerts.Config{DeviceID: device.ID, Condition: alerts.MemoryUse}, ID: 2}, TargetIdentity: device.MAC},
+	}
+	current := now.Truncate(telemetry.DefaultWindow)
+	row := func(kind telemetry.Kind, value float64) store.RollupRow {
+		return store.RollupRow{DeviceID: device.ID, Kind: string(kind), TS: current.Add(-telemetry.DefaultWindow).Unix(), Avg: value, Min: value, Max: value, Cnt: 5}
+	}
+	if err := h.db.WriteRollups(ctx, []store.RollupRow{row(telemetry.KindMemPct, 40)}); err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := h.srv.alertEvidence(ctx, rules, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := evidence[1]; e.Known || !strings.Contains(e.Reason, "CPU") {
+		t.Fatalf("CPU rule with only memory stored: %+v", e)
+	}
+	if e := evidence[2]; !e.Known || e.Value != 40 {
+		t.Fatalf("memory rule beside it: %+v", e)
+	}
+	if err := h.db.WriteRollups(ctx, []store.RollupRow{row(telemetry.KindCPUPct, 87.5)}); err != nil {
+		t.Fatal(err)
+	}
+	evidence, err = h.srv.alertEvidence(ctx, rules, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := evidence[1]; !e.Known || e.Value != 87.5 || e.MaxGap != 300 || e.MaxAge != 600 {
+		t.Fatalf("CPU rule with a fresh CPU bucket: %+v", e)
+	}
+	if e := evidence[2]; e.Value != 40 {
+		t.Fatalf("memory rule read the CPU series: %+v", e)
+	}
+}

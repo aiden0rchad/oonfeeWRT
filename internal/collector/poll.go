@@ -57,6 +57,9 @@ type call struct {
 	// steeringRemote). Their "no such object" answer is a finding, not a
 	// degradation: see steering.go.
 	steering string
+	// cpuStat marks the /proc/stat read (cpustat.go). A failure is still a
+	// degradation, and it also tells the CPU reading why it is unavailable.
+	cpuStat bool
 
 	// optional marks a call whose failure degrades the snapshot rather than
 	// meaning the device is unreachable.
@@ -108,7 +111,8 @@ func degradationCause(err error, status ubus.Status) DegradationCause {
 	return CauseUnknown
 }
 
-// poll performs one complete poll in a single HTTP round trip.
+// poll performs one complete poll in a single HTTP round trip, unless the batch
+// outgrows ubus.Batch's size limit and splits.
 //
 // One request, not one per metric. Measured on class A: batching is flat at
 // ~0.5 ms per call from ten calls up, and a 60 s baseline poll never reuses its
@@ -140,6 +144,16 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 		}
 	}
 	calls := p.buildCalls(tier, ifaces, modes)
+	if ask, held := p.takeCPU(); ask {
+		// The kernel boot ID is read on both sides of /proc/stat. The router
+		// runs a batch's calls in order, across the chunks a large batch is
+		// split into as well, so two equal IDs prove the counters between
+		// them come from that boot even if a restart fell between chunks.
+		calls = append(calls, cpuBootIDCall(true), cpuStatCall(), cpuBootIDCall(false))
+		snap.cpuAsked = true
+	} else {
+		snap.CPU = CPUReading{State: CPUUnavailable, Reason: held}
+	}
 	steeringDue := target.Steering && p.takeSteering()
 	for _, spec := range calls {
 		snap.pacedWait += spec.adaptiveWait
@@ -221,6 +235,9 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 				continue
 			}
 			cause := degradationCause(res.Err, res.Status)
+			if spec.cpuStat {
+				p.cpuReadFailed(&snap, res.Status, cause, ubus.IsPermanent(res.Err))
+			}
 			snap.topologyFailed(spec.topologySource, cause)
 			d := Degradation{
 				Object: spec.inv.Object, Method: spec.inv.Method,
@@ -241,6 +258,9 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 			continue
 		}
 		if err := spec.decode(res.Data, &snap); err != nil {
+			if spec.cpuStat {
+				snap.CPU = CPUReading{State: CPUUnavailable, Reason: cpuUnavailableReason(0, CauseDecode)}
+			}
 			snap.topologyFailed(spec.topologySource, CauseDecode)
 			d := Degradation{
 				Object: spec.inv.Object, Method: spec.inv.Method,
@@ -270,6 +290,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 			}
 		}
 	}
+	p.settleCPU(&snap)
 	if steeringDue {
 		p.readSteering(ctx, c, &snap)
 	}
@@ -413,9 +434,11 @@ func (p *poller) buildCalls(tier Tier, ifaces []string, modes map[string]string)
 	}
 	if needIfaces {
 		// In the batch, not beside it. A separate Call here was the one thing
-		// breaking this package's own "one request per poll" rule, and it cost a
-		// whole extra HTTP request — measured by the budget harness as 1.08
-		// req/min at steady state against a stated ceiling of 1.0.
+		// breaking this package's own rule that a poll makes no call outside
+		// its batch (one request, unless the batch outgrows ubus.Batch's size
+		// limit), and it cost a whole extra HTTP request — measured by the
+		// budget harness as 1.08 req/min at steady state against a stated
+		// ceiling of 1.0.
 		//
 		// The result is used by the NEXT poll rather than this one, because the
 		// interface list decides which calls go in the batch and the batch is
@@ -2096,7 +2119,7 @@ func (p *poller) needBoard() bool {
 func logCalls() []call {
 	return []call{
 		{inv: ubus.Invocation{Object: "file", Method: "read", Args: map[string]any{
-			"path": "/proc/sys/kernel/random/boot_id",
+			"path": bootIDPath,
 		}}, decode: decodeLogBootID, optional: true},
 		{inv: ubus.Invocation{Object: "service", Method: "list", Args: map[string]any{
 			"name": "log", "verbose": true,

@@ -79,13 +79,18 @@ func TestDeviceListVitalsCarryTheLastPollAndKeepUnknownAsNull(t *testing.T) {
 	// established, so the count is carried without one.
 	h.fleet.setVitals(full.ID, DeviceVitals{At: at, UptimeSeconds: &up, Load1: &load,
 		MemPct: &mem, Clients: &clients, RadioClients: []collector.RadioClients{
-			{Key: "radio0", Band: "5g", Clients: 2}, {Key: "radio1", Clients: 1}}})
-	// The poll answered, but could not read memory or count stations. A load of
-	// exactly 0 is a measurement.
-	h.fleet.setVitals(partial.ID, DeviceVitals{At: at, UptimeSeconds: &shortUp, Load1: &zeroLoad})
-	// No BSS at all: a known empty split, not an unknown one.
+			{Key: "radio0", Band: "5g", Clients: 2}, {Key: "radio1", Clients: 1}},
+		CPU: collector.CPUReading{State: collector.CPUMeasured, Total: 12.5}})
+	// The poll answered, but could not read memory, count stations or read
+	// /proc/stat. A load of exactly 0 is a measurement; a refused CPU read is
+	// "unavailable" with its reason and no figure, never 0.
+	h.fleet.setVitals(partial.ID, DeviceVitals{At: at, UptimeSeconds: &shortUp, Load1: &zeroLoad,
+		CPU: collector.CPUReading{State: collector.CPUUnavailable, Reason: "refused"}})
+	// No BSS at all: a known empty split, not an unknown one. Just restarted,
+	// so CPU has only its first reading: settling, no figure.
 	h.fleet.setVitals(empty.ID, DeviceVitals{At: at, UptimeSeconds: &zeroUp, Load1: &busyLoad,
-		MemPct: &mem, Clients: &none, RadioClients: []collector.RadioClients{}})
+		MemPct: &mem, Clients: &none, RadioClients: []collector.RadioClients{},
+		CPU: collector.CPUReading{State: collector.CPUSettling, Reason: "first reading"}})
 	// system.info gave neither uptime nor load1: both unknown, not 0.
 	h.fleet.setVitals(silent.ID, DeviceVitals{At: at, MemPct: &mem})
 	// The radio mapping the split rests on expired since that poll: the next
@@ -96,9 +101,10 @@ func TestDeviceListVitalsCarryTheLastPollAndKeepUnknownAsNull(t *testing.T) {
 
 	want := map[string]string{
 		"full-vitals": `{"as_of":1800000000,"uptime_s":1065600,"load1":0.42,"mem_pct":41.5,"clients":3,` +
+			`"cpu_pct":12.5,"cpu_state":"measured",` +
 			`"radio_clients":[{"radio_key":"radio0","band":"5g","clients":2},{"radio_key":"radio1","clients":1}]}`,
-		"partial":           `{"as_of":1800000000,"uptime_s":90,"load1":0,"mem_pct":null,"clients":null,"radio_clients":null}`,
-		"zero-clients":      `{"as_of":1800000000,"uptime_s":0,"load1":1.5,"mem_pct":41.5,"clients":0,"radio_clients":[]}`,
+		"partial":           `{"as_of":1800000000,"uptime_s":90,"load1":0,"mem_pct":null,"cpu_state":"unavailable","cpu_reason":"refused","clients":null,"radio_clients":null}`,
+		"zero-clients":      `{"as_of":1800000000,"uptime_s":0,"load1":1.5,"mem_pct":41.5,"cpu_state":"settling","cpu_reason":"first reading","clients":0,"radio_clients":[]}`,
 		"no-uptime-no-load": `{"as_of":1800000000,"uptime_s":null,"load1":null,"mem_pct":41.5,"clients":null,"radio_clients":null}`,
 		"expired-split":     `{"as_of":1800000000,"uptime_s":null,"load1":null,"mem_pct":null,"clients":3,"radio_clients":null}`,
 	}

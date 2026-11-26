@@ -1,6 +1,6 @@
 import type { StatusTone } from '../components/ui'
 
-export type AlertCondition = 'device_offline' | 'wan_latency' | 'wan_loss' | 'memory_use' | 'roam_rate' | 'speed_below_plan' | 'client_offline'
+export type AlertCondition = 'device_offline' | 'wan_latency' | 'wan_loss' | 'memory_use' | 'cpu_use' | 'roam_rate' | 'speed_below_plan' | 'client_offline'
 /** Owner decision D23. Urgency colours and orders an incident; it never changes the hold, cooldown or evidence rules. */
 export type AlertUrgency = 'critical' | 'warning' | 'info'
 /** Owner decision D23. A rule's category follows from its condition; the server sets it. */
@@ -88,13 +88,13 @@ export function urgencyRank(value: string): number {
 
 /** The urgency a new rule starts with for each condition: what a rule stored before urgency existed migrated to. */
 export const DEFAULT_URGENCY: Record<AlertCondition, AlertUrgency> = {
-  device_offline: 'critical', wan_latency: 'warning', wan_loss: 'warning', memory_use: 'warning', roam_rate: 'warning', speed_below_plan: 'warning',
+  device_offline: 'critical', wan_latency: 'warning', wan_loss: 'warning', memory_use: 'warning', cpu_use: 'warning', roam_rate: 'warning', speed_below_plan: 'warning',
   client_offline: 'warning',
 }
 
 /** The category the server files each condition under; shown in a new rule's form before it is saved. */
 export const CATEGORY_OF: Record<AlertCondition, AlertCategory> = {
-  device_offline: 'device', wan_latency: 'internet', wan_loss: 'internet', memory_use: 'system', roam_rate: 'wifi', speed_below_plan: 'internet',
+  device_offline: 'device', wan_latency: 'internet', wan_loss: 'internet', memory_use: 'system', cpu_use: 'system', roam_rate: 'wifi', speed_below_plan: 'internet',
   client_offline: 'client',
 }
 

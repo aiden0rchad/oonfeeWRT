@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiden0rchad/oonfeewrt/internal/api"
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
 )
@@ -65,6 +66,59 @@ func TestLiveStatsKeepUnknownUptimeAndLoadNull(t *testing.T) {
 	}
 	if load, ok := unknown["load1"]; !ok || load != nil {
 		t.Errorf("unknown load1 = %v (present %v), want null", load, ok)
+	}
+
+	// CPU: a measured 0 % stays 0, a core the last reading lacked is null,
+	// and a settling poll sends no figure and no cores.
+	measured := snap(300, func(s *collector.Snapshot) {
+		s.CPU = collector.CPUReading{State: collector.CPUMeasured, Total: 0, Interval: time.Minute,
+			Cores: []collector.CoreCPU{{Name: "cpu0", Pct: 0, Known: true}, {Name: "cpu1"}}}
+	})
+	cores, _ := measured["cpu_cores"].([]any)
+	if measured["cpu_pct"] != float64(0) || len(cores) != 2 ||
+		cores[0].(map[string]any)["pct"] != float64(0) || cores[1].(map[string]any)["pct"] != nil {
+		t.Errorf("measured CPU frame = pct %v cores %v, want 0 with cpu1 null", measured["cpu_pct"], measured["cpu_cores"])
+	}
+	settling := snap(400, func(s *collector.Snapshot) {
+		s.CPU = collector.CPUReading{State: collector.CPUSettling, Reason: "first reading"}
+	})
+	if pct, ok := settling["cpu_pct"]; !ok || pct != nil || settling["cpu_state"] != "settling" || settling["cpu_cores"] != nil {
+		t.Errorf("settling CPU frame = %v, want cpu_pct null, state settling, no cores", settling)
+	}
+}
+
+// A failed poll, or a pause, withdraws a measured CPU figure from the vitals:
+// the collector dropped its baseline, and the device still counts as online
+// for a while. An unavailable reading keeps its reason.
+func TestFailedPollOrPauseWithdrawsTheCPUFigure(t *testing.T) {
+	d := openDaemon(t)
+	set := func(id int64, r collector.CPUReading) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.lastVitals == nil {
+			d.lastVitals = map[int64]api.DeviceVitals{}
+		}
+		d.lastVitals[id] = api.DeviceVitals{At: time.Unix(100, 0), CPU: r}
+	}
+	get := func(id int64) collector.CPUReading {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.lastVitals[id].CPU
+	}
+	set(1, collector.CPUReading{State: collector.CPUMeasured, Total: 40})
+	set(2, collector.CPUReading{State: collector.CPUUnavailable, Reason: "refused"})
+	set(3, collector.CPUReading{State: collector.CPUMeasured, Total: 40})
+	d.withdrawCPU(1, "no answer")
+	d.withdrawCPU(2, "no answer")
+	d.forgetLiveStations(3)
+	if r := get(1); r.State != collector.CPUSettling || r.Total != 0 || r.Reason != "no answer" {
+		t.Errorf("after a failed poll = %+v, want settling with no figure", r)
+	}
+	if r := get(2); r.State != collector.CPUUnavailable || r.Reason != "refused" {
+		t.Errorf("unavailable after a failed poll = %+v, want its reason kept", r)
+	}
+	if r := get(3); r.State != collector.CPUSettling || !strings.Contains(r.Reason, "paused") {
+		t.Errorf("after a pause = %+v, want settling because paused", r)
 	}
 }
 

@@ -95,6 +95,11 @@ const presentations: Record<string, MetricPresentation> = {
     bounds: [0, Number.MAX_VALUE],
     floor: 'zero',
   },
+  sys_cpu_pct: {
+    label: 'CPU in use',
+    note: 'Busy over total time across all cores, from the change between two /proc/stat readings. A poll right after a restart, a counter reset or a gap adds no point.',
+    ...share,
+  },
   sys_mem_pct: {
     label: 'Memory in use',
     note: 'Device memory in use, using the kernel available-memory figure when reported.',
@@ -478,6 +483,7 @@ function buildDeviceQueries(
   if (deviceID == null) return []
   const queries: SeriesQuery[] = []
   const has = (kind: string, key: string) => catalog[kind]?.includes(key) ?? false
+  if (has('sys_cpu_pct', '')) queries.push({ ...query(`device:${deviceID}:cpu`, deviceID, 'sys_cpu_pct', ''), group: 'system' })
   if (has('sys_load1', '')) queries.push({ ...query(`device:${deviceID}:load`, deviceID, 'sys_load1', ''), group: 'system' })
   const memoryKind = has('sys_mem_pct', '') ? 'sys_mem_pct' : has('sys_mem_used', '') ? 'sys_mem_used' : ''
   if (memoryKind) queries.push({ ...query(`device:${deviceID}:memory`, deviceID, memoryKind, ''), group: 'system' })

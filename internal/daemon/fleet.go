@@ -396,6 +396,8 @@ func (d *Daemon) sink() collector.Sink {
 			// The live channel is told too: an open panel otherwise keeps its
 			// last frame's counts until that frame's window runs out.
 			d.withdrawRadioEvidence(id)
+			d.withdrawCPU(id, "the router did not answer the last poll, so there is no current CPU reading; "+
+				"the figure follows two answered polls later")
 			d.recordPresenceFailure(id, s.At)
 			d.publishLive(s)
 			return
@@ -739,9 +741,30 @@ func (d *Daemon) forgetLiveStations(deviceID int64) {
 		v.Clients, v.RadioClients = nil, nil
 		d.lastVitals[deviceID] = v
 	}
+	d.withdrawCPULocked(deviceID, "the device is paused, so there is no current CPU reading")
 	if state := d.lastPresence[deviceID]; state != nil {
 		state.markFailed(time.Now().Unix())
 	}
+}
+
+// withdrawCPU replaces a device's last CPU reading in its vitals with a
+// settling one carrying reason. The collector has dropped its baseline, so
+// the figure from the last good poll would otherwise read as current on the
+// face and in the panel while the device still counts as online. A device
+// whose read was unavailable stays unavailable: that reason still holds.
+func (d *Daemon) withdrawCPU(deviceID int64, reason string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.withdrawCPULocked(deviceID, reason)
+}
+
+func (d *Daemon) withdrawCPULocked(deviceID int64, reason string) {
+	v, ok := d.lastVitals[deviceID]
+	if !ok || v.CPU.State == collector.CPUUnavailable || v.CPU.State == collector.CPUNotRead {
+		return
+	}
+	v.CPU = collector.CPUReading{State: collector.CPUSettling, Reason: reason}
+	d.lastVitals[deviceID] = v
 }
 
 // liveStations reports the last poll's associated stations for one device and
@@ -913,7 +936,7 @@ func (d *Daemon) recordLiveVitals(s collector.Snapshot) {
 	if !s.OK() {
 		return
 	}
-	v := api.DeviceVitals{At: s.At}
+	v := api.DeviceVitals{At: s.At, CPU: s.CPU}
 	if !s.UptimeUnknown {
 		v.UptimeSeconds = &s.Uptime
 	}
@@ -974,6 +997,9 @@ func (d *Daemon) publishLive(s collector.Snapshot) {
 			"type": "device.unreachable", "device_id": s.DeviceID,
 			"ts": s.At.Unix(), "error": s.Err.Error(),
 		})
+		// Every inventory, not only a watching panel, still shows the last
+		// poll's figures (CPU among them) as current until it re-reads.
+		api.Hub.Broadcast(map[string]any{"type": "fleet.changed", "device_id": s.DeviceID})
 		return
 	}
 
@@ -1029,6 +1055,20 @@ func (d *Daemon) publishLive(s collector.Snapshot) {
 	}
 	if pct, ok := memoryPercent(s.Memory); ok {
 		msg["mem_pct"] = pct
+	}
+	// CPU: a figure only when this poll's /proc/stat reading was compared
+	// with the previous one; otherwise null, with the state and reason.
+	msg["cpu_pct"], msg["cpu_state"], msg["cpu_reason"] = nil, string(s.CPU.State), s.CPU.Reason
+	if pct, ok := s.CPU.Measured(); ok {
+		msg["cpu_pct"] = pct
+		cores := make([]map[string]any, len(s.CPU.Cores))
+		for i, c := range s.CPU.Cores {
+			cores[i] = map[string]any{"name": c.Name, "pct": nil}
+			if c.Known {
+				cores[i]["pct"] = c.Pct
+			}
+		}
+		msg["cpu_cores"] = cores
 	}
 	if clientsKnown {
 		msg["clients"] = clients

@@ -809,9 +809,13 @@ export function App() {
     live.connect()
     // The fleet list still refreshes on a timer, but slowly: it changes when a
     // device is adopted or goes offline, not every poll. Per-device detail is
-    // pushed over the live channel instead.
+    // pushed over the live channel instead. A failed poll or a pause elsewhere
+    // withdraws figures the list still shows, so the server's notice re-reads
+    // it at once (refresh skips a read already in flight).
+    const off = live.on((msg) => { if (msg.type === 'fleet.changed') void refresh() })
     const t = setInterval(refresh, 30_000)
     return () => {
+      off()
       clearInterval(t)
       dashboardRefresh.current?.abort()
       devicesRefresh.current?.abort()

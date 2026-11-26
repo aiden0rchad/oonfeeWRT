@@ -25,12 +25,13 @@ const gateway: Device = {
   id: 1, mac: '02:00:00:00:00:01', name: 'Office gateway', host: '192.0.2.1', role: 'gateway',
   functions: ['gateway', 'ap', 'switch'], adopted: true, adopted_at: 1, class: null,
   firmware: 'OpenWrt 24.10.2', last_seen: 1, poll_state: 'ready', status: 'online',
-  vitals: { as_of: Math.floor(Date.now() / 1000), uptime_s: 3_560_400, load1: 0.42, mem_pct: 38, clients: 3 },
+  vitals: { as_of: Math.floor(Date.now() / 1000), uptime_s: 3_560_400, load1: 0.42, mem_pct: 38, cpu_pct: 12, cpu_state: 'measured', clients: 3 },
 }
 const accessPoint: Device = {
   ...gateway, id: 2, mac: '02:00:00:00:00:02', name: 'Studio access point', host: '192.0.2.2',
   functions: ['ap'], role: 'ap', management_mode: 'monitor_only', status: 'offline', firmware: '', last_seen: null,
-  vitals: { as_of: Math.floor(Date.now() / 1000) - 3 * 3600, uptime_s: 100, load1: 1.5, mem_pct: null, clients: 0 },
+  vitals: { as_of: Math.floor(Date.now() / 1000) - 3 * 3600, uptime_s: 100, load1: 1.5, mem_pct: null, clients: 0,
+    cpu_state: 'unavailable', cpu_reason: 'the router’s access list does not let the controller read /proc/stat' },
 }
 const pendingSwitch: Device = {
   ...gateway, id: 3, mac: '02:00:00:00:00:03', name: 'Hall switch', host: '192.0.2.3',
@@ -124,13 +125,18 @@ describe('Device inventory table', () => {
     render(<Devices devices={[gateway, accessPoint, pendingSwitch, olderServer]} />)
     const online = within(row('Office gateway'))
     expect(online.getByText('3')).toBeTruthy() // clients
-    expect(online.getByText('0.42')).toBeTruthy() // load
+    expect(online.getByText('12%')).toBeTruthy() // CPU, in place of the load average
+    expect(online.queryByText('0.42')).toBeNull()
     expect(online.getByText('38%')).toBeTruthy() // memory
     expect(online.getByText('41 d 5 h')).toBeTruthy() // uptime
     // The access point reported no memory and is not online: its numbers are old and say so.
     const offline = within(row('Studio access point'))
     expect(offline.getByRole('button', { name: 'Unknown: the device did not report its memory total' })).toBeTruthy()
     expect(offline.getByText('polled 3 h ago')).toBeTruthy()
+    // A refused /proc/stat read is "unavailable" with its reason, never 0 %, and the load average stays beside it.
+    expect(offline.getByRole('button', { name: 'unavailable: the router’s access list does not let the controller read /proc/stat' })).toBeTruthy()
+    expect(offline.getByText('load 1.50')).toBeTruthy()
+    expect(offline.queryByText('0%')).toBeNull()
     // Never polled since the controller started, and an older server that sends no vitals at all.
     const never = within(row('Hall switch'))
     expect(never.getAllByRole('button', { name: 'Unknown: this device has not been polled successfully since the controller started' })).toHaveLength(4)
@@ -161,24 +167,30 @@ describe('Device inventory table', () => {
     expect(cell('Wired switch').textContent).toBe('')
   })
 
-  it('shows an unreported load average or uptime as its reason, and a measured zero as zero', () => {
+  it('shows CPU right after a restart as waiting for the next poll, falls back to load where CPU is not read, and never prints 0 %', () => {
     const silent: Device = {
       ...gateway, id: 7, mac: '02:00:00:00:00:07', name: 'Silent',
-      vitals: { ...gateway.vitals!, uptime_s: null, load1: null },
+      vitals: { ...gateway.vitals!, uptime_s: null, load1: null, cpu_pct: undefined, cpu_state: undefined },
     }
     const justBooted: Device = {
       ...gateway, id: 8, mac: '02:00:00:00:00:08', name: 'Just booted',
-      vitals: { ...gateway.vitals!, uptime_s: 0, load1: 0 },
+      vitals: { ...gateway.vitals!, uptime_s: 0, load1: 0, cpu_pct: undefined, cpu_state: 'settling', cpu_reason: 'the first reading has been taken' },
     }
-    render(<Devices devices={[silent, justBooted]} />)
+    const olderPoll: Device = {
+      ...gateway, id: 9, mac: '02:00:00:00:00:09', name: 'Not read',
+      vitals: { ...gateway.vitals!, cpu_pct: undefined, cpu_state: undefined },
+    }
+    render(<Devices devices={[silent, justBooted, olderPoll]} />)
     const unreported = within(row('Silent'))
-    expect(unreported.getByRole('button', { name: 'Unknown: the device did not report its load average' })).toBeTruthy()
+    expect(unreported.getByRole('button', { name: 'Unknown: the device reported neither CPU use nor its load average' })).toBeTruthy()
     expect(unreported.getByRole('button', { name: 'Unknown: the device did not report its uptime' })).toBeTruthy()
-    expect(unreported.queryByText('0.00')).toBeNull()
     expect(unreported.queryByText('0 s')).toBeNull()
-    const measured = within(row('Just booted'))
-    expect(measured.getByText('0.00')).toBeTruthy()
-    expect(measured.getByText('0 s')).toBeTruthy()
+    const booted = within(row('Just booted'))
+    expect(booted.getByRole('button', { name: 'next poll: the first reading has been taken' })).toBeTruthy()
+    expect(booted.getByText('load 0.00')).toBeTruthy() // a measured zero load is still zero
+    expect(booted.getByText('0 s')).toBeTruthy()
+    expect(booted.queryByText('0%')).toBeNull()
+    expect(within(row('Not read')).getByText('load 0.42')).toBeTruthy()
   })
 
   it('keeps a management-mode error visible beside the name', () => {
@@ -238,7 +250,7 @@ describe('Device inventory table', () => {
     render(<Devices devices={[gateway, accessPoint]} />)
     const cell = (name: string, column: string) => row(name).querySelector(`td[data-col="${column}"]`)?.textContent
     expect(cell('Studio access point', 'clients')).toBe('0, last polled 3 h ago')
-    expect(cell('Studio access point', 'load')).toBe('1.50, last polled 3 h ago')
+    expect(cell('Studio access point', 'cpu')).toBe('unavailableload 1.50, last polled 3 h ago')
     expect(cell('Office gateway', 'clients')).toBe('3')
   })
 
@@ -273,16 +285,24 @@ describe('Device inventory table', () => {
       })
     }
 
-    it('lists the name, then the state, then role and clients', () => {
+    it('lists the name, then the state, then clients, CPU and role', () => {
       phone()
       render(<Devices devices={[gateway]} />)
-      readsInOrder('Office gateway', ['Office gateway', 'online', 'Gateway · Access point · Switch', '3 clients'])
+      readsInOrder('Office gateway', ['Office gateway', 'online', '3 clients', 'CPU 12%', 'Gateway · Access point · Switch'])
+    })
+
+    it('keeps the CPU state word beside the load average where an online device has no CPU figure, never 0 %', () => {
+      phone()
+      const refused: Device = { ...accessPoint, status: 'online' }
+      render(<Devices devices={[refused]} />)
+      readsInOrder('Studio access point', ['Studio access point', 'online', '0 clients', 'unavailable', 'load 1.50', 'Access point'])
+      expect(within(row('Studio access point')).queryByText(/0\s*%/)).toBeNull()
     })
 
     it('says how old the figures are instead of a client count while the device is not online', () => {
       phone()
       render(<Devices devices={[accessPoint, pendingSwitch]} />)
-      readsInOrder('Studio access point', ['Studio access point', 'offline', 'Access point', 'polled 3 h ago'])
+      readsInOrder('Studio access point', ['Studio access point', 'offline', 'polled 3 h ago', 'Access point'])
       expect(within(row('Studio access point')).queryByText(/clients/)).toBeNull()
       // Never polled: the reason, not a count and not "never".
       expect(within(row('Hall switch')).getByRole('button', { name: 'Unknown: this device has not been polled successfully since the controller started' })).toBeTruthy()
@@ -321,11 +341,12 @@ describe('Device inventory table', () => {
   })
 
   it('sorts on a vital with the unknowns together at one end, and never sorts the trend', () => {
-    render(<Devices devices={[gateway, accessPoint, pendingSwitch]} />)
+    const busy: Device = { ...accessPoint, vitals: { ...accessPoint.vitals!, cpu_pct: 55, cpu_state: 'measured' } }
+    render(<Devices devices={[gateway, busy, pendingSwitch]} />)
     expect(screen.getByRole('columnheader', { name: 'Trend, 24 h' }).hasAttribute('aria-sort')).toBe(false)
-    fireEvent.click(within(screen.getByRole('columnheader', { name: 'Load' })).getByRole('button'))
+    fireEvent.click(within(screen.getByRole('columnheader', { name: 'CPU' })).getByRole('button'))
     expect(names()).toEqual(['Hall switch', 'Office gateway', 'Studio access point'])
-    fireEvent.click(within(screen.getByRole('columnheader', { name: 'Load' })).getByRole('button'))
+    fireEvent.click(within(screen.getByRole('columnheader', { name: 'CPU' })).getByRole('button'))
     expect(names()).toEqual(['Studio access point', 'Office gateway', 'Hall switch'])
   })
 
