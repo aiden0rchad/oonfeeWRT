@@ -21,6 +21,8 @@ mutation. A device appearing in the UI is never permission to change it.
 | Diagnostics bundle | No live router calls | No | Packages bounded, redacted stored controller evidence |
 | Portable backup/restore preview | No | No | Reads, authenticates, and stages controller data |
 | Controller-host speed test | No router API/SSH call | No | Sends about 15 MiB through the normal WAN path to the provider named in the disclosure (Cloudflare unless the Owner chose a LibreSpeed server); may saturate it for up to 30 seconds |
+| Switch ports collection | Read-only ubus calls inside the normal poll (`luci-rpc getNetworkDevices` and `getBoardJSON`, `network.device status`) and, on a swconfig switch, `file.exec` of `/sbin/swconfig list` and `/sbin/swconfig dev <switch> show` every five minutes, all already in the shipped ACLs | No | Shows each port's link state as up, no link, disabled or unknown; never changes a port, VLAN or switch setting |
+| Correct a switch's port order | No | No | Administrator or Owner changes a controller setting only (the drawing's order), with an audit entry naming the order before and after; the router is not contacted |
 | Effective-WAN/topology collection | Read-only ubus and bounded `file.exec` calls | No | Observes the route table and logical interfaces; does not change routes, metrics, PPPoE, firewall, or failover |
 | Adoption with access payload accepted | Yes, over SSH | Yes | Creates/replaces the scoped login and ACL only |
 | Apply (managed devices only) | Yes, over ubus | Yes | Changes reviewed controller-owned UCI sections and, only for an explicit management-LAN IPv6 mode, the allowlisted options on exact existing foreign sections described below |

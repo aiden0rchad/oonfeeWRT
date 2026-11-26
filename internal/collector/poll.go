@@ -60,6 +60,9 @@ type call struct {
 	// cpuStat marks the /proc/stat read (cpustat.go). A failure is still a
 	// degradation, and it also tells the CPU reading why it is unavailable.
 	cpuStat bool
+	// ports marks a switch-port read (switchports.go): which part of
+	// SwitchPortsRead its outcome belongs to.
+	ports string
 
 	// optional marks a call whose failure degrades the snapshot rather than
 	// meaning the device is unreachable.
@@ -155,6 +158,9 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 		snap.CPU = CPUReading{State: CPUUnavailable, Reason: held}
 	}
 	steeringDue := target.Steering && p.takeSteering()
+	if target.DSAPorts || target.SwconfigPorts {
+		calls = p.switchPortCalls(target, calls, p.takeSwitchPorts())
+	}
 	for _, spec := range calls {
 		snap.pacedWait += spec.adaptiveWait
 		if spec.radioInventory {
@@ -165,6 +171,9 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 		}
 		if spec.steering != "" {
 			snap.steeringPart(spec.steering).Asked = true
+		}
+		if spec.ports != "" {
+			snap.portsPart(spec.ports).Asked = true
 		}
 		if spec.radioKey == "" {
 			if spec.assocIface != "" {
@@ -239,6 +248,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 				p.cpuReadFailed(&snap, res.Status, cause, ubus.IsPermanent(res.Err))
 			}
 			snap.topologyFailed(spec.topologySource, cause)
+			snap.portsFailed(spec.ports, cause, res.Err.Error())
 			d := Degradation{
 				Object: spec.inv.Object, Method: spec.inv.Method,
 				Target: degradationTarget(spec.inv),
@@ -262,6 +272,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 				snap.CPU = CPUReading{State: CPUUnavailable, Reason: cpuUnavailableReason(0, CauseDecode)}
 			}
 			snap.topologyFailed(spec.topologySource, CauseDecode)
+			snap.portsFailed(spec.ports, CauseDecode, fmt.Sprintf("decode: %v", err))
 			d := Degradation{
 				Object: spec.inv.Object, Method: spec.inv.Method,
 				Target: degradationTarget(spec.inv),
@@ -285,12 +296,14 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 			}
 			completedWait += spec.adaptiveWait
 			snap.topologyAnswered(spec.topologySource)
+			snap.portsAnswered(spec.ports)
 			if spec.assocIface != "" {
 				snap.AssocAnswered[spec.assocIface] = true
 			}
 		}
 	}
 	p.settleCPU(&snap)
+	p.settleSwitchPorts(&snap)
 	if steeringDue {
 		p.readSteering(ctx, c, &snap)
 	}
@@ -811,7 +824,8 @@ func decodeNetDevices(raw json.RawMessage, s *Snapshot) error {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 		var present struct {
-			Stats *struct {
+			Carrier *bool `json:"carrier"`
+			Stats   *struct {
 				RxBytes   *int64 `json:"rx_bytes"`
 				TxBytes   *int64 `json:"tx_bytes"`
 				RxPackets *int64 `json:"rx_packets"`
@@ -823,6 +837,7 @@ func decodeNetDevices(raw json.RawMessage, s *Snapshot) error {
 		if err := json.Unmarshal(row, &present); err != nil {
 			return fmt.Errorf("%s presence: %w", name, err)
 		}
+		iface.CarrierKnown = present.Carrier != nil
 		if present.Stats != nil {
 			iface.Stats.RxBytesKnown = present.Stats.RxBytes != nil
 			iface.Stats.TxBytesKnown = present.Stats.TxBytes != nil

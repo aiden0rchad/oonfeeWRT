@@ -122,6 +122,11 @@ type Target struct {
 	// capability probe proved the controller access grants the usteer reads.
 	// It says nothing about whether usteer is installed: the poll finds that.
 	Steering bool
+	// DSAPorts and SwconfigPorts are true when the stored capability probe
+	// found a switch whose ports can be read: DSA user ports, or a legacy
+	// switch through swconfig (Phase 28a). They only schedule read-only reads.
+	DSAPorts      bool
+	SwconfigPorts bool
 	// Baseline overrides the collector-wide baseline interval for this device.
 	// Zero uses the default.
 	//
@@ -331,8 +336,29 @@ func (c *Collector) RefreshAccess(deviceID int64) bool {
 	p.netAt = time.Time{}
 	p.steeringAt = time.Time{}
 	p.cpuDeniedAt = time.Time{}
+	p.resetSwitchPortsLocked()
 	p.mu.Unlock()
 	return true
+}
+
+// RediscoverSwitchPorts makes the next poll read the switch ports afresh,
+// switch list included: a re-probe may have found a different switch.
+func (c *Collector) RediscoverSwitchPorts(deviceID int64) {
+	c.mu.Lock()
+	p := c.pollers[deviceID]
+	c.mu.Unlock()
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.resetSwitchPortsLocked()
+	p.mu.Unlock()
+}
+
+func (p *poller) resetSwitchPortsLocked() {
+	p.portsAt = time.Time{}
+	p.swListAt = time.Time{}
+	p.swNames = nil
 }
 
 // Remove stops polling a device — un-adoption, or removal from the inventory.
@@ -1226,6 +1252,12 @@ type poller struct {
 	logInterval time.Duration
 	// steeringAt stamps the last usteer read attempt (takeSteering).
 	steeringAt time.Time
+	// portsAt stamps the last switch-port read attempt (takeSwitchPorts);
+	// swNames is the last `swconfig list` answer and swListAt when it was
+	// asked. The show reads use the names the previous list returned.
+	portsAt  time.Time
+	swNames  []string
+	swListAt time.Time
 	// cpuPrev is the last /proc/stat reading, which the next full poll's
 	// reading is compared with (settleCPU); nil after any poll that did not
 	// leave a usable one, a skipped full poll, or a target replacement.

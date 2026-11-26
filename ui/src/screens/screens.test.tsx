@@ -41,6 +41,7 @@ const api = {
   deviceTrends: vi.fn(() => new Promise(() => {})),
   wifiQuality: vi.fn(() => new Promise(() => {})),
   overhead: vi.fn(),
+  switchPorts: vi.fn(),
   setPollInterval: vi.fn(),
   setDevicePaused: vi.fn(),
   reprobe: vi.fn(),
@@ -2434,6 +2435,29 @@ describe('Devices — re-probe panel', () => {
     expect(within(panel).getByText('second-device-package')).toBeTruthy()
     expect(within(panel).queryByText('first-device-package')).toBeNull()
     expect(api.overhead.mock.lastCall?.[0]).toBe(2)
+  })
+
+  it('offers a Ports tab only for a device with a switch the controller can read', async () => {
+    const { DeviceDetailPanel } = await import('./Devices')
+    api.switchPorts.mockResolvedValue({ device_id: 1, device_name: 'sw', kind: 'swconfig', state: 'ok', reason: '', read_at: 1, paused: false,
+      interval_seconds: 300, stale_after_seconds: 900, order: { custom: false, revision: 0, changed_at: null, missing: [] },
+      ports: [{ key: 'switch0:0', name: 'lan1', switch: 'switch0', number: 0, link: 'up', wan: false, rx_bytes: null, tx_bytes: null,
+        rx_rate: null, tx_rate: null, trend: [], connected_to: [] }] })
+    const props = { onClose: vi.fn(), onChanged: vi.fn(), onRemoved: vi.fn(), unreachableSince: new Map<number, number>() }
+    api.device.mockResolvedValue({ ...detail, id: 1, name: 'ap-only' })
+    const { unmount } = render(<DeviceDetailPanel id={1} tab="ports" {...props} />)
+    const ap = await screen.findByRole('dialog', { name: 'ap-only' })
+    await within(ap).findByRole('tab', { name: 'Manage' })
+    expect(within(ap).queryByRole('tab', { name: 'Ports' })).toBeNull()
+    // A link to the tab on such a device lands on Overview rather than an empty tab.
+    expect(within(ap).getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected')).toBe('true')
+    expect(api.switchPorts).not.toHaveBeenCalled()
+    unmount()
+    api.device.mockResolvedValue({ ...detail, id: 1, name: 'sw', functions: ['switch'], switch_ports: 'swconfig' })
+    render(<DeviceDetailPanel id={1} tab="ports" {...props} />)
+    const sw = await screen.findByRole('dialog', { name: 'sw' })
+    expect((await within(sw).findByRole('tab', { name: 'Ports' })).getAttribute('aria-selected')).toBe('true')
+    expect(await within(sw).findByText('Schematic: order by name, not physical position')).toBeTruthy()
   })
 
   it('does not mislabel explicit non-poll actions as unexpected logins', async () => {

@@ -34,6 +34,7 @@ import { live } from '../lib/live'
 import { Unadopt } from './Unadopt'
 import { Adopt } from './Adopt'
 import { DeviceOverrides } from './DeviceOverrides'
+import { SwitchPortsView } from './SwitchPorts'
 import type { LiveStats } from '../lib/live'
 import { DeviceGlyph } from '../components/DeviceGlyph'
 import './Inventory.css'
@@ -49,6 +50,8 @@ export function Devices({
   openDeviceID = null,
   onOpenDeviceHandled,
   devicesLoadedAt,
+  canOrderPorts = false,
+  onOpenPorts,
 }: {
   devices: Device[]
   devicesLoaded?: boolean
@@ -64,6 +67,10 @@ export function Devices({
   openDeviceID?: number | null
   /** Called once when `openDeviceID` has been taken, so the caller can clear it. */
   onOpenDeviceHandled?: () => void
+  /** Admin or owner: may correct a switch's port order (saved on the controller only). */
+  canOrderPorts?: boolean
+  /** Opens a device's ports full width (/devices/<id>/ports). */
+  onOpenPorts?: (id: number) => void
 }) {
   const [colPrefs, setColPrefs] = useColumnPrefs('devices')
   // The open device and its tab live in the URL (`/devices?open=3&tab=insights`),
@@ -410,6 +417,8 @@ export function Devices({
           id={openID}
           listed={listed}
           tab={panelTab}
+          canOrderPorts={canOrderPorts}
+          onOpenPorts={onOpenPorts && (() => onOpenPorts(openID))}
           onTab={(next) => show(openID, next)}
           onPrevious={step(-1)}
           onNext={step(1)}
@@ -429,10 +438,12 @@ export function Devices({
   )
 }
 
-export type DeviceTab = 'overview' | 'insights' | 'manage'
+export type DeviceTab = 'overview' | 'insights' | 'ports' | 'manage'
+/** Ports is listed only for a device with a switch the controller can read (`switch_ports`). */
 const DEVICE_TABS: { id: DeviceTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'insights', label: 'Insights' },
+  { id: 'ports', label: 'Ports' },
   { id: 'manage', label: 'Manage' },
 ]
 function isDeviceTab(value: string): value is DeviceTab {
@@ -738,6 +749,8 @@ export function DeviceDetailPanel({
   onRemoved,
   unreachableSince,
   extra,
+  canOrderPorts = false,
+  onOpenPorts,
 }: {
   id: number
   /** The device's row in the list, if there is one: its name heads the panel while the detail loads. */
@@ -759,9 +772,13 @@ export function DeviceDetailPanel({
   unreachableSince: UnreachableSince
   /** A screen's own section for this device, at the foot of Overview (Topology: where it connects). */
   extra?: ReactNode
+  /** Admin or owner: the Ports tab offers to correct the port order. */
+  canOrderPorts?: boolean
+  /** Opens this device's ports full width; without it the Ports tab has no such link (Topology). */
+  onOpenPorts?: () => void
 }) {
   const [ownTab, setOwnTab] = useState<DeviceTab>('overview')
-  const tab = tabProp ?? ownTab
+  const requestedTab = tabProp ?? ownTab
   const selectTab = (next: string) => {
     if (!isDeviceTab(next)) return
     if (onTab) onTab(next)
@@ -949,7 +966,11 @@ export function DeviceDetailPanel({
     focusRow,
     focusRequest,
   }
-  const tabs = DEVICE_TABS.map((t) => ({ ...t, href: `/devices?open=${id}${t.id === 'overview' ? '' : `&tab=${t.id}`}` }))
+  // A device with no readable switch has no Ports tab; a link to it lands on Overview.
+  const hasPorts = Boolean(face?.switch_ports)
+  const tab: DeviceTab = requestedTab === 'ports' && !hasPorts ? 'overview' : requestedTab
+  const tabs = DEVICE_TABS.filter((t) => t.id !== 'ports' || hasPorts)
+    .map((t) => ({ ...t, href: `/devices?open=${id}${t.id === 'overview' ? '' : `&tab=${t.id}`}` }))
 
   // Only when there is nothing to show. A panel that has loaded keeps its
   // content and carries the error above it — the rule App, Logs and Clients all
@@ -1498,7 +1519,8 @@ export function DeviceDetailPanel({
       )}
       {/* Keyed on the device: an acknowledgement ticked for one device never shows, even for a frame, on the next. */}
       <Fragment key={id}>
-        {tab === 'overview' ? overview : tab === 'insights' ? insights : null}
+        {tab === 'overview' ? overview : tab === 'insights' ? insights
+          : tab === 'ports' ? <SwitchPortsView deviceID={id} canOrder={canOrderPorts && !isDemo} onOpenFull={onOpenPorts} /> : null}
         {/* Mounted while hidden: an ACL refresh, LLDP step or re-probe keeps its receipt across tab switches. */}
         <div hidden={tab !== 'manage'}>
           {isDemo && <p className="panel-vitals-note">Sample controls: the demo cannot rename, pause, refresh, inspect or remove a device, so every control here is off.</p>}

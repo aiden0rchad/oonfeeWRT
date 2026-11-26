@@ -249,6 +249,33 @@ The detail view can include:
 - controller-installed package accounting;
 - ownership state and reviewed change or un-adoption actions.
 
+### Read a switch's ports
+
+A device with a switch function has a **Ports** tab; one without has none.
+It draws each port as a box, in name order (WAN first), with the caption
+"Schematic: order by name, not physical position". A filled box has a link,
+an empty one has none, a struck one is switched off, and a dashed one is
+**unknown**: the router refused or failed the read, the last reading is more
+than 20 minutes old (two missed five-minute reads plus the longest backed-off
+poll), or the switch did not say. Select an unknown port, or
+its "Unknown" value in the table, to see why. The controller never guesses a
+state for it.
+
+The table below lists each port's state and, on DSA switches, what the
+bridge has seen connected to it and its recent traffic; a swconfig switch
+reports link state only, and the page says so. **Open ports page** shows the
+same at full width at `/devices/<id>/ports`.
+
+If the drawing's order differs from the case, an Administrator or Owner can
+choose **Change port order**, move ports earlier or later, and save. The order
+is kept on this controller and recorded in the audit log; nothing is sent to
+the router. **Reset to name order** undoes it. If someone else changed the
+order meanwhile, nothing is saved and the order now saved is shown first.
+
+The reads are already allowed by the shipped access lists; a router on an
+older list shows the ports as unknown with the reason, and the fix is the
+acknowledged ACL refresh below.
+
 ### Read the effective WAN series
 
 For a Gateway, the selector introduced in v0.1.3 uses the kernel device proved by the installed

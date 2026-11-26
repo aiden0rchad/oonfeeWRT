@@ -782,6 +782,16 @@ func uniqueSorted(values []string) []string {
 
 func deviceNode(mac string) string { return "device:" + mac }
 
+// DeviceNodeFor is the topology node of a managed device with this inventory
+// MAC, as the inference names it; "" for a MAC that does not parse.
+func DeviceNodeFor(mac string) string {
+	primary, err := canonicalMAC(mac)
+	if err != nil {
+		return ""
+	}
+	return deviceNode(primary)
+}
+
 // IntervalChanges describes the minimum durable writes for a new inference.
 // Missing edges close only after a complete observation; a denied source may
 // not turn silence into a disconnection event.

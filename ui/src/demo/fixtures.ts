@@ -1,5 +1,5 @@
 import type {
-  Client, ClientReport, ClientReportRow, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow, InferredType,
+  Client, ClientReport, ClientReportRow, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow, InferredType, SwitchPort, SwitchPortsResult,
   NeighbourBSS, NeighbourDevice, NeighbourResult, PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadioClientCount, RadiosResponse, RadioScanBSS, ReportFigure, RoamPair, RoamReport, RoamRow, RouterReport, Series, Site, SpeedTestCollection,
   MeshHealthResult, RoamingAP, RoamingFlag, RoamingFlags, RoamingStatusResult, RoamingTally, SteeringNode, SteeringStatusResult, TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
 } from '../lib/api'
@@ -47,8 +47,10 @@ export const demoMeshPoints = [LIBRARY, GARDEN, WORKSHOP]
 const uplinkOf: Record<number, [parent: number, port: string, medium: TopologyEdge['medium']]> = {
   [CORE]: [1, 'lan1', 'wired'], [LAB]: [1, 'lan2', 'wired'], 2: [CORE, 'lan3', 'wired'], 3: [CORE, 'lan4', 'wired'],
   [LIBRARY]: [CORE, 'lan5', 'wired'], [ANNEX]: [CORE, 'lan6', 'wired'], [GALLERY]: [CORE, 'lan7', 'wired'], [RECEPTION]: [CORE, 'lan8', 'wired'],
-  [UPSTAIRS]: [ANNEX, 'lan2', 'wired'], [GARDEN]: [LIBRARY, 'phy0-mesh0', 'mesh'], [WORKSHOP]: [GARDEN, 'phy0-mesh0', 'mesh'],
+  [UPSTAIRS]: [ANNEX, 'eth0.1', 'wired'], [GARDEN]: [LIBRARY, 'phy0-mesh0', 'mesh'], [WORKSHOP]: [GARDEN, 'phy0-mesh0', 'mesh'],
 }
+/** How each switch's ports are read: DSA user ports, or a swconfig switch (the Annex and the older Lab switch). */
+const switchSource: Record<number, NonNullable<Device['switch_ports']>> = { 1: 'dsa', [CORE]: 'dsa', [ANNEX]: 'swconfig', [LAB]: 'swconfig' }
 /** A device and every device above it, up to the gateway. */
 export function uplinkChain(id: number): number[] {
   const chain = [id]
@@ -186,7 +188,8 @@ export const devices: Device[] = fleet.map(([name, role, functions, release], in
     id, name, role, functions, mac: demoMAC(id), host: `192.0.2.${id}`, management_mode: id === UPSTAIRS ? 'monitor_only' : 'managed', adopted: true,
     adopted_at: demoSeconds - (45 - index * 2) * day, class: id === 1 ? 'A' : 'B', firmware: `OpenWrt ${release}`,
     last_seen: id === LAB ? demoSeconds - offlineFor : id === GALLERY ? demoPausedAt : demoSeconds, poll_state: 'baseline',
-    status, ...(id === GALLERY ? { paused_at: demoPausedAt } : {}), tier: 'baseline', vitals: demoVitals(id, functions),
+    status, ...(id === GALLERY ? { paused_at: demoPausedAt } : {}), ...(switchSource[id] ? { switch_ports: switchSource[id] } : {}),
+    tier: 'baseline', vitals: demoVitals(id, functions),
   }
 })
 const isAP = (device: Device) => device.functions?.includes('ap') ?? false
@@ -424,12 +427,13 @@ export function roamReport(from: number, to: number, client = ''): RoamReport {
     roams: all.slice(0, 200), pairs: [...pairs.values()].sort((a, b) => b.roams - a.roams) }
 }
 
-/** The switch ports with a stored traffic series: the core switch's busy ones, every annex port. */
-const portSeries: Record<number, string[]> = { [CORE]: ['lan1', 'lan2', 'lan3', 'lan4', 'lan5', 'lan6', 'lan7', 'lan8'], [ANNEX]: ['lan1', 'lan2', 'lan3', 'lan4'] }
-/** Every port each switch has. */
+/** The switch ports with a stored traffic series: the core switch's busy ones. The Annex switch is a swconfig board,
+ *  whose ports have no interface of their own, so nothing is recorded per port. */
+const portSeries: Record<number, string[]> = { [CORE]: ['lan1', 'lan2', 'lan3', 'lan4', 'lan5', 'lan6', 'lan7', 'lan8'] }
+/** Every DSA port each switch has, and the swconfig boards' VLAN devices. */
 const switchPorts: Record<number, string[]> = {
   1: ['wan', 'lan1', 'lan2', 'lan3', 'lan4'], [CORE]: Array.from({ length: 16 }, (_, n) => `lan${n + 1}`),
-  [ANNEX]: ['lan1', 'lan2', 'lan3', 'lan4', 'lan5'], [LAB]: ['lan1', 'lan2', 'lan3', 'lan4', 'lan5', 'lan6', 'lan7', 'lan8'],
+  [ANNEX]: ['eth0', 'eth0.1'], [LAB]: ['eth0', 'eth0.1', 'eth0.2'],
 }
 
 export function catalog(id: number): { series: Record<string, string[]> } {
@@ -489,6 +493,70 @@ export function deviceDetail(id: number): DeviceDetail {
   }
 }
 
+/** The owner put the Annex switch's ports in the order printed on its case, right to left. */
+const annexOrder = ['switch0:3', 'switch0:2', 'switch0:1', 'switch0:0', 'switch0:4']
+const annexOrderAt = demoSeconds - 44 * 3600
+
+/** GET /devices/{id}/ports for the demo: the gateway and core switch read as DSA user ports, the Annex switch as a
+ *  swconfig switch in the owner's order, and the Lab switch, which stopped answering, with every port unknown. */
+export function switchPortsReport(id: number): SwitchPortsResult {
+  const device = devices.find((item) => item.id === id)
+  if (!device) throw new Error('Unknown demo device.')
+  const base = { device_id: id, device_name: device.name, device_mac: device.mac, paused: false, interval_seconds: 300, stale_after_seconds: 900,
+    order: { custom: false, revision: 0, changed_at: null, missing: [] } }
+  const source = switchSource[id]
+  if (!source) {
+    return { ...base, kind: '', ports: [], read_at: null,
+      ...(device.functions?.includes('switch')
+        ? { state: 'no_switch' as const, reason: 'When this device was last probed it had neither DSA switch ports nor a swconfig switch.' }
+        : { state: 'no_switch_function' as const, reason: 'This device is not given the switch function, so the controller does not read its ports.' }) }
+  }
+  const children = (port: string) => Object.entries(uplinkOf).filter(([, [parent, at]]) => parent === id && at === port)
+    .map(([child]) => { const d = devices[Number(child) - 1]; return { node: `device:${d.mac}`, kind: 'device' as const, label: d.name, mac: d.mac, device_id: d.id, confidence: 'measured' } })
+  const none = { rx_bytes: null, tx_bytes: null, rx_rate: null, tx_rate: null, trend: [] }
+  if (source === 'dsa') {
+    const names = switchPorts[id]
+    const link = (name: string): SwitchPort['link'] => {
+      const n = name === 'wan' ? 0 : Number(name.slice(3))
+      if (id === 1) return name === 'lan4' ? 'disabled' : name === 'lan3' ? 'down' : 'up'
+      return n === 16 ? 'disabled' : n <= 8 ? 'up' : 'down'
+    }
+    const ports = names.map((name): SwitchPort => {
+      const recorded = (id === 1 && name === 'wan') || portSeries[id]?.includes(name)
+      const rx = recorded ? series('iface_rx_bps', id, name, demoSeconds - day, demoSeconds).points : []
+      const tx = recorded ? series('iface_tx_bps', id, name, demoSeconds - day, demoSeconds).points : []
+      const txAt = new Map(tx.map((point) => [point.ts, point.avg]))
+      const last = (points: typeof rx) => points.length && points.at(-1)!.ts >= demoSeconds - 900 ? points.at(-1)!.avg : null
+      return { key: name, name, interface: name, link: link(name), wan: name === 'wan', ...(name === 'wan' ? {} : { bridge: 'br-lan' }),
+        ...(id === 1 && name === 'wan' ? { upstream: true } : {}),
+        rx_bytes: 4_000_000_000 + name.length * 91_234_567, tx_bytes: 1_200_000_000 + name.length * 31_234_567,
+        rx_rate: last(rx), tx_rate: last(tx), trend: rx.map((point) => ({ ts: point.ts, rx: point.avg, tx: txAt.get(point.ts) ?? null })),
+        ...(recorded ? {} : { rate_reason: name === 'wan'
+          ? 'No rate is recorded for this port: the router reports traffic only for the ports its network configuration uses.'
+          : 'No rate is recorded for this port: the router has not reported its traffic yet.' }),
+        connected_to: children(name) }
+    }).sort((a, b) => Number(b.wan) - Number(a.wan) || a.name.localeCompare(b.name, undefined, { numeric: true }))
+    return { ...base, kind: 'dsa', state: 'ok', reason: 'Every port\u2019s link state was read.', read_at: demoSeconds - 140, ports }
+  }
+  const swconfigReason = 'A swconfig switch port has no interface of its own, so the topology cannot say what is behind it.'
+  const rateReason = 'swconfig does not report a port\u2019s traffic in a form the controller reads.'
+  if (id === LAB) {
+    const hours = Math.round(offlineFor / 3600)
+    const ports = Array.from({ length: 8 }, (_, n): SwitchPort => ({ key: `switch0:${n}`, name: `lan${n + 1}`, switch: 'switch0', number: n,
+      link: 'unknown', link_reason: `Last read ${hours} hours ago; the router has not answered a port read since.`, wan: false, ...none,
+      rate_reason: rateReason, connected_to: [], connected_reason: swconfigReason }))
+    return { ...base, kind: 'swconfig', state: 'stale', read_at: demoSeconds - offlineFor, ports,
+      reason: `The newest port read is ${hours} hours old; the router has not answered a port read since, so no port\u2019s state is shown as known.` }
+  }
+  const labels = ['lan1', 'lan2', 'lan3', 'lan4', 'wan']
+  const links: SwitchPort['link'][] = ['up', 'down', 'up', 'down', 'up']
+  const byKey = new Map(labels.map((name, n): [string, SwitchPort] => [`switch0:${n}`, { key: `switch0:${n}`, name, switch: 'switch0', number: n,
+    link: links[n], wan: name === 'wan', ...none, rate_reason: rateReason, connected_to: [], connected_reason: swconfigReason }]))
+  return { ...base, kind: 'swconfig', state: 'ok', reason: 'Every port\u2019s link state was read.', read_at: demoSeconds - 95,
+    ports: annexOrder.map((key) => byKey.get(key)!),
+    order: { custom: true, revision: 1, changed_at: annexOrderAt, changed_by: 'demo-owner', missing: [] } }
+}
+
 type DemoEvent = Pick<EventRow, 'TS' | 'DeviceID' | 'Category' | 'Severity' | 'Event' | 'Detail'> & { ClientMAC?: string }
 /** Two days of the log, newest first: the roams the roam report holds, joins and departures, the Lab switch going
  *  silent, the Gallery's polling paused, a brief WAN latency rise, and the audit trail of the owner's changes. */
@@ -520,6 +588,8 @@ function demoEvents(): EventRow[] {
       Detail: { actor: 'demo-owner', from: 'Workshop access point', to: 'Workshop mesh point' } },
     { TS: demoSeconds - 40 * 3600, DeviceID: GARDEN, Category: 'audit', Severity: 'info', Event: 'device.poll_interval_set',
       Detail: { actor: 'demo-owner', summary: 'Poll interval set to 60 seconds.' } },
+    { TS: annexOrderAt, DeviceID: ANNEX, Category: 'audit', Severity: 'info', Event: 'device.port_order.update',
+      Detail: { actor_username: 'demo-owner', device_name: devices[ANNEX - 1].name, from_order: [], order: annexOrder, router_changed: false } },
   )
   rows.sort((a, b) => b.TS - a.TS)
   return rows.map((row, index) => ({

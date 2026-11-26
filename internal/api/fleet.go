@@ -42,6 +42,11 @@ type deviceView struct {
 	PollState           string   `json:"poll_state"`
 	// PausedAt is when an operator paused polling of this device, or null.
 	PausedAt *int64 `json:"paused_at"`
+	// SwitchPorts says whether this device has a Ports view and how its
+	// ports are read: "dsa", "swconfig", or "unknown" when the probe could
+	// not tell. Omitted when the device is not given the switch function or
+	// the probe found no switch: such a device has no Ports tab.
+	SwitchPorts string `json:"switch_ports,omitempty"`
 
 	// Status is derived here rather than stored, so it cannot go stale: a device
 	// is only "online" relative to the moment someone asks. "paused" is an
@@ -164,6 +169,7 @@ func (s *Server) viewDevice(d *store.Device, now time.Time) deviceView {
 		FWRelease: d.FWRelease, LastSeen: d.LastSeen, PollState: d.PollState,
 		PausedAt: d.PausedAt,
 	}
+	v.SwitchPorts = DeviceSwitchPorts(d)
 	if d.Class != "" {
 		c := d.Class
 		v.Class = &c

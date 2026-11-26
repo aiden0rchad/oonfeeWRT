@@ -38,6 +38,7 @@ import type { OpenPanel } from './lib/pageHeading'
 import { applyDensity, densityChoices, readDensity } from './lib/density'
 import type { Density } from './lib/density'
 import { PanelHostContext, useModalCounter } from './components/PropertyPanel'
+import { SwitchPortsPage } from './screens/SwitchPorts'
 import './Shell.css'
 
 /** Every routable screen. The four Insights tabs keep their own paths. */
@@ -151,10 +152,17 @@ function trimmedPath(pathname: string) {
   return pathname.replace(/^\/+|\/+$/g, '')
 }
 
+/** The device whose ports are shown full width (`/devices/<id>/ports`), or null. */
+function portsDeviceFromPath(pathname: string): number | null {
+  const match = /^devices\/(\d+)\/ports$/.exec(trimmedPath(pathname))
+  return match ? Number(match[1]) : null
+}
+
 function screenFromPath(pathname: string): Screen {
   const id = trimmedPath(pathname)
   if (id === 'firmware' || id === 'integrations') return 'settings'
   if (id === 'insights') return 'statistics'
+  if (portsDeviceFromPath(pathname) !== null) return 'devices'
   return screenIds.includes(id) ? id as Screen : 'dashboard'
 }
 
@@ -355,6 +363,9 @@ export function App() {
   const [session, setSession] = useState<SessionInfo | null>(null)
   const username = session?.username ?? null
   const [screen, setScreen] = useState<Screen>(() => screenFromPath(window.location.pathname))
+  const [portsDevice, setPortsDevice] = useState<number | null>(() => portsDeviceFromPath(window.location.pathname))
+  /** The full-width ports page was opened from a device panel, so Back to the device is a history step back. */
+  const portsFromApp = useRef(false)
   const [settingsIntent, setSettingsIntent] = useState<SettingsIntent>(null)
   // A control a Settings search result named: scrolled to and marked once its section is open.
   const [settingsAnchor, setSettingsAnchor] = useState<string | null>(null)
@@ -487,6 +498,7 @@ export function App() {
     setSettingsIntent(next === 'settings' ? intent : null)
     if (next !== 'settings') setSettingsAnchor(null)
     setScreen(next)
+    setPortsDevice(null)
   }, [])
 
   const closeAdopt = useCallback(() => {
@@ -495,6 +507,24 @@ export function App() {
       window.history.back()
     } else navigate('devices', null, 'network', true)
   }, [navigate])
+
+  const openPorts = useCallback((id: number) => {
+    if (heldSheets.current > 0) return
+    window.history.pushState(null, '', `/devices/${id}/ports`)
+    portsFromApp.current = true
+    setPortsDevice(id)
+  }, [])
+
+  const closePorts = useCallback((id: number) => {
+    if (heldSheets.current > 0) return
+    if (portsFromApp.current) {
+      portsFromApp.current = false
+      window.history.back()
+      return
+    }
+    window.history.pushState(null, '', `/devices?open=${id}&tab=ports`)
+    setPortsDevice(null)
+  }, [])
 
   // A client's offline alert opens its rule on Alerts → Rules: the screen reads the rule from the address.
   const openAlertRule = useCallback((id: number) => {
@@ -654,6 +684,8 @@ export function App() {
       setSettingsIntent(null)
       setSettingsTab(settingsTabFromLocation())
       setScreen(screenFromPath(window.location.pathname))
+      setPortsDevice(portsDeviceFromPath(window.location.pathname))
+      portsFromApp.current = false
     }
     window.addEventListener('popstate', followHistory, { capture: true })
     return () => window.removeEventListener('popstate', followHistory, { capture: true })
@@ -1200,7 +1232,16 @@ export function App() {
               />
             )}
             {screen === 'radios' && <Radios />}
-            {(screen === 'devices' || screen === 'adopt') && (
+            {screen === 'devices' && portsDevice !== null && (
+              <SwitchPortsPage
+                key={portsDevice}
+                deviceID={portsDevice}
+                deviceName={devices.find((device) => device.id === portsDevice)?.name}
+                canOrder={(session?.role === 'owner' || session?.role === 'admin') && !isDemo}
+                onBack={() => closePorts(portsDevice)}
+              />
+            )}
+            {(screen === 'adopt' || (screen === 'devices' && portsDevice === null)) && (
               <Devices
                 devices={devices}
                 devicesLoaded={devicesLoaded}
@@ -1212,6 +1253,8 @@ export function App() {
                 onChanged={refresh}
                 openDeviceID={itemRequest?.type === 'device' ? itemRequest.id : null}
                 onOpenDeviceHandled={clearItemRequest}
+                canOrderPorts={session?.role === 'owner' || session?.role === 'admin'}
+                onOpenPorts={openPorts}
               />
             )}
             {screen === 'clients' && (

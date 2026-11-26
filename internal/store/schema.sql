@@ -479,6 +479,17 @@ CREATE TABLE IF NOT EXISTS speed_test_provider (
  changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
 );
 
+-- The owner's correction of a switch's drawn port order (migration v39,
+-- Phase 28a). Controller-side only; never sent to a router. No row means
+-- name order. Keep in step with schema_v39.go.
+CREATE TABLE IF NOT EXISTS device_port_order (
+ device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+ order_json TEXT NOT NULL CHECK (length(order_json)<=8192),
+ revision INTEGER NOT NULL CHECK (revision>=1),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
+);
+
 -- ===== explicit RF scans =====
 -- radio_key is the UCI wifi-device section (radio0, radio1, ...), never a
 -- runtime phy/interface. Scans are operator-triggered; no schedule lives here.

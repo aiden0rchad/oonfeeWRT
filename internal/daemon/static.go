@@ -65,8 +65,18 @@ func (d *Daemon) mountUI(mux *http.ServeMux) {
 				http.NotFound(w, r)
 				return
 			}
-			serveIndex(w, r)
-			return
+			// The build's asset URLs are relative (vite base "./"), so a page
+			// at a nested client route (/devices/5/ports) asks for
+			// /devices/5/assets/index-….js. Serve the embedded file that path
+			// ends in; answering with index.html would leave the page blank.
+			if inner, ok := embeddedSuffix(files, clean); ok {
+				clean = inner
+				r = r.Clone(r.Context())
+				r.URL.Path = "/" + inner
+			} else {
+				serveIndex(w, r)
+				return
+			}
 		}
 		if strings.HasPrefix(clean, "assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
@@ -82,6 +92,25 @@ func (d *Daemon) mountUI(mux *http.ServeMux) {
 		}
 		fileServer.ServeHTTP(w, r)
 	})
+}
+
+// embeddedSuffix finds the longest trailing part of a client-route path that
+// names an embedded file: "devices/5/assets/app.js" gives "assets/app.js".
+// The path itself is never a match (the caller already looked), and a bare
+// route such as "devices/5/ports" matches nothing.
+func embeddedSuffix(files fs.FS, clean string) (string, bool) {
+	for i := strings.IndexByte(clean, '/'); i >= 0; {
+		rest := clean[i+1:]
+		if st, err := fs.Stat(files, rest); err == nil && !st.IsDir() {
+			return rest, true
+		}
+		next := strings.IndexByte(rest, '/')
+		if next < 0 {
+			break
+		}
+		i += next + 1
+	}
+	return "", false
 }
 
 // mountMissingUI explains itself rather than 404ing. A blank page gives an

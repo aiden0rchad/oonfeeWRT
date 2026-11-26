@@ -1,0 +1,67 @@
+{
+ "model": {
+  "id": "example,legacy",
+  "name": "Example legacy router"
+ },
+ "switch": {
+  "switch0": {
+   "enable": true,
+   "reset": true,
+   "ports": [
+    {
+     "num": 0,
+     "role": "lan",
+     "index": 4
+    },
+    {
+     "num": 1,
+     "role": "lan",
+     "index": 3
+    },
+    {
+     "num": 2,
+     "role": "lan",
+     "index": 2
+    },
+    {
+     "num": 3,
+     "role": "lan",
+     "index": 1
+    },
+    {
+     "num": 4,
+     "role": "wan",
+     "index": 5
+    },
+    {
+     "num": 6,
+     "device": "eth0",
+     "need_tag": false,
+     "want_untag": false
+    }
+   ],
+   "roles": [
+    {
+     "role": "lan",
+     "ports": "0 1 2 3 6t",
+     "device": "eth0.1"
+    },
+    {
+     "role": "wan",
+     "ports": "4 6t",
+     "device": "eth0.2"
+    }
+   ]
+  }
+ },
+ "network": {
+  "lan": {
+   "device": "eth0.1",
+   "protocol": "static"
+  },
+  "wan": {
+   "device": "eth0.2",
+   "protocol": "dhcp"
+  }
+ }
+}

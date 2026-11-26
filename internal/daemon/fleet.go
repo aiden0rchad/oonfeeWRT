@@ -78,7 +78,7 @@ func (d *Daemon) target(dev *store.Device) collector.Target {
 	}
 	baseline := time.Duration(baselineSeconds) * time.Second
 	functions := deviceFunctions(dev)
-	airtimeSplit, steering := false, false
+	airtimeSplit, steering, dsaPorts, swconfigPorts := false, false, false, false
 	if caps, err := deviceCaps(dev); err == nil {
 		airtimeSplit = caps.State(capability.FeatAirtimeSplit).Buildable()
 		// Decided, not Present: Absent also proves the grant (the router just
@@ -87,6 +87,17 @@ func (d *Daemon) target(dev *store.Device) collector.Target {
 		// that is not an access point has nothing for usteer to steer.
 		steering = dev.Configurable() && functions.Wireless() &&
 			caps.State(capability.FeatSteeringRead) == capability.Present
+		// Port reads (Phase 28a) only on a device given the switch function
+		// whose probe found a readable switch. All three shipped ACLs grant
+		// them, monitor-only included, so no management mode is excluded.
+		if functions.Switches() {
+			switch caps.SwitchPortSource() {
+			case capability.SwitchPortsDSA:
+				dsaPorts = true
+			case capability.SwitchPortsSwconfig:
+				swconfigPorts = true
+			}
+		}
 	}
 	return collector.Target{
 		DeviceID: id, MAC: mac, Name: name, Class: dev.Class,
@@ -94,6 +105,8 @@ func (d *Daemon) target(dev *store.Device) collector.Target {
 		WiredOnly:     !functions.Wireless(),
 		AirtimeSplit:  airtimeSplit,
 		Steering:      steering,
+		DSAPorts:      dsaPorts,
+		SwconfigPorts: swconfigPorts,
 		ConnectionKey: deviceConnectionKey(dev),
 		Baseline:      baseline,
 		Connect: func(ctx context.Context) (*ubus.Client, error) {
@@ -260,6 +273,7 @@ func (d *Daemon) purgeDeviceStateLocked(deviceID int64) {
 	d.meshes.forget(deviceID)
 	d.roaming.forget(deviceID)
 	d.steering.forget(deviceID)
+	d.ports.forget(deviceID)
 	d.reprobes.forget(deviceID)
 
 	d.sinkMu.Lock()
@@ -368,6 +382,7 @@ func (d *Daemon) sink() collector.Sink {
 		d.meshes.put(s)
 		d.roaming.put(s)
 		d.steering.put(s)
+		d.ports.put(s)
 
 		id := s.DeviceID
 		switch {

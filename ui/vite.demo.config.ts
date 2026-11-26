@@ -23,6 +23,23 @@ export function isolatedDemo(): Plugin {
         }
       }
     },
+    // Asset URLs are relative (base './'), so a page at a nested route such as /devices/5/ports asks for
+    // /devices/5/assets/…; the preview server answers with the file the path ends in, as the daemon does
+    // (internal/daemon/static.go, embeddedSuffix). The demo has no API: /api/ is a 404, never the app's HTML.
+    configurePreviewServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const url = req.url ?? ''
+        if (url === '/api' || url.startsWith('/api/') || url.startsWith('/api?')) {
+          res.statusCode = 404
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+          res.end('The demo has no API.\n')
+          return
+        }
+        const match = /^\/(?:[^/?#]+\/)+?((?:assets\/)?[^/?#]+\.(?:js|css|svg|png|webmanifest|json))(\?.*)?$/.exec(url)
+        if (match && !url.startsWith('/assets/')) req.url = `/${match[1]}${match[2] ?? ''}`
+        next()
+      })
+    },
   }
 }
 

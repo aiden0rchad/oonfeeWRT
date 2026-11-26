@@ -146,6 +146,10 @@ type Server struct {
 	// SteeringStatus reports what a usteer the owner installed is doing on
 	// each access point. Optional, and free: it reads no device.
 	SteeringStatus func(context.Context) (*SteeringStatusResult, error)
+	// SwitchPorts reports one device's switch ports from the reads its polls
+	// already took (Phase 28a). Optional, and free: it reads no device.
+	// Returns ErrNoSuchDevice for an unknown id.
+	SwitchPorts func(context.Context, int64) (*SwitchPortsResult, error)
 	// OnAir verifies the fleet is transmitting what it claims, by making each
 	// radio scan for the others. Optional, and deliberately not on any timer:
 	// a scan takes a radio off-channel.
@@ -476,6 +480,8 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"GET /api/v1/devices/{id}", store.RoleViewer, s.handleDevice},
 		{"GET /api/v1/devices/{id}/series", store.RoleViewer, s.handleDeviceSeries},
 		{"GET /api/v1/devices/{id}/overhead", store.RoleViewer, s.handleOverhead},
+		{"GET /api/v1/devices/{id}/ports", store.RoleViewer, s.handleSwitchPorts},
+		{"PUT /api/v1/devices/{id}/ports/order", store.RoleAdmin, s.handleSetPortOrder},
 		{"POST /api/v1/devices/{id}/focus", store.RoleViewer, s.handleFocus},
 		{"POST /api/v1/devices/{id}/poll-interval", store.RoleAdmin, s.handlePollInterval},
 		{"POST /api/v1/devices/{id}/paused", store.RoleAdmin, s.handlePause},

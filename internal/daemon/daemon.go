@@ -156,6 +156,9 @@ type Daemon struct {
 	// steering retains each device's last usteer reading, in RAM for the
 	// same reason.
 	steering steeringStore
+	// ports retains each switch's last port reads (Phase 28a), in RAM for the
+	// same reason.
+	ports portsStore
 
 	maint         *telemetry.Maintainer
 	maintDone     chan struct{}

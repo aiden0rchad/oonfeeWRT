@@ -39,6 +39,8 @@ import hashlib
 import http.server
 import ipaddress
 import json
+import os
+import re
 import math
 import secrets
 import socketserver
@@ -555,6 +557,48 @@ board = copy.deepcopy(DEFAULT_BOARD)
 board_network = copy.deepcopy(DEFAULT_BOARD_NETWORK)
 network_devices = copy.deepcopy(DEFAULT_NETWORK_DEVICES)
 
+# Switch ports (Phase 28a). "default" keeps the minimal DSA devices above;
+# the other modes serve the fixtures in internal/collector/testdata/switchports,
+# which were built from OpenWrt's own source (see that package's
+# switchports.go): "dsa" a DSA board, "swconfig" an mt7530 board, and
+# "swconfig-ar8327" / "swconfig-ip17xx" / "swconfig-denied" /
+# "swconfig-garbage" for the driver variants and failures.
+SWITCH_FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                               "internal", "collector", "testdata", "switchports")
+SWITCH_MODES = ("default", "dsa", "swconfig", "swconfig-ar8327", "swconfig-ip17xx",
+                "swconfig-denied", "swconfig-garbage")
+switch_ports = {"mode": "default", "down": set()}
+
+
+def switch_fixture(name):
+    with open(os.path.join(SWITCH_FIXTURES, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def switch_network_devices():
+    mode = switch_ports["mode"]
+    if mode == "dsa":
+        devs = json.loads(switch_fixture("getnetworkdevices-dsa.json"))
+        for name in switch_ports["down"]:
+            if name in devs:
+                devs[name]["link"]["carrier"] = False
+        return devs
+    # A swconfig board: the switch sits behind eth0, split into VLAN devices.
+    return {"eth0": {"devtype": "ethernet", "up": True},
+            "eth0.1": {"devtype": "vlan", "parent": "eth0", "master": "br-lan"},
+            "eth0.2": {"devtype": "vlan", "parent": "eth0"},
+            "br-lan": {"devtype": "bridge", "bridge": True, "ports": ["eth0.1"]}}
+
+
+def switch_show():
+    mode = switch_ports["mode"]
+    name = {"swconfig-ar8327": "swconfig-show-ar8327.txt",
+            "swconfig-ip17xx": "swconfig-show-ip17xx.txt"}.get(mode, "swconfig-show-mt7530.txt")
+    text = switch_fixture(name)
+    for port in switch_ports["down"]:
+        text = re.sub(rf"port:{port} link:up[^\n]*", f"port:{port} link:down", text)
+    return text
+
 INITIAL_COMMITTED = copy.deepcopy(committed)
 INITIAL_WIRELESS_DEVICES = copy.deepcopy(WIRELESS_DEVICES)
 
@@ -655,6 +699,8 @@ def reset_fixture(sid):
         board_network.update(copy.deepcopy(DEFAULT_BOARD_NETWORK))
         network_devices.clear()
         network_devices.update(copy.deepcopy(DEFAULT_NETWORK_DEVICES))
+        switch_ports["mode"] = "default"
+        switch_ports["down"] = set()
         info_calls = 0
         survey_calls = 0
         nft_runtime_mode = "live"
@@ -1024,6 +1070,19 @@ def exec_cmd(rid, cmd, params):
                 nft_lag_reads -= 1
             return out(0, nft_runtime_snapshot)
         return out(0, render_nft_ruleset())
+    if cmd == "swconfig" and switch_ports["mode"].startswith("swconfig"):
+        if params == ["list"]:
+            return out(0, switch_fixture("swconfig-list.txt"))
+        if len(params) == 3 and params[0] == "dev" and params[2] == "show":
+            if params[1] != "switch0":
+                return ok(rid, {"code": 1, "stdout": "", "stderr":
+                                "Failed to connect to the switch. Use the \"list\" command "
+                                "to see which switches are available.\n"})
+            if switch_ports["mode"] == "swconfig-denied":
+                return err(rid, 6)
+            if switch_ports["mode"] == "swconfig-garbage":
+                return out(0, "Port 0:\n\tlink: port:0 link:up\n")
+            return out(0, switch_show())
     if cmd == "brctl" and len(params) == 2 and params[0] == "showmacs":
         return out(0, "port no mac addr is local? ageing timer\n"
                       "  1 aa:bb:cc:11:22:33 no 12.34\n")
@@ -1342,6 +1401,15 @@ def handle_one(req):
             return err(rid, 2)
         usteer["mode"] = mode
         return ok(rid, {"mode": mode})
+    if obj == "__test" and meth == "set_switch":
+        # mode: one of SWITCH_MODES; down: port names (DSA) or numbers
+        # (swconfig) whose link the next reads report as down.
+        mode = args.get("mode") or "default"
+        if mode not in SWITCH_MODES:
+            return err(rid, 2)
+        switch_ports["mode"] = mode
+        switch_ports["down"] = {str(v) for v in (args.get("down") or [])}
+        return ok(rid, {"mode": mode})
     if obj == "__test" and meth == "set_procstat":
         # mode as above; cores; busy (per-core base shares); reboot (uptime,
         # counters and boot ID start again); wrap (counters start again,
@@ -1613,6 +1681,12 @@ def handle_one(req):
                                  "nexthop": "203.0.113.1"}]
         return ok(rid, {"interface": interfaces})
     if obj == "network.device" and meth == "status":
+        if switch_ports["mode"] == "dsa":
+            status = json.loads(switch_fixture("network-device-status-dsa.json"))
+            for name in switch_ports["down"]:
+                if name in status:
+                    status[name]["carrier"] = False
+            return ok(rid, status)
         return ok(rid, {"br-lan": {"up": True, "carrier": True, "mtu": 1500,
                                    "macaddr": "02:00:00:aa:bb:cc",
                                    "statistics": {"rx_bytes": 123456789,
@@ -1726,7 +1800,12 @@ def handle_one(req):
 
     if obj == "luci-rpc":
         if meth == "getBoardJSON":
-            return ok(rid, {"network": copy.deepcopy(board_network)})
+            reply = {"network": copy.deepcopy(board_network)}
+            if switch_ports["mode"].startswith("swconfig"):
+                fixture = json.loads(switch_fixture("board-swconfig.json"))
+                reply["switch"] = fixture["switch"]
+                reply["network"] = fixture["network"]
+            return ok(rid, reply)
         if meth == "getHostHints":
             return ok(rid, {"AA:BB:CC:11:22:33":
                             {"ipaddrs": ["192.0.2.130"],
@@ -1737,6 +1816,8 @@ def handle_one(req):
             # DSA user ports carry devtype "dsa" with the conduit as parent —
             # this is how the controller detects a switch without any
             # filesystem grant.
+            if switch_ports["mode"] != "default":
+                return ok(rid, switch_network_devices())
             return ok(rid, copy.deepcopy(network_devices))
         if meth == "getWirelessDevices":
             with lock:

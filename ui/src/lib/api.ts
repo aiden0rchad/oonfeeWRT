@@ -216,6 +216,10 @@ export interface Device {
   /** Unix seconds when an operator paused polling; null when it is polled.
    *  Absent on older servers. */
   paused_at?: number | null
+  /** Whether the device has a Ports view and how its ports are read: 'dsa', 'swconfig', or 'unknown' when the
+   *  capability probe could not tell. Absent when the device is not given the switch function or the probe found no
+   *  switch: such a device has no Ports tab. */
+  switch_ports?: 'dsa' | 'swconfig' | 'unknown'
   tier?: string
   quiesced?: boolean
   /** What the device's newest SUCCESSFUL poll measured, held in controller
@@ -1991,6 +1995,54 @@ export interface SteeringDevice {
   remote_note?: string
 }
 
+/** One switch port as the controller knows it (GET /devices/{id}/ports). */
+export interface SwitchPort {
+  /** The port in the owner's order: the interface on DSA, "<switch>:<number>" on swconfig. */
+  key: string
+  /** The label under the port. */
+  name: string
+  interface?: string
+  switch?: string
+  number?: number
+  /** 'disabled' is administratively down; 'unknown' is not reported, with link_reason saying why. */
+  link: 'up' | 'down' | 'disabled' | 'unknown'
+  link_reason?: string
+  /** For a known link: seconds it stays fresh as of this answer. Past that the screen shows the port as unknown. */
+  fresh_for_seconds?: number
+  wan: boolean
+  bridge?: string
+  rx_bytes: number | null
+  tx_bytes: number | null
+  /** Bytes per second, the newest five-minute average in the last fifteen minutes. */
+  rx_rate: number | null
+  tx_rate: number | null
+  /** 24 h of five-minute averages in bytes per second; empty when none is recorded. */
+  trend: Array<{ ts: number; rx: number | null; tx: number | null }>
+  rate_reason?: string
+  connected_to: Array<{ node: string; kind: 'device' | 'client' | 'other'; label: string; mac?: string; device_id?: number; confidence: string }>
+  connected_reason?: string
+  stp_state?: string
+  /** The port the device's default route leaves by (the topology's measured uplink). */
+  upstream?: boolean
+}
+
+export interface SwitchPortsResult {
+  device_id: number
+  device_name: string
+  /** Sent back with an order edit, so an ID since given to another device is refused. */
+  device_mac: string
+  kind: 'dsa' | 'swconfig' | ''
+  state: 'ok' | 'partial' | 'unreadable' | 'stale' | 'waiting' | 'paused' | 'access_needed' | 'unknown' | 'no_switch' | 'no_switch_function'
+  reason: string
+  read_at: number | null
+  paused: boolean
+  interval_seconds: number
+  stale_after_seconds: number
+  /** In the owner's order when one is saved, else WAN first and then name order. */
+  ports: SwitchPort[]
+  order: { custom: boolean; revision: number; changed_at: number | null; changed_by?: string; missing: string[]; error?: string }
+}
+
 export interface SteeringStatusResult {
   devices: SteeringDevice[]
   interval_s: number
@@ -2744,6 +2796,14 @@ export const api = {
     ),
   device: (id: number) => get<DeviceDetail>(`/devices/${id}`),
   overhead: (id: number) => get<OverheadReport>(`/devices/${id}/overhead`),
+  /** Reads no device: the port reads the polls already took, the owner's order, topology and stored rates. */
+  switchPorts: (id: number, signal?: AbortSignal) => get<SwitchPortsResult>(`/devices/${id}/ports`, { signal }),
+  /** Admin or owner. Saved on the controller only and audited; never sent to a router. An empty order returns to name
+   *  order. `revision` is the order's when the editor opened: a stale one is refused with 409 and changes nothing. */
+  setPortOrder: (id: number, order: string[], revision: number, device: string) =>
+    request<{ changed: boolean; order: string[]; revision: number }>(`/devices/${id}/ports/order`, {
+      method: 'PUT', body: JSON.stringify({ order, revision, device }),
+    }),
   setPollInterval: (id: number, seconds: number) =>
     post<{ poll_interval_s: number }>(`/devices/${id}/poll-interval`, { seconds }),
   /** Pause or resume polling. Writes nothing to any router: the controller

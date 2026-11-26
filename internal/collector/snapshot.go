@@ -156,6 +156,9 @@ type Snapshot struct {
 	// Steering is this poll's usteer reads; nil when the poll did not carry
 	// them (the target is not granted them, or they were not due).
 	Steering *SteeringRead
+	// SwitchPorts is this poll's switch-port reads (switchports.go); nil when
+	// the poll did not carry them.
+	SwitchPorts *SwitchPortsRead
 
 	// wirelessIfaces is every interface getWirelessDevices named on this poll,
 	// with or without a mode. One without a mode, or whose mode two radios
@@ -534,6 +537,10 @@ type Interface struct {
 	MTU     int            `json:"mtu"`
 	MAC     string         `json:"macaddr"`
 	Stats   InterfaceStats `json:"statistics"`
+
+	// CarrierKnown is false when the reply omitted carrier or sent null;
+	// Carrier then reads false without the router having said so.
+	CarrierKnown bool `json:"-"`
 }
 
 // InterfaceStats keeps field presence beside each counter. OpenWrt versions

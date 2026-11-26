@@ -1,0 +1,42 @@
+Global attributes:
+	enable_vlan: 1
+	name: IC+ IP175C
+	phy: 0
+	reg: 0
+	val: 0
+Port 0:
+	status: up, 100 Mbps, full duplex, auto-negotiate
+	link: 100
+	tagged: 0
+	pvid: 1
+Port 1:
+	status: down, auto-negotiate
+	link: 0
+	tagged: 0
+	pvid: 1
+Port 2:
+	status: up, 10 Mbps, half duplex, fixed speed (10)
+	link: 10
+	tagged: 0
+	pvid: 1
+Port 3:
+	status: ???
+	link: ???
+	tagged: 0
+	pvid: 1
+Port 4:
+	status: down, auto-negotiate (in progress)
+	link: 0
+	tagged: 0
+	pvid: 2
+Port 5:
+	status: up, 100 Mbps, cpu port
+	link: 100
+	tagged: 1
+	pvid: 1
+VLAN 1:
+	vid: 1
+	ports: 0 1 2 3 5t 
+VLAN 2:
+	vid: 2
+	ports: 4 5t 

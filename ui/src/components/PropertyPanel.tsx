@@ -151,8 +151,9 @@ function PanelBody({
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     const focusable = () => Array.from(panel?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])
-      // Inside a hidden tab body (Manage stays mounted) counts as hidden too.
-      .filter((el) => !el.closest('[hidden]') && el.getAttribute('aria-hidden') !== 'true')
+      // Inside a hidden tab body (Manage stays mounted) counts as hidden too, and a control a one-stop table has
+      // taken out of the tab order (tabIndex -1, reached with arrow keys) is not a Tab stop the trap can wrap to.
+      .filter((el) => !el.closest('[hidden]') && el.getAttribute('aria-hidden') !== 'true' && el.tabIndex >= 0)
     const onKey = (e: KeyboardEvent) => {
       // Escape closes the innermost open thing only. A disclosure opened over
       // the panel (the account menu, the navigation drawer) handles its key

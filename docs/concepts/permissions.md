@@ -33,6 +33,7 @@ general event stream is readable by lower roles.
 | Run an acknowledged RF scan or on-air verification | No | Yes | Yes | Yes |
 | Discover, inspect, choose management mode, adopt, re-probe, rename, or un-adopt a device | No | No | Yes | Yes |
 | Download the sanitized compatibility report returned by Inspect | No | No | Yes | Yes |
+| Correct the drawn order of a switch's ports (Ports tab; saved on the controller and audited, never sent to the router) | No | No | Yes | Yes |
 | Edit WLANs, networks, zones, policies, named policy sets, groups, meshes, uplinks, or overrides | No | No | Yes | Yes |
 | Preview and Apply configuration | No | No | Yes | Yes |
 | Generate/download diagnostics | No | No | Yes | Yes |

@@ -192,6 +192,13 @@ func (d *Daemon) reprobe(ctx context.Context, deviceID int64, auto bool) (*api.R
 		}
 		d.steering.forget(deviceID)
 	}
+	// Port reads describe the switch the old probe found. Even a probe that
+	// finds the same kind may follow a switch swap or a board change, so the
+	// held reads go and the next poll lists and reads the switch afresh.
+	d.ports.forget(deviceID)
+	if c := d.collectorRef(); c != nil {
+		c.RediscoverSwitchPorts(deviceID)
+	}
 	// The collector target carries capability gates. Replace it from the stored
 	// row now so a re-probe takes effect without a controller restart.
 	if fresh, err := d.Store.DeviceByID(ctx, deviceID); err != nil {

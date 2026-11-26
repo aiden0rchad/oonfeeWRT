@@ -263,6 +263,32 @@ func (r *Registry) State(f Feature) State { return r.Features[f] }
 // other than Present is a no.
 func (r *Registry) Can(f Feature) bool { return r.Features[f].Buildable() }
 
+// Switch port sources (Phase 28a): where the read-only Ports view reads a
+// switch's ports from.
+const (
+	SwitchPortsDSA      = "dsa"
+	SwitchPortsSwconfig = "swconfig"
+	// SwitchPortsUnknown: the probe could not tell whether there is a
+	// switch (a refused read, or a record from before the check existed).
+	SwitchPortsUnknown = "unknown"
+)
+
+// SwitchPortSource says how this device's switch ports can be read: DSA user
+// ports when the probe saw any, else a swconfig switch; "" when the probe
+// proved there is neither.
+func (r *Registry) SwitchPortSource() string {
+	switch r.State(FeatSwitchPorts) {
+	case Present:
+		if r.State(FeatDSA) == Present {
+			return SwitchPortsDSA
+		}
+		return SwitchPortsSwconfig
+	case Absent:
+		return ""
+	}
+	return SwitchPortsUnknown
+}
+
 // Note records an operator-facing observation.
 func (r *Registry) Note(format string, args ...any) {
 	r.Notes = append(r.Notes, fmt.Sprintf(format, args...))

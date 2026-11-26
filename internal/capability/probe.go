@@ -277,6 +277,24 @@ func commandCapability(ctx context.Context, c *ubus.Client, command string,
 
 func anyOutput(string) bool { return true }
 
+// swconfigListState is `swconfig list` as a capability. The pinned CLI prints
+// nothing and exits 0 both when there is no switch and when its netlink setup
+// fails (swlib.c:813-816, swlib_priv_init), so an answer that names no switch
+// cannot rule one out: only a missing binary (rpcd's not-found, or exit 127,
+// the shell's "command not found") is Absent.
+func swconfigListState(ctx context.Context, c *ubus.Client) State {
+	var out commandResult
+	err := c.Call(ctx, "file", "exec", map[string]any{"command": "/sbin/swconfig", "params": []string{"list"}}, &out)
+	switch {
+	case err == nil && out.Code == 0 && strings.Contains(out.Stdout, "Found:"):
+		return Present
+	case err == nil && out.Code == 127, err != nil && isNotFound(err):
+		return Absent
+	default:
+		return NotObservable
+	}
+}
+
 func switchPortState(dsa, legacy State) State {
 	if dsa == Present || legacy == Present {
 		return Present
@@ -341,8 +359,7 @@ func probeSwitchAndFirewall(ctx context.Context, c *ubus.Client, r *Registry) {
 	}
 	r.Set(FeatDSA, dsa)
 
-	legacy := commandCapability(ctx, c, "/sbin/swconfig", []string{"list"},
-		func(stdout string) bool { return strings.Contains(stdout, "Found:") })
+	legacy := swconfigListState(ctx, c)
 	r.Set(FeatSwitchPorts, switchPortState(dsa, legacy))
 	if legacy == Present {
 		r.Note("legacy swconfig switch detected; read-only port state and counters " +
