@@ -78,6 +78,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { key: 'wlan-roaming', tab: 'wireless', anchor: 'wlan-list', label: 'Roaming', help: '802.11r fast transition and 802.11k/v', terms: ['802.11r', '802.11k', '802.11v', 'fast transition'] },
   { key: 'wlan-isolation', tab: 'wireless', anchor: 'wlan-list', label: 'Hide the SSID and client isolation', help: 'Open a wireless network to hide it or isolate its clients', terms: ['hidden', 'isolate'] },
   { key: 'roaming-status', tab: 'wireless', anchor: 'roaming-status', label: 'Roaming status', help: '802.11r, k and v per SSID: desired, read back and runtime', terms: ['802.11r', '802.11k', '802.11v', 'fast transition', 'drift'] },
+  { key: 'steering-status', tab: 'wireless', anchor: 'steering-status', label: 'Steering (usteer)', help: 'What usteer, where you installed it, reports on each access point', terms: ['usteer', 'band steering', 'client steering', 'roams'] },
   { key: 'mesh-list', tab: 'wireless', anchor: 'mesh-list', label: 'Mesh backhauls', help: 'Link access points over the air', terms: ['mesh', 'backhaul', 'sae'] },
   { key: 'uplinks', tab: 'wireless', anchor: 'uplinks', label: 'Wireless uplinks', help: 'Bridge an uncabled device over Wi-Fi', terms: ['bridge', 'client mode', 'repeater'] },
   { key: 'mesh-health', tab: 'wireless', anchor: 'mesh-health', label: 'Backhaul health', help: 'The state of the mesh links', terms: ['mesh health'] },

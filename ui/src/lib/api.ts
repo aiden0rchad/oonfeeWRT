@@ -1933,6 +1933,59 @@ export interface RoamingStatusResult {
   note?: string
 }
 
+/** One access point as usteer reported it; values are usteer's, unconverted. */
+export interface SteeringNode {
+  /** usteer's node name: "hostapd.<iface>" locally, "<peer>#hostapd.<iface>" for a peer's. */
+  name: string
+  peer?: string
+  iface?: string
+  bssid: string
+  ssid: string
+  freq_mhz: number
+  /** "2g", "5g", "6g", or "" outside those bands. */
+  band: string
+  clients: number
+  /** Null when usteer reports 0: no limit configured. */
+  max_clients: number | null
+  /** Null when usteer reports 0: no survey yet. */
+  noise_dbm: number | null
+  /** Channel busy, percent; 0 until usteer has two surveys. */
+  load_pct: number
+  /** Peer nodes only (null locally): clients that came from that peer, and that left for it. usteer keeps them per
+   *  peer and frees them when it forgets the peer, so they cover only the peers it currently knows. */
+  roams_in: number | null
+  roams_out: number | null
+}
+
+export type SteeringState =
+  | 'running' | 'partial' | 'not_running' | 'unreadable' | 'waiting'
+  | 'access_needed' | 'monitor_only' | 'paused' | 'unknown'
+
+export interface SteeringDevice {
+  device_id: number
+  device_name: string
+  state: SteeringState
+  /** Always present: the controller's words for the state. */
+  reason: string
+  /** When the controller last checked; set for an answer and for a check that found no usteer. */
+  read_at: number | null
+  stale: boolean
+  /** Polling of this router is paused: any reading is the last one before the pause. */
+  paused: boolean
+  /** Null when that read did not answer; an empty list is an answer with no node. */
+  local: SteeringNode[] | null
+  remote: SteeringNode[] | null
+  /** Why that read has no answer ("no answer in time", "access denied", ...). */
+  local_note?: string
+  remote_note?: string
+}
+
+export interface SteeringStatusResult {
+  devices: SteeringDevice[]
+  interval_s: number
+  note?: string
+}
+
 export interface Mesh {
   id: number
   mesh_id: string
@@ -2729,6 +2782,8 @@ export const api = {
   meshHealth: () => get<MeshHealthResult>('/site/mesh-health'),
   /** Reads no device: the site model, stored records and the last poll. */
   roamingStatus: () => get<RoamingStatusResult>('/site/roaming-status'),
+  /** Reads no device: the stored capability record and the last poll's usteer reads. */
+  steeringStatus: () => get<SteeringStatusResult>('/site/steering-status'),
   saveUplink: (u: Partial<Uplink> & { id?: number }) =>
     post<{ uplink: Uplink; note: string }>(
       u.id ? `/site/uplinks/${u.id}` : '/site/uplinks', u),

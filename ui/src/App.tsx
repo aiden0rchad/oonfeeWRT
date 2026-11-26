@@ -421,7 +421,11 @@ export function App() {
     heldSheets.current = Math.max(0, heldSheets.current + (next ? 1 : -1))
     setHeldState(heldSheets.current > 0)
   }, [])
-  const panelHost = useMemo(() => ({ slot: panelSlot, setModal: countModal, setHeld: countHeld, hosted: true }), [panelSlot, countModal, countHeld])
+  const panelHost = useMemo(() => ({ slot: panelSlot, setModal: countModal, setHeld: countHeld, hosted: true }),
+    [panelSlot, countModal, countHeld])
+  // Only the apply host reads `modal`. A new value on the shared host would re-run every open panel's focus effects
+  // each time a dialog opens or closes.
+  const applyHost = useMemo(() => ({ ...panelHost, modal: panelModal }), [panelHost, panelModal])
   // A palette result that names one device or client: the destination screen
   // opens it and reports back, exactly as Settings does with `settingsIntent`.
   const [itemRequest, setItemRequest] = useState<Exclude<PaletteTarget, { type: 'screen' }> | null>(null)
@@ -1035,7 +1039,7 @@ export function App() {
   return (
     <ApplyFlowProvider canWrite={writeAccess.canWrite} readOnlyReason={writeAccess.reason}>
     <div className="app-shell">
-      <a className="skip-link" href="#main-content">Skip to main content</a>
+      <a className="skip-link" href="#main-content" inert={panelModal || undefined}>Skip to main content</a>
       <div className="app-layout">
         {mobileNavigationOpen && <button className="app-nav-scrim" type="button" tabIndex={-1} aria-label="Dismiss navigation"
           onClick={closeNavigation} />}
@@ -1091,6 +1095,8 @@ export function App() {
         </nav>
 
         <div className="app-workspace">
+          {/* Neither the rail nor the top bar goes inert behind a modal panel: the drawer and the account menu open over
+              it, and a sheet that has finished its request gives them back. The panel traps the keyboard itself. */}
           <header className="app-topbar" ref={topbarRef} inert={mobileNavigationOpen || held || undefined}>
             {/* Below 720 px the rail is a closed drawer, so the open-incident dot shows on the button that opens it. */}
             <button ref={menuButtonRef} className="app-menu-button" type="button" aria-label="Open navigation"
@@ -1137,7 +1143,7 @@ export function App() {
             </div>
           </header>
           {inInsights && (
-            <div className="app-page-tabs" inert={mobileNavigationOpen || undefined}>
+            <div className="app-page-tabs" inert={mobileNavigationOpen || panelModal || undefined}>
               <PageTabs label="Insights sections" tabs={insightTabs} current={screen} idPrefix="insights"
                 onSelect={(id) => navigate(id as Screen)} />
             </div>
@@ -1247,7 +1253,7 @@ export function App() {
         <div ref={setPanelSlot} className="app-panel-slot" inert={mobileNavigationOpen || undefined} />
         </div>
         {/* The apply bar sits under the content row, so it is the bottom of the content area and never over the rail. */}
-        <PanelHostContext.Provider value={panelHost}>
+        <PanelHostContext.Provider value={applyHost}>
           <ApplyHost />
         </PanelHostContext.Provider>
         </div>

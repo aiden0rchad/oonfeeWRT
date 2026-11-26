@@ -1622,7 +1622,8 @@ function ManagementOverhead({
           <>
             {' '}
             <strong style={{ color: 'var(--warning)' }}>{o.non_poll_requests} requests were not polls</strong> — this
-            includes session setup and explicit actions such as discovery, capability probes, and RF scans; it is not
+            includes session setup and explicit actions such as discovery, capability probes, and RF scans, and the
+            usteer reads on a router that runs usteer; it is not
             evidence of unexpected logins by itself.
           </>
         )}
@@ -1913,9 +1914,10 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated, 
               This default-off action installs the payload if missing or replaces its one rpcd ACL JSON file on the router:{' '}
               <code>/usr/share/rpcd/acl.d/oonfeewrt.json</code>. It adds controller access to supported observations and
               permits later acknowledged Apply operations for controller-owned network, wireless, firewall and DHCP sections,
-              plus managed 802.11k neighbour-list updates. It cannot disconnect or steer clients and installs no package,
-              binary, daemon, service, or firmware. Leave it off or cancel to keep the router unchanged; blocked observations
-              remain explicit gaps.
+              plus managed 802.11k neighbour-list updates. It also grants the controller read-only access to usteer
+              status on this managed device (its two node lists, never its settings). It cannot disconnect or steer clients and
+              installs no package, binary, daemon, service, or firmware. Leave it off or cancel to keep the router
+              unchanged; blocked observations remain explicit gaps.
             </>
           )}
           <p>

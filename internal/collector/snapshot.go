@@ -153,6 +153,10 @@ type Snapshot struct {
 	// wireless status, which leaves out a disabled section.
 	WirelessRoaming map[string]RoamingConfig
 
+	// Steering is this poll's usteer reads; nil when the poll did not carry
+	// them (the target is not granted them, or they were not due).
+	Steering *SteeringRead
+
 	// wirelessIfaces is every interface getWirelessDevices named on this poll,
 	// with or without a mode. One without a mode, or whose mode two radios
 	// dispute, is not known not to serve clients (servesClients' rule), so each

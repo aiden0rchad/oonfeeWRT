@@ -48,6 +48,7 @@ var compatibilityFeatureAllowlist = []capability.Feature{
 	capability.FeatRadioScan,
 	capability.FeatSwitchPorts,
 	capability.FeatSurvey,
+	capability.FeatSteeringRead,
 	capability.FeatWirelessUplink,
 }
 

@@ -22,3 +22,11 @@ var ACL []byte
 //
 //go:embed acl/oonfeewrt-monitor.json
 var MonitorACL []byte
+
+// RefreshACL is what the acknowledged controller-access refresh installs on a
+// managed device: ACL plus the two read-only usteer status methods (Phase 35).
+// Adoption installs ACL; the usteer read reaches a router only through this
+// refresh, under its own acknowledgement.
+//
+//go:embed acl/oonfeewrt-refresh.json
+var RefreshACL []byte

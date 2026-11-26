@@ -120,6 +120,31 @@ when router writes are not globally suppressed, and uses the managed evidence
 and ownership rules. After a controller restore, review neighbour intent before
 entering `RESUME ROUTER WRITES`.
 
+### Steering status (usteer)
+
+If you installed and configured usteer on your access points yourself,
+**Wireless > Steering (usteer)** shows what it reports for each managed access
+point: whether it answered, this router's access points with their client
+counts, channel load and noise, and the peer routers usteer hears, with
+usteer's own roam counts from and to each one. usteer keeps those counts per
+peer and drops them when it forgets a peer, so they cover the peers it knows
+now.
+
+The controller only reads usteer. It does not install, configure, start or stop
+it, and it does not steer clients. An access point without usteer shows **Not
+running**, which is an answer about that router, not a fault. **Partly read**
+means one of the two reads answered; the other half says why it was not read
+("no answer in time", "access denied") rather than being guessed. Monitor-only
+devices are never read. A poll reads usteer at most every 15 minutes, and
+the page reads nothing from any router itself.
+
+Adoption does not include the usteer read, so a managed access point shows
+**Access needed** until you use **Review or refresh controller access
+payload** on its panel; that acknowledged refresh adds the two read-only
+usteer methods to the controller's access. An access point showing
+**Unknown** was last probed before this check existed, or the check failed:
+re-probe it first.
+
 ## Mesh backhauls
 
 Mesh settings describe a shared backhaul and SAE key across participating

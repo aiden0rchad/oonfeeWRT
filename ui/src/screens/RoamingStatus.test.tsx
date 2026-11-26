@@ -4,7 +4,7 @@ import type { RoamingAP, RoamingStatusResult, SessionInfo } from '../lib/api'
 import { Settings } from './Settings'
 
 const mocks = vi.hoisted(() => ({
-  site: vi.fn(), lastNeighbours: vi.fn(), meshHealth: vi.fn(), roamingStatus: vi.fn(),
+  site: vi.fn(), lastNeighbours: vi.fn(), meshHealth: vi.fn(), roamingStatus: vi.fn(), steeringStatus: vi.fn(),
 }))
 
 vi.mock('../lib/api', async (importOriginal) => {
@@ -45,6 +45,7 @@ beforeEach(() => {
   mocks.lastNeighbours.mockResolvedValue({ ran: false })
   mocks.meshHealth.mockResolvedValue({ links: [], note: '' })
   mocks.roamingStatus.mockResolvedValue(result)
+  mocks.steeringStatus.mockResolvedValue({ devices: [], interval_s: 300, note: 'No adopted device is an access point.' })
 })
 
 // One row per SSID with the three columns apart, the controller's words

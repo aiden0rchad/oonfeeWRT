@@ -77,6 +77,7 @@ async function install(page: Page, options: Options = {}) {
       case path === '/site': return json(route, model)
       case path === '/site/mesh-health': return json(route, { links: [], note: 'No configured mesh links.' })
       case path === '/site/roaming-status': return json(route, { ssids: [], skipped: [], note: 'No access point carries a WLAN yet.' })
+      case path === '/site/steering-status': return json(route, { devices: [], interval_s: 300, note: 'No adopted device is an access point, so there is no usteer status to show.' })
       case path === '/roaming/neighbours': return json(route, { ran: false })
       case path === '/updates': return json(route, { state: 'unknown', current_version: 'dev', update_available: false, message: 'Development build.' })
       case path === '/alerts': return json(route, { evaluated_at: 1, rules: [], incidents: [], delivery: { configured: false, host: '', enabled: false, last_attempt_at: null, last_success_at: null, last_error: '' }, channels: [], private_ntfy: { allowed: false, changed_at: null, changed_by: '' } })

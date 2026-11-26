@@ -115,6 +115,13 @@ const (
 	// difference is the whole point: one says buy different hardware, the other
 	// says re-adopt.
 	FeatNeighborReport Feature = "neighbor-report"
+	// FeatSteeringRead means the controller access grants the two read-only
+	// usteer methods (local_info, remote_info), proved through session.access.
+	// Present: granted; whether usteer is installed and running is the poll's
+	// finding, not the probe's. NotObservable: the access predates the grant;
+	// an acknowledged controller-access refresh adds it. Unknown: the check
+	// itself failed. Absent is never recorded.
+	FeatSteeringRead Feature = "usteer-status"
 	// FeatPreflightDirty gates the "unsaved changes on device" guard. Without
 	// it the apply path cannot detect a human mid-edit in LuCI.
 	FeatPreflightDirty Feature = "preflight-dirty-check"

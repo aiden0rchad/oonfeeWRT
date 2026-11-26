@@ -1,5 +1,5 @@
 import type { api as ControllerAPI, AccountSession, Client, ClientObservability, EventPage, SessionInfo } from '../lib/api'
-import { alerts, assertRange, catalog, clientReport, clients, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, policyMaster, radios, roamingStatus, roamReport, routerReport, series, site, speedTests, topology, wifiQuality } from './fixtures'
+import { alerts, assertRange, catalog, clientReport, clients, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, policyMaster, radios, roamingStatus, roamReport, routerReport, series, site, speedTests, steeringStatus, topology, wifiQuality } from './fixtures'
 
 export type * from '../lib/api'
 export const isDemo = true
@@ -174,6 +174,7 @@ const readers = {
   scanPlan: () => reply({ networks: [], hosts: 0, skipped: ['Discovery is disabled in the isolated demonstration.'] }),
   policies: () => reply(policyMaster), lastNeighbours: () => reply({ ran: false }), meshHealth: () => reply({ links: [] }),
   roamingStatus: () => reply(roamingStatus),
+  steeringStatus: () => reply(steeringStatus),
   restoreSuppression: () => reply({ suppression: { active: false as const } }),
   diagnostics: () => reply({ mode: 'stored' as const, router_management_calls: false as const, router_changes: false as const,
     sections: [{ id: 'demo', label: 'Synthetic example', description: 'No support bundle is generated in the isolated demo.' }], excluded_secret_classes: ['All real credentials and device identities'],

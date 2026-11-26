@@ -117,6 +117,10 @@ type Target struct {
 	// iwinfo's rx_time/tx_time counters track reality. Presence of the fields is
 	// not proof: some drivers return plausible-looking counters that never move.
 	AirtimeSplit bool
+	// Steering is true only when the device is managed and its stored
+	// capability probe proved the controller access grants the usteer reads.
+	// It says nothing about whether usteer is installed: the poll finds that.
+	Steering bool
 	// Baseline overrides the collector-wide baseline interval for this device.
 	// Zero uses the default.
 	//
@@ -305,6 +309,7 @@ func (c *Collector) RefreshAccess(deviceID int64) bool {
 	p.wanProbeAt = time.Time{}
 	p.topologyAt = time.Time{}
 	p.netAt = time.Time{}
+	p.steeringAt = time.Time{}
 	p.mu.Unlock()
 	return true
 }
@@ -558,7 +563,8 @@ type Overhead struct {
 	// budget is written in.
 	RequestsPerMinute float64 `json:"requests_per_minute"`
 	// NonPollRequests is every request that was not a scheduled poll. It includes
-	// session setup and explicit actions such as discovery, capability probes,
+	// session setup, the usteer reads (up to three every SteeringReadInterval),
+	// and explicit actions such as discovery, capability probes,
 	// and RF scans. Growth while no action is running can still expose an
 	// accidental call outside the poll batch, but the count alone is not proof.
 	NonPollRequests int64 `json:"non_poll_requests"`
@@ -1197,7 +1203,9 @@ type poller struct {
 	// logInterval is fixed at one minute in production. Tests shorten it while
 	// preserving the ratio to a modeled slow full baseline.
 	logInterval time.Duration
-	wanProbeAt  time.Time
+	// steeringAt stamps the last usteer read attempt (takeSteering).
+	steeringAt time.Time
+	wanProbeAt time.Time
 	// wanInterval is zero in production, which means the fixed one-minute
 	// contract. Tests shorten it without exposing a rate-raising option.
 	wanInterval          time.Duration

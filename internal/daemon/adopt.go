@@ -278,6 +278,19 @@ func adoptionAccess(mode model.ManagementMode) ([]byte, []string, error) {
 	}
 }
 
+// refreshAccess is what the acknowledged controller-access refresh installs.
+// It differs from adoption only for a managed device, which also gets the
+// read-only usteer status grant (Phase 35, router-change class (b)): that
+// read reaches a router through the refresh and its own acknowledgement, not
+// as part of adoption. Monitor-only devices get the same monitor ACL.
+func refreshAccess(mode model.ManagementMode) ([]byte, error) {
+	if mode == model.ManagementModeManaged {
+		return deploy.RefreshACL, nil
+	}
+	acl, _, err := adoptionAccess(mode)
+	return acl, err
+}
+
 func sshBootstrapFailure(err error) error {
 	return fmt.Errorf("%w\n\nAdoption needs SSH once, to install the "+
 		"access-control file and the controller's login. Neither can be done "+

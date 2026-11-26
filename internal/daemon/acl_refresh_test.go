@@ -186,7 +186,7 @@ func TestRefreshACLRecovery(t *testing.T) {
 				t.Fatal("failed verification replaced the stored capabilities")
 			}
 			if tc.wantWrites {
-				wantACL := deploy.ACL
+				wantACL := deploy.RefreshACL
 				if tc.mode == "monitor_only" {
 					wantACL = deploy.MonitorACL
 				}

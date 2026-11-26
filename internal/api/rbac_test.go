@@ -37,6 +37,7 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"GET /api/v1/roaming/neighbours",
 		"GET /api/v1/site/mesh-health",
 		"GET /api/v1/site/roaming-status",
+		"GET /api/v1/site/steering-status",
 		"GET /api/v1/site",
 		"GET /api/v1/site/wlans/{id}",
 		"GET /api/v1/site/meshes/{id}",

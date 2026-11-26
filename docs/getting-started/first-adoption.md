@@ -181,10 +181,19 @@ Read the access plan before proceeding. For a Managed device, the scoped ACL gra
   DHCP sections after a separate Preview and Apply;
 - allowlisted option-only patches to exact existing management-LAN, DHCP, and
   supported conventional `wan`/`wan6` sections only when an explicit
-  non-**Router managed** IPv6 policy is separately previewed and applied; and
+  non-**Router managed** IPv6 policy is separately previewed and applied;
 - runtime 802.11k neighbour-list updates for managed WLANs that request them.
 
 It does not grant client disconnection or steering. The client keeps the roaming decision.
+
+Adoption does not grant the usteer status read. If you installed usteer
+yourself and want **Wireless > Steering (usteer)** to show it, use **Review or
+refresh controller access payload** on the device's panel after adoption. That
+separately acknowledged refresh installs the same ACL plus read-only access to
+usteer's two status methods (`usteer.local_info` and `usteer.remote_info`); no
+usteer configuration or per-client method is granted, and nothing is written
+to usteer. Until then the device shows **Access needed** there. Monitor-only
+devices never get the read.
 
 For monitor-only devices, adoption installs the distinct read-only
 `oonfeewrt-monitor` ACL group instead of the managed write-capable group. The

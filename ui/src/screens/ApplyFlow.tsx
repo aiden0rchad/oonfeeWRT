@@ -726,9 +726,12 @@ export function ApplyBar() {
   const canDismiss = status?.kind === 'result' || status?.kind === 'error'
   // Only an unknown outcome that was already announced in an earlier load stays quiet; every other error is an alert.
   const alert = status?.kind === 'error' && status.text !== flow.quietErr
+  // The review sheet replaces the bar, so a dialog open beside the bar is a property panel or another sheet: the bar
+  // is behind it and out of reach like the rest of the page.
+  const { modal } = useContext(PanelHostContext)
   return (
     <div className="apply-bar" data-empty={status ? undefined : 'true'} data-kind={status?.kind} data-tone={status?.tone}
-      role={status ? 'region' : undefined} aria-label={status ? 'Router changes' : undefined}>
+      role={status ? 'region' : undefined} aria-label={status ? 'Router changes' : undefined} inert={modal || undefined}>
       {/* The live region is in the page before there is anything to say, so the first message is announced. A new error
           (a lost response, a refused apply) is an alert; an unknown outcome already shown is only status. */}
       <div className="apply-bar-text" role={alert ? 'alert' : 'status'} aria-live={alert ? undefined : 'polite'}>

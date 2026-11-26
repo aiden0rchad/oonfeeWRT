@@ -32,6 +32,7 @@ func Probe(ctx context.Context, c *ubus.Client) (*Registry, error) {
 	probeAccounting(ctx, c, r)
 	probeMesh(ctx, c, r)
 	probeUplink(ctx, c, r)
+	probeSteering(ctx, c, r)
 
 	return r, nil
 }
@@ -65,6 +66,42 @@ func probeRadioScanAccess(ctx context.Context, c *ubus.Client, r *Registry) {
 		return
 	}
 	r.Set(FeatRadioScan, Present)
+}
+
+// probeSteering records only whether this session is granted the two usteer
+// reads; it asks nothing of usteer. Inspection runs before the operator picks
+// a device function, often with the administrator credential, so a usteer
+// call here would reach devices that end up monitor-only. Whether usteer is
+// running is the poll's finding, read only for managed wireless devices.
+//
+// A confirmed denial is NotObservable (refresh controller access). A check
+// that failed is Unknown: nothing is known about the grant either way.
+func probeSteering(ctx context.Context, c *ubus.Client, r *Registry) {
+	for _, method := range []string{"local_info", "remote_info"} {
+		var answer struct {
+			Access *bool `json:"access"`
+		}
+		err := c.Call(ctx, "session", "access", map[string]any{
+			"scope": "ubus", "object": "usteer", "function": method,
+		}, &answer)
+		if err == nil && answer.Access == nil {
+			err = errors.New("the reply has no access boolean")
+		}
+		if err != nil {
+			r.Set(FeatSteeringRead, Unknown)
+			r.Note("usteer access undetermined: session.access could not be read (%v). "+
+				"Nothing was asked of usteer; the next probe checks again", err)
+			return
+		}
+		if !*answer.Access {
+			r.Set(FeatSteeringRead, NotObservable)
+			r.Note("usteer status is not readable with the current controller access: it does "+
+				"not grant usteer.%s. Refreshing controller access adds the read; "+
+				"this is not evidence that usteer is absent", method)
+			return
+		}
+	}
+	r.Set(FeatSteeringRead, Present)
 }
 
 func probeBoard(ctx context.Context, c *ubus.Client, r *Registry) error {

@@ -13,6 +13,10 @@ import type {
   RoamingSSID,
   RoamingStatusResult,
   RoamingTally,
+  SteeringDevice,
+  SteeringNode,
+  SteeringState,
+  SteeringStatusResult,
   Uplink,
   MeshLink,
   NeighbourDevice,
@@ -688,9 +692,12 @@ function WirelessSection({
   const [editingMesh, setEditingMesh] = useState<Partial<Mesh> | null>(null)
   // The open roaming SSID lives in the URL (`?section=wireless&roam=1`), so its panel can be linked and reloaded;
   // like the other screens' open panels, a change replaces the history entry.
-  const [{ roam }, setRoamQuery] = useUrlFilters({ roam: '' })
+  // One of the two status panels at a time: opening either clears the other's key.
+  const [{ roam, steer }, setStatusQuery] = useUrlFilters({ roam: '', steer: '' })
   const roamingOpen = /^\d+$/.test(roam) ? Number(roam) : null
-  const setRoamingOpen = useCallback((id: number | null) => setRoamQuery({ roam: id == null ? '' : String(id) }), [setRoamQuery])
+  const setRoamingOpen = useCallback((id: number | null) => setStatusQuery({ roam: id == null ? '' : String(id), steer: '' }), [setStatusQuery])
+  const steeringOpen = /^\d+$/.test(steer) ? Number(steer) : null
+  const setSteeringOpen = useCallback((id: number | null) => setStatusQuery({ steer: id == null ? '' : String(id), roam: '' }), [setStatusQuery])
   const needsBoth = site.networks.length === 0 || site.groups.length === 0
   const netName = (id: number) => site.networks.find((n) => n.id === id)?.name ?? `network ${id}`
   const groupName = (id: number) => site.groups.find((g) => g.id === id)?.name ?? `group ${id}`
@@ -795,6 +802,11 @@ function WirelessSection({
         site={site}
         open={roamingOpen}
         onOpen={(id) => { setEditing(null); setEditingMesh(null); setRoamingOpen(id) }}
+      />
+
+      <SteeringStatus
+        open={steeringOpen}
+        onOpen={(id) => { setEditing(null); setEditingMesh(null); setSteeringOpen(id) }}
       />
 
       <Group
@@ -2850,6 +2862,264 @@ function RoamingPanel({ s, onClose }: { s: RoamingSSID; onClose: () => void }) {
 
 function bandLabel(band: string) {
   return band === '2g' ? '2.4 GHz' : band === '5g' ? '5 GHz' : band === '6g' ? '6 GHz' : band
+}
+
+/** The state word and tone. Not running is a fact about the owner's router, not a fault: usteer is optional. */
+const STEERING_WORD: Record<SteeringState, { word: string; tone: 'neutral' | 'warning' | 'critical' | 'paused' | 'unknown' }> = {
+  running: { word: 'Running', tone: 'neutral' },
+  partial: { word: 'Partly read', tone: 'warning' },
+  not_running: { word: 'Not running', tone: 'unknown' },
+  unreadable: { word: 'Not readable', tone: 'warning' },
+  waiting: { word: 'Not read yet', tone: 'unknown' },
+  access_needed: { word: 'Access needed', tone: 'unknown' },
+  monitor_only: { word: 'Monitor-only', tone: 'paused' },
+  paused: { word: 'Paused', tone: 'paused' },
+  unknown: { word: 'Unknown', tone: 'critical' },
+}
+
+function SteeringStateCell({ d }: { d: SteeringDevice }) {
+  const w = STEERING_WORD[d.state] ?? { word: d.state, tone: 'unknown' as const }
+  return <Status value={d.state} word={w.word} tone={w.tone} />
+}
+
+const sumOf = (nodes: SteeringNode[] | null, pick: (n: SteeringNode) => number | null) =>
+  nodes == null ? null : nodes.reduce((t, n) => t + (pick(n) ?? 0), 0)
+/** Peer routers: usteer names a peer's access points "<router>#hostapd.<iface>", so one router can be several nodes. */
+const peerKey = (n: SteeringNode) => n.peer || n.name
+const peersOf = (d: SteeringDevice) => (d.remote == null ? null : new Set(d.remote.map(peerKey)).size)
+
+function NotRead({ why }: { why?: string }) {
+  return why ? <span className="settings-muted"><Unknown label="Not read" why={why} /></span>
+    : <span className="settings-muted">Not read</span>
+}
+
+/** Why a value is missing: the failed read's own note, else what the row's state says. */
+function missingWhy(d: SteeringDevice, note?: string): string | undefined {
+  if (note) return note
+  switch (d.state) {
+    case 'access_needed': return 'The controller\'s access does not include the usteer read yet.'
+    case 'not_running': return 'usteer is not running on this router.'
+    case 'monitor_only': return 'Monitor-only devices are not read.'
+    case 'waiting': return 'usteer has not been checked yet.'
+    case 'paused': return 'Polling of this router is paused.'
+    case 'unknown': return d.reason
+    default: return undefined
+  }
+}
+
+function SteeringReadCell({ d }: { d: SteeringDevice }) {
+  if (d.read_at == null) return <NotRead why={missingWhy(d)} />
+  return (
+    <span>
+      <Age seconds={d.read_at} />
+      {d.stale && <span className="settings-muted"> · stale</span>}
+      {d.paused && <span className="settings-muted"> · paused</span>}
+    </span>
+  )
+}
+
+/**
+ * The list row's one line: short facts that fit 320 px. Freshness leads, so a line too long for its row loses the
+ * least important tail (why a half was not read), never "Stale" or "Paused". The full reason is in the panel.
+ */
+export function steeringFacts(d: SteeringDevice): string {
+  if (d.state === 'monitor_only') return 'Excluded from usteer reads'
+  const facts: string[] = []
+  if (d.stale) facts.push('Stale')
+  if (d.paused) facts.push('Paused')
+  const clients = sumOf(d.local, (n) => n.clients)
+  if (clients != null) facts.push(`${clients} ${clients === 1 ? 'client' : 'clients'}`)
+  else if (d.local_note) facts.push('Own APs not read')
+  const peers = peersOf(d)
+  if (peers != null) facts.push(`${peers} peer ${peers === 1 ? 'router' : 'routers'}`)
+  else if (d.remote_note) facts.push('Peers not read')
+  const note = d.local_note || d.remote_note
+  if (note && (d.local == null || d.remote == null)) facts.push(note)
+  if (facts.length === 0) {
+    if (d.state === 'not_running') return 'No usteer service on this router'
+    if (d.state === 'access_needed') return 'Controller access lacks the usteer read'
+    if (d.state === 'waiting') return 'Not checked yet'
+    if (d.state === 'paused') return 'Polling paused'
+    return 'Open for details'
+  }
+  return facts.join(' · ')
+}
+
+const steeringReasonFact: ListCell<SteeringDevice> = {
+  header: 'What the controller knows',
+  wide: true,
+  render: (d) => <span className="settings-muted">{steeringFacts(d)} <span aria-hidden="true">›</span></span>,
+}
+
+/**
+ * What usteer, where the owner installed it, says it is doing (Phase 35,
+ * read-only under D36). The controller never installs, configures, starts or
+ * writes to usteer, and this screen offers nothing that would: it shows the
+ * controller's state word and reason, and usteer's own numbers unconverted.
+ * Like the cards above it, it switches on `state` and decides nothing itself.
+ */
+function SteeringStatus({ open, onOpen }: { open: number | null; onOpen: (id: number | null) => void }) {
+  const mode = usePanelMode()
+  const [res, setRes] = useState<SteeringStatusResult | null>(null)
+  const [loadedAt, setLoadedAt] = useState<number>()
+  const [err, setErr] = useState('')
+  const live = useRef(true)
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api.steeringStatus()
+      if (!live.current) return
+      setRes(r)
+      setLoadedAt(Math.floor(Date.now() / 1000))
+      setErr('')
+    } catch (e) {
+      if (live.current) setErr(e instanceof Error ? e.message : String(e))
+    }
+  }, [])
+
+  useEffect(() => {
+    live.current = true
+    void load()
+    // Reads no device: the controller answers from the last poll.
+    const t = setInterval(() => void load(), 30_000)
+    return () => {
+      live.current = false
+      clearInterval(t)
+    }
+  }, [load])
+
+  const selected = res?.devices.find((d) => d.device_id === open) ?? null
+  // A link to an access point no longer listed (removed, or no longer wireless) opens nothing.
+  useEffect(() => {
+    if (res != null && open != null && selected == null) onOpen(null)
+  }, [res, open, selected, onOpen])
+
+  const columns: Column<SteeringDevice>[] = [
+    {
+      key: 'ap', header: 'Access point', required: true,
+      render: (d) => <span data-steer-ap={d.device_id}><strong>{d.device_name}</strong></span>,
+      sortBy: (d) => d.device_name,
+    },
+    // 140 px: "Access needed", the longest word, with its dot on one line. The six default columns fit the 743 px
+    // the Wireless section gives at 1080 and 1440 px.
+    { key: 'state', header: 'usteer', kind: 'state', width: 140, minWidth: 140, render: (d) => <SteeringStateCell d={d} />, sortBy: (d) => d.state },
+    {
+      key: 'clients', header: 'Clients', kind: 'number', width: 80,
+      render: (d) => sumOf(d.local, (n) => n.clients) ?? <NotRead why={missingWhy(d, d.local_note)} />,
+      sortBy: (d) => sumOf(d.local, (n) => n.clients) ?? 0, sortLast: (d) => d.local == null,
+    },
+    {
+      key: 'peers', header: 'Peer routers', kind: 'number', width: 112, priority: 2,
+      render: (d) => peersOf(d) ?? <NotRead why={missingWhy(d, d.remote_note)} />,
+      sortBy: (d) => peersOf(d) ?? 0, sortLast: (d) => d.remote == null,
+    },
+    {
+      key: 'roams', header: 'Roams in/out', kind: 'number', width: 112,
+      render: (d) => d.remote == null ? <NotRead why={missingWhy(d, d.remote_note)} />
+        : `${sumOf(d.remote, (n) => n.roams_in)} / ${sumOf(d.remote, (n) => n.roams_out)}`,
+      sortBy: (d) => (sumOf(d.remote, (n) => n.roams_in) ?? 0) + (sumOf(d.remote, (n) => n.roams_out) ?? 0),
+      sortLast: (d) => d.remote == null,
+    },
+    { key: 'read', header: 'Checked', kind: 'age', width: 96, render: (d) => <SteeringReadCell d={d} />, sortBy: (d) => d.read_at ?? 0, sortLast: (d) => d.read_at == null },
+  ]
+  const minutes = res ? Math.round(res.interval_s / 60) : null
+
+  return (
+    <Group
+      title="Steering (usteer)"
+      anchor="steering-status"
+      description={`What usteer reports on each access point where you installed it yourself. The controller only reads usteer: it does not install, configure or start it, and does not steer clients.${minutes ? ` usteer is read about every ${minutes} minutes.` : ''}`}
+    >
+      {res && res.devices.length === 0 && !err ? (
+        <p className="settings-note">{res.note}</p>
+      ) : (
+        <DataGrid
+          tableLabel="usteer status"
+          noun="access points"
+          rows={res?.devices ?? []}
+          rowKey={(d) => String(d.device_id)}
+          columns={columns}
+          note={mode === 'sheet' ? undefined : 'Roams in/out: roams usteer saw from a peer router to this one, and from this one to a peer. usteer keeps the counts per peer and drops them when it forgets a peer, so they cover the peers it knows now.'}
+          list={{ state: 'state', facts: [steeringReasonFact] }}
+          rowsWrap={(d) => d.state + d.reason}
+          status={{ loading: !res && !err, error: err || undefined, onRetry: () => void load(), loadedAt, staleAfter: 60 }}
+          empty={res?.note}
+          onRowClick={(d) => onOpen(d.device_id)}
+          panel={{
+            key: open != null ? String(open) : null,
+            docked: mode === 'docked',
+            onFollow: (d) => onOpen(d.device_id),
+            onClose: () => onOpen(null),
+            onOrder: () => {},
+          }}
+        />
+      )}
+      {selected && <SteeringPanel d={selected} onClose={() => onOpen(null)} />}
+    </Group>
+  )
+}
+
+function steeringNodeTitle(n: SteeringNode, peer: boolean) {
+  const band = n.band ? bandLabel(n.band) : `${n.freq_mhz} MHz`
+  return [peer ? (n.iface || n.name) : (n.iface || n.name), n.ssid || 'No SSID', band].join(' · ')
+}
+
+function groupByPeer(nodes: SteeringNode[]): [string, SteeringNode[]][] {
+  const out = new Map<string, SteeringNode[]>()
+  for (const n of nodes) out.set(peerKey(n), [...(out.get(peerKey(n)) ?? []), n])
+  return [...out]
+}
+
+function SteeringPanel({ d, onClose }: { d: SteeringDevice; onClose: () => void }) {
+  const peers = d.remote == null ? null : groupByPeer(d.remote)
+  return (
+    <EditorPanel name={d.device_name} meta={<SteeringStateCell d={d} />} rowAttr="steer-ap" rowID={d.device_id} onClose={onClose}>
+      <PanelSection>
+        <p className="settings-note">{d.reason}</p>
+        {d.read_at != null && (
+          <p className="settings-muted">
+            <Age seconds={d.read_at} prefix="Checked " />
+            {d.stale && ' · stale: the router has not answered a usteer read since'}
+            {d.paused && ' · polling paused'}
+          </p>
+        )}
+        {d.local == null && d.local_note && <p className="settings-muted">This router&apos;s access points not read · {d.local_note}</p>}
+        {d.remote == null && d.remote_note && <p className="settings-muted">Peer routers not read · {d.remote_note}</p>}
+      </PanelSection>
+      {d.local != null && (
+        <PanelSection title={`This router's access points · ${d.local.length}`}>
+          {d.local.length === 0 ? <p className="settings-muted">usteer lists none.</p> : d.local.map((n) => (
+            <PropList key={n.name}>
+              <PropRow label="Access point"><strong>{steeringNodeTitle(n, false)}</strong></PropRow>
+              <PropRow label="Clients">{n.max_clients != null ? `${n.clients} of at most ${n.max_clients}` : n.clients}</PropRow>
+              <PropRow label="Channel busy">
+                {n.load_pct === 0 ? '0% reported · idle or awaiting the second survey' : `${n.load_pct}%`}
+              </PropRow>
+              <PropRow label="Noise">{n.noise_dbm != null ? `${n.noise_dbm} dBm` : <NotRead why="usteer has no survey yet" />}</PropRow>
+              <PropRow label="BSSID"><code>{n.bssid}</code></PropRow>
+            </PropList>
+          ))}
+        </PanelSection>
+      )}
+      {peers != null && (
+        <PanelSection title={`Peer routers usteer hears · ${peers.length}`}>
+          {peers.length === 0 ? <p className="settings-muted">usteer hears no peer.</p> : peers.map(([peer, nodes]) => (
+            <PropList key={peer}>
+              <PropRow label="Peer router"><strong>{peer}</strong></PropRow>
+              <PropRow label="From this peer">{sumOf(nodes, (n) => n.roams_in)} roams here</PropRow>
+              <PropRow label="To this peer">{sumOf(nodes, (n) => n.roams_out)} roams there</PropRow>
+              <PropRow label="Counted">while usteer has known this peer</PropRow>
+              {nodes.map((n) => (
+                <PropRow key={n.name} label="Access point">
+                  {steeringNodeTitle(n, true)} · {n.clients} {n.clients === 1 ? 'client' : 'clients'} · <code>{n.bssid}</code>
+                </PropRow>
+              ))}
+            </PropList>
+          ))}
+        </PanelSection>
+      )}
+    </EditorPanel>
+  )
 }
 
 /**

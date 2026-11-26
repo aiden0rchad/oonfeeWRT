@@ -53,6 +53,10 @@ type call struct {
 	// clockMethod marks the version-dependent LuCI UTC clock source. It is kept
 	// separate from system.info.localtime, which is timezone-adjusted wall time.
 	clockMethod string
+	// steering marks one of the two usteer reads (steeringLocal or
+	// steeringRemote). Their "no such object" answer is a finding, not a
+	// degradation: see steering.go.
+	steering string
 
 	// optional marks a call whose failure degrades the snapshot rather than
 	// meaning the device is unreachable.
@@ -88,6 +92,9 @@ func degradationCause(err error, status ubus.Status) DegradationCause {
 	var denied *ubus.DeniedError
 	if errors.As(err, &denied) {
 		return CausePermission
+	}
+	if ubus.IsRequestTimeout(err) {
+		return CauseTransport
 	}
 	var protocol *ubus.ProtocolError
 	if errors.As(err, &protocol) {
@@ -133,6 +140,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 		}
 	}
 	calls := p.buildCalls(tier, ifaces, modes)
+	steeringDue := target.Steering && p.takeSteering()
 	for _, spec := range calls {
 		snap.pacedWait += spec.adaptiveWait
 		if spec.radioInventory {
@@ -140,6 +148,9 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 		}
 		if spec.inv.Object == "iwinfo" && spec.inv.Method == "devices" {
 			snap.ifacesAsked = true
+		}
+		if spec.steering != "" {
+			snap.steeringPart(spec.steering).Asked = true
 		}
 		if spec.radioKey == "" {
 			if spec.assocIface != "" {
@@ -205,6 +216,10 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 				snap.clockUnavailable = true
 				continue
 			}
+			if spec.steering != "" &&
+				snap.steeringFailed(spec.steering, res.Err, degradationCause(res.Err, res.Status)) {
+				continue
+			}
 			cause := degradationCause(res.Err, res.Status)
 			snap.topologyFailed(spec.topologySource, cause)
 			d := Degradation{
@@ -254,6 +269,9 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 				snap.AssocAnswered[spec.assocIface] = true
 			}
 		}
+	}
+	if steeringDue {
+		p.readSteering(ctx, c, &snap)
 	}
 	snap.setBusyDuration(completedWait)
 	// Decided by the ANSWERS, not by the intent.

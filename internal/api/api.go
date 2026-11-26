@@ -143,6 +143,9 @@ type Server struct {
 	// RoamingStatus compares desired, read-back and runtime 802.11r/k/v per
 	// SSID. Optional, and free: it reads no device.
 	RoamingStatus func(context.Context) (*RoamingStatusResult, error)
+	// SteeringStatus reports what a usteer the owner installed is doing on
+	// each access point. Optional, and free: it reads no device.
+	SteeringStatus func(context.Context) (*SteeringStatusResult, error)
 	// OnAir verifies the fleet is transmitting what it claims, by making each
 	// radio scan for the others. Optional, and deliberately not on any timer:
 	// a scan takes a radio off-channel.
@@ -489,6 +492,7 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"GET /api/v1/roaming/neighbours", store.RoleViewer, s.handleLastNeighbours},
 		{"GET /api/v1/site/mesh-health", store.RoleViewer, s.handleMeshHealth},
 		{"GET /api/v1/site/roaming-status", store.RoleViewer, s.handleRoamingStatus},
+		{"GET /api/v1/site/steering-status", store.RoleViewer, s.handleSteeringStatus},
 		{"POST /api/v1/site/verify-on-air", store.RoleOperator, s.handleOnAir},
 
 		{"GET /api/v1/site", store.RoleViewer, s.handleSite},

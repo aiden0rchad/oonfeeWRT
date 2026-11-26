@@ -78,15 +78,22 @@ func (d *Daemon) target(dev *store.Device) collector.Target {
 	}
 	baseline := time.Duration(baselineSeconds) * time.Second
 	functions := deviceFunctions(dev)
-	airtimeSplit := false
+	airtimeSplit, steering := false, false
 	if caps, err := deviceCaps(dev); err == nil {
 		airtimeSplit = caps.State(capability.FeatAirtimeSplit).Buildable()
+		// Decided, not Present: Absent also proves the grant (the router just
+		// had no usteer when probed), and the poll is what notices a later
+		// install. Monitor-only access never carries the grant, and a device
+		// that is not an access point has nothing for usteer to steer.
+		steering = dev.Configurable() && functions.Wireless() &&
+			caps.State(capability.FeatSteeringRead) == capability.Present
 	}
 	return collector.Target{
 		DeviceID: id, MAC: mac, Name: name, Class: dev.Class,
 		Gateway:       functions.Routes(),
 		WiredOnly:     !functions.Wireless(),
 		AirtimeSplit:  airtimeSplit,
+		Steering:      steering,
 		ConnectionKey: deviceConnectionKey(dev),
 		Baseline:      baseline,
 		Connect: func(ctx context.Context) (*ubus.Client, error) {
@@ -252,6 +259,7 @@ func (d *Daemon) purgeDeviceStateLocked(deviceID int64) {
 
 	d.meshes.forget(deviceID)
 	d.roaming.forget(deviceID)
+	d.steering.forget(deviceID)
 	d.reprobes.forget(deviceID)
 
 	d.sinkMu.Lock()
@@ -359,6 +367,7 @@ func (d *Daemon) sink() collector.Sink {
 
 		d.meshes.put(s)
 		d.roaming.put(s)
+		d.steering.put(s)
 
 		id := s.DeviceID
 		switch {

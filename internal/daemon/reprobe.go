@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiden0rchad/oonfeewrt/internal/api"
 	"github.com/aiden0rchad/oonfeewrt/internal/capability"
+	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
 )
 
@@ -174,6 +175,22 @@ func (d *Daemon) reprobe(ctx context.Context, deviceID int64, auto bool) (*api.R
 	if err := d.Store.SetFirmware(ctx, deviceID, after.Board.Release); err != nil {
 		d.Log.Debug("could not record firmware after a probe",
 			"device", dev.MAC, "err", err)
+	}
+	// A changed usteer grant was proved on this probe's fresh session; the
+	// poller's session predates it (rpcd fixes a session's scope at login), so
+	// it is dropped, and a reading taken under the old access is forgotten.
+	// The same applies when the grant is unchanged but the held reading was
+	// refused: the poller may hold a token from a moment the ACL lacked it.
+	grant := after.State(capability.FeatSteeringRead)
+	held, ok := d.steering.get(deviceID)
+	refused := ok && (held.read.Local.Cause == collector.CausePermission ||
+		held.read.Remote.Cause == collector.CausePermission)
+	if before == nil || before.State(capability.FeatSteeringRead) != grant ||
+		(grant == capability.Present && refused) {
+		if c := d.collectorRef(); c != nil {
+			c.RefreshAccess(deviceID)
+		}
+		d.steering.forget(deviceID)
 	}
 	// The collector target carries capability gates. Replace it from the stored
 	// row now so a re-probe takes effect without a controller restart.

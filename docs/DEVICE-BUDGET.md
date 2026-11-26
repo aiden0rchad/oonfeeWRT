@@ -216,6 +216,7 @@ What each screen actually costs on class C. Use this to decide what ships.
 | Per-client bandwidth + 24h usage | 2 | `nlbwmon` | **conflicts with flow offload — see §3.3** | **off** |
 | Long-term interface totals | 2 | `vnstat` | small, but writes to disk — force `/tmp` | opt-in |
 | Band steering / roaming assist | 2 | `usteer` or `dawn` | modest, event-driven | opt-in |
+| usteer status (read only) | 0 | native `session.access` check, then `usteer.local_info` and `usteer.remote_info`, each in its own request | up to three requests every 15 minutes (0.2/min) on top of the poll, only where the acknowledged ACL refresh granted it; counted as non-poll requests in the overhead readout | on when granted |
 | Queue management / SQM | 2 | `sqm-scripts` (CAKE) | **significant CPU at gigabit on class C** — user's existing decision, we only expose it | opt-in |
 | Router/hostapd event log | 0 | native `log.read`, once/minute cursor ingest | bounded ring read; does not install a tailer | **on** |
 | Router UTC comparison | 0 | native `luci.getUnixtime`, with bounded `luci.getLocaltime` fallback | one optional native call inside the existing full poll; unavailable permission/method stays explicit | on when permitted |

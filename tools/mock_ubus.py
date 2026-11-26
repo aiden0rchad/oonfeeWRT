@@ -213,6 +213,13 @@ distinct_bss = {"on": False, "ids": {}}
 # client is inside a known step; held_waiting counts the callers waiting.
 held_calls = {}
 held_waiting = {}
+# Test-only: whether the owner installed usteer on this router. "absent" (the
+# default, and the reference device) registers no `usteer` ubus object;
+# "present" answers from USTEER_LOCAL/USTEER_REMOTE; "partial" answers
+# local_info and lets remote_info time out; "expire" kills the caller's
+# session on its first local_info (answering -32002, as rpcd does for a dead
+# session) and then behaves as "present". See USTEER_LOCAL.
+usteer = {"mode": "absent"}
 rollback = {}        # {"snapshot", "staged_snapshot", "owner", "deadline"}
 survey_calls = 0     # drives the reproduced mwlwifi survey-noise instability
 info_calls = 0       # ditto for iwinfo.info, which is just as unstable
@@ -576,6 +583,7 @@ def reset_fixture(sid):
         written_files.clear()
         reject_logins.clear()
         acl_gaps.clear()
+        usteer["mode"] = "absent"
         distinct_bss["on"] = False
         distinct_bss["ids"].clear()
         for gate in held_calls.values():
@@ -720,6 +728,61 @@ def denied(rid):
     """
     return {"jsonrpc": "2.0", "id": rid,
             "error": {"code": -32002, "message": "Access denied"}}
+
+
+def object_not_found(rid):
+    """uhttpd's answer for an object no daemon registered: JSON-RPC -32000.
+
+    uhttpd looks the object up BEFORE it asks rpcd about the ACL
+    (uh_ubus_handle_request_object, unchanged since at least 2022-02; source
+    kept under phase-35/refs/uhttpd), so this comes back whether or not the
+    session is granted the method. It is never a ubus status inside a result.
+    """
+    return {"jsonrpc": "2.0", "id": rid,
+            "error": {"code": -32000, "message": "Object not found"}}
+
+
+# usteer's two read-only node dumps, shaped exactly as usteer_dump_node in
+# ubus.c writes them (usteer 7532e12, unchanged in 7d2b17c and 1d6524c, the
+# commits OpenWrt 23.05/24.10 and 25.12 ship). Local nodes are named after the
+# hostapd object they wrap; remote nodes are "<peer address>#<its node name>".
+# noise and load are blobmsg u32 fields carrying a C int, which libubox prints
+# signed. rrm_nr is hostapd's own neighbour entry, copied through.
+#
+# roam_events is only ever counted on REMOTE nodes (local_node.c counts
+# `source` when a client arrives here from that peer, remote.c counts `target`
+# when a client that was here turns up there), so the local ones stay at zero.
+USTEER_LOCAL = {
+    "hostapd.wlan0": {
+        "bssid": "02:00:00:ab:24:42", "ssid": "OpenWrt", "freq": 5180,
+        "n_assoc": 2, "noise": -92, "load": 14, "max_assoc": 0,
+        "roam_events": {"source": 0, "target": 0},
+        "rrm_nr": ["02:00:00:ab:24:42", "OpenWrt",
+                   "020000ab2442ef1900008024090603022a00"]},
+    "hostapd.wlan1": {
+        "bssid": "02:00:00:ab:24:41", "ssid": "OpenWrt", "freq": 2437,
+        "n_assoc": 1, "noise": -95, "load": 31, "max_assoc": 0,
+        "roam_events": {"source": 0, "target": 0},
+        "rrm_nr": ["02:00:00:ab:24:41", "OpenWrt",
+                   "020000ab2441ef0900005106070603000100"]},
+}
+USTEER_REMOTE = {
+    "192.0.2.2#hostapd.wlan0": {
+        "bssid": "02:00:00:cd:10:02", "ssid": "OpenWrt", "freq": 5220,
+        "n_assoc": 3, "noise": -90, "load": 22, "max_assoc": 0,
+        "roam_events": {"source": 4, "target": 7}},
+    "192.0.2.2#hostapd.wlan1": {
+        "bssid": "02:00:00:cd:10:01", "ssid": "OpenWrt", "freq": 2412,
+        "n_assoc": 0, "noise": -96, "load": 40, "max_assoc": 0,
+        "roam_events": {"source": 1, "target": 0}},
+}
+# usteer's whole method table (ubus.c usteer_methods). Listed so `ubus list`
+# shows what the device really offers; the controller's ACL grants only
+# local_info and remote_info.
+USTEER_METHODS = ("local_info", "remote_hosts", "remote_info",
+                  "connected_clients", "get_clients", "get_client_info",
+                  "get_config", "set_config", "update_config",
+                  "set_node_data", "delete_node_data")
 
 
 def nft_enabled(section):
@@ -1039,7 +1102,10 @@ def handle_one(req):
         # merely "reachable". Nothing caught it because discovery's own tests
         # use their own fixture; it surfaced when a daemon test asked discovery
         # to identify the mock.
-        return {"jsonrpc": "2.0", "id": rid, "result": OBJECTS}
+        objects = OBJECTS
+        if usteer["mode"] != "absent":
+            objects = dict(OBJECTS, usteer={m: {} for m in USTEER_METHODS})
+        return {"jsonrpc": "2.0", "id": rid, "result": objects}
     if method != "call":
         return {"jsonrpc": "2.0", "id": rid,
                 "error": {"code": -32601, "message": "unknown method"}}
@@ -1054,6 +1120,9 @@ def handle_one(req):
     if "ubus_rpc_session" in args:
         return {"jsonrpc": "2.0", "id": rid,
                 "error": {"code": -32602, "message": "invalid parameters"}}
+    # uhttpd resolves the object before it checks the session or the ACL.
+    if obj == "usteer" and usteer["mode"] == "absent":
+        return object_not_found(rid)
 
     if obj == "session" and meth == "login":
         if args.get("username") in reject_logins:
@@ -1091,6 +1160,23 @@ def handle_one(req):
         gate.wait(60)
         with lock:
             held_waiting[(obj, meth)] -= 1
+    if obj == "usteer":
+        if meth == "local_info":
+            if usteer["mode"] == "expire":
+                usteer["mode"] = "present"
+                sessions.discard(sess)
+                return denied(rid)
+            return ok(rid, copy.deepcopy(USTEER_LOCAL))
+        if meth == "remote_info":
+            if usteer["mode"] == "partial":
+                # uhttpd's ERROR_TIMEOUT: usteer did not answer in time.
+                return {"jsonrpc": "2.0", "id": rid,
+                        "error": {"code": -32003,
+                                  "message": "ubus request timed out"}}
+            return ok(rid, copy.deepcopy(USTEER_REMOTE))
+        if meth in USTEER_METHODS:
+            return ok(rid, {})
+        return err(rid, 3)  # METHOD_NOT_FOUND
 
     if obj == "session" and meth == "destroy":
         # Really invalidate it. Returning OK while leaving the token usable
@@ -1185,6 +1271,12 @@ def handle_one(req):
         for pair in args.get("pairs") or []:
             acl_gaps.add((pair.get("object"), pair.get("method", "*")))
         return ok(rid, {"gaps": sorted(f"{o}.{m}" for o, m in acl_gaps)})
+    if obj == "__test" and meth == "set_usteer":
+        mode = args.get("mode")
+        if mode not in ("absent", "present", "partial", "expire"):
+            return err(rid, 2)
+        usteer["mode"] = mode
+        return ok(rid, {"mode": mode})
     if obj == "__test" and meth == "hold":
         held_calls[(args.get("object"), args.get("method"))] = threading.Event()
         return ok(rid, {})

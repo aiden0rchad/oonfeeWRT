@@ -21,6 +21,8 @@ export interface PanelHost {
   setHeld?: (held: boolean) => void
   /** True inside the shell: the panel waits for `slot` instead of rendering in place first. */
   hosted?: boolean
+  /** True while any dialog is open; the apply bar, outside the inert content, goes inert with it. */
+  modal?: boolean
 }
 export const PanelHostContext = createContext<PanelHost>({ slot: null, setModal: () => {} })
 

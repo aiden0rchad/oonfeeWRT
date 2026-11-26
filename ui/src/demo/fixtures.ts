@@ -1,7 +1,7 @@
 import type {
   Client, ClientReport, ClientReportRow, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow, InferredType,
   PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadiosResponse, RadioScanBSS, ReportFigure, RoamPair, RoamReport, RoamRow, RouterReport, Series, Site, SpeedTestCollection,
-  RoamingAP, RoamingStatusResult, TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
+  RoamingAP, RoamingStatusResult, SteeringNode, SteeringStatusResult, TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
 } from '../lib/api'
 import demoScans from './radioScans.json'
 import type { AlertResponse } from '../lib/alerts'
@@ -627,6 +627,28 @@ export const roamingStatus: RoamingStatusResult = {
     ],
   }],
   skipped: [],
+}
+
+// usteer's node dump shape (usteer 7532e12, ubus.c usteer_dump_node), on the two demo access points hearing each other.
+const usteerNode = (iface: string, bssid: string, freq: number, over: Partial<SteeringNode>): SteeringNode => ({
+  name: `hostapd.${iface}`, iface, bssid, ssid: site.wlans[0].ssid, freq_mhz: freq, band: freq > 5000 ? '5g' : '2g',
+  clients: 0, max_clients: null, noise_dbm: -92, load_pct: 14, roams_in: null, roams_out: null, ...over,
+})
+const usteerPeer = (peer: string, n: SteeringNode, roamsIn: number, roamsOut: number): SteeringNode => ({
+  ...n, name: `${peer}#${n.name}`, peer, noise_dbm: null, roams_in: roamsIn, roams_out: roamsOut,
+})
+const lounge = [usteerNode('phy0-ap0', '02:00:5e:00:03:50', 5180, { clients: 6 }), usteerNode('phy1-ap0', '02:00:5e:00:03:24', 2412, { clients: 2, load_pct: 31 })]
+const office = [usteerNode('phy0-ap0', '02:00:5e:00:02:50', 5500, { clients: 3 }), usteerNode('phy1-ap0', '02:00:5e:00:02:24', 2437, { clients: 1, load_pct: 27 })]
+export const steeringStatus: SteeringStatusResult = {
+  interval_s: 900,
+  devices: [
+    { device_id: 2, device_name: devices[1].name, state: 'running', reason: 'usteer answered both reads.',
+      read_at: demoSeconds - 2 * 60, stale: false, paused: false, local: office,
+      remote: lounge.map((n, i) => usteerPeer('192.168.1.3', n, [9, 2][i], [12, 1][i])) },
+    { device_id: 3, device_name: devices[2].name, state: 'running', reason: 'usteer answered both reads.',
+      read_at: demoSeconds - 4 * 60, stale: false, paused: false, local: lounge,
+      remote: office.map((n, i) => usteerPeer('192.168.1.2', n, [12, 1][i], [9, 2][i])) },
+  ],
 }
 
 export const alerts: AlertResponse = {

@@ -153,6 +153,9 @@ type Daemon struct {
 	// roaming retains the read-back and hostapd counters behind the 802.11r/k/v
 	// status, in RAM for the same reason.
 	roaming roamingStore
+	// steering retains each device's last usteer reading, in RAM for the
+	// same reason.
+	steering steeringStore
 
 	maint         *telemetry.Maintainer
 	maintDone     chan struct{}
