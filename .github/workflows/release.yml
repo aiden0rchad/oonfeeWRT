@@ -108,6 +108,10 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Build exact release archives
+        env:
+          # The owner's release-signing PUBLIC key (repository variable). Empty
+          # leaves "Update from here" off in the built binaries.
+          OONFEE_RELEASE_SIGNING_KEY: ${{ vars.OONFEE_RELEASE_SIGNING_KEY }}
         run: |
           release_dir="$RUNNER_TEMP/release"
           notes="docs/releases/${GITHUB_REF_NAME}.md"
@@ -250,7 +254,10 @@ jobs:
           esac
           # Release and repository names cannot contain shell whitespace;
           # prerelease is either empty or this fixed option.
+          # The manifest is published unsigned: its signature is made offline
+          # (tools/releasesign sign) and uploaded afterwards; until then every
+          # controller refuses to install this release.
           # shellcheck disable=SC2086
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS dist/oonfeewrt-release.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" \
             --notes-file dist/RELEASE-NOTES.md $prerelease

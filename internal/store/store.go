@@ -1651,6 +1651,21 @@ func (db *DB) LogEvent(ctx context.Context, e Event) error {
 	return err
 }
 
+// LogEventOnce appends an audit event unless one with the same event name and
+// the same detail key value already exists, so an outcome recorded just before
+// a crash is not recorded again at the next start.
+func (db *DB) LogEventOnce(ctx context.Context, e Event, key, value string) (bool, error) {
+	var n int
+	if err := db.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE event=? AND category=?
+AND json_valid(detail_json) AND json_extract(detail_json, '$.'||?)=?`, e.Event, e.Category, key, value).Scan(&n); err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return false, nil
+	}
+	return db.AppendEvent(ctx, e)
+}
+
 // AppendEvent appends an event and reports whether it was new. Events carrying
 // a producer source_id are idempotent within (device, source, source_boot), so
 // reconnect/replay can safely submit the overlap around a durable cursor.

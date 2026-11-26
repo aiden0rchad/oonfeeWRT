@@ -278,5 +278,8 @@ func (s *Server) CloseJobs(timeout time.Duration) bool {
 	if s.restores != nil && !s.restores.close(remaining()) {
 		ok = false
 	}
+	if !s.controllerUpdates().close(remaining()) {
+		ok = false
+	}
 	return ok
 }

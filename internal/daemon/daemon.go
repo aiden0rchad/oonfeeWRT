@@ -66,6 +66,9 @@ type Daemon struct {
 	restoreRestart         chan RestartRequest
 	restoreRestartOnce     sync.Once
 	restoreRestartAccepted atomic.Bool
+	updateHandoff          chan struct{}
+	updateHandoffOnce      sync.Once
+	updateTrial            atomic.Bool
 	suppressionMu          sync.RWMutex
 	suppression            restoreswap.Suppression
 	lifetimeCtx            context.Context
@@ -243,8 +246,10 @@ func open(ctx context.Context, cfg Config, log *slog.Logger,
 	d := &Daemon{Config: cfg, Log: log, controllerLog: controllerLog, processLock: instanceLock, ln: ln, resolver: net.DefaultResolver,
 		startedAt: time.Now(),
 		Samples:   telemetry.New(telemetry.Options{}), lifetimeCtx: ctx,
-		restoreOwnerInstanceID: instanceID, restoreRestart: make(chan RestartRequest, 1)}
+		restoreOwnerInstanceID: instanceID, restoreRestart: make(chan RestartRequest, 1),
+		updateHandoff: make(chan struct{}, 1)}
 	pendingRestore, err := restoreswap.HasPending(cfg.DataDir)
+	d.updateTrial.Store(cfg.UpdateTrialID != "")
 	if err != nil {
 		ln.Close()
 		return nil, fmt.Errorf("daemon: inspect pending controller restore: %w", err)
@@ -357,6 +362,12 @@ func open(ctx context.Context, cfg Config, log *slog.Logger,
 		ln.Close()
 		return nil, err
 	}
+	if err := d.recordUpdateOutcome(ctx, cfg.UpdateTrialID); err != nil {
+		db.Close()
+		d.Keys.Close()
+		ln.Close()
+		return nil, fmt.Errorf("daemon: record controller update outcome: %w", err)
+	}
 
 	handler, err := d.routes()
 	if err != nil {
@@ -444,6 +455,14 @@ func (d *Daemon) Serve(ctx context.Context) error {
 			return err
 		}
 		return &RestoreRestartError{Request: request}
+	case <-d.updateHandoff:
+		d.Log.Info("controller update handoff requested; shutting down")
+		err := d.shutdown()
+		<-errc
+		if err != nil {
+			return err
+		}
+		return ErrUpdateHandoff
 	}
 }
 

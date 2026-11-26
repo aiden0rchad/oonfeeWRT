@@ -51,8 +51,15 @@ export function ControllerUpdateNotice({
   const memoryDismissals = suppliedMemoryDismissals ?? localMemoryDismissals.current
   const localMemorySnoozes = useRef(new Map<string, number>())
   const memorySnoozes = suppliedMemorySnoozes ?? localMemorySnoozes.current
+  // After an attempt at this release that failed, rolled back or didn't
+  // finish, the outcome on Settings > Updates comes first; no dialog invites a retry.
+  const last = status?.install?.last
+  const job = status?.install?.job
+  const failedAttempt = Boolean(last && last.to_tag === status?.latest_tag &&
+    (last.state === 'rolled_back' || last.state === 'failed' || last.state === 'interrupted')) ||
+    Boolean(job && job.tag === status?.latest_tag && job.state === 'failed')
   const available = session.role !== 'viewer' && status?.state === 'available' && status.update_available &&
-    Boolean(status.latest_version && status.latest_tag && status.release_url)
+    Boolean(status.latest_version && status.latest_tag && status.release_url) && !failedAttempt
   const key = status && available ? dismissalKey(session, status) : ''
 
   useEffect(() => {

@@ -9,6 +9,7 @@ import (
 	"github.com/aiden0rchad/oonfeewrt/internal/api"
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 	"github.com/aiden0rchad/oonfeewrt/internal/radio"
+	"github.com/aiden0rchad/oonfeewrt/internal/updates"
 )
 
 // routes builds the HTTP surface: the health endpoint the orchestrator polls,
@@ -50,6 +51,12 @@ func (d *Daemon) routes() (http.Handler, error) {
 	d.api.RestoresDir = filepath.Join(d.Config.DataDir, "restores")
 	d.api.ControllerVersion = d.Config.Version
 	d.api.ControllerInstallKind = d.Config.InstallKind
+	d.api.UpdateChecker = updates.NewCheckerForSource(d.Config.UpdateSource)
+	if d.Config.InstallKind == "binary" {
+		d.api.UpdateInstaller = updates.NewInstaller(d.Config.UpdateSource, d.Config.ReleaseSigningKey,
+			d.Config.InstallKind, d.Config.Version, d.Config.DataDir, d.Config.PassphraseFile)
+		d.api.RequestUpdateHandoff = d.RequestUpdateHandoff
+	}
 	d.api.ControllerStartedAt = d.startedAt
 	if d.controllerLog != nil {
 		d.api.ControllerLogTail = d.controllerLog.Tail
@@ -99,7 +106,7 @@ func (d *Daemon) routes() (http.Handler, error) {
 	d.api.MCPOff = app
 	mux.Handle("/mcp", apiHandler)
 	mux.Handle("/", app)
-	return securityHeaders(mux), nil
+	return securityHeaders(d.trialGate(mux)), nil
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -227,6 +234,9 @@ func (f fleetAdapter) Overhead(deviceID int64) (collector.Overhead, bool) {
 func (d *Daemon) healthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	if d.updateTrial.Load() {
+		w.Header().Set(updates.TrialHeader, d.Config.UpdateTrialID)
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
 }

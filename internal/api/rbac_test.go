@@ -166,6 +166,8 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"PUT /api/v1/integrations/mqtt/enabled",
 		"PUT /api/v1/integrations/mqtt/discovery",
 		"POST /api/v1/integrations/mqtt/test",
+		"POST /api/v1/updates/install",
+		"POST /api/v1/updates/install/cancel",
 		"DELETE /api/v1/accounts/{id}/sessions/{session_id}",
 		"DELETE /api/v1/accounts/{id}/sessions",
 		"POST /api/v1/backups",
@@ -266,6 +268,8 @@ func TestEveryOwnerSensitiveMutationRequiresRecentReauthentication(t *testing.T)
 		"DELETE /api/v1/integrations/mqtt":                   true,
 		"PUT /api/v1/integrations/mqtt/enabled":              true,
 		"PUT /api/v1/integrations/mqtt/discovery":            true,
+		"POST /api/v1/updates/install":                       true,
+		"POST /api/v1/updates/install/cancel":                true,
 	}
 	routes := (&Server{}).reauthenticatedRoutes()
 	if len(routes) != len(want) {

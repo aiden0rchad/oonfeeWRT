@@ -5,6 +5,8 @@ export type * from '../lib/api'
 export const isDemo = true
 export const onUnauthorized = new Set<() => void>()
 export const onControllerRestart = new Set<() => void>()
+/** The demo has no controller process; it never restarts. */
+export function currentControllerInstance() { return 'demo' }
 
 export class ApiError extends Error {
   readonly writeState = 'none'

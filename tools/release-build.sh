@@ -27,6 +27,13 @@ epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}
 case "$epoch" in
   ''|*[!0-9]*) echo "release build: SOURCE_DATE_EPOCH must be an integer" >&2; exit 2 ;;
 esac
+# The release-signing public key to pin (base64 Ed25519). Without it the
+# binaries keep "Update now" off. The private key never comes here: sign
+# oonfeewrt-release.json offline with tools/releasesign.
+signing_key=${OONFEE_RELEASE_SIGNING_KEY:-}
+case "$signing_key" in
+  *[!A-Za-z0-9+/=]*) echo "release build: OONFEE_RELEASE_SIGNING_KEY must be a base64 public key" >&2; exit 2 ;;
+esac
 
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -48,7 +55,7 @@ for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
   stage="$tmp/$name"
   mkdir "$stage"
   CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=false \
-    -ldflags "-s -w -buildid= -X main.version=$version -X main.installKind=binary" \
+    -ldflags "-s -w -buildid= -X main.version=$version -X main.installKind=binary -X main.releaseSigningKey=$signing_key" \
     -o "$stage/oonfeewrtd" ./cmd/oonfeewrtd
   CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=false \
     -ldflags "-s -w -buildid=" \
@@ -88,5 +95,6 @@ done
     LC_ALL=C shasum -a 256 ./*.tar.gz | sed 's| \./| |' > SHA256SUMS
   fi
 )
+go run ./tools/releasesign manifest -tag "$version" -dir "$out"
 
 printf 'release build: %s\n' "$out"

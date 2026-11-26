@@ -2,6 +2,7 @@ import { useRef } from 'react'
 import type { SessionInfo, ControllerUpdateStatus } from '../lib/api'
 import { Banner, Button, CopyButton } from '../components/ui'
 import { Disclosure, Group, Row } from '../components/SettingsParts'
+import { ControllerSelfUpdate } from './ControllerSelfUpdate'
 import { dateTimeIso, UNKNOWN } from '../lib/format'
 
 const upgradeGuide = 'https://aiden0rchad.github.io/oonfeeWRT/installation/upgrades'
@@ -64,6 +65,9 @@ export function ControllerUpdates({
         <p className="settings-note controller-update-cache-note">Checks run automatically about twice a day.</p>
       </div>
     </Group>
+
+    {!error && status?.install_kind === 'binary' && status.install && session.role === 'owner' &&
+      <ControllerSelfUpdate plan={status.install} currentVersion={status.current_version} session={session} onChanged={onRefresh} />}
 
     {available ? <Group title={`Upgrade to ${status!.latest_tag}`} anchor="updates-upgrade">
       <div className="controller-update-instructions">

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/aiden0rchad/oonfeewrt/internal/updates"
 )
 
 // Environment variables, per IMPLEMENTATION §11's runtime contract.
@@ -19,6 +21,11 @@ const (
 	// prefixes separated by commas, whose "X-Forwarded-Proto: https" counts
 	// as TLS for API tokens, backups and restores. Loopback is always one.
 	EnvTrustedProxies = "OONFEE_TRUSTED_PROXIES"
+	// EnvUpdateSource replaces the official release location for testing
+	// against a local fake release server. Plain http is accepted only for a
+	// loopback address. It changes where release bytes come from, never what
+	// is trusted: an update still needs a manifest signed by the pinned key.
+	EnvUpdateSource = "OONFEE_UPDATE_SOURCE"
 
 	// EnvPassphraseRejected is not a setting. It is a name an operator might
 	// reasonably guess, and finding it set is a strong signal that a secret is
@@ -45,6 +52,15 @@ type Config struct {
 	// InstallKind is build metadata supplied by the executable, never an
 	// environment setting.
 	InstallKind string
+	// ReleaseSigningKey is the base64 Ed25519 public key pinned at build time
+	// (D34). Like Version it is build metadata, never an environment setting.
+	// Empty means no key is pinned, and the controller never updates itself.
+	ReleaseSigningKey string
+	// UpdateTrialID is set when this process is a new version started by an
+	// update and still being health-checked by the old one.
+	UpdateTrialID string
+	// UpdateSource is where release metadata and files are fetched from.
+	UpdateSource updates.Source
 
 	// DataDir holds the database and the keyring. One volume, per §11.
 	DataDir string
@@ -134,6 +150,13 @@ func (c *Config) load(lookup func(string) (string, bool)) error {
 			return fmt.Errorf("%s: %w", EnvTrustedProxies, err)
 		}
 		c.TrustedProxies = proxies
+	}
+	if v, ok := lookup(EnvUpdateSource); ok && v != "" {
+		source, err := updates.ParseSourceOverride(v)
+		if err != nil {
+			return fmt.Errorf("%s: %w", EnvUpdateSource, err)
+		}
+		c.UpdateSource = source
 	}
 	return c.Validate()
 }

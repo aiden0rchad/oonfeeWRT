@@ -34,6 +34,7 @@ const (
 	operationRestorePrepare
 	operationCapability
 	operationNeighbourReconcile
+	operationControllerUpdate
 	operationKindCount
 )
 
@@ -48,6 +49,7 @@ var operationKindNames = [...]string{
 	operationRestorePrepare:     "restore_prepare",
 	operationCapability:         "capability",
 	operationNeighbourReconcile: "neighbour_reconcile",
+	operationControllerUpdate:   "controller_update",
 }
 
 const restoreOperationName = "restore"

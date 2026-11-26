@@ -45,6 +45,9 @@ export const onUnauthorized = new Set<() => void>()
 export const onControllerRestart = new Set<() => void>()
 let controllerInstance = ''
 
+/** The controller instance that answered the last API response ('' before any). */
+export function currentControllerInstance() { return controllerInstance }
+
 function csrfToken(): string {
   const m = document.cookie.match(/(?:^|;\s*)oonfee_csrf=([^;]*)/)
   return m ? decodeURIComponent(m[1]) : ''
@@ -2198,6 +2201,52 @@ export interface ControllerUpdateStatus {
   next_check_at?: string
   message: string
   error?: { code: string; message: string }
+  /** Present only for the owner of a standalone binary installation. */
+  install?: ControllerInstallPlan
+}
+
+export interface ControllerUpdateJob {
+  id: string
+  state: 'running' | 'failed' | 'cancelled' | 'restarting'
+  phase: 'downloading' | 'verifying' | 'backing_up' | 'restarting'
+  message: string
+  progress_percent: number
+  tag: string
+  started_at: number
+  finished_at?: number
+  error_code?: string
+  error?: string
+  /** A cancel was accepted; the job ends as cancelled, never as restarting. */
+  cancelling?: boolean
+}
+
+export interface ControllerUpdateLast {
+  id: string
+  state: 'staged' | 'swapping' | 'trial' | 'completed' | 'rolled_back' | 'failed' | 'interrupted'
+  from_version: string
+  to_tag: string
+  reason_code?: string
+  reason?: string
+  backup_file?: string
+  previous?: string
+  started_at: number
+  finished_at?: number
+}
+
+export interface ControllerInstallPlan {
+  ready: boolean
+  reason_code?: string
+  reason?: string
+  plan_id?: string
+  target_tag?: string
+  source: string
+  source_overridden: boolean
+  key_fingerprint?: string
+  executable?: string
+  health_timeout_seconds: number
+  min_export_passphrase_characters: number
+  job?: ControllerUpdateJob
+  last?: ControllerUpdateLast
 }
 
 export interface AccountsResponse {
@@ -2513,6 +2562,11 @@ export const api = {
   session: () => get<SessionInfo>('/session'),
   updates: (signal?: AbortSignal) => get<ControllerUpdateStatus>('/updates', { signal }),
   checkUpdates: () => post<ControllerUpdateStatus>('/updates/check'),
+  /** Owner only, binary installs only; needs a recent `reauthenticate`; audited. Verifies the signed release, takes a
+   *  portable backup, then restarts into the new version; the old one comes back on its own if it isn't healthy. */
+  installUpdate: (input: { plan_id: string; tag: string; acknowledge_restart: boolean; export_passphrase: string; confirm_export_passphrase: string }) =>
+    post<{ job: ControllerUpdateJob }>('/updates/install', input),
+  cancelUpdate: () => post<{ job: ControllerUpdateJob }>('/updates/install/cancel'),
   changePassword: (current_password: string, new_password: string) =>
     post<{ ok: boolean; message: string }>('/session/password', {
       current_password,

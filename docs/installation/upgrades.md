@@ -52,8 +52,74 @@ docker compose up -d oonfeewrt
 
 Confirm the running executable version and sign in after restart. Binary users
 must download and verify the target release archive and checksums before the
-same clean stop/replacement process. The notice never installs, restarts, or
-runs these commands automatically.
+same clean stop/replacement process, or use **Update from here** below. The
+notice itself never installs, restarts, or runs these commands.
+
+### Update from here (standalone binary, Owner only) {#update-from-here}
+
+On a standalone binary install, the Owner sees an **Update from here** group on
+**Settings → Updates**. Container and unknown installs, Admins and Viewers never
+see it. Nothing runs on a timer: an update starts only when the Owner presses
+**Update now**, reviews the plan, confirms their password, sets an export
+passphrase for the backup and acknowledges the restart.
+
+The controller then:
+
+1. Downloads the release manifest (`oonfeewrt-release.json`) and its signature
+   and refuses the release unless the manifest is signed by the release-signing
+   key pinned in this build and names the offered tag. The SHA-256 list proves
+   the archive is intact; the pinned key proves where it comes from.
+2. Downloads the archive for this host and refuses it unless its size and
+   SHA-256 match the signed list. An interrupted download is discarded.
+3. Takes a portable `.oowrtbak` backup into `<data-dir>/updates/backups/`,
+   encrypted with the export passphrase. If the backup fails, the update stops
+   and nothing on the host has changed.
+4. Stops cleanly, copies the database and keyring aside, keeps the old
+   executable beside the new one as `oonfeewrtd.previous`, renames the verified
+   executable into place and starts it with the same arguments and environment.
+5. If the new version doesn't come up healthy within two minutes and stay
+   healthy for ten seconds, it is stopped, the old executable and the copied
+   database go back, and the old version starts again on its own. The rollback
+   and its reason are shown on **Settings → Updates** and recorded in the audit
+   log as `controller.update.rolled_back`.
+
+After a successful update the original process stays as a small parent of the
+new version and passes signals to it, so a service manager still sees one
+process; stopping it stops both. Restarting signs everyone out. No router is
+contacted.
+
+The button stays off, with the reason shown, when:
+
+- the build has no pinned release-signing key (local source builds, for
+  example), or the pinned key is invalid;
+- the controller was started with a typed passphrase instead of
+  `-passphrase-file`, so it can't restart unattended;
+- the controller's user can't write to the folder its executable is in
+  (for example `/usr/local/bin` owned by root); update by hand instead;
+- the host is not Linux or macOS, or there is no newer release. Older releases
+  are refused, including an older signed manifest served under a newer tag.
+
+Release builds pin the public key with
+`-ldflags "-X main.releaseSigningKey=<base64 public key>"`; the private key is
+kept offline and is never in this repository. `tools/releasesign` makes keys,
+manifests and signatures.
+
+::: warning Limits of Update from here
+- Run the controller under a service manager that stops the whole process
+  group (systemd's default `KillMode=control-group`), and restart the service
+  once between two self-updates.
+- The folder holding the executable must be writable only by the controller's
+  own service account. Anyone else who can write there can swap the file after
+  it was verified.
+- If the new executable can't start at all, recovery runs from whatever is
+  at the executable path. If the service keeps failing after an update, put
+  `oonfeewrtd.previous` back by hand and start it; it finishes the rollback
+  before it opens anything.
+- A controller that stops in the middle of a rollback refuses to open its
+  data until a start can finish it. It says so in its log.
+- The release is checked again when the update starts, but a release withdrawn
+  in the last minute can still be installed. Release tags are never reused.
+:::
 
 ::: info Upgrading from v0.1.6 or v0.1.7
 v0.1.8 retains **schema 25** and adds no database migration over v0.1.6 or

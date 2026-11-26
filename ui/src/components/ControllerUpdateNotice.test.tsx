@@ -172,6 +172,15 @@ describe('ControllerUpdateNotice', () => {
     expect(document.activeElement).toBe(close)
   })
 
+  it('stays closed after an attempt at the same release rolled back, but opens for a newer one', () => {
+    const last = { id: 'u1', state: 'rolled_back' as const, from_version: 'v1.2.3', to_tag: 'v1.2.4', started_at: 1 }
+    const install = { ready: true, source: 's', source_overridden: false, health_timeout_seconds: 120, min_export_passphrase_characters: 16, last }
+    const view = render(<ControllerUpdateNotice status={{ ...available(), install_kind: 'binary', install }} session={account} onViewInstructions={vi.fn()} />)
+    expect(view.container.querySelector('dialog[open]')).toBeNull()
+    view.rerender(<ControllerUpdateNotice status={{ ...available('v1.2.5'), install_kind: 'binary', install }} session={account} onViewInstructions={vi.fn()} />)
+    expect(view.container.querySelector('dialog')?.hasAttribute('open')).toBe(true)
+  })
+
   it('does not open for current, unavailable, unknown, or incomplete statuses', () => {
     const base = available()
     const view = render(<ControllerUpdateNotice status={{ ...base, state: 'current', update_available: false }} session={account} onViewInstructions={vi.fn()} />)

@@ -163,7 +163,13 @@ type Server struct {
 	MCPOff          http.Handler
 	FirmwareChecker FirmwareChecker
 	UpdateChecker   UpdateChecker
-	AdGuardChecker  AdGuardChecker
+	// UpdateInstaller is set for standalone binary installations: it decides
+	// whether "Update now" is offered (a pinned signing key, a writable
+	// executable folder, a newer release). RequestUpdateHandoff asks the daemon
+	// to shut down and hand over to the verified new executable.
+	UpdateInstaller      *updates.Installer
+	RequestUpdateHandoff func() bool
+	AdGuardChecker       AdGuardChecker
 	// AdGuardHistory polls AdGuard Home's per-hour statistics on the owner's
 	// schedule, which is off by default (D32). It has no Fleet reference, so
 	// it cannot make a router call.
@@ -287,6 +293,8 @@ type Server struct {
 	afterDiagnosticGenerated   func(string)
 	backups                    *backupManager
 	backupCreate               backupCreateFunc
+	controllerUpdate           *controllerUpdateManager
+	controllerUpdateOnce       sync.Once
 	afterBackupSnapshot        func(string)
 	afterBackupCreated         func(string)
 	beforeBackupDownloadOpen   func(string)
@@ -624,6 +632,8 @@ func (s *Server) reauthenticatedRoutes() []protectedRoute {
 		{"DELETE /api/v1/integrations/mqtt", store.RoleOwner, s.handleDeleteMQTT},
 		{"PUT /api/v1/integrations/mqtt/enabled", store.RoleOwner, s.handleSetMQTTEnabled},
 		{"PUT /api/v1/integrations/mqtt/discovery", store.RoleOwner, s.handleSetMQTTDiscovery},
+		{"POST /api/v1/updates/install", store.RoleOwner, s.handleStartControllerUpdate},
+		{"POST /api/v1/updates/install/cancel", store.RoleOwner, s.handleCancelControllerUpdate},
 	}
 }
 

@@ -96,6 +96,27 @@ secret-derived ownership hashes. Migration neither rewrites nor deletes old
 backups; protect them and require explicit operator confirmation before
 deletion.
 
+## `releasesign`
+
+Makes the signed release manifest that **Update from here** requires. It makes
+no network call and never touches a controller or router.
+
+```sh
+go run ./tools/releasesign keygen -out /offline/release.key   # prints the public key
+go run ./tools/releasesign manifest -tag vX.Y.Z -dir dist/     # oonfeewrt-release.json
+go run ./tools/releasesign sign -key /offline/release.key -dir dist/
+```
+
+Keep the private key offline and out of this repository. Pin the printed public
+key in release builds with `-ldflags "-X main.releaseSigningKey=<public key>"`;
+a build without it keeps **Update now** off. The release workflow takes it from
+the repository variable `OONFEE_RELEASE_SIGNING_KEY` and publishes the archives
+with the unsigned `oonfeewrt-release.json`. To make the release installable,
+download those files to the offline machine, run `sign` there, and upload only
+`oonfeewrt-release.json.sig` to the same release
+(`gh release upload vX.Y.Z dist/oonfeewrt-release.json.sig`). Until the
+signature is there, every controller refuses that release.
+
 ## `probe.py`
 
 Validates every `[verify]` assumption in the oonfeeWRT design against a real
