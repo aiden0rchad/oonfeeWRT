@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from '../lib/api'
+import { isDemo } from '../lib/mode'
 import type { Client, PolicyClient } from '../lib/api'
 import { Banner, Button, Field } from '../components/ui'
 
@@ -68,7 +69,7 @@ export function ClientPolicyForm({ client, onSaved, onCancel, onBusy }: {
         Save records desired state only. Preview shows concrete firewall and DHCP sections per gateway.
       </Banner>
       <div style={{ display: 'flex', gap: 8 }}>
-        <Button kind="primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save client policy'}</Button>
+        <Button kind="primary" type="submit" disabled={busy || isDemo}>{busy ? 'Saving…' : 'Save client policy'}</Button>
         <Button disabled={busy} onClick={onCancel}>Cancel</Button>
       </div>
     </form>

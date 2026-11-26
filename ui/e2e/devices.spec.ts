@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // Devices list checks read the BUILT demo bundle (its CSS is the shipped CSS and
-// its four devices are self-contained): a gateway, two access points and an
-// offline switch. The second web server in playwright.config.ts serves it.
+// its twelve devices are self-contained): a gateway, three switches (one offline)
+// and eight access points (one paused, one monitor-only). The second web server
+// in playwright.config.ts serves it.
 test.use({ baseURL: 'http://127.0.0.1:4174' })
 
 const pageErrors = new WeakMap<Page, string[]>()
@@ -20,7 +21,7 @@ async function openDevices(page: Page, width: number, height: number, theme: 'da
   await page.emulateMedia({ colorScheme: theme })
   await page.goto('/devices')
   await expect(page.getByRole('table', { name: 'Managed devices' })).toBeVisible()
-  await expect(page.locator('tr[data-row]')).toHaveCount(4)
+  await expect(page.locator('tr[data-row]')).toHaveCount(12)
 }
 
 const row = (page: Page, name: string) => page.locator('tr[data-row]', { hasText: name })
@@ -188,7 +189,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
       // whichever cells or elements carry the words.
       const expected = {
         'Studio gateway': { one: 'Studio gateway online', two: 'Gateway · Switch 0 clients' },
-        'Workspace access point': { one: 'Workspace access point online', two: 'Access point 3 clients' },
+        'Workspace access point': { one: 'Workspace access point online', two: 'Access point 23 clients' },
         'Lounge access point': { one: 'Lounge access point online', two: 'Access point — clients' },
         'Lab switch': { one: 'Lab switch offline', two: 'Switch polled 3 h ago' },
       }
@@ -218,10 +219,11 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
   })
 }
 
-test('1440 px: searching "ap" finds both access points and not the gateway or the switch', async ({ page }) => {
+test('1440 px: searching "ap" finds every access point and not the gateway or the switches', async ({ page }) => {
   await openDevices(page, 1440, 900, 'dark')
   await page.getByRole('searchbox', { name: 'Search devices' }).fill('ap')
-  await expect(page.locator('tr[data-row] .device-face-name')).toHaveText(['Workspace access point', 'Lounge access point'])
+  await expect(page.locator('tr[data-row] .device-face-name')).toHaveText(['Workspace access point', 'Lounge access point', 'Library access point',
+    'Garden mesh point', 'Workshop mesh point', 'Gallery access point', 'Upstairs access point', 'Reception access point'])
 })
 
 /** What a CSS colour value resolves to on this page, in the form getComputedStyle reports. */
@@ -373,7 +375,7 @@ test('1440 px: the panel docks beside a list that stays usable; the arrow keys m
 test('1440 px: Escape closes the docked panel of a device the list does not hold, and focus goes to the table', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/devices?open=999')
-  await expect(page.locator('tr[data-row]')).toHaveCount(4)
+  await expect(page.locator('tr[data-row]')).toHaveCount(12)
   const panel = page.locator('.property-panel')
   await expect(panel).toBeVisible()
   await panel.getByRole('button', { name: 'Close' }).first().focus()
@@ -386,21 +388,21 @@ test('1440 px: Escape closes the docked panel of a device the list does not hold
 
 test('1440 px: a linked panel opens on its tab, and previous and next keep the tab and stop at the ends', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto('/devices?open=3&tab=insights')
-  await expect(panelHeading(page)).toHaveText('Lounge access point')
+  await page.goto('/devices?open=11&tab=insights')
+  await expect(panelHeading(page)).toHaveText('Annex switch')
   await expect(page.getByRole('tab', { name: 'Insights' })).toHaveAttribute('aria-selected', 'true')
   await page.getByRole('button', { name: 'Next device' }).click()
-  await expect(panelHeading(page)).toHaveText('Lab switch')
-  await expect(page).toHaveURL(/\/devices\?open=4&tab=insights$/)
+  await expect(panelHeading(page)).toHaveText('Reception access point')
+  await expect(page).toHaveURL(/\/devices\?open=12&tab=insights$/)
   await expect(page.getByRole('button', { name: 'Next device' })).toHaveAttribute('aria-disabled', 'true')
   await page.getByRole('button', { name: 'Previous device' }).click()
-  await expect(panelHeading(page)).toHaveText('Lounge access point')
+  await expect(panelHeading(page)).toHaveText('Annex switch')
 })
 
 test('1024 px: the panel is a modal overlay; closing it keeps the filter and the scroll and puts focus back on the row', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 260 })
   await page.goto('/devices?status=online')
-  await expect(page.locator('tr[data-row]')).toHaveCount(3)
+  await expect(page.locator('tr[data-row]')).toHaveCount(10)
   const main = page.locator('#main-content')
   await main.evaluate((node) => { node.scrollTop = 40 })
   expect(await main.evaluate((node) => node.scrollTop)).toBeGreaterThan(0)
@@ -421,7 +423,7 @@ test('1024 px: the panel is a modal overlay; closing it keeps the filter and the
   await expect(dialog).toHaveCount(0)
   await expect(row(page, 'Lounge access point')).toBeFocused()
   await expect(page).toHaveURL(/\/devices\?status=online$/)
-  await expect(page.locator('tr[data-row]')).toHaveCount(3)
+  await expect(page.locator('tr[data-row]')).toHaveCount(10)
   expect(await main.evaluate((node) => node.scrollTop)).toBe(scrolled)
 })
 

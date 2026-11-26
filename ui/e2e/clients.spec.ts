@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
-// Clients checks read the BUILT demo bundle, like devices.spec.ts: seven online
-// clients, five on managed access points with a signal reading and two that no
-// managed access point reports (their signal is unknown, not weak).
+// Clients checks read the BUILT demo bundle, like devices.spec.ts: 122 online
+// clients, among them the named ones these checks pick out (Design laptop on a
+// managed access point with a signal reading, Studio printer that no managed
+// access point reports, so its signal is unknown, not weak).
 test.use({ baseURL: 'http://127.0.0.1:4174' })
 
 const pageErrors = new WeakMap<Page, string[]>()
@@ -16,12 +17,13 @@ test.afterEach(async ({ page }) => {
 })
 
 const laptop = '02:00:5e:10:00:20' // Design laptop: wireless, on a managed access point
+const onlineClients = 122
 const row = (page: Page, name: string) => page.locator('tr[data-row]', { hasText: name })
 
 async function openClients(page: Page, width: number, height: number, path = '/clients') {
   await page.setViewportSize({ width, height })
   await page.goto(path)
-  await expect(page.locator('tr[data-row]')).toHaveCount(7)
+  await expect(page.locator('tr[data-row]')).toHaveCount(onlineClients)
 }
 
 async function chooseDensity(page: Page, label: 'Comfortable' | 'Compact') {
@@ -51,7 +53,7 @@ test('1440 px: 36 px rows (32 px compact, kept after reload), whole MAC and IP, 
   await expect(page.locator('html')).toHaveAttribute('data-density', 'compact')
   for (const h of await rowHeights(page)) expect(h).toBe(32)
   await page.reload()
-  await expect(page.locator('tr[data-row]')).toHaveCount(7)
+  await expect(page.locator('tr[data-row]')).toHaveCount(onlineClients)
   for (const h of await rowHeights(page)) expect(h).toBe(32)
 })
 

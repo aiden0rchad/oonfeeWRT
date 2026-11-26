@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from '../lib/api'
+import { isDemo } from '../lib/mode'
 import type {
   Broadcast,
   CapEffect,
@@ -1002,8 +1003,9 @@ export function DeviceDetailPanel({
         </div>
       ) : !stats && (
         <div className="panel-vitals-note">
-          Opening this panel subscribes to this device, which raises its poll rate. Live values appear on the next poll
-          — a few seconds.
+          {isDemo
+            ? 'In the demo these are fixed sample values: no device is polled, so nothing here changes.'
+            : 'Opening this panel subscribes to this device, which raises its poll rate. Live values appear on the next poll — a few seconds.'}
         </div>
       )}
     </PanelSection>
@@ -1409,7 +1411,11 @@ export function DeviceDetailPanel({
       <Fragment key={id}>
         {tab === 'overview' ? overview : tab === 'insights' ? insights : null}
         {/* Mounted while hidden: an ACL refresh, LLDP step or re-probe keeps its receipt across tab switches. */}
-        <div hidden={tab !== 'manage'}>{manage}</div>
+        <div hidden={tab !== 'manage'}>
+          {isDemo && <p className="panel-vitals-note">Sample controls: the demo cannot rename, pause, refresh, inspect or remove a device, so every control here is off.</p>}
+          {/* A disabled fieldset switches off every input and button inside it while keeping the layout to judge. */}
+          <fieldset disabled={isDemo} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>{manage}</fieldset>
+        </div>
       </Fragment>
     </PropertyPanel>
   )
@@ -1939,6 +1945,7 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated, 
               type="password"
               value={password}
               autoComplete="off"
+              disabled={isDemo}
               onChange={(event) => setPassword(event.target.value)}
             />
           </label>
@@ -1946,6 +1953,7 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated, 
             SSH private key (optional)
             <textarea
               value={privateKey}
+              disabled={isDemo}
               autoComplete="off"
               spellCheck={false}
               rows={4}
@@ -2275,6 +2283,7 @@ function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdat
               type="password"
               value={password}
               autoComplete="off"
+              disabled={isDemo}
               onChange={(event) => setPassword(event.target.value)}
             />
           </label>
@@ -2282,6 +2291,7 @@ function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdat
             SSH private key (optional)
             <textarea
               value={privateKey}
+              disabled={isDemo}
               autoComplete="off"
               spellCheck={false}
               rows={4}

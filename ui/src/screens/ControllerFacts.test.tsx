@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ControllerFacts } from './ControllerFacts'
 
 const mocks = vi.hoisted(() => ({ dashboard: vi.fn() }))
-vi.mock('../lib/api', () => ({ api: mocks, isDemo: false }))
+vi.mock('../lib/api', () => ({ api: mocks }))
 
 describe('ControllerFacts', () => {
   beforeEach(() => vi.clearAllMocks())

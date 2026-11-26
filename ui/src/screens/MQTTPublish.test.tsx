@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({ mqtt: vi.fn(), saveMqtt: vi.fn(), deleteMqtt: 
 const errors = vi.hoisted(() => ({
   ApiError: class extends Error { constructor(public status: number, message: string, public body?: unknown) { super(message) } },
 }))
-vi.mock('../lib/api', () => ({ api: mocks, isDemo: false, ApiError: errors.ApiError }))
+vi.mock('../lib/api', () => ({ api: mocks, ApiError: errors.ApiError }))
 
 const owner = { role: 'owner' } as SessionInfo
 const saved: MQTTSetting = {

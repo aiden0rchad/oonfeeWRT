@@ -1,4 +1,4 @@
-import { isDemo } from './api'
+import { isDemo } from './mode'
 import type { SessionInfo } from './api'
 
 /**

@@ -1,6 +1,7 @@
 import { Component, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import { api, ApiError, isDemo, onControllerRestart, onUnauthorized } from './lib/api'
+import { api, ApiError, onControllerRestart, onUnauthorized } from './lib/api'
+import { isDemo } from './lib/mode'
 import type { ControllerUpdateStatus, Dashboard as DashboardData, Device, SessionInfo } from './lib/api'
 import { nextAlertsRequest, openIncidentCount, openIncidentMark } from './lib/alerts'
 import type { AlertResponse } from './lib/alerts'
@@ -1150,6 +1151,10 @@ export function App() {
           )}
         <div className="app-body">
         <main ref={mainRef} id="main-content" className="app-main" tabIndex={-1} inert={mobileNavigationOpen || panelModal || undefined}>
+          {isDemo && <p className="app-demo-notice" role="note">
+            <strong>This is a demo with made-up data.</strong> No real network, controller or router is behind it, and nothing you do here is sent anywhere.
+            {' '}<strong>Never type a real password, key or token into this page.</strong>
+          </p>}
           {accountErr && (
             <div style={{ marginBottom: 12 }}>
               <div role="alert"><Banner tone="critical">{accountErr}</Banner></div>

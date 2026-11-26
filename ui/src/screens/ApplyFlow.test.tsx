@@ -18,7 +18,6 @@ import type { ApplyFlowValue } from './ApplyFlow'
 const api = { preview: vi.fn(), applySite: vi.fn(), applyOperation: vi.fn(), site: vi.fn() }
 vi.mock('../lib/api', () => ({
   api,
-  isDemo: false,
   ApiError: class extends Error {
     status: number
     writeState?: 'none' | 'possible'

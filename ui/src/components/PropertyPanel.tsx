@@ -3,7 +3,8 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { DOCKED_QUERY, NARROW_QUERY, useMedia } from '../lib/media'
 import { PageTabs } from './PageTabs'
-import { copyText } from './ui'
+import { copyText, DemoDialogNote } from './ui'
+import { isDemo } from '../lib/mode'
 import './PropertyPanel.css'
 
 /**
@@ -61,9 +62,11 @@ export interface PanelTab {
   href: string
 }
 
+// `:disabled` rather than `[disabled]`: a control switched off by a disabled fieldset (the demo's Manage tab) has no
+// attribute of its own, and the browser skips it, so the trap must too.
 const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
-  'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), ' +
+  'textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
 
 /**
  * The property panel (design direction 4.3): a header with the subject's face,
@@ -256,9 +259,11 @@ function PanelBody({
         role={modal ? 'dialog' : 'complementary'}
         aria-modal={modal || undefined}
         aria-labelledby={modal ? `${id}heading` : undefined}
+        aria-describedby={modal && isDemo ? `${id}demo` : undefined}
         aria-label={modal ? undefined : `Details: ${name}`}
         onKeyDown={onDockedKey}
       >
+        {modal && isDemo && <DemoDialogNote id={`${id}demo`} />}
         <div className="property-panel-header">
           {glyph && <span className="property-panel-glyph" aria-hidden="true">{glyph}</span>}
           <div className="property-panel-face">

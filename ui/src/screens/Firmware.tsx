@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, isDemo } from '../lib/api'
+import { api } from '../lib/api'
+import { isDemo } from '../lib/mode'
 import type { SessionInfo } from '../lib/api'
 import type { FirmwareInventory, FirmwareResult } from '../lib/firmware'
 import { Banner, Button, Status } from '../components/ui'

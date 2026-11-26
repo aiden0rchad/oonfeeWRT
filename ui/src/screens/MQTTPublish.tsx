@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { ApiError, api, isDemo } from '../lib/api'
+import { ApiError, api } from '../lib/api'
+import { isDemo } from '../lib/mode'
 import type { SessionInfo } from '../lib/api'
 import type { MQTTSetting, MQTTTestResult } from '../lib/integrations'
 import { Button, Field } from '../components/ui'
@@ -19,6 +20,8 @@ const seconds = (value: number | null) => value == null ? null : dateTimeMs(valu
 
 /** What is true now: off is the default, and "connected" is the publisher's own last word, not a promise. */
 function connectionText(setting: MQTTSetting): string {
+  // The demo's broker is made up; its status says so itself rather than in a note below a live-sounding line.
+  if (isDemo) return setting.enabled ? 'On (simulated): the demo has no broker' : 'Off (simulated)'
   if (!setting.configured) return 'No broker saved'
   if (!setting.enabled) return 'Off (default): no state or alert is sent'
   switch (setting.status.state) {
@@ -39,6 +42,7 @@ function connectionDetail(setting: MQTTSetting): string {
 }
 
 function discoveryText(setting: MQTTSetting): string {
+  if (isDemo) return setting.discovery.enabled ? 'On (simulated): no Home Assistant is behind the demo' : 'Off (simulated)'
   if (!setting.discovery.enabled) return 'Off (default): nothing is announced to Home Assistant'
   if (!setting.enabled) return 'On, but publishing is off: nothing is sent until publishing is on'
   return 'On: Home Assistant can add these devices'
@@ -112,6 +116,8 @@ function consequenceText(mode: Mode, s: MQTTSetting | null, form: { host: string
 /** MQTT publishing (D31): owner-only, off by default, publish only. */
 export function MQTTPublish({ session }: { session: SessionInfo }) {
   const owner = session.role === 'owner' && !isDemo
+  // The demo shows its synthetic broker setting read-only, with no action.
+  const readable = owner || isDemo
   const [setting, setSetting] = useState<MQTTSetting | null>(null)
   const [loadError, setLoadError] = useState('')
   // Only settings the controller holds but cannot read are worth removing; any other load failure is retried.
@@ -168,7 +174,7 @@ export function MQTTPublish({ session }: { session: SessionInfo }) {
   })
 
   useEffect(() => {
-    if (!owner) return
+    if (!readable) return
     const current = ++generation.current
     setLoadError(''); setUnreadable(false); setLoading('hidden')
     // Only a first load is drawn as loading; settings loaded earlier stay shown while they are read again.
@@ -181,12 +187,12 @@ export function MQTTPublish({ session }: { session: SessionInfo }) {
         settle(); setLoadError(message(cause)); setUnreadable(cause instanceof ApiError && cause.status === 503)
       })
     return () => { generation.current++; window.clearTimeout(shown); window.clearTimeout(slow) }
-  }, [owner, revision])
+  }, [readable, revision])
 
-  if (!owner) {
+  if (!readable) {
     return <Group title="MQTT publishing" anchor="integrations-mqtt"
       description="Publishes router state and alerts to your own MQTT broker. Off by default.">
-      <p className="settings-readonly">{isDemo ? 'The demo never connects to a broker.' : 'Only the Owner can see and change MQTT publishing.'}</p>
+      <p className="settings-readonly">Only the Owner can see and change MQTT publishing.</p>
     </Group>
   }
 
@@ -347,6 +353,7 @@ export function MQTTPublish({ session }: { session: SessionInfo }) {
   return <Group title="MQTT publishing" anchor="integrations-mqtt"
     description="Publishes router state and alerts to your own MQTT broker. It only publishes: it never subscribes, so nothing on the broker can change the controller or a router.">
     {s && <p className="mqtt-state-line"><strong className="integration-state">{connectionText(s)}</strong>{detail && <span className="mqtt-state-detail">{detail}</span>}</p>}
+    {isDemo && s && <p className="settings-readonly">The demo never connects to a broker: this setting and its counts are made up.</p>}
     {loadError && <div className="mqtt-load-error" role="alert">
       <p><span className="mqtt-dot" aria-hidden="true" />{s ? 'Couldn’t refresh the MQTT settings. Showing what was loaded earlier.' : 'Couldn’t load the MQTT settings.'}</p>
       <p className="mqtt-reason">{loadError}</p>
@@ -391,14 +398,14 @@ export function MQTTPublish({ session }: { session: SessionInfo }) {
           {s.changed_at != null && <Row label="Last changed">{`${seconds(s.changed_at)}${s.changed_by ? ` by ${s.changed_by}` : ''}`}</Row>}
         </>}
       </div>
-      {mode === null && <div className="settings-actions" ref={actions}>
+      {owner && mode === null && <div className="settings-actions" ref={actions}>
         {s.configured && <Button kind="primary" disabled={busy} onClick={() => begin(s.enabled ? 'off' : 'on')}>{s.enabled ? 'Turn publishing off' : 'Turn publishing on'}</Button>}
         {s.configured && <Button disabled={busy} onClick={() => void runTest(s.revision)}>{busy ? 'Testing…' : 'Test connection'}</Button>}
         <Button kind={s.configured ? undefined : 'primary'} disabled={busy} onClick={() => begin('edit')}>{s.configured ? 'Edit broker' : 'Set up a broker'}</Button>
         {s.configured && <Button disabled={busy} onClick={() => begin('remove')}>Remove broker</Button>}
         {s.configured && <Button disabled={busy} onClick={() => setRevision((value) => value + 1)}>Refresh</Button>}
       </div>}
-      {s.configured && mode === null && <p className="settings-note">{s.enabled
+      {owner && s.configured && mode === null && <p className="settings-note">{s.enabled
         ? 'Test connection connects with its own client identifier and sends one message to the test topic.'
         : 'Publishing is off, so Test connection only connects and disconnects: it sends no message.'}</p>}
       {/* Always present once settings are shown, so a notice is announced, directly under the buttons that caused it. */}
@@ -414,7 +421,7 @@ export function MQTTPublish({ session }: { session: SessionInfo }) {
       {s.configured && <section className="integration-result" aria-labelledby={`${consequence}-discovery`}>
         <h3 id={`${consequence}-discovery`}>Home Assistant discovery</h3>
         <p className="mqtt-state-line"><strong className="integration-state">{discoveryText(s)}</strong></p>
-        <p className="settings-note">Discovery has its own switch, off by default even while publishing is on. It describes the topics above to Home Assistant, which can then add the controller and each router as a device. It adds no other data.</p>
+        <p className="settings-note">Discovery has its own switch, off by default even while publishing is on. It describes the topics above to Home Assistant, which {isDemo ? 'would' : 'can'} then add the controller and each router as a device. It adds no other data.</p>
         <ul className="integration-notes mqtt-disclosure">{s.discovery.disclosure.map((line) => <li key={line}>{line}</li>)}</ul>
         {s.discovery.caveats.map((line) => <p key={line} className="settings-note">{line}</p>)}
         {statusCollision(s.topic_prefix) && <p className="settings-note mqtt-warning">{statusCollision(s.topic_prefix)} Choose another topic prefix under Edit broker.</p>}
@@ -422,7 +429,7 @@ export function MQTTPublish({ session }: { session: SessionInfo }) {
           <Row label="Discovery prefix"><code className="integration-value">{s.discovery.prefix}</code>{s.discovery.prefix === s.discovery.default_prefix && <span className="settings-muted"> (Home Assistant’s default)</span>}</Row>
           <Row label="Discovery topic"><span className="integration-value"><code>{s.discovery.topic}</code> (retained)</span></Row>
         </div>
-        {mode === null && <div className="settings-actions" ref={discoveryActions}>
+        {owner && mode === null && <div className="settings-actions" ref={discoveryActions}>
           <Button disabled={busy} onClick={() => begin(s.discovery.enabled ? 'discovery-off' : 'discovery-on')}>{s.discovery.enabled ? 'Turn discovery off' : 'Turn discovery on'}</Button>
           <Button disabled={busy} onClick={() => begin('discovery-prefix')}>Change discovery prefix</Button>
         </div>}

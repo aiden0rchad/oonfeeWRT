@@ -1,8 +1,7 @@
 import type { api as ControllerAPI, AccountSession, Client, ClientObservability, EventPage, SessionInfo } from '../lib/api'
-import { alerts, assertRange, catalog, clientReport, clients, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, policyMaster, radios, roamingStatus, roamReport, routerReport, series, site, speedTests, steeringStatus, topology, wifiQuality } from './fixtures'
+import { adguardConfig, adguardHistory, alerts, assertRange, catalog, clientReport, clients, controllerUpdate, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, lastNeighbours, meshHealth, mqttSetting, policyMaster, radios, roamingStatus, roamReport, routerReport, series, site, speedTests, steeringStatus, topology, uplinkChain, uplinkMedium, wifiQuality } from './fixtures'
 
 export type * from '../lib/api'
-export const isDemo = true
 export const onUnauthorized = new Set<() => void>()
 export const onControllerRestart = new Set<() => void>()
 /** The demo has no controller process; it never restarts. */
@@ -72,7 +71,8 @@ function eventPage(query: Parameters<typeof ControllerAPI.events>[0] = {}): Even
   const q = query ?? {}
   const scope = q.scope ?? 'general'
   if (!['general', 'audit'].includes(scope)) throw new ApiError(400, 'Unknown demo event scope.')
-  const rows = scope === 'audit' ? events.slice(0, 6).map((event) => ({ ...event, Category: 'audit', Event: 'demo.readonly_visit', ClientMAC: '' })) : events
+  // The audit trail and the general log are separate scopes over the same stored rows, so a row opens as what it listed as.
+  const rows = events.filter((event) => (event.Category === 'audit') === (scope === 'audit'))
   const matching = rows.filter((event) => (!q.category || event.Category === q.category) && (!q.severity || event.Severity === q.severity))
   if (q.before && (!Number.isSafeInteger(q.before.ts) || !Number.isSafeInteger(q.before.id))) throw new ApiError(400, 'Invalid demo event cursor.')
   const after = matching.filter((event) => !q.before || event.TS < q.before.ts || (event.TS === q.before.ts && event.ID < q.before.id))
@@ -95,18 +95,24 @@ function clientObservability(mac: string, from: number, to: number): ClientObser
   const bucket = to - from > 7 * 86_400_000 ? 3_600_000 : 300_000
   const timestamps = []
   for (let ts = Math.ceil(from / bucket) * bucket; ts + bucket <= to; ts += bucket) timestamps.push(ts)
-  const available = client.connection === 'wireless' && client.online
+  const available = client.connection === 'wireless' && client.online && client.device_id != null
+  // Signal only where the client list has a measured one: an ambiguous association has none to draw.
+  const measured = available && client.signal != null
   const ap = devices.find((device) => device.id === client.device_id)
+  // The client's access point and every device above it, along the links the topology map draws.
+  const chain = available ? uplinkChain(client.device_id!) : []
   return { client_mac: mac, from, to, resolution: bucket === 300_000 ? '5m' : '1h', bucket_ms: bucket, timestamps,
     ap_device_at: timestamps.map(() => available ? client.device_id ?? null : null),
     metrics: [{ id: 'signal', scope: 'client', kind: 'station_signal_dbm', label: 'Signal', unit: 'dBm',
       device_id: client.device_id, device_name: ap?.name, key: mac,
-      values: timestamps.map((ts) => available ? (client.signal ?? -60) + Math.sin(ts / 900_000) * 3 : null),
-      availability: { state: available ? 'available' : 'unavailable', source: 'rollup_5m', observed_points: available ? timestamps.length : 0,
-        expected_points: timestamps.length, gaps: available ? [] : [{ from, to }], reason: available ? undefined : 'The synthetic client has no current AP association.' },
+      values: timestamps.map((ts) => measured ? client.signal! + Math.sin(ts / 900_000) * 3 : null),
+      availability: { state: measured ? 'available' : 'unavailable', source: 'rollup_5m', observed_points: measured ? timestamps.length : 0,
+        expected_points: timestamps.length, gaps: measured ? [] : [{ from, to }],
+        reason: measured ? undefined : available ? 'The synthetic client is heard on more than one radio, so no single signal is attributed.' : 'The synthetic client has no current AP association.' },
     }], events: [],
-    paths: [{ from, to, complete: available, paths: available ? [{ node_ids: [`client:${mac}`, `device:${client.device_id}`, 'device:4', 'device:1', 'synthetic:internet'],
-      labels: [client.name, ap?.name ?? 'Access point', devices[3].name, devices[0].name, 'Internet'], mediums: ['wireless', 'wired', 'wired', 'uplink'], confidence: 'measured' }] : [], gaps: available ? [] : ['No synthetic current association.'] }],
+    paths: [{ from, to, complete: available, paths: available ? [{ node_ids: [`client:${mac}`, ...chain.map((id) => `device:${id}`), 'synthetic:internet'],
+      labels: [client.name, ...chain.map((id) => devices[id - 1].name), 'Internet'],
+      mediums: ['wireless', ...chain.slice(0, -1).map((id) => uplinkMedium(id)), 'uplink'], confidence: 'measured' }] : [], gaps: available ? [] : ['No synthetic current association.'] }],
     gaps: [], experience_formula: { name: 'wifi-v1', weights: { rssi: .45, retry_delta: .35, tx_fail_delta: .2 }, missing_policy: 'Missing input remains unavailable' },
     data_contract: { metric_source: 'synthetic_demo_rollups', raw_samples_persisted: false, event_time_resolution_ms: 1000, events_truncated: false, topology_source: 'synthetic demonstration intervals' },
   }
@@ -114,14 +120,9 @@ function clientObservability(mac: string, from: number, to: number): ClientObser
 
 const readers = {
   setupState: () => reply({ needs_setup: false }), session: () => reply(session), account: () => reply({ account }), accountSessions: () => reply({ sessions: [currentSession] }),
-  updates: (signal?: AbortSignal) => reply({
-    state: 'unknown' as const,
-    current_version: 'demo',
-    install_kind: 'unknown' as const,
-    update_available: false,
-    message: 'The isolated demonstration does not contact GitHub or represent a running controller release.',
-  }, signal),
-  checkUpdates: (): ReturnType<typeof ControllerAPI.updates> => readers.updates(),
+  // Synthetic release status; the install plan is never ready, so nothing can be updated from the demo.
+  updates: (signal?: AbortSignal) => reply(controllerUpdate, signal),
+  // checkUpdates is a controller POST: left out, so the proxy refuses it like every other write.
   dashboard: (signal?: AbortSignal) => reply(dashboard(), signal), devices: (signal?: AbortSignal) => reply({ devices }, signal),
   deviceTrends: (signal?: AbortSignal) => reply(deviceTrends(), signal),
   device: (id: number) => reply(deviceDetail(id)), deviceSeries: (id: number) => reply(catalog(id)),
@@ -132,7 +133,7 @@ const readers = {
   clients: (q?: Parameters<typeof ControllerAPI.clients>[0]) => reply(clientPage(q)),
   clientObservability: (mac: string, from: number, to: number) => reply(clientObservability(mac, from, to)),
   topology: (at?: number, signal?: AbortSignal) => reply(topology(undefined, at ?? demoNow), signal),
-  topologyHistory: (from: number, to: number, signal?: AbortSignal) => { assertRange(from, to, 1000); return reply(topology(from, to), signal) },
+  topologyHistory: (from: number, to: number, signal?: AbortSignal) => { assertRange(from, to, 1000); return reply(topology(from, to, true), signal) },
   topologyLayout: (mode: 'current' | 'history') => reply({ mode, revision: 0, positions: {}, updated_at: 0, updated_by: '' }),
   radios: () => reply(radios), wifiQuality: (id: number, signal?: AbortSignal) => {
     if (!devices.some((device) => device.id === id && device.functions?.includes('ap'))) throw new ApiError(404, 'No demonstration access point has that id.')
@@ -157,22 +158,21 @@ const readers = {
     return reply(event)
   },
   alerts: (signal?: AbortSignal) => reply(alerts, signal),
-  adguard: () => reply({ configured: false, url: '', username: '', has_password: false, tls_fingerprint: '', revision: 0 }),
+  adguard: () => reply(adguardConfig),
   adguardHistory: (range: '24h' | '7d' | '30d' | '90d' = '24h') => {
-    const to = Math.floor(Date.now() / 3_600_000) * 3_600_000
-    const span = { '24h': 24, '7d': 168, '30d': 720, '90d': 2160 }[range] * 3_600_000
-    return reply({ enabled: false, interval_s: 3600, revision: 0, changed_at: null, changed_by: '', last_attempt_at: null, last_success_at: null,
-      last_outcome: '' as const, bucket_s: 3600, retention_days: 90, range, from: to - span, to, points: [] })
+    if (!['24h', '7d', '30d', '90d'].includes(range)) throw new ApiError(400, 'Unknown demo history range.')
+    return reply(adguardHistory(range))
   },
+  mqtt: () => reply(mqttSetting),
   speedTests: (limit = 500) => reply({ ...speedTests, jobs: speedTests.jobs.slice(0, boundedInteger(limit, 500, 1, 500)) }),
-  firmware: () => reply({ devices: devices.map((device) => ({ device_id: device.id, name: device.name, status: device.status, management_mode: 'managed',
-    identity: { board_name: 'demo-reference', target: 'demo/generic', rootfs_type: 'squashfs', release: '25.12.0' }, identity_source: 'stored_capability_probe' as const })),
+  firmware: () => reply({ devices: devices.map((device) => ({ device_id: device.id, name: device.name, status: device.status, management_mode: device.management_mode ?? 'managed',
+    identity: { board_name: `demo-${device.role}`, target: 'demo/generic', rootfs_type: 'squashfs', release: device.firmware?.replace('OpenWrt ', '') ?? 'unknown' }, identity_source: 'stored_capability_probe' as const })),
     checking: { source_url: '', scope: 'Synthetic fixture only', note: 'Release checks and downloads cannot run in this demonstration.' },
     agent: { available: false, installed_state: 'Not installed', package_path: '', note: 'No controller or router is connected.' },
     installation: { enabled: false, required_checks: ['Real hardware verification is required outside the demo.'] },
   }),
   scanPlan: () => reply({ networks: [], hosts: 0, skipped: ['Discovery is disabled in the isolated demonstration.'] }),
-  policies: () => reply(policyMaster), lastNeighbours: () => reply({ ran: false }), meshHealth: () => reply({ links: [] }),
+  policies: () => reply(policyMaster), lastNeighbours: () => reply(lastNeighbours), meshHealth: () => reply(meshHealth),
   roamingStatus: () => reply(roamingStatus),
   steeringStatus: () => reply(steeringStatus),
   restoreSuppression: () => reply({ suppression: { active: false as const } }),

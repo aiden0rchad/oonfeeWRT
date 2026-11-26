@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api } from '../lib/api'
+import { isDemo } from '../lib/mode'
 import { decimal } from '../lib/format'
 import type {
   Client,
@@ -239,7 +240,7 @@ export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void
       {/* Staged changes are in the apply bar (every screen); its Review opens the change review. */}
       <div className="policy-lifecycle">
         <div className="policy-line">
-          <span>Edits here change desired state only. No router changes until you Preview and Apply.</span>
+          <span>{isDemo ? 'Sample policy. Changes are disabled in this demo.' : 'Edits here change desired state only. No router changes until you Preview and Apply.'}</span>
           <Why label="Why? About policy changes" title="Policy changes">
             <p>
               Object Manager compiles visible drafts; it never installs a hidden policy or silently
@@ -305,7 +306,7 @@ export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void
               Save records desired state only. Use Preview and Apply before any router changes.
             </Banner>
             <div style={{ display: 'flex', gap: 8 }}>
-              <Button kind="primary" disabled={busy} onClick={saveZone}>
+              <Button kind="primary" disabled={busy || isDemo} onClick={saveZone}>
                 {busy ? 'Saving…' : 'Save source policy'}
               </Button>
               <Button disabled={busy} onClick={() => setEditing(null)}>Cancel</Button>
@@ -314,7 +315,7 @@ export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void
           {edited.explicit ? (
             <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
               {!confirmReset ? (
-                <Button disabled={busy} onClick={() => setConfirmReset(true)}>Reset policy</Button>
+                <Button disabled={busy || isDemo} onClick={() => setConfirmReset(true)}>Reset policy</Button>
               ) : (
                 <div style={{ display: 'grid', gap: 8 }}>
                   <Banner tone="warning">
@@ -562,7 +563,7 @@ function MasterTable({
         columns={columns}
         rowKey={(row) => row.id}
         onRowClick={open}
-        action={<Button kind="primary" onClick={() => setEditing(emptyPolicy('firewall_rule'))}>Create rule</Button>}
+        action={<Button kind="primary" disabled={isDemo} onClick={() => setEditing(emptyPolicy('firewall_rule'))}>Create rule</Button>}
         list={{ state: 'enabled', facts: ['kind', 'scope'] }}
         empty="No policy records. Create a rule or configure a managed zone."
       />
@@ -719,7 +720,7 @@ function PolicyEditor({
           Save writes desired state only. The rule reaches no router until a separate Preview and Apply.
         </Banner>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          <Button kind="primary" type="submit" disabled={busy}>
+          <Button kind="primary" type="submit" disabled={busy || isDemo}>
             {busy ? 'Saving…' : 'Save desired rule'}
           </Button>
           <Button disabled={busy} onClick={onClose}>Cancel</Button>
@@ -728,7 +729,7 @@ function PolicyEditor({
       {!creating && (
         <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
           {!confirmDelete ? (
-            <Button disabled={busy} onClick={() => setConfirmDelete(true)}>Delete rule</Button>
+            <Button disabled={busy || isDemo} onClick={() => setConfirmDelete(true)}>Delete rule</Button>
           ) : (
             <div style={{ display: 'grid', gap: 8 }}>
               <Banner tone="warning">
@@ -1253,7 +1254,7 @@ function ObjectsPanel({
               Compile is read-only. It produces concrete candidate records and verbatim capability gates; it does not persist or apply them.
               Secure/firewall drafts are IPv4-only in this release.
             </div>
-            <Button kind="primary" disabled={compiling} onClick={compile}>
+            <Button kind="primary" disabled={compiling || isDemo} onClick={compile}>
               {compiling ? 'Compiling…' : 'Compile visible drafts'}
             </Button>
           </div>
@@ -1302,7 +1303,7 @@ function ObjectsPanel({
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   <Button
                     kind="primary"
-                    disabled={savingDraft !== null || savedDrafts.has(index)}
+                    disabled={isDemo || savingDraft !== null || savedDrafts.has(index)}
                     onClick={() => saveCompiledDraft(policy, index)}
                   >
                     {savedDrafts.has(index) ? 'Saved to desired state' : savingDraft === index ? 'Saving…' : 'Save this draft'}
@@ -1414,7 +1415,7 @@ function PolicySetManager({
         actions={(
           <Button
             kind="primary"
-            disabled={!clientsLoaded || clients.length === 0}
+            disabled={isDemo || !clientsLoaded || clients.length === 0}
             onClick={() => {
               setEditing('new')
               setError('')
@@ -1479,7 +1480,7 @@ function PolicySetManager({
                       setError('')
                     }}>Edit set</Button>
                     {confirmDelete !== policySet.id ? (
-                      <Button disabled={deleting !== null} onClick={() => {
+                      <Button disabled={deleting !== null || isDemo} onClick={() => {
                         setConfirmDelete(policySet.id)
                         setError('')
                       }}>Delete set</Button>
@@ -1656,7 +1657,7 @@ function PolicySetEditor({
           Save updates controller desired state only. Referencing rules resolve current membership during Preview.
         </Banner>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          <Button kind="primary" type="submit" disabled={busy}>
+          <Button kind="primary" type="submit" disabled={busy || isDemo}>
             {busy ? 'Saving…' : 'Save named set'}
           </Button>
           <Button disabled={busy} onClick={onClose}>Cancel</Button>

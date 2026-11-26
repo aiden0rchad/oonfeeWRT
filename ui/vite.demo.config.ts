@@ -4,7 +4,7 @@ import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 
 const root = dirname(fileURLToPath(import.meta.url))
-const replacements = new Map(['api', 'live', 'pwa', 'push'].map((name) => [resolve(root, `src/lib/${name}.ts`), resolve(root, `src/demo/${name}.ts`)]))
+const replacements = new Map(['api', 'live', 'pwa', 'push', 'mode'].map((name) => [resolve(root, `src/lib/${name}.ts`), resolve(root, `src/demo/${name}.ts`)]))
 
 export function isolatedDemo(): Plugin {
   return { name: 'isolated-demo', enforce: 'pre',

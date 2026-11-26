@@ -65,7 +65,6 @@ const api = {
 
 vi.mock('../lib/api', () => ({
   api,
-  isDemo: false,
   ApiError: class extends Error {
     status: number
     body?: unknown

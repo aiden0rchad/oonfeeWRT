@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api'
+import { isDemo } from '../lib/mode'
 import type { Account as AccountDTO, AccountSession, SessionInfo } from '../lib/api'
 import { Age } from '../components/Quantity'
 import { DataGrid } from '../components/DataGrid'
@@ -108,7 +109,7 @@ export function Account({
   const revokeButton = (item: AccountSession) => (
     <Button
       aria-label={item.current ? 'Revoke current session and sign out' : `Revoke session from ${item.peer_address || 'unknown peer'}`}
-      disabled={busy !== ''}
+      disabled={busy !== '' || isDemo}
       onClick={() => setConfirmRevoke(item)}
     >
       Revoke
@@ -152,7 +153,7 @@ export function Account({
         </PropList>
       </Group>
 
-      <Group title="Change password">
+      <Group title="Change password" description={isDemo ? 'The demo has no real account, so this form is switched off.' : undefined}>
         <form className="account-form" aria-busy={busy === 'password'} onSubmit={changePassword}>
           <Field
             label="Current password"

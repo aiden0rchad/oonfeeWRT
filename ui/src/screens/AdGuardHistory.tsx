@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ApiError, api, isDemo } from '../lib/api'
+import { ApiError, api } from '../lib/api'
+import { isDemo } from '../lib/mode'
 import type { SessionInfo } from '../lib/api'
 import type { AdGuardHistory as History, AdGuardHistoryOutcome, AdGuardHistoryRange, AdGuardHour } from '../lib/integrations'
 import { Banner, Button, Field } from '../components/ui'
@@ -231,7 +232,7 @@ export function AdGuardHistory({ session, connection, endpoint, connectionRevisi
       <RangeControl label="History range" options={ranges} value={history ? history.range : requested} onChange={chooseRange} />
     </div>
     <p className="settings-note">
-      {history && <>{history.enabled ? <>Scheduled polling is <strong>on</strong>, {every(history.interval_s)}.</>
+      {history && <>{isDemo && 'Sample values: '}{history.enabled ? <>Scheduled polling is <strong>on</strong>, {every(history.interval_s)}.</>
         : <>Scheduled polling is <strong>off</strong>{history.changed_at == null ? ' (the default)' : ''}.</>}
       {history.last_attempt_at != null && <> Last poll {dateTimeMs(history.last_attempt_at)}: {history.last_outcome === 'ok' ? 'stored the completed hours it read' : failed ? 'failed' : 'nothing stored'}.</>}{' '}</>}
       Only hourly totals of DNS queries and of queries blocked by filtering rules are stored, for {history?.retention_days ?? 90} days; never domains or clients.

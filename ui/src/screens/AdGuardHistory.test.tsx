@@ -6,7 +6,7 @@ import type { SessionInfo } from '../lib/api'
 import type { AdGuardHistory as History } from '../lib/integrations'
 
 const mocks = vi.hoisted(() => ({ adguardHistory: vi.fn(), setAdguardHistory: vi.fn(), reauthenticate: vi.fn() }))
-vi.mock('../lib/api', async (original) => ({ ...(await original<typeof import('../lib/api')>()), api: mocks, isDemo: false }))
+vi.mock('../lib/api', async (original) => ({ ...(await original<typeof import('../lib/api')>()), api: mocks }))
 // jsdom has no canvas: only uPlot is replaced, so the real TimeChart and its text alternative run.
 vi.mock('uplot', () => ({ default: class { setSize() {} destroy() {} } }))
 

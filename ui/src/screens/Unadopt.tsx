@@ -392,6 +392,7 @@ export function Unadopt({
           />
           <TextAreaField
             label="SSH private key (optional)"
+            secret
             value={privateKey}
             autoComplete="off"
             spellCheck={false}

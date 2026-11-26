@@ -4,7 +4,7 @@ import { Firmware, officialFirmwareURL } from './Firmware'
 import type { SessionInfo } from '../lib/api'
 
 const mocks = vi.hoisted(() => ({ firmware: vi.fn(), checkFirmware: vi.fn() }))
-vi.mock('../lib/api', () => ({ api: mocks, isDemo: false }))
+vi.mock('../lib/api', () => ({ api: mocks }))
 const inventory = { devices: [{ device_id: 7, name: 'Gateway', status: 'online', management_mode: 'managed', identity: { board_name: 'vendor,board', target: 'target/device', rootfs_type: 'squashfs', release: 'OpenWrt 24.10.1' } }], checking: { note: 'Only checks when requested' }, agent: { note: 'No helper is installed automatically', package_path: 'deploy/openwrt-agent' }, installation: { enabled: false, required_checks: ['Validate the image on the device.'] } }
 
 describe('Firmware', () => {

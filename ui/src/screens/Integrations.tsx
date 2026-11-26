@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { ApiError, api, isDemo } from '../lib/api'
+import { ApiError, api } from '../lib/api'
+import { isDemo } from '../lib/mode'
 import type { Device, SessionInfo } from '../lib/api'
 import type { AdGuardConfig, AdGuardResult, WireGuardResult } from '../lib/integrations'
 import { Banner, Button, Field } from '../components/ui'

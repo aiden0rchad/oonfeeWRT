@@ -1,38 +1,79 @@
 import type {
   Client, ClientReport, ClientReportRow, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow, InferredType,
-  PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadiosResponse, RadioScanBSS, ReportFigure, RoamPair, RoamReport, RoamRow, RouterReport, Series, Site, SpeedTestCollection,
-  RoamingAP, RoamingStatusResult, SteeringNode, SteeringStatusResult, TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
+  NeighbourBSS, NeighbourDevice, NeighbourResult, PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadioClientCount, RadiosResponse, RadioScanBSS, ReportFigure, RoamPair, RoamReport, RoamRow, RouterReport, Series, Site, SpeedTestCollection,
+  MeshHealthResult, RoamingAP, RoamingFlag, RoamingFlags, RoamingStatusResult, RoamingTally, SteeringNode, SteeringStatusResult, TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
 } from '../lib/api'
 import demoScans from './radioScans.json'
 import type { AlertResponse } from '../lib/alerts'
+import type { AdGuardConfig, AdGuardHistory, AdGuardHistoryRange, AdGuardHour, MQTTSetting } from '../lib/integrations'
+import type { ControllerUpdateStatus } from '../lib/api'
 
 // Original synthetic fixtures. No captured controller responses or identities.
 // Locally administered MAC addresses and RFC 5737 documentation networks only.
 export const demoNow = Math.floor(Date.now() / 300_000) * 300_000
 export const demoSeconds = demoNow / 1000
 const day = 86_400
-export const demoMAC = (id: number) => `02:00:5e:10:00:${id.toString(16).padStart(2, '0')}`
+/** Locally administered (02:…), so no vendor can be read from any demo address. */
+export const demoMAC = (id: number) => `02:00:5e:10:${(id >> 8).toString(16).padStart(2, '0')}:${(id & 255).toString(16).padStart(2, '0')}`
+
+/** Seconds since the poll the offline device last answered. */
+const offlineFor = 3 * 3600
+/** When an operator paused polling of the Gallery access point. */
+export const demoPausedAt = demoSeconds - 26 * 3600
+
+/**
+ * The fleet, by fixed id: a gateway, three switches (the core one with sixteen ports), and eight access points, two of
+ * them mesh points with no cable whose backhaul runs over 802.11s through the Library access point. The Lab switch
+ * stopped answering `offlineFor` ago, polling of the Gallery access point is paused, and the Upstairs access point is
+ * monitor-only: the controller reads it and writes nothing to it.
+ */
+const fleet: Array<[name: string, role: string, functions: NonNullable<Device['functions']>, firmware: string]> = [
+  ['Studio gateway', 'gateway', ['gateway', 'switch'], '25.12.0'],
+  ['Workspace access point', 'ap', ['ap'], '25.12.0'],
+  ['Lounge access point', 'ap', ['ap'], '25.12.0'],
+  ['Lab switch', 'switch', ['switch'], '24.10.4'],
+  ['Core switch', 'switch', ['switch'], '25.12.0'],
+  ['Library access point', 'ap', ['ap'], '25.12.0'],
+  ['Garden mesh point', 'ap', ['ap'], '25.12.0'],
+  ['Workshop mesh point', 'ap', ['ap'], '24.10.4'],
+  ['Gallery access point', 'ap', ['ap'], '25.12.0'],
+  ['Upstairs access point', 'ap', ['ap'], '24.10.4'],
+  ['Annex switch', 'switch', ['switch'], '25.12.0'],
+  ['Reception access point', 'ap', ['ap'], '25.12.0'],
+]
+const LAB = 4, CORE = 5, LIBRARY = 6, GARDEN = 7, WORKSHOP = 8, GALLERY = 9, UPSTAIRS = 10, ANNEX = 11, RECEPTION = 12
+export const demoMeshPoints = [LIBRARY, GARDEN, WORKSHOP]
+/** Each device's upstream device, the port on that device, and the medium: what the topology and client paths follow. */
+const uplinkOf: Record<number, [parent: number, port: string, medium: TopologyEdge['medium']]> = {
+  [CORE]: [1, 'lan1', 'wired'], [LAB]: [1, 'lan2', 'wired'], 2: [CORE, 'lan3', 'wired'], 3: [CORE, 'lan4', 'wired'],
+  [LIBRARY]: [CORE, 'lan5', 'wired'], [ANNEX]: [CORE, 'lan6', 'wired'], [GALLERY]: [CORE, 'lan7', 'wired'], [RECEPTION]: [CORE, 'lan8', 'wired'],
+  [UPSTAIRS]: [ANNEX, 'lan2', 'wired'], [GARDEN]: [LIBRARY, 'phy0-mesh0', 'mesh'], [WORKSHOP]: [GARDEN, 'phy0-mesh0', 'mesh'],
+}
+/** A device and every device above it, up to the gateway. */
+export function uplinkChain(id: number): number[] {
+  const chain = [id]
+  while (uplinkOf[chain.at(-1)!]) chain.push(uplinkOf[chain.at(-1)!][0])
+  return chain
+}
+/** How a device reaches the device above it. */
+export const uplinkMedium = (id: number) => uplinkOf[id][2]
 
 const clientNames = ['Design laptop', 'Desk workstation', 'Prototype lab', 'Guest tablet', 'Meeting display', 'Studio printer', 'Media bridge', 'Archived test phone']
 /** Each associated client's band. Meeting display is heard on two BSSes of its access point at once, so, as the controller does,
  *  it carries no band and no RF reading: the association is ambiguous. */
 const clientBands: Array<Client['band']> = ['5g', '5g', '2g', '2g']
-/** What the controller's classifier answers for each name. Every demo MAC is locally administered, so no vendor is ever
- *  read: a guess here can only come from a hostname rule, and a name no rule matches is unknown for that reason. */
+/** What the controller's classifier answers for each name (internal/clienttype). Every demo MAC is locally administered, so
+ *  no vendor is ever read: a guess here can only come from a hostname rule, and a name no rule matches is unknown for that reason. */
 const laptopRule = 'name has the word "laptop", "desktop", "notebook", "workstation" or "pc"'
 const unmatched: InferredType = { kind: 'unknown', evidence: 'none', unknown_reason: 'locally_administered' }
+const byRule = (kind: InferredType['kind'], rule: string): InferredType => ({ kind, evidence: 'hostname_rule', rule })
 const clientTypes: InferredType[] = [
-  { kind: 'computer', evidence: 'hostname_rule', rule: laptopRule },
-  { kind: 'computer', evidence: 'hostname_rule', rule: laptopRule },
-  unmatched,
-  { kind: 'tablet', evidence: 'hostname_rule', rule: 'name has the word "tablet"' },
-  unmatched,
-  { kind: 'printer', evidence: 'hostname_rule', rule: 'name has the word "printer"' },
-  unmatched,
-  { kind: 'phone', evidence: 'hostname_rule', rule: 'name has the word "phone"' },
+  byRule('computer', laptopRule), byRule('computer', laptopRule), unmatched, byRule('tablet', 'name has the word "tablet"'),
+  unmatched, byRule('printer', 'name has the word "printer"'), unmatched, byRule('phone', 'name has the word "phone"'),
 ]
-export const clients: Client[] = clientNames.map((name, index) => ({
-  mac: demoMAC(index + 32), name, ipv4: `192.0.2.${index + 40}`, first_seen: demoSeconds - (index + 2) * day,
+const namedClients: Client[] = clientNames.map((name, index) => ({
+  // The guest tablet is on the guest network's 198.51.100.0/25; generated guests start at .20.
+  mac: demoMAC(index + 32), name, ipv4: index === 3 ? '198.51.100.10' : `192.0.2.${index + 40}`, first_seen: demoSeconds - (index + 2) * day,
   last_seen: demoSeconds - (index === 7 ? 4 * 3600 : 0), blocked: false,
   connection: index < 5 || index === 7 ? 'wireless' : 'unknown', online: index !== 7,
   ...(index < 4 ? { signal: -45 - index * 6, tx_retry_pct: 1.2 + index * .8, device_id: index < 3 ? 2 : 3, band: clientBands[index] } : {}),
@@ -42,37 +83,107 @@ export const clients: Client[] = clientNames.map((name, index) => ({
   scope: 'local', group: index === 3 ? 'Guests' : 'Studio', inferred_type: clientTypes[index],
 }))
 
-/** Seconds since the poll the offline device last answered. */
-const offlineFor = 3 * 3600
+/** A reproducible fraction in [0, 1) for client `n`: the same list on every load. */
+const frac = (n: number, salt: number) => ((Math.imul(n + 1, 2654435761) ^ Math.imul(salt + 7, 40503)) >>> 0) % 10_007 / 10_007
+/** What a generated client is called and what the classifier makes of the name. Wired things sit on switch ports. */
+const things: Array<[word: string, type: InferredType, wired: boolean, band?: '2g']> = [
+  ['laptop', byRule('computer', laptopRule), false], ['phone', byRule('phone', 'name has the word "phone"'), false],
+  ['laptop', byRule('computer', laptopRule), false], ['phone', byRule('phone', 'name has the word "phone"'), false],
+  ['tablet', byRule('tablet', 'name has the word "tablet"'), false], ['TV', byRule('tv', 'name has the word "tv"'), false],
+  ['phone', byRule('phone', 'name has the word "phone"'), false], ['speaker', byRule('speaker', 'name has the word "speaker"'), false, '2g'],
+  ['camera', byRule('camera', 'name has the word "camera" or "cctv"'), true], ['thermostat', byRule('smart_home', 'name has the word "thermostat"'), false, '2g'],
+  ['laptop', byRule('computer', laptopRule), false], ['desktop', byRule('computer', laptopRule), true],
+  ['sensor', unmatched, false, '2g'], ['display panel', unmatched, false], ['phone', byRule('phone', 'name has the word "phone"'), false],
+  ['badge reader', unmatched, true], ['projector', unmatched, false], ['printer', byRule('printer', 'name has the word "printer"'), true],
+]
+/** Where a generated client is, which access point serves that place, and which switch its cable reaches. Gallery
+ *  clients join Reception while the Gallery access point's polling is paused; the Archive is mostly powered off. */
+const places: Array<[place: string, ap: number, switchPort: [number, string]]> = [
+  ['Studio', 2, [CORE, 'lan9']], ['Bench', 2, [CORE, 'lan10']], ['Hall', 3, [CORE, 'lan11']], ['Library', LIBRARY, [CORE, 'lan12']],
+  ['Garden', GARDEN, [CORE, 'lan13']], ['Workshop', WORKSHOP, [CORE, 'lan14']], ['Reception', RECEPTION, [CORE, 'lan15']],
+  ['Gallery', RECEPTION, [CORE, 'lan16']], ['Annex', UPSTAIRS, [ANNEX, 'lan3']], ['Archive', UPSTAIRS, [ANNEX, 'lan4']],
+]
+/** The switch port each online wired client's cable is seen on, by MAC. */
+export const wiredPort = new Map<string, [number, string]>([[namedClients[5].mac, [CORE, 'lan9']], [namedClients[6].mac, [CORE, 'lan10']]])
+/** The access point each generated wireless client's place is served by, so one that left keeps where it was last seen. */
+const placeAP = new Map<string, number>()
+const seenNames = new Map<string, number>()
+let guests = 0
+const generatedClients: Client[] = Array.from({ length: 132 }, (_, n): Client => {
+  const index = n + 8
+  const [word, type, wired, onlyBand] = things[(n * 7 + Math.floor(n / things.length)) % things.length]
+  const [place, apID, port] = places[(n * 3 + Math.floor(n / 10)) % places.length]
+  const base = `${place} ${word}`
+  const count = (seenNames.get(base) ?? 0) + 1
+  seenNames.set(base, count)
+  // Guests are on their own network (198.51.100.0/25, see site.networks). The monitor-only Upstairs access point carries
+  // only the networks configured on it by hand, not the guest network, so nobody there is a guest.
+  const guest = !wired && apID !== UPSTAIRS && (word === 'phone' || word === 'tablet') && frac(n, 1) < .35
+  const online = place === 'Archive' ? frac(n, 2) < .3 : frac(n, 2) > .08
+  const roll = frac(n, 3)
+  const row: Client = {
+    mac: demoMAC(index + 32), name: count > 1 ? `${base} ${count}` : base,
+    ipv4: guest ? `198.51.100.${20 + guests++}` : `192.0.2.${40 + index}`, first_seen: demoSeconds - Math.round((1 + frac(n, 4) * 58) * day),
+    last_seen: online ? demoSeconds : demoSeconds - Math.round((1 + frac(n, 5) * 70) * 3600), blocked: false,
+    connection: wired ? 'unknown' : 'wireless', online, scope: 'local', group: guest ? 'Guests' : place === 'Studio' || place === 'Bench' ? 'Studio' : 'Shared spaces',
+    inferred_type: type,
+  }
+  if (!wired) placeAP.set(row.mac, apID)
+  if (!online) return row
+  if (wired) {
+    wiredPort.set(row.mac, port)
+    return { ...row, band_unknown: 'no_live_association' }
+  }
+  // One association in twenty-five could not be read whole in the last poll: the client is there, its band is not known.
+  if (roll > .96) return { ...row, device_id: apID, band_unknown: 'incomplete_read' }
+  const band = onlyBand ?? (roll < .64 ? '5g' : '2g')
+  return { ...row, device_id: apID, band, signal: Math.round(-41 - frac(n, 6) * 36), tx_retry_pct: Math.round((.6 + frac(n, 7) * 9) * 10) / 10 }
+})
+/** The Lounge access point's last poll could not read its station set whole (see dashboard wireless_clients_unknown_on).
+ *  As the controller serves that state, its clients keep the access point and signal their recent RSSI shows, but no band:
+ *  a band is only ever served from a complete live read. Their last known bands still shape the per-radio history. */
+const lastKnownBand = new Map<string, NonNullable<Client['band']>>()
+export const clients: Client[] = [...namedClients, ...generatedClients].map((client) => {
+  if (!client.online || client.device_id !== 3 || client.association_ambiguous) return client
+  if (client.band) lastKnownBand.set(client.mac, client.band)
+  const { band: _band, ...rest } = client
+  return { ...rest, band_unknown: 'incomplete_read' as const }
+})
 
-/** What each device's newest successful poll measured, relative to the demo clock. One device has no memory total, one access point
- *  could not count its stations (so it has no split by band either), and the offline device's values are the older ones it last reported.
+/** What each device's newest successful poll measured, relative to the demo clock. The Workspace access point has no memory
+ *  total, the Lounge access point could not count its stations (so it has no split by band either), the offline switch's
+ *  values are the older ones it last reported, and the paused access point's are from its last poll before the pause.
  *  Demo radio0 is 5 GHz and radio1 2.4 GHz. */
-function demoVitals(id: number): DeviceVitals {
+function demoVitals(id: number, functions: NonNullable<Device['functions']>): DeviceVitals {
   const online = clients.filter((client) => client.online && client.device_id === id)
   const on = (band: string) => online.filter((client) => client.band === band).length
+  const split: RadioClientCount[] = [{ radio_key: 'radio0', band: '5g', clients: on('5g') }, { radio_key: 'radio1', band: '2g', clients: on('2g') }]
+  const uptime = (12 + id * 3) * day + id * 1800
   switch (id) {
     case 1: return { as_of: demoSeconds - 20, uptime_s: 41 * day + 5 * 3600, load1: 0.42, mem_pct: 38, clients: 0, radio_clients: [] }
-    case 2: return { as_of: demoSeconds - 35, uptime_s: 12 * day + 3600, load1: 0.18, mem_pct: null,
-      clients: online.length, radio_clients: [{ radio_key: 'radio0', band: '5g', clients: on('5g') }, { radio_key: 'radio1', band: '2g', clients: on('2g') }] }
-    case 3: return { as_of: demoSeconds - 50, uptime_s: 12 * day + 7200, load1: 0.09, mem_pct: 47, clients: null, radio_clients: null }
-    default: return { as_of: demoSeconds - offlineFor, uptime_s: 6 * day + 1800, load1: 0.03, mem_pct: 31, clients: 0, radio_clients: [] }
+    case 2: return { as_of: demoSeconds - 35, uptime_s: uptime, load1: 0.18, mem_pct: null, clients: online.length, radio_clients: split }
+    case 3: return { as_of: demoSeconds - 50, uptime_s: uptime, load1: 0.09, mem_pct: 47, clients: null, radio_clients: null }
+    case LAB: return { as_of: demoSeconds - offlineFor, uptime_s: 6 * day + 1800, load1: 0.03, mem_pct: 31, clients: 0, radio_clients: [] }
+    case GALLERY: return { as_of: demoPausedAt, uptime_s: 9 * day, load1: 0.11, mem_pct: 44, clients: 0, radio_clients: split.map((radio) => ({ ...radio, clients: 0 })) }
+    default: return functions.includes('ap')
+      ? { as_of: demoSeconds - 15 - id * 4, uptime_s: uptime, load1: Math.round((.08 + online.length * .02) * 100) / 100, mem_pct: 36 + id * 2, clients: online.length, radio_clients: split }
+      : { as_of: demoSeconds - 15 - id * 4, uptime_s: uptime, load1: 0.05 + id / 100, mem_pct: 22 + id, clients: 0, radio_clients: [] }
   }
 }
 
-export const devices: Device[] = [
-  ['Studio gateway', 'gateway', ['gateway', 'switch']],
-  ['Workspace access point', 'ap', ['ap']],
-  ['Lounge access point', 'ap', ['ap']],
-  ['Lab switch', 'switch', ['switch']],
-].map(([name, role, functions], index) => ({
-  id: index + 1, name: String(name), role: String(role), functions: functions as Device['functions'],
-  mac: demoMAC(index + 1), host: `192.0.2.${index + 1}`, management_mode: 'managed', adopted: true,
-  adopted_at: demoSeconds - 45 * day, class: index === 0 ? 'A' : 'B', firmware: 'OpenWrt 25.12.0',
-  last_seen: index === 3 ? demoSeconds - offlineFor : demoSeconds, poll_state: 'baseline',
-  status: index === 3 ? 'offline' : 'online', tier: 'baseline', vitals: demoVitals(index + 1),
-}))
-
+export const devices: Device[] = fleet.map(([name, role, functions, release], index) => {
+  const id = index + 1
+  const status: Device['status'] = id === LAB ? 'offline' : id === GALLERY ? 'paused' : 'online'
+  return {
+    id, name, role, functions, mac: demoMAC(id), host: `192.0.2.${id}`, management_mode: id === UPSTAIRS ? 'monitor_only' : 'managed', adopted: true,
+    adopted_at: demoSeconds - (45 - index * 2) * day, class: id === 1 ? 'A' : 'B', firmware: `OpenWrt ${release}`,
+    last_seen: id === LAB ? demoSeconds - offlineFor : id === GALLERY ? demoPausedAt : demoSeconds, poll_state: 'baseline',
+    status, ...(id === GALLERY ? { paused_at: demoPausedAt } : {}), tier: 'baseline', vitals: demoVitals(id, functions),
+  }
+})
+const isAP = (device: Device) => device.functions?.includes('ap') ?? false
+/** When a device's polls stop: the offline switch stopped answering, the paused access point is not asked. */
+const silentFrom = (id: number) => id === LAB ? demoSeconds - offlineFor : id === GALLERY ? demoPausedAt : Infinity
 export function assertRange(from: number, to: number, unit = 1) {
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to <= from || to - from > 31 * day * unit) {
     throw new Error('Demo time ranges must be finite, ordered, and no longer than 31 days.')
@@ -85,26 +196,50 @@ const metricKinds = new Set([
   'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm', 'radio_clients',
 ])
 
+/** Online stations per access point, as the clients list places them. */
+const stationCount = new Map<number, number>()
+for (const client of clients) if (client.online && client.device_id != null) stationCount.set(client.device_id, (stationCount.get(client.device_id) ?? 0) + 1)
+/** Online stations per radio with a known band, as the clients list places them: the newest hour of each radio's series. */
+const radioCount = new Map<string, number>()
+for (const client of clients) {
+  const band = client.band ?? lastKnownBand.get(client.mac)
+  if (!client.online || client.device_id == null || !band) continue
+  const key = `${client.device_id}:${band === '5g' ? 'radio0' : 'radio1'}`
+  radioCount.set(key, (radioCount.get(key) ?? 0) + 1)
+}
+/** Three consecutive five-minute buckets in which WAN latency stayed past the alert threshold: long enough for the rule's
+ *  300-second hold, so the incident opened after the first and resolved when the fourth came back under (log line too). */
+const latencySpike = demoSeconds - 3900
+const latencySpikeEnd = latencySpike + 900
+/** The Lounge access point could not count its stations in the last hour, so nothing per station is stored for it then. */
+const uncounted = (id: number, ts: number) => id === 3 && ts >= demoSeconds - 3600
+
 function metricValue(kind: string, ts: number, id: number, key = '') {
   const wave = Math.sin(ts / 3600 + id) * .5 + Math.sin(ts / 713 + id * 2) * .25
   const rush = Math.pow(Math.max(0, Math.sin(ts / day * Math.PI * 2 - 1)), 2)
+  // A switch port carries a share of the traffic: the lower the port number, the busier (lan1 is the core uplink).
+  const share = /^lan\d+$/.test(key) ? 1.6 / (1 + Number(key.slice(3)) * .45) : 1
+  const busy = Math.min(1.6, .55 + (stationCount.get(id) ?? 0) / 22)
   switch (kind) {
-    case 'iface_rx_bps': return 7_000_000 + rush * 14_000_000 + wave * 2_000_000
-    case 'iface_tx_bps': return 1_800_000 + rush * 4_000_000 + wave * 500_000
-    case 'site_wan_latency_ms': return 15 + rush * 8 + wave * 3
+    case 'iface_rx_bps': return (7_000_000 + rush * 14_000_000 + wave * 2_000_000) * share
+    case 'iface_tx_bps': return (1_800_000 + rush * 4_000_000 + wave * 500_000) * share
+    case 'site_wan_latency_ms': return ts >= latencySpike && ts < latencySpikeEnd ? 86 : 15 + rush * 8 + wave * 3
     case 'site_wan_loss_pct': return Math.floor(ts / 300) % 103 === 0 ? .4 : 0
     case 'site_wan_up': return 1
     case 'sys_load1': return .25 + rush * .35 + wave * .12
-    case 'sys_mem_pct': return 39 + id * 3 + rush * 7 + wave * 2
-    case 'radio_utilization_pct': return 18 + id * 3 + rush * 15 + wave * 4
+    case 'sys_mem_pct': return 30 + (id % 7) * 4 + rush * 7 + wave * 2
+    case 'radio_utilization_pct': return (14 + (id % 5) * 3 + rush * 15 + wave * 4) * busy
     case 'radio_interference_pct': return 3.5 + rush * 2 + wave
-    case 'radio_retry_delta_pct': return 2.5 + rush * 3 + wave
+    case 'radio_retry_delta_pct': return (2.5 + rush * 3 + wave) * (id === GARDEN || id === WORKSHOP ? 1.8 : 1)
     case 'radio_rx_airtime_pct': return 12 + rush * 9 + wave * 2
     case 'radio_tx_airtime_pct': return 8 + rush * 6 + wave
     case 'radio_tx_fail_delta_pct': return .3 + rush * .2
     case 'radio_signal_avg_dbm': return -52 + wave * 6
-    // Stations per radio: the 5 GHz radio (radio0) carries most of them, and both empty out overnight.
-    case 'radio_clients': return Math.max(0, key === 'radio0' ? 1.2 + rush * 4 + wave : .6 + rush * 1.5 + wave * .5)
+    // Stations per radio: the newest hour is exactly what the clients list holds; earlier buckets rise and fall around it.
+    case 'radio_clients': {
+      const now = radioCount.get(`${id}:${key}`) ?? 0
+      return ts >= demoSeconds - 3600 ? now : Math.max(0, now + Math.round(Math.sin(ts / 5400 + id + (key === 'radio1' ? 2 : 0)) * 1.4))
+    }
     default: throw new Error('This metric is not part of the isolated demo.')
   }
 }
@@ -120,6 +255,11 @@ export function series(kind: string, deviceID: number, key: string, from: number
   for (let ts = Math.ceil(from / step) * step; ts + step <= to; ts += step) {
     // A reproducible collection gap, never converted to zero or interpolated.
     if (Math.floor(ts / step) % 211 === 0) continue
+    // Nothing is stored before the controller began recording polls.
+    if (ts < demoPollHistoryStart) continue
+    // Nothing is stored once a device stops answering or its polling is paused.
+    if (ts + step > silentFrom(deviceID)) break
+    if (kind === 'radio_clients' && uncounted(deviceID, ts)) continue
     const avg = metricValue(kind, ts, deviceID, key)
     const spread = kind === 'site_wan_up' || kind === 'site_wan_loss_pct' ? 0 : Math.abs(avg) * .06
     points.push({ ts, avg, min: avg < 0 ? avg - spread : Math.max(0, avg - spread), max: avg + spread, cnt: hourly ? 360 : 30 })
@@ -131,12 +271,13 @@ export function series(kind: string, deviceID: number, key: string, from: number
 export const demoPollHistoryStart = Math.floor((demoSeconds - 20 * day) / 3600) * 3600
 
 function reportFigure(kind: string, deviceID: number, key: string, from: number, to: number, step: number): ReportFigure {
-  const start = Math.ceil(from / step) * step
+  // Neither observed nor expected before the controller began recording polls.
+  const start = Math.max(Math.ceil(from / step) * step, Math.ceil(demoPollHistoryStart / step) * step)
   const end = Math.floor(to / step) * step
   let observed = 0, samples = 0, weighted = 0, peak: number | null = null
   for (let ts = start; ts + step <= end; ts += step) {
     if (Math.floor(ts / step) % 211 === 0) continue
-    if (deviceID === 4 && ts + step > demoSeconds - offlineFor) continue
+    if (ts + step > silentFrom(deviceID)) continue
     const cnt = step === 3600 ? 60 : 5
     const avg = kind === 'poll_round_trip_ms' ? 38 + deviceID * 9 + Math.sin(ts / 3600 + deviceID) * 6 : metricValue(kind, ts, deviceID, key)
     observed++
@@ -147,9 +288,10 @@ function reportFigure(kind: string, deviceID: number, key: string, from: number,
   return { average: samples ? weighted / samples : null, peak, observed, expected: Math.max(0, (end - start) / step), samples, interval_seconds: step }
 }
 
-/** GET /reports/routers for the demo: the Lab switch stopped answering `offlineFor` ago, and one five-minute window
- *  in 211 is a controller gap (no poll), which lowers coverage and never availability. Availability counts five-minute
- *  windows at either resolution, as the controller does. */
+/** GET /reports/routers for the demo: the Lab switch stopped answering `offlineFor` ago, polling of the Gallery access
+ *  point is paused (its windows since are not observed, so its coverage falls and its availability does not), and one
+ *  five-minute window in 211 is a controller gap (no poll), which lowers coverage and never availability. Availability
+ *  counts five-minute windows at either resolution, as the controller does. */
 export function routerReport(from: number, to: number): RouterReport {
   assertRange(from, to)
   const step = to - from > 7 * day ? 3600 : 300
@@ -162,11 +304,12 @@ export function routerReport(from: number, to: number): RouterReport {
       let observed = 0, silent = 0, polls = 0
       for (let ts = windowsSince; ts + window <= end; ts += window) {
         if (Math.floor(ts / window) % 211 === 0) continue
+        if (device.id === GALLERY && ts + window > demoPausedAt) continue
         observed++
         polls += 5
-        if (device.id === 4 && ts + window > demoSeconds - offlineFor) silent++
+        if (device.id === LAB && ts + window > demoSeconds - offlineFor) silent++
       }
-      return { device_id: device.id, name: device.name, adopted_at: device.adopted_at!, paused_at: null,
+      return { device_id: device.id, name: device.name, adopted_at: device.adopted_at!, paused_at: device.paused_at ?? null,
         availability: { value: observed ? (observed - silent) / observed : null, observed, expected: Math.max(0, (end - windowsSince) / window),
           interval_seconds: window, polls, answered: polls - silent * 5, silent: step === window ? silent : null },
         poll_round_trip_ms: reportFigure('poll_round_trip_ms', device.id, '', since, to, step),
@@ -179,25 +322,47 @@ export function routerReport(from: number, to: number): RouterReport {
 
 /** Association history in the demo begins 12 days ago, so the 30-day report shows where its history starts. */
 const demoAssociationStart = demoSeconds - 12 * day
-/** Share of each wireless client's observed time it was present; the wired ones (5, 6) have no Wi-Fi history. */
-const demoPresence: Record<number, number> = { 0: 0.995, 1: 0.62, 2: 0.88, 3: 0.41, 4: 0.97, 7: 0.12 }
+/** Share of each named wireless client's observed time it was present; the wired ones (5, 6) have no Wi-Fi history. */
+const namedPresence: Record<number, number> = { 0: 0.995, 1: 0.62, 2: 0.88, 3: 0.41, 4: 0.97, 7: 0.12 }
+/** Share of the observed time a client was present, or undefined when no Wi-Fi association line is kept for it (wired). */
+function presence(index: number): number | undefined {
+  if (index < 8) return namedPresence[index]
+  const client = clients[index]
+  if (client.connection !== 'wireless') return undefined
+  return client.online ? .55 + frac(index, 9) * .44 : .04 + frac(index, 9) * .3
+}
+/** The access point a roaming client moves to from each access point. The Gallery's is paused, so nobody roams to it, and
+ *  the monitor-only Upstairs access point carries its own hand-set network, so nobody roams between it and the Studio ones. */
+const roamNeighbour: Record<number, number> = { 2: 3, 3: 2, [LIBRARY]: GARDEN, [GARDEN]: LIBRARY, [WORKSHOP]: GARDEN, [RECEPTION]: 2 }
+const roamers = clients.flatMap((client, index) => {
+  // Where the client is now, or was when it left (the archived phone was last on the Lounge): its newest roam ends there.
+  const home = client.device_id ?? (index === 7 ? 3 : placeAP.get(client.mac))
+  const moves = index < 8 ? index in namedPresence : ['computer', 'phone', 'tablet'].includes(client.inferred_type?.kind ?? '')
+  return home != null && roamNeighbour[home] && client.connection === 'wireless' && moves
+    ? [{ index, client, home, every: (index < 8 ? 3 + index : 5 + index % 13) * 3600, until: client.online ? demoSeconds : client.last_seen! }] : []
+})
 
-/** Every demo roam in [from, to): each wireless client roams between the two access points every 3 + i hours,
- *  newest first; even-numbered clients use 802.11r. */
+/** A client's WLAN interface on its band: guests are on the second WLAN (ap1). The band is the last one read, so a client
+ *  whose current read is incomplete keeps the band it had. */
+const wlanIface = (client: Client) => `${(client.band ?? lastKnownBand.get(client.mac)) === '2g' ? 'phy1' : 'phy0'}-ap${client.group === 'Guests' ? 1 : 0}`
+
+/** Every demo roam in [from, to): each roaming client moves between its access point and that one's neighbour every few
+ *  hours, never before it was first seen, newest first, and its newest roam (before now, or before it left) ends on the
+ *  access point it is on. Even-numbered clients use 802.11r, except guests: the guest network has it off. */
 function demoRoams(from: number, to: number, client = '') {
   const roams: RoamRow[] = []
   const ap = (id: number) => devices[id - 1]
-  for (const index of Object.keys(demoPresence).map(Number)) {
-    const owner = clients[index]
+  for (const { index, client: owner, home, every, until } of roamers) {
     if (client && owner.mac !== client) continue
-    const every = (3 + index) * 3600
-    for (let n = Math.floor(demoSeconds / every); n * every >= Math.max(from, demoAssociationStart); n--) {
-      const at = n * every + index * 97
-      if (at >= to || at >= demoSeconds) continue
-      if (at < from) break
-      const [a, b] = n % 2 === 0 ? [2, 3] : [3, 2]
+    const iface = wlanIface(owner)
+    const offset = index * 97
+    const newest = Math.ceil((until - offset) / every) - 1
+    for (let n = newest; n * every + offset >= Math.max(from, demoAssociationStart, owner.first_seen!); n--) {
+      const at = n * every + offset
+      if (at >= to) continue
+      const [a, b] = (newest - n) % 2 === 0 ? [roamNeighbour[home], home] : [home, roamNeighbour[home]]
       roams.push({ at_ms: at * 1000, client_mac: owner.mac, client_name: owner.name, from_device_id: a, from_name: ap(a).name,
-        from_iface: 'phy1-ap0', to_device_id: b, to_name: ap(b).name, to_iface: 'phy1-ap0', fast_transition: index % 2 === 0 })
+        from_iface: iface, to_device_id: b, to_name: ap(b).name, to_iface: iface, fast_transition: index % 2 === 0 && owner.group !== 'Guests' })
     }
   }
   return roams.sort((x, y) => y.at_ms - x.at_ms)
@@ -214,7 +379,7 @@ export function clientReport(from: number, to: number): ClientReport {
   const readable = Math.max(0, hi - lo)
   const expected = Math.max(0, hi - from * 1000)
   const rows: ClientReportRow[] = clients.map((client, index) => {
-    const share = demoPresence[index]
+    const share = presence(index)
     if (share == null) return { mac: client.mac, name: client.name, state: 'unknown',
       reason: 'No Wi-Fi association line is retained for this client: it is wired, on a router whose log the controller does not read, or has not joined or left since the history began',
       availability: { value: null, present_ms: 0, absent_ms: 0, observed_ms: 0, expected_ms: expected }, roams: 0, fast_roams: 0, disconnects: 0 }
@@ -245,40 +410,110 @@ export function roamReport(from: number, to: number, client = ''): RoamReport {
     roams: all.slice(0, 200), pairs: [...pairs.values()].sort((a, b) => b.roams - a.roams) }
 }
 
+/** The switch ports with a stored traffic series: the core switch's busy ones, every annex port. */
+const portSeries: Record<number, string[]> = { [CORE]: ['lan1', 'lan2', 'lan3', 'lan4', 'lan5', 'lan6', 'lan7', 'lan8'], [ANNEX]: ['lan1', 'lan2', 'lan3', 'lan4'] }
+/** Every port each switch has. */
+const switchPorts: Record<number, string[]> = {
+  1: ['wan', 'lan1', 'lan2', 'lan3', 'lan4'], [CORE]: Array.from({ length: 16 }, (_, n) => `lan${n + 1}`),
+  [ANNEX]: ['lan1', 'lan2', 'lan3', 'lan4', 'lan5'], [LAB]: ['lan1', 'lan2', 'lan3', 'lan4', 'lan5', 'lan6', 'lan7', 'lan8'],
+}
+
 export function catalog(id: number): { series: Record<string, string[]> } {
-  const radio = id === 2 || id === 3
+  const device = devices.find((item) => item.id === id)
+  const radio = device != null && isAP(device)
+  const ifaces = id === 1 ? ['wan', 'br-lan'] : ['br-lan', ...(portSeries[id] ?? [])]
   return { series: {
-    iface_rx_bps: id === 1 ? ['wan', 'br-lan'] : ['br-lan'], iface_tx_bps: id === 1 ? ['wan', 'br-lan'] : ['br-lan'],
+    iface_rx_bps: ifaces, iface_tx_bps: ifaces,
     sys_load1: [''], sys_mem_pct: [''],
     ...(id === 1 ? { site_wan_latency_ms: [''], site_wan_loss_pct: [''], site_wan_up: [''] } : {}),
     ...(radio ? Object.fromEntries(['radio_utilization_pct', 'radio_interference_pct', 'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm', 'radio_clients'].map((kind) => [kind, ['radio0', 'radio1']])) : {}),
   } }
 }
 
+/** The site's two WLANs: the studio network with 802.11r/k/v on both bands, and a guest network on the guest subnet
+ *  with k and v only (fast transition is off on the guest network so older phones still join). */
+const demoWLANs: Site['wlans'] = [
+  { id: 1, ssid: 'Studio demo', bands: ['2g', '5g'], security_mode: 'psk2', pmf: '1', network_id: 1, group_id: 1,
+    has_key: true, roaming: { ft: true, ft_over_ds: false, kv: true, ft_with_psk2: true }, hidden: false, isolate: false, max_assoc: 64, allow_uplink: true, enabled: true },
+  { id: 2, ssid: 'Studio guests', bands: ['2g', '5g'], security_mode: 'psk2', pmf: '1', network_id: 2, group_id: 1,
+    has_key: true, roaming: { ft: false, ft_over_ds: false, kv: true, ft_with_psk2: false }, hidden: false, isolate: true, max_assoc: 32, allow_uplink: false, enabled: true },
+]
+
+/** A demo BSS's address: the access point, then the WLAN (one per 16) and the radio (0 for 5 GHz, 1 for 2.4 GHz). The
+ *  channel analyser's scans, usteer and the neighbour distribution all name the same BSS by it. */
+function bssidOf(id: number, wlanIndex: number, radioIndex: number) {
+  return `02:00:5e:30:${id.toString(16).padStart(2, '0')}:${(wlanIndex * 16 + radioIndex).toString(16).padStart(2, '0')}`
+}
+
+/** The site's WLANs as each managed access point carries them: section, radio and interface. */
+function wlanSections(id: number) {
+  const device = devices.find((item) => item.id === id)
+  if (!device || !isAP(device) || device.management_mode === 'monitor_only') return []
+  return demoWLANs.flatMap((wlan, w) => (['radio0', 'radio1'] as const)
+    .filter((radio) => wlan.bands.includes(radio === 'radio0' ? '5g' : '2g'))
+    .map((radio) => ({ wlan, radio, section: `oowrt_wlan${wlan.id}_${radio}`, iface: `${radio === 'radio0' ? 'phy0' : 'phy1'}-ap${w}` })))
+}
+
 export function deviceDetail(id: number): DeviceDetail {
   const device = devices.find((item) => item.id === id)
   if (!device) throw new Error('Unknown demo device.')
-  const radio = device.functions?.includes('ap') ?? false
+  const radio = isAP(device)
+  const sections = wlanSections(id)
+  // The monitor-only access point broadcasts networks the controller did not write: it only reads them.
+  const foreign = device.management_mode === 'monitor_only'
+    ? [{ ssid: 'Upstairs (configured on the router)', iface: 'phy0-ap0', origin: 'foreign' as const }, { ssid: 'Upstairs (configured on the router)', iface: 'phy1-ap0', origin: 'foreign' as const }] : []
   return { ...device, capabilities: {
-    Board: { Model: `Synthetic ${device.role} reference device`, Target: 'demo/generic', Release: '25.12.0', Kernel: '6.6' },
+    Board: { Model: `Synthetic ${device.role} reference device`, Target: 'demo/generic', Release: device.firmware?.replace('OpenWrt ', '') ?? '', Kernel: '6.6' },
     Notes: ['Original demonstration fixture; not a hardware compatibility claim.'],
-  }, interfaces: id === 1 ? ['wan', 'br-lan'] : ['br-lan'], wan_interface: id === 1 ? 'wan' : null,
-  radios: radio ? ['radio0', 'radio1'] : [], stations: clients.filter((client) => client.device_id === id).map((client) => client.mac),
-  degraded: [], broadcast_known: true, owned_sections_known: true, owned_sections: radio ? ['oonfeewrt_studio'] : [],
-  broadcasting: radio ? [{ ssid: 'Studio demo', iface: 'phy0-ap0', origin: 'ours', section: 'oonfeewrt_studio' }] : [],
+  }, interfaces: switchPorts[id] ? [...switchPorts[id], 'br-lan'] : ['br-lan', ...(demoMeshPoints.includes(id) ? ['phy0-mesh0'] : [])],
+  wan_interface: id === 1 ? 'wan' : null,
+  radios: radio ? ['radio0', 'radio1'] : [], stations: clients.filter((client) => client.online && client.device_id === id).map((client) => client.mac),
+  degraded: [], broadcast_known: true, owned_sections_known: true, owned_sections: sections.map((item) => item.section),
+  broadcasting: [...sections.map((item) => ({ ssid: item.wlan.ssid, iface: item.iface, origin: 'ours' as const, section: item.section })), ...foreign],
   }
 }
 
-export const events: EventRow[] = Array.from({ length: 18 }, (_, index) => ({
-  ID: 100 - index, TS: demoSeconds - index * 720, DeviceID: index % 4 + 1,
-  Category: index % 3 === 0 ? 'client' : 'system', Severity: index === 3 ? 'warning' : 'info',
-  Event: index === 3 ? 'demo.wan_latency' : index % 3 === 0 ? 'client.associated' : 'device.observed',
-  Detail: { message: index === 3 ? 'Synthetic brief latency increase; recovered after five minutes.' : 'Synthetic observation for the isolated demonstration.' },
-  // Ingestion time is Unix milliseconds on the API (store.go: Event.IngestedAt); TS stays in seconds.
-  Source: 'demo-fixture', SourceID: `demo-event-${index}`, SourceBoot: 'demo-boot', IngestedAt: (demoSeconds - index * 720) * 1000,
-  ClientMAC: index % 3 === 0 ? clients[index % clients.length].mac : '', Action: '', Direction: '', InIface: '', OutIface: '',
-  SrcIP: '', DstIP: '', SrcPort: null, DstPort: null, ZoneIn: '', ZoneOut: '', PolicyID: null,
-}))
+type DemoEvent = Pick<EventRow, 'TS' | 'DeviceID' | 'Category' | 'Severity' | 'Event' | 'Detail'> & { ClientMAC?: string }
+/** Two days of the log, newest first: the roams the roam report holds, joins and departures, the Lab switch going
+ *  silent, the Gallery's polling paused, a brief WAN latency rise, and the audit trail of the owner's changes. */
+function demoEvents(): EventRow[] {
+  const since = demoSeconds - 2 * day
+  const rows: DemoEvent[] = demoRoams(since, demoSeconds).map((roam) => ({
+    TS: roam.at_ms / 1000, DeviceID: roam.to_device_id, Category: 'client', Severity: 'info', Event: 'client.roam', ClientMAC: roam.client_mac,
+    Detail: { message: `${roam.client_name} roamed from ${roam.from_name} to ${roam.to_name}${roam.fast_transition ? ' with 802.11r' : ''}.`, from: roam.from_name, to: roam.to_name },
+  }))
+  clients.forEach((client, index) => {
+    if (client.connection !== 'wireless') return
+    if (!client.online && client.last_seen != null && client.last_seen >= since) {
+      rows.push({ TS: client.last_seen, DeviceID: null, Category: 'client', Severity: 'info', Event: 'client.disconnect', ClientMAC: client.mac,
+        Detail: { message: `${client.name} left the network.` } })
+    } else if (client.online && client.device_id != null && index % 4 === 1) {
+      const at = demoSeconds - Math.round((2 + frac(index, 11) * 40) * 3600)
+      rows.push({ TS: at, DeviceID: client.device_id, Category: 'client', Severity: 'info', Event: 'client.connect', ClientMAC: client.mac,
+        Detail: { message: `${client.name} joined ${devices[client.device_id - 1].name}.` } })
+    }
+  })
+  rows.push(
+    { TS: demoSeconds - offlineFor, DeviceID: LAB, Category: 'device', Severity: 'warning', Event: 'device.unreachable',
+      Detail: { error: 'no answer in time', tier: 'baseline' } },
+    { TS: latencySpike, DeviceID: 1, Category: 'system', Severity: 'warning', Event: 'demo.wan_latency',
+      Detail: { message: 'Synthetic: WAN latency reached 86 ms for 15 minutes. The alert fired after its 5-minute hold and cleared when latency came back down.' } },
+    { TS: demoPausedAt, DeviceID: GALLERY, Category: 'audit', Severity: 'info', Event: 'device.paused',
+      Detail: { actor: 'demo-owner', mac: devices[GALLERY - 1].mac, name: devices[GALLERY - 1].name } },
+    { TS: demoSeconds - 30 * 3600, DeviceID: WORKSHOP, Category: 'audit', Severity: 'info', Event: 'device.renamed',
+      Detail: { actor: 'demo-owner', from: 'Workshop access point', to: 'Workshop mesh point' } },
+    { TS: demoSeconds - 40 * 3600, DeviceID: GARDEN, Category: 'audit', Severity: 'info', Event: 'device.poll_interval_set',
+      Detail: { actor: 'demo-owner', summary: 'Poll interval set to 60 seconds.' } },
+  )
+  rows.sort((a, b) => b.TS - a.TS)
+  return rows.map((row, index) => ({
+    ID: 10_000 - index, ...row, ClientMAC: row.ClientMAC ?? '',
+    // Ingestion time is Unix milliseconds on the API (store.go: Event.IngestedAt); TS stays in seconds.
+    Source: 'demo-fixture', SourceID: `demo-event-${index}`, SourceBoot: 'demo-boot', IngestedAt: row.TS * 1000,
+    Action: '', Direction: '', InIface: '', OutIface: '', SrcIP: '', DstIP: '', SrcPort: null, DstPort: null, ZoneIn: '', ZoneOut: '', PolicyID: null,
+  }))
+}
+export const events: EventRow[] = demoEvents()
 
 function wanMetric(kind: string, sourceKind: string, unit: string, key: string): DashboardMetric {
   const observations = series(sourceKind, 1, key, demoSeconds - 6 * 3600, demoSeconds)
@@ -297,16 +532,24 @@ const apQuality = (experience: number | null, utilization: number | null, retry:
 
 /**
  * Each demo access point's Wi-Fi quality as GET /wifi-quality answers it, from the newest five-minute bucket of the demo
- * series. The workspace access point has both radios measured. The lounge access point is null: Meeting display is heard
- * on both of its radios, so it is placed on neither (counted on the access point, not on a radio), which leaves its
- * 5 GHz radio with no client experience, and its 2.4 GHz radio has no retry rate (one client sent no counters in that
- * bucket). The radio that does have inputs is never scored alone.
+ * series. Most access points have every radio measured. The Lounge access point is null: its 2.4 GHz radio has no retry
+ * rate (one client sent no counters in that bucket), and the radio that does have inputs is never scored alone; Meeting
+ * display is heard on both of its radios, so its reading is placed on neither. A radio no client used is "no clients"
+ * and stays out of the reading. The paused Gallery access point has no bucket in six hours, so it has no reading.
  */
 const bandWords: Record<string, string> = { '2g': '2.4 GHz', '5g': '5 GHz' }
 const inputWords = { client_experience: 'client experience', utilization: 'utilisation', retry: 'retry rate' } as const
 export function wifiQuality(id: number, now = demoNow): WiFiQuality {
-  const device = devices.find((item) => item.id === id && item.functions?.includes('ap'))
+  const device = devices.find((item) => item.id === id && isAP(item))
   if (!device) throw new Error('Unknown demo access point.')
+  if (id === GALLERY) {
+    const reason = 'No five-minute bucket in the last 6 hours had a utilisation or retry rate for any radio of this access point. This radio is from the last radio inventory read, which is not current.'
+    return { device_id: id, name: device.name, status: device.status, score: null, freshness: 'unavailable', bucket_start: null, as_of: null,
+      reason: 'No reading in the last 6 hours. Radio utilisation, retries and per-client experience are recorded only while someone has this access point\'s panel open.',
+      clients_covered: 0, clients_associated: null, clients_unattributed: 0,
+      radios: (['radio0', 'radio1'] as const).map((key) => ({ radio_key: key, band: key === 'radio0' ? '5g' : '2g', state: 'unavailable', score: null, reason,
+        missing: ['client_experience', 'utilization', 'retry'], client_experience: null, utilization_pct: null, retry_pct: null, clients_covered: 0, clients_associated: null })) }
+  }
   const bucket = Math.floor(now / 300_000) * 300_000 - 300_000
   const at = bucket / 1000
   const online = clients.filter((client) => client.online && client.device_id === id)
@@ -315,10 +558,19 @@ export function wifiQuality(id: number, now = demoNow): WiFiQuality {
     const band = key === 'radio0' ? '5g' : '2g'
     const associated = online.filter((client) => !client.association_ambiguous && client.band === band)
     const placed = associated.filter((client) => client.signal != null)
+    const utilization = metricValue('radio_utilization_pct', at, id, key)
+    const retry = metricValue('radio_retry_delta_pct', at, id, key)
+    // The Lounge's last poll could not read its station set, so no radio has a client count to score.
+    if (id === 3) {
+      return { radio_key: key, band, state: 'unavailable', score: null, missing: ['client_experience'], reason: 'The last poll could not read this access point\'s station set, so its clients per radio are not known.',
+        client_experience: null, utilization_pct: utilization, retry_pct: retry, clients_covered: 0, clients_associated: null }
+    }
+    if (associated.length === 0 && ambiguous.length === 0) {
+      return { radio_key: key, band, state: 'no_clients', score: null, missing: [], reason: 'Every poll in the bucket counted no client on this radio.',
+        client_experience: null, utilization_pct: utilization, retry_pct: retry, clients_covered: 0, clients_associated: 0 }
+    }
     const experience = placed.length === 0 ? null
       : placed.reduce((sum, client) => sum + wifiV1(client.signal!, client.tx_retry_pct ?? 0, .3), 0) / placed.length
-    const utilization = metricValue('radio_utilization_pct', at, id, key)
-    const retry = id === 3 && key === 'radio1' ? null : metricValue('radio_retry_delta_pct', at, id, key)
     const score = apQuality(experience, utilization, retry)
     const missing: WiFiQualityRadio['missing'] = [
       ...(experience == null ? ['client_experience' as const] : []), ...(retry == null ? ['retry' as const] : []),
@@ -335,37 +587,47 @@ export function wifiQuality(id: number, now = demoNow): WiFiQuality {
       clients_covered: placed.length, clients_associated: associated.length,
     }
   })
-  const unavailable = radios.filter((radio) => radio.score == null)
-  const score = unavailable.length > 0 ? null : Math.min(...radios.map((radio) => radio.score!))
-  const reason = `Not computed: ${unavailable.map((radio) => `${bandWords[radio.band!]} (${radio.radio_key}) has no ${radio.missing.map((input) => inputWords[input]).join(', ')}`).join('; ')}.`
-    + (unavailable.length < radios.length ? ' The radios that have every input are not scored alone.' : '')
+  const unavailable = radios.filter((radio) => radio.state === 'unavailable')
+  const measured = radios.filter((radio) => radio.state === 'measured')
+  const lowest = measured.length ? Math.min(...measured.map((radio) => radio.score!)) : null
+  const reason = unavailable.length > 0
+    ? `Not computed: ${unavailable.map((radio) => `${bandWords[radio.band!]} (${radio.radio_key}) has no ${radio.missing.map((input) => inputWords[input]).join(', ')}`).join('; ')}.`
+      + (lowest != null ? ' The radios that have every input are not scored alone.' : '')
+    : lowest == null ? 'No client was associated with any radio in the bucket, so there is no client experience to score.' : ''
+  const score = unavailable.length > 0 ? null : lowest
   return {
     device_id: id, name: device.name, status: device.status, score, freshness: 'fresh',
     bucket_start: bucket, as_of: bucket + 300_000,
-    ...(score == null ? { reason } : {}),
+    ...(reason ? { reason } : {}),
     clients_covered: radios.reduce((sum, radio) => sum + radio.clients_covered, 0),
     clients_associated: online.length,
     clients_unattributed: ambiguous.filter((client) => client.signal != null).length, radios,
   }
 }
 
-/** Each demo access point with the stations the demo clients list puts on it and the busier of its two radios. */
-const accessPoints: DashboardAccessPoint[] = devices.filter((device) => device.functions?.includes('ap')).map((device) => {
+/** Each demo access point with the stations the demo clients list puts on it and the busier of its two radios. The paused
+ *  access point has nothing in this chart's six hours, so both figures are unavailable rather than its last values. */
+const accessPoints: DashboardAccessPoint[] = devices.filter(isAP).map((device) => {
   const from = demoSeconds - 6 * 3600
-  const connected = clients.filter((client) => client.online && client.device_id === device.id).length
+  const connected = stationCount.get(device.id) ?? 0
   const airtime = ['radio0', 'radio1'].map((key) => series('radio_utilization_pct', device.id, key, from, demoSeconds).points)
   // The same reproducible collection gap as every other demo series: not observed, never zero.
-  const stations = airtime[0].map((point) => ({
+  const stations = airtime[0].filter((point) => !uncounted(device.id, point.ts)).map((point) => ({
     ts: point.ts * 1000,
     value: point.ts > demoSeconds - 3600 ? connected : Math.max(0, connected + Math.round(Math.sin(point.ts / 5400 + device.id) * 1.4)),
   }))
   const busiest = airtime[0].map((point, index) => ({ ts: point.ts * 1000, value: Math.max(point.avg, airtime[1][index].avg) }))
+  const paused = device.status === 'paused'
+  // Fresh when the newest bucket has a value; else the last value observed (the Lounge's stations an hour ago).
+  const metric = (kind: string, unit: string, points: Array<{ ts: number, value: number }>): DashboardMetric => paused
+    ? { kind, unit, meaning: syntheticMeaning, status: 'unavailable', value: null, as_of: null, points: [] }
+    : points.at(-1)!.ts >= (demoSeconds - 300) * 1000
+      ? { kind, unit, meaning: syntheticMeaning, status: 'fresh', value: points.at(-1)?.value ?? null, as_of: demoNow, points }
+      : { kind, unit, meaning: syntheticMeaning, status: 'last_observed', value: points.at(-1)!.value, as_of: points.at(-1)!.ts + 300_000, points }
   return {
     device_id: device.id, name: device.name, status: device.status,
-    clients: { kind: 'device_clients', unit: 'stations', meaning: syntheticMeaning, status: 'fresh',
-      value: stations.at(-1)?.value ?? null, as_of: demoNow, points: stations },
-    airtime_pct: { kind: 'ap_airtime_pct', unit: '%', meaning: syntheticMeaning, status: 'fresh',
-      value: busiest.at(-1)?.value ?? null, as_of: demoNow, points: busiest },
+    clients: metric('device_clients', 'stations', stations),
+    airtime_pct: metric('ap_airtime_pct', '%', busiest),
     wifi_quality: wifiQuality(device.id),
   }
 })
@@ -377,9 +639,13 @@ const baseDashboard: Dashboard = {
     paused: devices.filter((device) => device.status === 'paused').length, unknown: 0,
   },
   wireless_clients: clients.filter((client) => client.online && client.connection === 'wireless').length,
-  wireless_clients_complete: true, known_devices: clients.length, active_devices: clients.filter((client) => client.online).length,
+  // The Lounge access point could not report its current station set and the paused Gallery's is not read, so the
+  // wireless total is not a fleet total.
+  wireless_clients_complete: false, wireless_clients_unknown_on: [devices[GALLERY - 1].name, devices[2].name].sort(),
+  known_devices: clients.length, active_devices: clients.filter((client) => client.online).length,
   upstream_devices: 0, unscoped_devices: 0, gateway_uplinks: [{ device_id: 1, name: devices[0].name, state: 'up' }],
-  focused_devices: 0, quiesced_devices: 0, series_count: 42, recent_events: events.slice(0, 6), recent_alert_events: events.filter((event) => event.Severity === 'warning'),
+  focused_devices: 0, quiesced_devices: 0, series_count: devices.reduce((sum, device) => sum + Object.values(catalog(device.id).series).reduce((n, keys) => n + keys.length, 0), 0),
+  recent_events: events.filter((event) => event.Category !== 'audit').slice(0, 6), recent_alert_events: events.filter((event) => event.Severity === 'warning'),
   wan: { target: '203.0.113.1', probe: 'icmp', freshness: 'fresh', as_of: demoNow,
     gateway: { device_id: 1, name: devices[0].name, route_interface: 'wan', series_key: 'wan' },
     resolution: '5m', bucket_ms: 300_000, from: demoNow - 6 * 3600_000, to: demoNow,
@@ -400,7 +666,7 @@ const baseDashboard: Dashboard = {
  * as a live controller's do, so the demo never reads as stale while it is open.
  */
 export function dashboard(now = Date.now()): Dashboard {
-  const stamp = (metric: DashboardMetric): DashboardMetric => ({ ...metric, as_of: now })
+  const stamp = (metric: DashboardMetric): DashboardMetric => metric.status === 'fresh' ? { ...metric, as_of: now } : metric
   const { wan, access_points } = baseDashboard
   return {
     ...baseDashboard,
@@ -458,7 +724,7 @@ export function deviceTrends(to = demoNow): DeviceTrends {
     if (device.functions?.includes('ap')) {
       const connected = clients.filter((client) => client.online && client.device_id === device.id).length
       // The same grid and gaps as the radio series; the stations rise and fall around today's count, exactly today's in the last hour.
-      const points = series('radio_utilization_pct', device.id, 'radio0', fromS, toS).points.map((point) => ({
+      const points = series('radio_utilization_pct', device.id, 'radio0', fromS, toS).points.filter((point) => !uncounted(device.id, point.ts)).map((point) => ({
         ts: point.ts,
         value: point.ts > toS - 3600 ? connected : Math.max(0, connected + Math.round(Math.sin(point.ts / 5400 + device.id) * 1.4)),
       }))
@@ -475,27 +741,82 @@ export function deviceTrends(to = demoNow): DeviceTrends {
   return { from, to, bucket_ms: trendBucketMS, resolution: '5m', devices: trends }
 }
 
-export function topology(from = demoNow - day * 1000, to = demoNow): TopologySnapshot {
+/** One link over time: from `start` until `end`, or still present when `end` is null. All in Unix milliseconds. */
+interface LinkInterval { parent: string; child: string; port: string; medium: TopologyEdge['medium']; confidence: TopologyEdge['confidence']; start: number; end: number | null; ambiguities?: string[] }
+
+/** Every link the demo has ever had, as dated intervals: each device's uplink since adoption until it stopped answering,
+ *  and each client's associations from its first sighting, split at each roam, until it left. */
+const linkIntervals: LinkInterval[] = (() => {
+  const intervals: LinkInterval[] = [{ parent: 'synthetic:internet', child: 'device:1', port: 'wan', medium: 'uplink', confidence: 'measured', start: devices[0].adopted_at! * 1000, end: null }]
+  const endOf = (id: number) => Number.isFinite(silentFrom(id)) ? silentFrom(id) * 1000 : null
+  for (const [child, [parent, port, medium]] of Object.entries(uplinkOf)) {
+    const ends = [endOf(Number(child)), endOf(parent)].filter((value): value is number => value != null)
+    intervals.push({ parent: `device:${parent}`, child: `device:${child}`, port, medium, confidence: 'measured',
+      start: devices[Number(child) - 1].adopted_at! * 1000, end: ends.length ? Math.min(...ends) : null })
+  }
+  clients.forEach((client, index) => {
+    const id = `client:${client.mac}`
+    const start = client.first_seen! * 1000
+    const end = client.online ? null : client.last_seen! * 1000
+    const wired = wiredPort.get(client.mac)
+    if (wired) { intervals.push({ parent: `device:${wired[0]}`, child: id, port: wired[1], medium: 'wired', confidence: 'inferred', start, end }); return }
+    if (client.connection !== 'wireless') return
+    const current = client.device_id ?? (index === 7 ? 3 : placeAP.get(client.mac) ?? roamers.find((roamer) => roamer.client === client)?.home ?? RECEPTION)
+    // Oldest first: before the first roam the client was on that roam's source.
+    const roams = demoRoams(client.first_seen!, client.online ? demoSeconds : client.last_seen!, client.mac).reverse()
+    let at = start
+    for (const roam of roams) {
+      intervals.push({ parent: `device:${roam.from_device_id}`, child: id, port: roam.from_iface, medium: 'wireless', confidence: 'measured', start: at, end: roam.at_ms })
+      at = roam.at_ms
+    }
+    if (client.association_ambiguous) {
+      intervals.push({ parent: `device:${current}`, child: id, port: '', medium: 'wireless', confidence: 'ambiguous', start: at, end,
+        ambiguities: [`Heard on two radios of ${devices[current - 1].name} at once, so which one it is on is not known.`] })
+    } else {
+      intervals.push({ parent: `device:${current}`, child: id, port: client.band || !client.online ? wlanIface(client) : '', medium: 'wireless', confidence: 'measured', start: at, end })
+    }
+  })
+  // No association starts before its access point was adopted: the controller could not have seen it.
+  return intervals.flatMap((link) => {
+    const adopted = link.parent.startsWith('device:') ? devices[Number(link.parent.slice(7)) - 1].adopted_at! * 1000 : -Infinity
+    const start = Math.max(link.start, adopted)
+    return link.end != null && link.end <= start ? [] : [{ ...link, start }]
+  })
+})()
+
+/** The map at `to` (current), or every link that overlapped [from, to) (history). Current: the links present now, and
+ *  each ended link as last known. History: an interval that ended inside the window carries its end as valid_to. */
+export function topology(from = demoNow - day * 1000, to = demoNow, history = false): TopologySnapshot {
   const nodes: TopologySnapshot['nodes'] = [
     { id: 'synthetic:internet', name: 'Internet', kind: 'synthetic', synthetic: true },
-    ...devices.map((device) => ({ id: `device:${device.id}`, name: device.name, kind: 'device' as const, device_id: device.id, online: device.status === 'online', synthetic: false })),
+    // A paused device is neither seen online nor known offline: polling it is the operator's choice to stop.
+    ...devices.map((device) => ({ id: `device:${device.id}`, name: device.name, kind: 'device' as const, device_id: device.id,
+      ...(device.status === 'paused' ? {} : { online: device.status === 'online' }), synthetic: false })),
     ...clients.map((client) => ({ id: `client:${client.mac}`, name: client.name, kind: 'client' as const, mac: client.mac, online: client.online, synthetic: false })),
   ]
-  const edge = (id: number, parent: string, child: string, port: string, medium: TopologyEdge['medium'], confidence: TopologyEdge['confidence']): TopologyEdge => ({
-    id, parent_id: parent, child_id: child, parent_port: port, medium, confidence,
-    valid_from: from, last_seen: to, evidence: [{ kind: 'synthetic-example', source: 'demo-fixture', detail: { note: 'Illustrative evidence only; no router was contacted.' } }], ambiguities: [],
+  let nextID = 1
+  const edge = (link: LinkInterval): TopologyEdge => ({
+    id: nextID++, parent_id: link.parent, child_id: link.child, parent_port: link.port, medium: link.medium, confidence: link.confidence,
+    valid_from: link.start, last_seen: Math.min(link.end ?? to, to),
+    ...(link.end != null && link.end <= to ? { valid_to: link.end } : {}),
+    evidence: [{ kind: 'synthetic-example', source: 'demo-fixture', detail: { note: 'Illustrative evidence only; no router was contacted.' } }], ambiguities: link.ambiguities ?? [],
   })
-  const edges = [
-    edge(1, 'synthetic:internet', 'device:1', 'wan', 'uplink', 'measured'),
-    edge(2, 'device:1', 'device:4', 'lan1', 'wired', 'measured'),
-    edge(3, 'device:4', 'device:2', 'port2', 'wired', 'measured'),
-    edge(4, 'device:4', 'device:3', 'port3', 'wired', 'measured'),
-    ...clients.filter((client) => client.online).map((client, index) => edge(index + 10, `device:${client.device_id ?? 4}`, `client:${client.mac}`,
-      client.connection === 'wireless' ? 'phy0-ap0' : `port${index + 4}`, client.connection === 'wireless' ? 'wireless' : 'wired', client.connection === 'wireless' ? 'measured' : 'inferred')),
-  ]
-  return { at: to, complete: true, truncated: false, gaps: [], nodes, edges,
-    last_known_edges: [{ ...edge(90, 'device:3', `client:${clients[7].mac}`, 'phy0-ap0', 'wireless', 'measured'), valid_from: from - day * 1000, valid_to: from - 1000 }],
+  const begun = linkIntervals.filter((link) => link.start <= to)
+  if (history) {
+    return { at: to, complete: true, truncated: false, gaps: [], nodes,
+      edges: begun.filter((link) => link.start < to && (link.end == null || link.end > from)).map(edge) }
   }
+  const present = begun.filter((link) => link.end == null || link.end > to)
+  // The newest ended link of each child that has no present link: where it was last seen.
+  const presentChildren = new Set(present.map((link) => link.child))
+  const lastKnown = new Map<string, LinkInterval>()
+  for (const link of begun) {
+    if (link.end == null || link.end > to || presentChildren.has(link.child)) continue
+    const seen = lastKnown.get(link.child)
+    if (!seen || link.end > seen.end!) lastKnown.set(link.child, link)
+  }
+  return { at: to, complete: true, truncated: false, gaps: [], nodes, edges: present.map((link) => ({ ...edge(link), last_seen: to })),
+    last_known_edges: [...lastKnown.values()].map(edge) }
 }
 
 /** The demo's stored scans (radioScans.json): their spans and roll-ups are this controller's own output for them, kept
@@ -525,27 +846,43 @@ function storedScan(deviceID: number, radioKey: string) {
   }
 }
 
+/** Each access point's channels, 5 GHz then 2.4 GHz. The three mesh nodes share channel 44: an 802.11s backhaul needs one channel. */
+const channelPlan: Record<number, [number, number]> = { 2: [36, 1], 3: [149, 11], [LIBRARY]: [44, 6], [GARDEN]: [44, 6], [WORKSHOP]: [44, 1],
+  [GALLERY]: [52, 11], [UPSTAIRS]: [157, 6], [RECEPTION]: [60, 1] }
+
 export const radios: RadiosResponse = {
-  generated_at: demoNow, gaps: [], devices: devices.filter((device) => device.functions?.includes('ap')).map((device) => ({
-    device_id: device.id, name: device.name, status: { observed_at: demoNow, last_poll_ok: true, consecutive_failures: 0, stale: false },
-    radios: [0, 1].map((index) => {
-      const currentChannel = index === 0 ? (device.id === 2 ? 36 : 149) : (device.id === 2 ? 1 : 11)
-      return { radio_key: `radio${index}`, up: true, band: index === 0 ? '5g' : '2g', configured_channel: String(currentChannel),
-        htmode: index === 0 ? 'VHT80' : 'HT20', current_channel: currentChannel, current_mhz: index === 0 ? 5000 + currentChannel * 5 : 2407 + currentChannel * 5,
-        inventory_observed_at: demoNow, channels_observed_at: demoNow, stale: false, interfaces: [{ name: `phy${index}-ap0`, mode: 'ap' }], channels_known: true,
-        channels: (index === 0 ? [36, 40, 44, 48, 52, 56, 60, 64, 149, 153, 157, 161] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]).map((channel) => {
-          const availability = scanAvailability(device.id, `radio${index}`, channel)
-          return { band: index === 0 ? '5g' : '2g', channel, mhz: index === 0 ? 5000 + channel * 5 : 2407 + channel * 5,
-            state: channel === currentChannel ? 'in-use' as const : availability, availability, in_use: channel === currentChannel,
-            restricted: availability === 'unknown' ? null : availability === 'restricted',
-            dfs: index === 0 && channel >= 52 && channel <= 64, excluded: false, flags: [] }
-        }), scan_capability: 'absent' as const, latest_observations: [], ...storedScan(device.id, `radio${index}`),
-      }
-    }),
-  })),
+  generated_at: demoNow, gaps: [], devices: devices.filter(isAP).map((device) => {
+    // The paused access point's inventory is the one read before its pause.
+    const observed = device.status === 'paused' ? demoPausedAt * 1000 : demoNow
+    const stale = device.status === 'paused'
+    const sections = wlanSections(device.id)
+    return {
+      device_id: device.id, name: device.name, status: { observed_at: observed, last_poll_ok: true, consecutive_failures: 0, stale },
+      radios: [0, 1].map((index) => {
+        const radioKey = `radio${index}`
+        const currentChannel = channelPlan[device.id][index]
+        const ifaces = sections.length ? sections.filter((item) => item.radio === radioKey).map((item) => ({ name: item.iface, mode: 'ap' })) : [{ name: `phy${index}-ap0`, mode: 'ap' }]
+        if (index === 0 && demoMeshPoints.includes(device.id)) ifaces.push({ name: 'phy0-mesh0', mode: 'mesh' })
+        return { radio_key: radioKey, up: true, band: index === 0 ? '5g' : '2g', configured_channel: String(currentChannel),
+          htmode: index === 0 ? 'VHT80' : 'HT20', current_channel: currentChannel, current_mhz: index === 0 ? 5000 + currentChannel * 5 : 2407 + currentChannel * 5,
+          inventory_observed_at: observed, channels_observed_at: observed, stale, interfaces: ifaces, channels_known: true,
+          channels: (index === 0 ? [36, 40, 44, 48, 52, 56, 60, 64, 149, 153, 157, 161] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]).map((channel) => {
+            const availability = scanAvailability(device.id, radioKey, channel)
+            return { band: index === 0 ? '5g' : '2g', channel, mhz: index === 0 ? 5000 + channel * 5 : 2407 + channel * 5,
+              state: channel === currentChannel ? 'in-use' as const : availability, availability, in_use: channel === currentChannel,
+              restricted: availability === 'unknown' ? null : availability === 'restricted',
+              dfs: index === 0 && channel >= 52 && channel <= 64, excluded: false, flags: [] }
+          }), scan_capability: 'absent' as const, latest_observations: [], ...storedScan(device.id, radioKey),
+        }
+      }),
+    }
+  }),
 }
 
-const policySets: PolicySet[] = [{ id: 1, name: 'Studio media', members: [clients[4].mac, clients[6].mac] }]
+const policySets: PolicySet[] = [
+  { id: 1, name: 'Studio media', members: [clients[4].mac, clients[6].mac] },
+  { id: 2, name: 'Shared cameras', members: clients.filter((client) => client.inferred_type?.kind === 'camera').slice(0, 6).map((client) => client.mac) },
+]
 
 /** Rows as the controller's policy master builds them (internal/api/policy.go): sorted by order scope, so the stored
  *  records (display_only) come before zone forwarding, each with its server-authored effective scope and saved rule. */
@@ -555,19 +892,28 @@ const policyRows: PolicyRow[] = [
     effective_scope: { source_zone: 'lan', destination_zone: 'wan', source_macs: policySets[0].members, source_set: { id: 1, name: 'Studio media' },
       address_families: ['ipv4'], connection_scope: 'new', existing_connections: 'may_persist_until_conntrack_expiry' },
     rule: { action: 'reject', source_zone: 'lan', destination_zone: 'wan', protocols: ['all'], source_set_id: 1 } },
-  { id: 'policy:2', record_id: 2, origin: 'manual', kind: 'port_forward', name: 'Prototype lab console', enabled: true, order: 1,
+  { id: 'policy:2', record_id: 2, origin: 'manual', kind: 'firewall_rule', name: 'Cameras stay on the local network', enabled: true, order: 1,
+    order_scope: 'display_only', mutable: true, renderable: true,
+    effective_scope: { source_zone: 'lan', destination_zone: 'wan', source_macs: policySets[1].members, source_set: { id: 2, name: 'Shared cameras' },
+      address_families: ['ipv4'], connection_scope: 'new', existing_connections: 'may_persist_until_conntrack_expiry' },
+    rule: { action: 'reject', source_zone: 'lan', destination_zone: 'wan', protocols: ['all'], source_set_id: 2 } },
+  { id: 'policy:3', record_id: 3, origin: 'manual', kind: 'port_forward', name: 'Prototype lab console', enabled: true, order: 2,
     order_scope: 'display_only', mutable: true, renderable: true,
     effective_scope: { source_zone: 'wan', destination_zone: 'lan', destination_ip: clients[2].ipv4,
       address_families: ['ipv4'], connection_scope: 'new', existing_connections: 'retain_their_original_conntrack_mapping_until_expiry' },
     rule: { source_zone: 'wan', destination_zone: 'lan', protocols: ['tcp'], external_port: 8443, destination_ip: clients[2].ipv4, destination_port: 443,
-      source_cidr: '198.51.100.0/24' } },
-  { id: 'policy:3', record_id: 3, origin: 'manual', kind: 'static_route', name: 'Bench network', enabled: false, order: 2,
+      source_cidr: '203.0.113.64/26' } },
+  { id: 'policy:4', record_id: 4, origin: 'manual', kind: 'static_route', name: 'Bench network', enabled: false, order: 3,
     order_scope: 'display_only', mutable: true, renderable: true,
-    effective_scope: { target: '203.0.113.0/24', via: 'wan', gateway: '198.51.100.1', address_families: ['ipv4'] },
-    rule: { network_id: 0, target: '203.0.113.0/24', gateway: '198.51.100.1', metric: 10 } },
+    effective_scope: { target: '198.51.100.128/25', via: 'lan', gateway: '192.0.2.250', address_families: ['ipv4'] },
+    rule: { network_id: 1, target: '198.51.100.128/25', gateway: '192.0.2.250', metric: 10 } },
   { id: 'zone:lan', origin: 'zone_matrix', kind: 'zone_forward', name: 'Forward from lan', enabled: true, order: 0,
     order_scope: 'zone_forwarding', mutable: true, renderable: true,
     effective_scope: { source_zone: 'lan', destination_zones: ['wan'], connection_scope: 'new', existing_connections: 'may_persist_until_conntrack_expiry' },
+    rule: { forward_to: ['wan'], explicit: true } },
+  { id: 'zone:guest', origin: 'zone_matrix', kind: 'zone_forward', name: 'Forward from guest', enabled: true, order: 1,
+    order_scope: 'zone_forwarding', mutable: true, renderable: true,
+    effective_scope: { source_zone: 'guest', destination_zones: ['wan'], connection_scope: 'new', existing_connections: 'may_persist_until_conntrack_expiry' },
     rule: { forward_to: ['wan'], explicit: true } },
 ]
 
@@ -584,96 +930,186 @@ const policyCapabilities: PolicyCapability[] = [
 export const policyMaster: PolicyMaster = { rows: policyRows, capabilities: policyCapabilities }
 
 export const site: Site = { name: 'Studio demonstration', uuid: '00000000-0000-4000-8000-000000000015',
-  wlans: [{ id: 1, ssid: 'Studio demo', bands: ['2g', '5g'], security_mode: 'psk2', pmf: '1', network_id: 1, group_id: 1,
-    has_key: true, roaming: { ft: true, ft_over_ds: false, kv: true, ft_with_psk2: true }, hidden: false, isolate: false, max_assoc: 64, allow_uplink: false, enabled: true }],
-  meshes: [], uplinks: [], groups: [{ id: 1, name: 'Studio access points', device_ids: [2, 3] }],
-  networks: [{ id: 1, name: 'studio', vlan: 1, cidr: '192.0.2.1/24', zone: 'lan', ipv6: { mode: 'preserve', assignment_length: 64 }, enabled: true,
-    dhcp: { enabled: true, start: 40, limit: 100, leasetime: '12h' } }], zones: [{ name: 'lan', forward_to: ['wan'], explicit: true }],
+  wlans: demoWLANs,
+  // One 802.11s backhaul for the mesh group: the Library access point is wired and carries it to the two mesh points.
+  meshes: [{ id: 1, mesh_id: 'studio-backhaul', network_id: 1, group_id: 2, band: '5g', has_key: true, enabled: true }], uplinks: [],
+  groups: [{ id: 1, name: 'Studio access points', device_ids: [2, 3, LIBRARY, GARDEN, WORKSHOP, GALLERY, RECEPTION] },
+    { id: 2, name: 'Mesh backhaul', device_ids: demoMeshPoints }],
+  networks: [
+    { id: 1, name: 'studio', vlan: 1, cidr: '192.0.2.1/24', zone: 'lan', ipv6: { mode: 'preserve', assignment_length: 64 }, enabled: true,
+      dhcp: { enabled: true, start: 40, limit: 160, leasetime: '12h' } },
+    { id: 2, name: 'guests', vlan: 20, cidr: '198.51.100.1/25', zone: 'guest', ipv6: { mode: 'preserve', assignment_length: 64 }, enabled: true,
+      dhcp: { enabled: true, start: 20, limit: 100, leasetime: '2h' } },
+  ],
+  zones: [{ name: 'lan', forward_to: ['wan'], explicit: true }, { name: 'guest', forward_to: ['wan'], explicit: true }],
   policies: policyRows, policy_sets: policySets, policy_capabilities: policyCapabilities, problems: [], overrides: [], overridable: [], override_note: 'Isolated demonstration: configuration writes are disabled.',
 }
 
-/** 802.11r/k/v for the one demo WLAN on both access points and both radios. The Lounge's 2.4 GHz configuration has k and v off
- *  where the site settings want them on, so it drifts; the Workspace's 5 GHz BSS showed its neighbour report counter rise, so
- *  its runtime k is on. Everything else at runtime is unknown, as it is on stock OpenWrt. The wording is the controller's. */
+/** 802.11r/k/v for each demo WLAN on every radio of every managed access point that carries it. The Lounge's 2.4 GHz
+ *  configuration of the main network has k and v off where the site settings want them on, so it drifts; three 5 GHz BSSes
+ *  showed their neighbour report counter rise, so their runtime k is on. Everything else at runtime is unknown, as it is
+ *  on stock OpenWrt. The monitor-only access point has no desired configuration and is listed as skipped. The wording is
+ *  the controller's. */
 const roamingRuntimeRV = 'hostapd reports no field that says whether 802.11r or 802.11v is on.'
-const roamingAP = (device: number, radio: 'radio0' | 'radio1', iface: string, over: Partial<RoamingAP>): RoamingAP => ({
-  device_id: device, device_name: devices[device - 1].name, section: `oowrt_wlan1_${radio}`, radio, band: radio === 'radio0' ? '5g' : '2g', iface,
-  desired: { r: 'on', k: 'on', v: 'on' }, read_back: { r: 'on', k: 'on', v: 'on' }, read_back_at: demoSeconds - 9 * 60,
-  runtime: { r: 'unknown', k: 'unknown', v: 'unknown' }, runtime_at: demoSeconds - 40,
-  runtime_note: 'k is unknown: the neighbour report counter has not risen between two polls. It stays still when k is off and also when no client asks. ' + roamingRuntimeRV,
-  neighbour_reports_counted: 0, neighbour_report_rose_from: null, neighbour_report_rose_at: null,
-  transition: { queries_received: 0, requests_sent: 0, responses_received: 0 }, drift: 'no', ...over,
-})
+const kStill = 'k is unknown: the neighbour report counter has not risen between two polls. It stays still when k is off and also when no client asks. '
+const kRose = 'k was observed on: hostapd\'s neighbour report counter rose between two polls, and hostapd counts a report only while rrm_neighbor_report is on. '
+const onOff = (on: boolean): RoamingFlag => on ? 'on' : 'off'
+/** The SSID's row from its radios: one value where every radio agrees, else mixed; at runtime "on" wherever any radio showed it. */
+function foldRoaming(aps: RoamingAP[], pick: (ap: RoamingAP) => RoamingFlags, runtime = false): [RoamingFlags, RoamingTally] {
+  const flags = {} as RoamingFlags
+  const tally = { of: aps.length } as RoamingTally
+  for (const letter of ['r', 'k', 'v'] as const) {
+    const values = aps.map((ap) => pick(ap)[letter])
+    const on = values.filter((value) => value === 'on').length
+    if (runtime) [flags[letter], tally[letter]] = on > 0 ? ['on', on] : ['unknown', values.length]
+    else [flags[letter], tally[letter]] = values.every((value) => value === values[0]) ? [values[0], values.length] : ['mixed', 0]
+  }
+  return [flags, tally]
+}
+const kRoseOn = new Set([`2:1:radio0`, `${LIBRARY}:1:radio0`, `${RECEPTION}:1:radio0`])
 export const roamingStatus: RoamingStatusResult = {
-  ssids: [{
-    wlan_id: 1, ssid: site.wlans[0].ssid,
-    desired: { r: 'on', k: 'on', v: 'on' }, desired_tally: { r: 4, k: 4, v: 4, of: 4 },
-    read_back: { r: 'on', k: 'mixed', v: 'mixed' }, read_back_tally: { r: 4, k: 0, v: 0, of: 4 },
-    runtime: { r: 'unknown', k: 'on', v: 'unknown' }, runtime_tally: { r: 4, k: 1, v: 4, of: 4 },
-    drift: 'yes', drift_count: 1,
-    aps: [
-      roamingAP(3, 'radio0', 'phy0-ap0', {}),
-      roamingAP(3, 'radio1', 'phy1-ap0', {
-        read_back: { r: 'on', k: 'off', v: 'off' }, drift: 'yes',
-        drift_reason: 'Read back has k off and v off; desired has k on and v on.',
-      }),
-      roamingAP(2, 'radio0', 'phy0-ap0', {
-        runtime: { r: 'unknown', k: 'on', v: 'unknown' }, neighbour_reports_counted: 37,
-        neighbour_report_rose_from: demoSeconds - 7 * 60, neighbour_report_rose_at: demoSeconds - 6 * 60,
-        runtime_note: 'k was observed on: hostapd\'s neighbour report counter rose between two polls, and hostapd counts a report only while rrm_neighbor_report is on. ' + roamingRuntimeRV,
-        transition: { queries_received: 4, requests_sent: 2, responses_received: 2 },
-      }),
-      roamingAP(2, 'radio1', 'phy1-ap0', {}),
-    ],
-  }],
-  skipped: [],
+  ssids: demoWLANs.map((wlan) => {
+    const desired: RoamingFlags = { r: onOff(wlan.roaming.ft), k: onOff(wlan.roaming.kv), v: onOff(wlan.roaming.kv) }
+    const aps: RoamingAP[] = devices.filter((device) => device.management_mode !== 'monitor_only').flatMap((device) => wlanSections(device.id)
+      .filter((item) => item.wlan.id === wlan.id).map((item): RoamingAP => {
+        const rose = kRoseOn.has(`${device.id}:${wlan.id}:${item.radio}`)
+        const drifts = device.id === 3 && wlan.id === 1 && item.radio === 'radio1'
+        const polled = device.status === 'paused' ? demoPausedAt : demoSeconds
+        return {
+          device_id: device.id, device_name: device.name, section: item.section, radio: item.radio, band: item.radio === 'radio0' ? '5g' : '2g', iface: item.iface,
+          desired, read_back: drifts ? { ...desired, k: 'off', v: 'off' } : desired, read_back_at: polled - 9 * 60,
+          runtime: { r: 'unknown', k: rose ? 'on' : 'unknown', v: 'unknown' }, runtime_at: polled - 40,
+          runtime_note: (rose ? kRose : kStill) + roamingRuntimeRV,
+          neighbour_reports_counted: rose ? 12 + device.id * 5 : 0,
+          neighbour_report_rose_from: rose ? demoSeconds - 7 * 60 : null, neighbour_report_rose_at: rose ? demoSeconds - 6 * 60 : null,
+          transition: rose ? { queries_received: device.id, requests_sent: 2, responses_received: 2 } : { queries_received: 0, requests_sent: 0, responses_received: 0 },
+          drift: drifts ? 'yes' : 'no', ...(drifts ? { drift_reason: 'Read back has k off and v off; desired has k on and v on.' } : {}),
+        }
+      }))
+    const [readBack, readBackTally] = foldRoaming(aps, (ap) => ap.read_back)
+    const [runtime, runtimeTally] = foldRoaming(aps, (ap) => ap.runtime, true)
+    const driftCount = aps.filter((ap) => ap.drift === 'yes').length
+    return { wlan_id: wlan.id, ssid: wlan.ssid, desired, desired_tally: foldRoaming(aps, () => desired)[1],
+      read_back: readBack, read_back_tally: readBackTally, runtime, runtime_tally: runtimeTally,
+      drift: driftCount > 0 ? 'yes' : 'no', drift_count: driftCount, aps }
+  }),
+  skipped: [{ device_id: UPSTAIRS, device_name: devices[UPSTAIRS - 1].name,
+    reason: 'monitor-only: the controller writes nothing to it, so there is no desired configuration' }],
 }
 
-// usteer's node dump shape (usteer 7532e12, ubus.c usteer_dump_node), on the two demo access points hearing each other.
-const usteerNode = (iface: string, bssid: string, freq: number, over: Partial<SteeringNode>): SteeringNode => ({
-  name: `hostapd.${iface}`, iface, bssid, ssid: site.wlans[0].ssid, freq_mhz: freq, band: freq > 5000 ? '5g' : '2g',
-  clients: 0, max_clients: null, noise_dbm: -92, load_pct: 14, roams_in: null, roams_out: null, ...over,
-})
-const usteerPeer = (peer: string, n: SteeringNode, roamsIn: number, roamsOut: number): SteeringNode => ({
-  ...n, name: `${peer}#${n.name}`, peer, noise_dbm: null, roams_in: roamsIn, roams_out: roamsOut,
-})
-const lounge = [usteerNode('phy0-ap0', '02:00:5e:00:03:50', 5180, { clients: 6 }), usteerNode('phy1-ap0', '02:00:5e:00:03:24', 2412, { clients: 2, load_pct: 31 })]
-const office = [usteerNode('phy0-ap0', '02:00:5e:00:02:50', 5500, { clients: 3 }), usteerNode('phy1-ap0', '02:00:5e:00:02:24', 2437, { clients: 1, load_pct: 27 })]
+// usteer's node dump shape (usteer 7532e12, ubus.c usteer_dump_node). usteer runs on six access points that hear one
+// another; the Workshop mesh point has none, and the Garden's list of peers did not answer in time.
+const usteerAPs = [2, 3, LIBRARY, GARDEN, GALLERY, RECEPTION]
+function usteerNodes(id: number): SteeringNode[] {
+  const online = clients.filter((client) => client.online && client.device_id === id)
+  return demoWLANs.slice(0, 2).flatMap((wlan, w) => [0, 1].map((index) => {
+    const band = index === 0 ? '5g' : '2g'
+    const channel = channelPlan[id][index]
+    const iface = `phy${index}-ap${w}`
+    // hostapd lists every associated station, including those whose band the last poll could not read (counted on 5 GHz here).
+    const count = id === GALLERY ? 0 : online.filter((client) => (client.band ?? '5g') === band && (client.group === 'Guests') === (w === 1)).length
+    return { name: `hostapd.${iface}`, iface, bssid: bssidOf(id, w, index),
+      ssid: wlan.ssid, freq_mhz: index === 0 ? 5000 + channel * 5 : 2407 + channel * 5, band, clients: count, max_clients: null,
+      noise_dbm: index === 0 ? -92 : -89, load_pct: Math.round(10 + count * 3 + (id % 4) * 4), roams_in: null, roams_out: null }
+  }))
+}
+const usteerPeers = (id: number): SteeringNode[] => usteerAPs.filter((peer) => peer !== id).flatMap((peer) => usteerNodes(peer).map((node, n) => ({
+  ...node, name: `${devices[peer - 1].host}#${node.name}`, peer: devices[peer - 1].host, noise_dbm: null,
+  roams_in: (id * 3 + peer * 5 + n) % 13, roams_out: (id * 5 + peer * 3 + n) % 11,
+})))
+const steeringRow = (id: number): SteeringStatusResult['devices'][number] => {
+  const device = devices[id - 1]
+  const base = { device_id: id, device_name: device.name, stale: false, paused: false, read_at: demoSeconds - (60 + id * 37), local: null, remote: null }
+  switch (id) {
+    case GARDEN: return { ...base, state: 'partial', local: usteerNodes(id), remote_note: 'no answer in time',
+      reason: 'usteer listed this router\'s access points, but its list of peer access points could not be read (no answer in time). Roam counts are kept on peers, so none can be shown.' }
+    case WORKSHOP: return { ...base, state: 'not_running',
+      reason: 'usteer is not running on this router: it has no usteer service to ask. It may not be installed, or it is installed and stopped. The controller does not install or start it.' }
+    case GALLERY: return { ...base, state: 'running', stale: true, paused: true, read_at: demoPausedAt - 200, local: usteerNodes(id), remote: usteerPeers(id),
+      reason: 'usteer answered both reads. Polling of this router is paused, so this is the last reading taken.' }
+    case UPSTAIRS: return { ...base, state: 'monitor_only', read_at: null,
+      reason: 'Monitor-only devices are excluded: their read-only access does not include usteer.' }
+    default: return { ...base, state: 'running', reason: 'usteer answered both reads.', local: usteerNodes(id), remote: usteerPeers(id) }
+  }
+}
 export const steeringStatus: SteeringStatusResult = {
   interval_s: 900,
-  devices: [
-    { device_id: 2, device_name: devices[1].name, state: 'running', reason: 'usteer answered both reads.',
-      read_at: demoSeconds - 2 * 60, stale: false, paused: false, local: office,
-      remote: lounge.map((n, i) => usteerPeer('192.168.1.3', n, [9, 2][i], [12, 1][i])) },
-    { device_id: 3, device_name: devices[2].name, state: 'running', reason: 'usteer answered both reads.',
-      read_at: demoSeconds - 4 * 60, stale: false, paused: false, local: lounge,
-      remote: office.map((n, i) => usteerPeer('192.168.1.2', n, [12, 1][i], [9, 2][i])) },
-  ],
+  // Sorted by name, as the controller lists them.
+  devices: devices.filter(isAP).map((device) => steeringRow(device.id)).sort((a, b) => a.device_name.localeCompare(b.device_name)),
 }
 
+/** 802.11s backhaul health (internal/meshlink): the wired Library access point peers with the Garden mesh point, which
+ *  also carries the Workshop mesh point, whose one link is the weakest. */
+const meshMAC = (id: number) => `02:00:5e:20:00:${id.toString(16).padStart(2, '0')}`
+const meshPeers: Record<number, Array<[number, number]>> = { [LIBRARY]: [[GARDEN, -58]], [GARDEN]: [[LIBRARY, -59], [WORKSHOP, -70]], [WORKSHOP]: [[GARDEN, -71]] }
+export const meshHealth: MeshHealthResult = {
+  links: demoMeshPoints.map((id) => {
+    const peers = meshPeers[id].map(([peer, signal]) => ({ mac: meshMAC(peer), plink: 'ESTAB', signal_dbm: signal, inactive_ms: 40 + peer * 30 }))
+    return { device_id: id, device_name: devices[id - 1].name, mesh_id: 1, name: 'studio-backhaul', iface: 'phy0-mesh0', state: 'peered', tone: 'ok',
+      reason: `${peers.length === 1 ? '1 peer' : `${peers.length} peers`} established on phy0-mesh0`, peers, established: peers.length, actionable: false }
+  }),
+}
+
+/** The latest automatic 802.11k neighbour distribution, as GET /site/neighbours/last returns it. Every managed access
+ *  point that answers takes part; each BSS is told about every other BSS of the same SSID, its own access point's other
+ *  band included (internal/roaming Distribute). The paused access point is not asked, and the monitor-only one is never
+ *  written to. Two access points' lists changed since the run before; updated and unchanged count BSSes, as the API does. */
+const distributing = devices.filter((device) => isAP(device) && device.management_mode !== 'monitor_only' && device.status !== 'paused')
+const neighbourDevices: NeighbourDevice[] = distributing.map((device, index) => {
+  const bsses: NeighbourBSS[] = wlanSections(device.id).filter((item) => item.wlan.roaming.kv).map((item) => ({
+    iface: item.iface, ssid: item.wlan.ssid, bssid: bssidOf(device.id, demoWLANs.indexOf(item.wlan), item.radio === 'radio0' ? 0 : 1),
+    // Two bands on each participating access point, less itself.
+    neighbours: distributing.length * 2 - 1, ...(index < 2 ? { changed: true } : {}) }))
+  return { device_id: device.id, name: device.name, updated: index < 2 ? bsses.length : 0, unchanged: index < 2 ? 0 : bsses.length, bsses }
+})
+export const lastNeighbours: { ran: boolean; at: number; result: NeighbourResult } = { ran: true, at: demoSeconds - 23 * 60, result: {
+  ssids: demoWLANs.filter((wlan) => wlan.roaming.kv).map((wlan) => wlan.ssid),
+  updated: neighbourDevices.reduce((sum, device) => sum + device.updated, 0), unchanged: neighbourDevices.reduce((sum, device) => sum + device.unchanged, 0),
+  devices: [...neighbourDevices,
+    { device_id: GALLERY, name: devices[GALLERY - 1].name, updated: 0, unchanged: 0, skipped: 'Polling is paused, so it was not asked.' },
+    { device_id: UPSTAIRS, name: devices[UPSTAIRS - 1].name, updated: 0, unchanged: 0, skipped: 'Monitor-only: the controller writes nothing to it.' }],
+} }
+
+const clearReason = 'Latest observation is within the rule threshold'
 export const alerts: AlertResponse = {
   // The demo's rules are evaluated as the page is read; a load-time stamp would go stale after three minutes.
   get evaluated_at() { return Math.floor(Date.now() / 1000) },
   rules: [
     { id: 1, name: 'Gateway reachability', condition: 'device_offline', category: 'device', urgency: 'critical', device_id: 1, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
-      state: 'clear', since: demoSeconds - day, value: 0, observed_at: demoSeconds, reason: 'Synthetic healthy observation.' },
+      state: 'clear', since: null, value: 0, observed_at: demoSeconds, reason: clearReason },
+    // The Lab switch stopped answering three hours ago: the one open incident.
+    { id: 7, name: 'Lab switch offline', condition: 'device_offline', category: 'device', urgency: 'critical', device_id: LAB, threshold: 0, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
+      state: 'firing', since: demoSeconds - offlineFor + 300, value: 1, observed_at: demoSeconds - 30, reason: 'Condition remains past the threshold', open_incident_id: 2 },
+    { id: 8, name: 'Mesh point offline', condition: 'device_offline', category: 'device', urgency: 'critical', device_id: GARDEN, threshold: 0, hold_seconds: 600, cooldown_seconds: 3600, enabled: true,
+      state: 'clear', since: null, value: 0, observed_at: demoSeconds - 20, reason: clearReason },
     { id: 2, name: 'Sustained WAN latency', condition: 'wan_latency', category: 'internet', urgency: 'warning', device_id: 1, threshold: 80, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
-      state: 'clear', since: demoSeconds - 3600, value: 18.4, observed_at: demoSeconds, reason: 'Below the configured threshold.' },
+      state: 'clear', since: null, value: Math.round(metricValue('site_wan_latency_ms', demoSeconds - 300, 1) * 10) / 10, observed_at: demoSeconds, reason: clearReason },
     { id: 3, name: 'WAN packet loss', condition: 'wan_loss', category: 'internet', urgency: 'warning', device_id: 1, threshold: 3, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
-      state: 'clear', since: demoSeconds - day, value: 0, observed_at: demoSeconds, reason: 'No sustained synthetic packet loss.' },
-    // The demo's newest completed speed test finished 25 hours ago: stale, so the rule awaits evidence rather than reading as clear.
+      state: 'clear', since: null, value: 0, observed_at: demoSeconds, reason: clearReason },
+    // The demo's newest completed Cloudflare test finished more than 24 hours ago: stale, so the rule awaits evidence rather than reading as clear.
     { id: 4, name: 'Speed test below plan', condition: 'speed_below_plan', category: 'internet', urgency: 'warning', device_id: 0, threshold: 80, hold_seconds: 0, cooldown_seconds: 86400, enabled: true,
       state: 'unknown', since: null, value: null, observed_at: null,
       reason: 'The latest completed Cloudflare speed test is more than 24 hours old; a stale test is never evidence, and nothing runs tests on a schedule. Run a new test against Cloudflare' },
     { id: 5, name: 'Gateway memory', condition: 'memory_use', category: 'system', urgency: 'info', device_id: 1, threshold: 90, hold_seconds: 900, cooldown_seconds: 3600, enabled: true,
-      state: 'clear', since: demoSeconds - day, value: 41.2, observed_at: demoSeconds, reason: 'Below the configured threshold.' },
+      state: 'clear', since: null, value: Math.round(metricValue('sys_mem_pct', demoSeconds - 300, 1) * 10) / 10, observed_at: demoSeconds, reason: clearReason },
+    { id: 9, name: 'Workshop memory', condition: 'memory_use', category: 'system', urgency: 'warning', device_id: WORKSHOP, threshold: 85, hold_seconds: 900, cooldown_seconds: 3600, enabled: false,
+      state: 'disabled', since: null, value: null, observed_at: null, reason: 'Rule is disabled' },
     { id: 6, name: 'Lounge roaming', condition: 'roam_rate', category: 'wifi', urgency: 'warning', device_id: 3, threshold: 30, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
-      state: 'clear', since: demoSeconds - day, value: 2, observed_at: demoSeconds, reason: 'Below the configured threshold.' },
+      state: 'clear', since: null, value: 2, observed_at: demoSeconds, reason: clearReason },
   ],
-  incidents: [{ id: 1, rule_id: 2, rule_name: 'Sustained WAN latency', device_id: 1, device_name: devices[0].name, condition: 'wan_latency', category: 'internet', urgency: 'warning',
-    state: 'resolved', started_at: demoSeconds - 3900, resolved_at: demoSeconds - 3600, value: 86, delivery_state: 'not_configured', delivery_error: '' }],
+  incidents: [
+    { id: 2, rule_id: 7, rule_name: 'Lab switch offline', device_id: LAB, device_name: devices[LAB - 1].name, condition: 'device_offline', category: 'device', urgency: 'critical',
+      state: 'firing', started_at: demoSeconds - offlineFor + 300, resolved_at: null, value: 1, delivery_state: 'not_configured', delivery_error: '',
+      channels: [{ channel: 1, state: 'sent' }] },
+    { id: 1, rule_id: 2, rule_name: 'Sustained WAN latency', device_id: 1, device_name: devices[0].name, condition: 'wan_latency', category: 'internet', urgency: 'warning',
+      // Buckets are judged when complete: the second breached bucket ends the 300 s hold, the first recovered one ends it.
+      state: 'resolved', started_at: latencySpike + 600, resolved_at: latencySpikeEnd + 300, value: Math.round(metricValue('site_wan_latency_ms', latencySpikeEnd, 1) * 10) / 10, delivery_state: 'not_configured', delivery_error: '',
+      channels: [{ channel: 1, state: 'sent' }] },
+  ],
   delivery: { configured: false, host: '', enabled: false, last_attempt_at: null, last_success_at: null, last_error: '' },
-  channels: [], private_ntfy: { allowed: false, changed_at: null, changed_by: '' }, push: { removed: [] },
+  channels: [{ id: 1, kind: 'ntfy', name: 'Studio alerts', host: 'ntfy.example.net', revision: 'demo-1', enabled: true, queued: 0,
+    last_attempt_at: demoSeconds - offlineFor + 302, last_success_at: demoSeconds - offlineFor + 302, last_error: '' }],
+  private_ntfy: { allowed: false, changed_at: null, changed_by: '' }, push: { removed: [] },
 }
 
 // When the demo's plan was raised to 1000/200; tests since then ran under it.
@@ -688,28 +1124,119 @@ const demoSpeed = [
   [1, 912, 204], [3, 948, 211], [6, 871, 198], [9, 0, 0], [12, 934, 207], [15, 602, 188],
   [19, 588, 196], [23, 541, 201], [27, 612, 199], [31, 579, 192], [36, 604, 210], [41, 596, 205],
 ] as const
+/** The Owner switched the provider to their own LibreSpeed server a day ago, after the newest Cloudflare test, and has run it
+ *  twice since. Those two runs measure the path to that server, so they are never read against the plan; the alert still
+ *  waits for Cloudflare. */
+const providerChangedAt = demoSeconds - day
+const libreSpeed = [[3, 941, 936], [20, 938, 931]] as const
+const cloudflareJobs = demoSpeed.map(([daysAgo, down, up], index) => {
+  const failed = down === 0
+  // An hour apart per row, starting an hour back, so even the newest finished more than 24 hours before demoNow.
+  const created = demoNow - daysAgo * day * 1000 - (index + 1) * 3_600_000
+  return { id: `demo-speed-${index}`, plan_id: 'demo-read-only', state: failed ? 'failed' as const : 'completed' as const, phase: failed ? 'failed' as const : 'complete' as const,
+    progress_percent: failed ? 40 : 100,
+    provider: 'Cloudflare', method: 'illustrative result', provenance: 'controller-host', endpoint: 'https://speed.cloudflare.com', estimated_bytes: 0,
+    created_at: created, finished_at: created + 30_000,
+    download_mbps: failed ? null : down, upload_mbps: failed ? null : up, idle_latency_ms: failed ? null : 16 + (index % 3),
+    idle_jitter_ms: failed ? null : 1.8 + (index % 3) * .2,
+    loaded_latency_ms: null, loaded_jitter_ms: null, bytes_downloaded: 0, bytes_uploaded: 0,
+    error: failed ? 'Synthetic example: the provider did not answer within 30 seconds.' : null,
+    contracted_download_mbps: daysAgo < 14 ? 1000 : 600, contracted_upload_mbps: 200,
+    contracted_plan_revision: daysAgo < 14 ? demoPlanRevision : demoPlanRevision - 28 * day * 1000,
+  }
+})
+const libreJobs = libreSpeed.map(([hoursAgo, down, up], index) => {
+  const created = demoNow - hoursAgo * 3_600_000
+  return { ...cloudflareJobs[0], id: `demo-libre-${index}`, state: 'completed' as const, phase: 'complete' as const, progress_percent: 100,
+    provider: 'LibreSpeed', endpoint: 'https://speed.example.net/', created_at: created, finished_at: created + 25_000,
+    download_mbps: down, upload_mbps: up, idle_latency_ms: 1.4, idle_jitter_ms: .3, error: null,
+    contracted_download_mbps: 1000, contracted_upload_mbps: 200, contracted_plan_revision: demoPlanRevision }
+})
 export const speedTests: SpeedTestCollection = {
-  jobs: demoSpeed.map(([daysAgo, down, up], index) => {
-    const failed = down === 0
-    // An hour apart per row, starting an hour back, so even the newest finished more than 24 hours before demoNow.
-    const created = demoNow - daysAgo * day * 1000 - (index + 1) * 3_600_000
-    return { id: `demo-speed-${index}`, plan_id: 'demo-read-only', state: failed ? 'failed' : 'completed', phase: failed ? 'failed' : 'complete',
-      progress_percent: failed ? 40 : 100,
-      provider: 'Cloudflare', method: 'illustrative result', provenance: 'controller-host', endpoint: 'https://speed.cloudflare.com', estimated_bytes: 0,
-      created_at: created, finished_at: created + 30_000,
-      download_mbps: failed ? null : down, upload_mbps: failed ? null : up, idle_latency_ms: failed ? null : 16 + (index % 3),
-      idle_jitter_ms: failed ? null : 1.8 + (index % 3) * .2,
-      loaded_latency_ms: null, loaded_jitter_ms: null, bytes_downloaded: 0, bytes_uploaded: 0,
-      error: failed ? 'Synthetic example: the provider did not answer within 30 seconds.' : null,
-      contracted_download_mbps: daysAgo < 14 ? 1000 : 600, contracted_upload_mbps: 200,
-      contracted_plan_revision: daysAgo < 14 ? demoPlanRevision : demoPlanRevision - 28 * day * 1000,
-    }
-  }), active: null,
-  test: { plan_id: 'demo-read-only', provider: 'Synthetic example', method: 'illustrative result', provenance: 'controller-host', endpoint: 'speed.example.invalid',
+  jobs: [...libreJobs, ...cloudflareJobs].sort((a, b) => b.created_at - a.created_at), active: null,
+  test: { plan_id: 'demo-read-only', provider: 'LibreSpeed', method: 'illustrative result', provenance: 'controller-host', endpoint: 'https://speed.example.net/',
     download_endpoint: '', upload_endpoint: '', estimated_bytes: 0, max_duration_seconds: 0 }, limits: { max_history: 500 },
-  disclosure: { vantage_point: 'demo', router_management_calls: false, router_changes: false, saturation_warning: 'Speed tests cannot run in the isolated demo.', privacy: 'All results are generated locally; nothing is sent to a provider.' },
+  disclosure: { vantage_point: 'demo', router_management_calls: false, router_changes: false, saturation_warning: 'Speed tests cannot run in the isolated demo.', privacy: 'All results are generated locally; nothing is sent to a provider.',
+    provider_note: 'This is the Owner\'s own LibreSpeed server. The test measures the path from the controller host to it: a server on this network measures the local network, not the internet connection, so its results are never compared with the internet plan or with Cloudflare\'s.' },
+  provider: { provider: 'librespeed', server_url: 'https://speed.example.net/', revision: 2, changed_at: providerChangedAt, changed_by: 'demo-owner' },
   contracted_plan: { download_mbps: 1000, upload_mbps: 200, updated_at: demoPlanRevision, updated_by: 'demo-owner' },
-  // The newest completed demo test (index 0) is the one the decision judged.
+  // The newest completed Cloudflare test (index 0) is the one the decision judged; LibreSpeed runs are never evidence.
   below_plan_evidence: { usable: false, job_id: 'demo-speed-0',
     reason: 'The latest completed Cloudflare speed test is more than 24 hours old; a stale test is never evidence, and nothing runs tests on a schedule. Run a new test against Cloudflare' },
+}
+
+/** A saved AdGuard Home connection on an example host. The demo never checks it. */
+export const adguardConfig: AdGuardConfig = { configured: true, url: 'https://dns.example.net', username: 'demo-reader', has_password: true, tls_fingerprint: '', revision: 4 }
+
+/** Hourly AdGuard Home totals since the Owner turned history on 41 days ago, polled every hour. Nine days ago 29 hours
+ *  passed between good polls (AdGuard Home's password had been changed and not yet updated here); the first poll after
+ *  the fix read back AdGuard Home's last 23 completed hours, so the six oldest could not be recovered: missing, not zero. */
+const adguardSince = Math.floor(demoNow / 3_600_000) * 3_600_000 - 41 * day * 1000
+const adguardGap = [demoNow - 9 * day * 1000, demoNow - 9 * day * 1000 + 6 * 3_600_000]
+export function adguardHistory(range: AdGuardHistoryRange, now = Date.now()): AdGuardHistory {
+  const to = Math.floor(now / 3_600_000) * 3_600_000
+  const from = to - { '24h': 24, '7d': 168, '30d': 720, '90d': 2160 }[range] * 3_600_000
+  const points: AdGuardHour[] = []
+  for (let hour = Math.max(from, adguardSince); hour < to; hour += 3_600_000) {
+    if (hour >= adguardGap[0] && hour < adguardGap[1]) continue
+    const n = hour / 3_600_000
+    const daylight = Math.max(0, Math.sin(((n % 24) - 6) / 24 * 2 * Math.PI))
+    const queries = Math.round(260 + daylight * 2400 + frac(n, 31) * 380)
+    points.push({ hour, queries, blocked: Math.round(queries * (.11 + frac(n, 37) * .07)) })
+  }
+  // Polled four minutes past each hour: the newest poll is this hour's if that has happened, else the last hour's.
+  const polled = to + 240_000 <= now ? to + 240_000 : to - 3_360_000
+  return { enabled: true, interval_s: 3600, revision: adguardConfig.revision, changed_at: adguardSince - 600_000, changed_by: 'demo-owner',
+    last_attempt_at: polled, last_success_at: polled, last_outcome: 'ok', bucket_s: 3600, retention_days: 90, range, from, to, points }
+}
+
+/** MQTT publishing to an example broker with Home Assistant discovery on. The disclosure and caveats are the controller's
+ *  words (internal/api/mqtt.go). */
+const mqttPrefix = 'oonfeewrt'
+export const mqttSetting: MQTTSetting = {
+  configured: true, host: 'mqtt.example.net', port: 8883, tls: true, tls_fingerprint: '', username: 'demo-publisher', has_password: true,
+  topic_prefix: mqttPrefix, client_id: 'oonfeewrt-demo-0001', enabled: true, revision: 6, changed_at: demoSeconds - 12 * day, changed_by: 'demo-owner',
+  topics: { status: `${mqttPrefix}/status`, devices: `${mqttPrefix}/devices/+/state`, wan: `${mqttPrefix}/wan/state`, alerts: `${mqttPrefix}/alerts`, test: `${mqttPrefix}/test` },
+  status: { state: 'connected', last_error: '', last_error_at: null, connected_at: demoSeconds - 2 * day, last_publish_at: demoSeconds - 40,
+    published: 18_342, queued_alerts: 0, dropped_alerts: 0 },
+  disclosure: [
+    'Each adopted router by number, never by name: its role, functions, status (online, offline, paused or unknown), OpenWrt release number (such as 24.10.0, nothing else the router reports), last-seen time, management mode and the number of wireless clients on it.',
+    'The internet connection as the dashboard shows it: the gateway router\'s number, whether the gateway\'s probe gets an answer, latency, loss, download and upload rates, and when each was measured.',
+    'Each alert as it opens and resolves, by number: the incident, the rule, the router it concerns, its condition, category and urgency, when it started and resolved, the measured value, and when the controller queued it. Rule names are not sent. A client alert says only "client", never which client.',
+    'To connect, the broker gets the controller\'s client identifier, the saved username and password, and an "offline" message it keeps for the status topic and sends when the connection ends. Test connection logs in with the same username and password under a second identifier and no "offline" message; while publishing is off it sends no message, and while it is on it sends one to the test topic saying when it was sent.',
+    'No client MAC address, client name or client address is ever sent, and no router name, MAC address or IP address.',
+  ],
+  caveats: [
+    'Anyone the broker allows to subscribe to these topics can read every message described above. The username and password go to the broker only, to log in.',
+    'Router and internet states are kept on the broker. A removed router\'s state is cleared at a later sweep while connected, with no deadline; a new broker or topic prefix leaves the old one\'s kept states for you to clear there.',
+    'Messages are sent at most once: the broker confirms none of them. Nothing is published until you turn publishing on (only Test connection logs in before that); then every router\'s current state is sent at once, including when each was last seen.',
+  ],
+  default_topic_prefix: mqttPrefix,
+  discovery: { enabled: true, prefix: 'homeassistant', default_prefix: 'homeassistant', topic: 'homeassistant/+/+/config', retained_prefix: 'homeassistant',
+    disclosure: [
+      'One kept message for the controller, describing six Home Assistant entities: five read the internet topic (internet reachable, latency, loss, download and upload, each shown as unknown once its measurement is no longer fresh), and Alerts reads the alerts topic as alerts open and resolve.',
+      'One kept message for each adopted router, describing its state topic as three entities: status, number of wireless clients and OpenWrt release. A router is named "oonfeeWRT router" and its number, never by the name you gave it, and keeps its entities when you rename it. A router removed and later replaced under the same number gets new entities.',
+      'Each message carries a random identifier for this controller, made when discovery is first turned on, a router\'s message also a random identifier made when that router was adopted, and the topic names above. No client MAC address, client name or client address is ever sent, and no router name, MAC address or IP address.',
+    ],
+    caveats: [
+      'Anyone the broker allows to subscribe to the discovery topic can read these messages. Home Assistant can add these devices when its MQTT discovery is enabled and listening on this prefix.',
+      'Discovery messages are kept on the broker, under the discovery prefix, while discovery is on. Removing a router from the fleet, turning discovery off or changing the prefix clears them at a later sweep while publishing is on and connected; while publishing is off they are cleared when it is next turned on. A new broker, or removing the broker connection, leaves them for you to clear on the old broker, as it leaves the router states.',
+    ] },
+}
+
+/** A standalone binary install one release behind. The versions are numbered as the controller's checker requires (the
+ *  installed one carries build metadata saying it is a demo); the release source is an example host. It cannot update
+ *  from the demo: the plan is never ready, so the Update now button stays disabled and says why. The last update is synthetic. */
+export const controllerUpdate: ControllerUpdateStatus = {
+  state: 'available', current_version: 'v0.9.0+demo', install_kind: 'binary', latest_version: '0.9.1', latest_tag: 'v0.9.1',
+  release_url: 'https://releases.example.org/oonfeewrt/v0.9.1', update_available: true,
+  checked_at: new Date(demoNow - 3 * 3_600_000).toISOString(), next_check_at: new Date(demoNow + 9 * 3_600_000).toISOString(),
+  message: 'Synthetic release status: this demonstration never contacts a release server, and no controller is running behind it.',
+  install: { ready: false, reason_code: 'demo', reason: 'The demo cannot update a controller: there is none behind this page. Nothing is downloaded or installed.',
+    source: 'https://releases.example.org/oonfeewrt/', source_overridden: false,
+    key_fingerprint: 'SHA256:3q2+7wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', executable: '/opt/oonfeewrt/bin/oonfeewrt',
+    health_timeout_seconds: 120, min_export_passphrase_characters: 12,
+    // Unix milliseconds, as the controller's update record keeps them.
+    last: { id: 'demo-update-1', state: 'completed', from_version: 'v0.8.4+demo', to_tag: 'v0.9.0', started_at: demoNow - 19 * day * 1000,
+      finished_at: demoNow - 19 * day * 1000 + 95_000, previous: '/opt/oonfeewrt/bin/oonfeewrt.previous', backup_file: '/var/lib/oonfeewrt/backups/before-v0.9.0.oowrtbak' } },
 }

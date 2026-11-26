@@ -406,7 +406,8 @@ describe('dashboard internet', () => {
     expect(within(downItem).getByRole('button', { name: 'Unknown: download_bps from the selected gateway' })).toBeTruthy()
     expect(downItem.textContent).not.toMatch(/\d/)
     expect(within(upItem).getByText(wholeText('8\u00a0Mbps'))).toBeTruthy()
-    expect(upItem.textContent).toMatch(/last observed \d\d:\d\d/)
+    // Two minutes ago reads as a time, or as a date and time just after midnight.
+    expect(upItem.textContent).toMatch(/last observed (\d{1,2} \w{3}, )?\d\d:\d\d/)
 
     fireEvent.click(screen.getByRole('button', { name: 'How is this measured?' }))
     const measured = screen.getByRole('dialog', { name: 'How the internet figures are measured' })

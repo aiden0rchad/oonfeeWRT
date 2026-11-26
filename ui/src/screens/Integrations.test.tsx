@@ -5,7 +5,7 @@ import { ApiError } from '../lib/api'
 import type { Device, SessionInfo } from '../lib/api'
 
 const mocks = vi.hoisted(() => ({ adguard: vi.fn(), saveAdguard: vi.fn(), deleteAdguard: vi.fn(), reauthenticate: vi.fn(), checkAdguard: vi.fn(), checkWireGuard: vi.fn(), mqtt: vi.fn(), adguardHistory: vi.fn(), setAdguardHistory: vi.fn() }))
-vi.mock('../lib/api', async (original) => ({ ...(await original<typeof import('../lib/api')>()), api: mocks, isDemo: false }))
+vi.mock('../lib/api', async (original) => ({ ...(await original<typeof import('../lib/api')>()), api: mocks }))
 // jsdom has no canvas: only uPlot is replaced, so the history charts render with their text alternatives.
 vi.mock('uplot', () => ({ default: class { setSize() {} destroy() {} } }))
 const devices = [{ id: 7, name: 'Gateway', adopted: true }, { id: 8, name: 'Office', adopted: true }] as Device[]

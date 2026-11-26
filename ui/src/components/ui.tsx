@@ -1,6 +1,17 @@
 import { Children, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, MouseEventHandler, ReactNode, Ref, RefObject } from 'react'
 import { flushSync } from 'react-dom'
+import { isDemo } from '../lib/mode'
+
+/** The demo never takes a secret: every password, passphrase, token or private-key field is switched off and says why. */
+const demoSecret = { disabled: true, value: '', placeholder: 'Switched off in the demo', title: 'The demo never takes a password, key or token.' }
+
+/** The page's demo notice, repeated where a modal panel or sheet covers it. Its id is the dialog's description. */
+export function DemoDialogNote({ id }: { id: string }) {
+  return <p id={id} className="app-demo-notice app-demo-notice-compact" role="note">
+    <strong>Demo with made-up data.</strong> Never type a real password, key or token here.
+  </p>
+}
 
 /** Copies an element's text: the clipboard API, else the selection fallback. Returns what to tell the reader. */
 export async function copyText(block: HTMLElement): Promise<string> {
@@ -158,6 +169,7 @@ export function Field({
       </div>
       <input
         {...props}
+        {...(isDemo && props.type === 'password' ? demoSecret : {})}
         style={{
           width: '100%',
           height: 36,
@@ -174,10 +186,12 @@ export function Field({
   )
 }
 
+/** `secret` marks a private key or similar: switched off in the demo. */
 export function TextAreaField({
   label,
+  secret = false,
   ...props
-}: { label: string } & React.ComponentPropsWithRef<'textarea'>) {
+}: { label: string; secret?: boolean } & React.ComponentPropsWithRef<'textarea'>) {
   return (
     <label style={{ display: 'block' }}>
       <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>
@@ -186,6 +200,7 @@ export function TextAreaField({
       <textarea
         rows={5}
         {...props}
+        {...(isDemo && secret ? demoSecret : {})}
         style={{
           width: '100%',
           padding: '8px 10px',

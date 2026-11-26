@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../lib/api'
+import { isDemo } from '../lib/mode'
 import { decimal } from '../lib/format'
 import type {
   AdoptResult,
@@ -351,6 +352,9 @@ export function Adopt({ onAdopted, onClose }: {
     <Sheet title="Adopt a device" view="form" onClose={closeSheet} closable={!busy}>
       <div className="adopt-sections">
         <section className="adopt-section">
+          {isDemo && <p className="settings-readonly adopt-demo-note">
+            The demo shows this form only for its layout. It cannot adopt anything, and its password and key fields are switched off.
+          </p>}
           <p className="adopt-text">
             Connect OpenWrt hardware for managed configuration or read-only monitoring.
           </p>
@@ -380,13 +384,13 @@ export function Adopt({ onAdopted, onClose }: {
           <section className="adopt-section">
             <h3 className="adopt-section-title">Connect to the device</h3>
             <p className="adopt-text">
-              Enter the OpenWrt device address and its existing administrator login.
-              The controller uses these credentials only for inspection and this
-              adoption attempt; it never stores them.
+              {isDemo
+                ? 'In the demo this form is a sample: it shows where the address and login go on a real controller, and nothing typed here goes anywhere.'
+                : 'Enter the OpenWrt device address and its existing administrator login. The controller uses these credentials only for inspection and this adoption attempt; it never stores them.'}
             </p>
             <Field
               label="Address"
-              placeholder="192.168.1.1"
+              placeholder={isDemo ? '192.0.2.1' : '192.168.1.1'}
               value={host}
               onChange={(e) => {
                 setHost(e.target.value)
@@ -447,6 +451,7 @@ export function Adopt({ onAdopted, onClose }: {
               label="Device username"
               value={username}
               autoComplete="off"
+              disabled={isDemo}
               onChange={(e) => {
                 setUsername(e.target.value)
                 clearInspection()
@@ -468,7 +473,7 @@ export function Adopt({ onAdopted, onClose }: {
                 type="button"
                 onClick={inspect}
                 aria-describedby="adopt-inspect-note"
-                disabled={inspectBusy || busy || !host || !username || !validPort}
+                disabled={isDemo || inspectBusy || busy || !host || !username || !validPort}
               >
                 {inspectBusy ? 'Inspecting…' : 'Inspect capabilities'}
               </Button>
@@ -596,6 +601,7 @@ export function Adopt({ onAdopted, onClose }: {
             <div>
               <TextAreaField
                 label="SSH private key (optional)"
+                secret
                 value={privateKey}
                 autoComplete="off"
                 spellCheck={false}
@@ -678,7 +684,7 @@ export function Adopt({ onAdopted, onClose }: {
                 kind="primary"
                 aria-describedby={adoptBlock ? 'adopt-submit-reason' : undefined}
                 disabled={
-                  busy || !host || !username || !validPort || functions.length === 0 ||
+                  isDemo || busy || !host || !username || !validPort || functions.length === 0 ||
                   !routerChangesAccepted || managedGatewayConflict
                 }
               >

@@ -15,8 +15,6 @@ import type { FirmwareInventory, FirmwareResult } from './firmware'
 import type { AdGuardConfig, AdGuardHistory, AdGuardHistoryRange, AdGuardResult, MQTTBrokerInput, MQTTSetting, MQTTTestResult, WireGuardResult } from './integrations'
 import { notifyInvalidated, notifyStaged } from './stagedChanges'
 
-export const isDemo = false
-
 export class ApiError extends Error {
   status: number
 	  writeState?: 'none' | 'possible'

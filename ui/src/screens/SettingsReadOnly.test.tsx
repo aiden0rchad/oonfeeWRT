@@ -12,12 +12,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../lib/api', async (importOriginal) => {
   const original = await importOriginal<typeof import('../lib/api')>()
-  return {
-    ...original,
-    get isDemo() { return mocks.flags.demo },
-    api: { ...original.api, ...mocks },
-  }
+  return { ...original, api: { ...original.api, ...mocks } }
 })
+vi.mock('../lib/mode', () => ({ get isDemo() { return mocks.flags.demo } }))
 
 const session = (role: SessionInfo['role']): SessionInfo => ({
   admin_id: 1, username: 'u', role, role_label: role, csrf: 'c', reauthenticated_until: null,

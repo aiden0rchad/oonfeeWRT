@@ -2,6 +2,8 @@ import { useContext, useEffect, useId, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { PanelHostContext } from './PropertyPanel'
+import { DemoDialogNote } from './ui'
+import { isDemo } from '../lib/mode'
 import { focusPageHeading } from '../lib/pageHeading'
 import './Sheet.css'
 
@@ -118,7 +120,8 @@ export function Sheet({
   const sheet = (
     <>
       <div className="sheet-scrim" aria-hidden="true" data-sheet-scrim onMouseDown={() => { if (allowed.current) close.current() }} />
-      <div ref={ref} className="sheet" role="dialog" aria-modal="true" aria-labelledby={titleID} tabIndex={-1}>
+      <div ref={ref} className="sheet" role="dialog" aria-modal="true" aria-labelledby={titleID} aria-describedby={isDemo ? `${titleID}-demo` : undefined} tabIndex={-1}>
+        {isDemo && <DemoDialogNote id={`${titleID}-demo`} />}
         <div className="sheet-header">
           <h2 ref={heading} id={titleID} className="sheet-title" tabIndex={-1}>{title}</h2>
           <button type="button" className="sheet-close" aria-label="Close" aria-disabled={closable ? undefined : true}

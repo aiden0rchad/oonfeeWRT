@@ -19,11 +19,11 @@
       ],
       "observations": [
         {"bssid":"02:00:5e:20:01:01","ssid":"Corner café","mhz":5220,"channel":44,"signal":-64,"width":80,"span_from_mhz":5170,"span_to_mhz":5250,"span_width_mhz":80,"span_width_known":true},
-        {"bssid":"02:00:5e:20:01:02","ssid":"Flat 3B","mhz":5180,"channel":36,"signal":-71,"width":40,"span_from_mhz":5170,"span_to_mhz":5210,"span_width_mhz":40,"span_width_known":true},
-        {"bssid":"02:00:5e:20:01:03","ssid":"Flat 3B guest","mhz":5180,"channel":36,"signal":-72,"width":40,"span_from_mhz":5170,"span_to_mhz":5210,"span_width_mhz":40,"span_width_known":true},
+        {"bssid":"02:00:5e:20:01:02","ssid":"Suite 3B office","mhz":5180,"channel":36,"signal":-71,"width":40,"span_from_mhz":5170,"span_to_mhz":5210,"span_width_mhz":40,"span_width_known":true},
+        {"bssid":"02:00:5e:20:01:03","ssid":"Suite 3B visitors","mhz":5180,"channel":36,"signal":-72,"width":40,"span_from_mhz":5170,"span_to_mhz":5210,"span_width_mhz":40,"span_width_known":true},
         {"bssid":"02:00:5e:20:01:04","ssid":"","mhz":5240,"channel":48,"signal":-83,"width":20,"span_from_mhz":5230,"span_to_mhz":5250,"span_width_mhz":20,"span_width_known":true},
-        {"bssid":"02:00:5e:20:01:05","ssid":"Upstairs mesh","mhz":5300,"channel":60,"signal":-69,"width":80,"span_from_mhz":5250,"span_to_mhz":5330,"span_width_mhz":80,"span_width_known":true},
-        {"bssid":"02:00:5e:10:00:03","ssid":"Studio demo","mhz":5745,"channel":149,"signal":-76,"width":80,"span_from_mhz":5735,"span_to_mhz":5815,"span_width_mhz":80,"span_width_known":true},
+        {"bssid":"02:00:5e:20:01:05","ssid":"Neighbour mesh","mhz":5300,"channel":60,"signal":-69,"width":80,"span_from_mhz":5250,"span_to_mhz":5330,"span_width_mhz":80,"span_width_known":true},
+        {"bssid":"02:00:5e:30:03:00","ssid":"Studio demo","mhz":5745,"channel":149,"signal":-76,"width":80,"span_from_mhz":5735,"span_to_mhz":5815,"span_width_mhz":80,"span_width_known":true},
         {"bssid":"02:00:5e:20:01:06","ssid":"Print-ready","mhz":5785,"channel":157,"signal":-79,"span_from_mhz":5765,"span_to_mhz":5805,"span_width_mhz":40,"span_width_known":false,"span_placement_estimated":true},
         {"bssid":"02:00:5e:20:01:07","ssid":"Courier van","mhz":5805,"channel":161,"signal":-88,"width":20,"span_from_mhz":5795,"span_to_mhz":5815,"span_width_mhz":20,"span_width_known":true}
       ],
@@ -63,14 +63,14 @@
       ],
       "observations": [
         {"bssid":"02:00:5e:20:02:01","ssid":"Corner café","mhz":2412,"channel":1,"signal":-61,"width":20,"span_from_mhz":2402,"span_to_mhz":2422,"span_width_mhz":20,"span_width_known":true},
-        {"bssid":"02:00:5e:20:02:02","ssid":"Flat 3B","mhz":2437,"channel":6,"signal":-58,"width":20,"span_from_mhz":2427,"span_to_mhz":2447,"span_width_mhz":20,"span_width_known":true},
-        {"bssid":"02:00:5e:20:02:03","ssid":"Flat 3B guest","mhz":2437,"channel":6,"signal":-59,"width":20,"span_from_mhz":2427,"span_to_mhz":2447,"span_width_mhz":20,"span_width_known":true},
+        {"bssid":"02:00:5e:20:02:02","ssid":"Suite 3B office","mhz":2437,"channel":6,"signal":-58,"width":20,"span_from_mhz":2427,"span_to_mhz":2447,"span_width_mhz":20,"span_width_known":true},
+        {"bssid":"02:00:5e:20:02:03","ssid":"Suite 3B visitors","mhz":2437,"channel":6,"signal":-59,"width":20,"span_from_mhz":2427,"span_to_mhz":2447,"span_width_mhz":20,"span_width_known":true},
         {"bssid":"02:00:5e:20:02:04","ssid":"","mhz":2437,"channel":6,"signal":-80,"width":40,"span_from_mhz":2417,"span_to_mhz":2457,"span_width_mhz":40,"span_width_known":true,"span_placement_estimated":true},
         {"bssid":"02:00:5e:20:02:05","ssid":"Smart plug 7F2A","mhz":2422,"channel":3,"signal":-74,"width":20,"span_from_mhz":2412,"span_to_mhz":2432,"span_width_mhz":20,"span_width_known":true},
         {"bssid":"02:00:5e:20:02:06","ssid":"Doorbell","mhz":2427,"channel":4,"width":20,"span_from_mhz":2417,"span_to_mhz":2437,"span_width_mhz":20,"span_width_known":true},
         {"bssid":"02:00:5e:20:02:07","ssid":"Bus stop Wi-Fi","mhz":2452,"channel":9,"signal":-85,"span_from_mhz":2432,"span_to_mhz":2472,"span_width_mhz":40,"span_width_known":false,"span_placement_estimated":true},
-        {"bssid":"02:00:5e:10:00:13","ssid":"Studio demo","mhz":2462,"channel":11,"signal":-66,"width":20,"span_from_mhz":2452,"span_to_mhz":2472,"span_width_mhz":20,"span_width_known":true},
-        {"bssid":"02:00:5e:20:02:08","ssid":"Upstairs mesh","mhz":2462,"channel":11,"signal":-70,"width":20,"span_from_mhz":2452,"span_to_mhz":2472,"span_width_mhz":20,"span_width_known":true}
+        {"bssid":"02:00:5e:30:03:01","ssid":"Studio demo","mhz":2462,"channel":11,"signal":-66,"width":20,"span_from_mhz":2452,"span_to_mhz":2472,"span_width_mhz":20,"span_width_known":true},
+        {"bssid":"02:00:5e:20:02:08","ssid":"Neighbour mesh","mhz":2462,"channel":11,"signal":-70,"width":20,"span_from_mhz":2452,"span_to_mhz":2472,"span_width_mhz":20,"span_width_known":true}
       ],
       "analysis": {
         "basis": "scan-v2 congestion = 100 − the scan-v2 score: the same RSSI-weighted overlap of the networks one scan saw; 0 means no weighted overlap (none seen, or too weak to count); it is not airtime and not a percentage",
@@ -107,7 +107,7 @@
         {"channel":161,"mhz":5805,"availability":"enabled"}
       ],
       "observations": [
-        {"bssid":"02:00:5e:10:00:02","ssid":"Studio demo","mhz":5180,"channel":36,"signal":-73,"width":80,"span_from_mhz":5170,"span_to_mhz":5250,"span_width_mhz":80,"span_width_known":true},
+        {"bssid":"02:00:5e:30:02:00","ssid":"Studio demo","mhz":5180,"channel":36,"signal":-73,"width":80,"span_from_mhz":5170,"span_to_mhz":5250,"span_width_mhz":80,"span_width_known":true},
         {"bssid":"02:00:5e:20:03:01","ssid":"Riverside 5","mhz":5765,"channel":153,"signal":-67,"width":80,"span_from_mhz":5735,"span_to_mhz":5815,"span_width_mhz":80,"span_width_known":true},
         {"bssid":"02:00:5e:20:03:02","ssid":"Riverside 5 guest","mhz":5765,"channel":153,"signal":-68,"width":80,"span_from_mhz":5735,"span_to_mhz":5815,"span_width_mhz":80,"span_width_known":true},
         {"bssid":"02:00:5e:20:03:03","ssid":"","mhz":5805,"channel":161,"signal":-84,"width":20,"span_from_mhz":5795,"span_to_mhz":5815,"span_width_mhz":20,"span_width_known":true},
