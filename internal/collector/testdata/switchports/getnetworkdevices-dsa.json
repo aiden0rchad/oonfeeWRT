@@ -123,8 +123,8 @@
    "changes": 2,
    "up_count": 1,
    "down_count": 1,
-   "speed": 1000,
-   "duplex": "full"
+   "speed": 100,
+   "duplex": "half"
   }
  },
  "lan3": {
@@ -165,7 +165,9 @@
    "carrier": false,
    "changes": 2,
    "up_count": 1,
-   "down_count": 1
+   "down_count": 1,
+   "speed": -1,
+   "duplex": "unknown"
   }
  },
  "lan4": {
@@ -339,9 +341,7 @@
    "carrier": true,
    "changes": 2,
    "up_count": 1,
-   "down_count": 1,
-   "speed": 1000,
-   "duplex": "full"
+   "down_count": 1
   }
  },
  "lo": {
@@ -381,9 +381,7 @@
    "carrier": true,
    "changes": 2,
    "up_count": 1,
-   "down_count": 1,
-   "speed": 1000,
-   "duplex": "full"
+   "down_count": 1
   }
  }
 }

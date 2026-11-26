@@ -475,6 +475,23 @@ func TestTopologyAtAndHistoryUseIntervalSemantics(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// Phase 28b: the ports view's speed is a current reading. Both historical routes leave it off; only the current
+	// map carries it, for the link that is open now.
+	mbps, fresh := 1000, int64(600)
+	h.srv.SwitchPorts = func(context.Context, int64) (*SwitchPortsResult, error) {
+		return &SwitchPortsResult{Kind: "dsa", Ports: []SwitchPort{
+			{Interface: "lan1", Link: "up", SpeedMbps: &mbps, FreshForSeconds: &fresh},
+			{Interface: "lan2", Link: "up", SpeedMbps: &mbps, FreshForSeconds: &fresh},
+		}}, nil
+	}
+	current := h.do(http.MethodGet, "/api/v1/topology", nil)
+	var live topologyResponse
+	if err := json.Unmarshal(current.Body.Bytes(), &live); err != nil {
+		t.Fatal(err)
+	}
+	if len(live.Edges) != 1 || live.Edges[0].ParentPortSpeed == nil || live.Edges[0].ParentPortSpeed.Mbps == nil {
+		t.Fatalf("current edges = %#v", live.Edges)
+	}
 
 	at := h.do(http.MethodGet, "/api/v1/topology?at="+strconv.FormatInt(base+30_000, 10), nil)
 	if at.Code != http.StatusOK {
@@ -487,6 +504,9 @@ func TestTopologyAtAndHistoryUseIntervalSemantics(t *testing.T) {
 	if len(snapshot.Edges) != 1 || snapshot.Edges[0].ParentPort != "lan1" || snapshot.Complete ||
 		!containsTopologyString(snapshot.Gaps, "historical source coverage is unavailable") {
 		t.Fatalf("snapshot = %#v", snapshot)
+	}
+	if snapshot.Edges[0].ParentPortSpeed != nil {
+		t.Fatalf("a historical instant carries the current port speed: %#v", snapshot.Edges[0].ParentPortSpeed)
 	}
 	for _, node := range snapshot.Nodes {
 		if node.Online != nil {
@@ -505,6 +525,11 @@ func TestTopologyAtAndHistoryUseIntervalSemantics(t *testing.T) {
 	}
 	if len(snapshot.Edges) != 2 || snapshot.Edges[0].ParentPort != "lan1" || snapshot.Edges[1].ParentPort != "lan2" {
 		t.Fatalf("history does not contain both intersecting intervals: %#v", snapshot.Edges)
+	}
+	for _, edge := range snapshot.Edges {
+		if edge.ParentPortSpeed != nil {
+			t.Fatalf("history carries the current port speed: %#v", edge)
+		}
 	}
 	if snapshot.Complete || !containsTopologyString(snapshot.Gaps, "historical source coverage is unavailable") {
 		t.Fatalf("history coverage = complete:%v gaps:%#v", snapshot.Complete, snapshot.Gaps)

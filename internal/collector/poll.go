@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -824,7 +826,8 @@ func decodeNetDevices(raw json.RawMessage, s *Snapshot) error {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 		var present struct {
-			Carrier *bool `json:"carrier"`
+			Carrier *bool           `json:"carrier"`
+			Speed   json.RawMessage `json:"speed"`
 			Stats   *struct {
 				RxBytes   *int64 `json:"rx_bytes"`
 				TxBytes   *int64 `json:"tx_bytes"`
@@ -838,6 +841,10 @@ func decodeNetDevices(raw json.RawMessage, s *Snapshot) error {
 			return fmt.Errorf("%s presence: %w", name, err)
 		}
 		iface.CarrierKnown = present.Carrier != nil
+		var speed string
+		if json.Unmarshal(present.Speed, &speed) == nil {
+			iface.SpeedMbps, iface.DuplexHalf = parseNetifdSpeed(speed)
+		}
 		if present.Stats != nil {
 			iface.Stats.RxBytesKnown = present.Stats.RxBytes != nil
 			iface.Stats.TxBytesKnown = present.Stats.TxBytes != nil
@@ -865,6 +872,23 @@ func decodeNetDevices(raw json.RawMessage, s *Snapshot) error {
 	// rule everything else here follows.
 	s.NetDevsFresh = true
 	return nil
+}
+
+// netifdSpeed is netifd's "%d%c" speed: Mb/s, then 'H' or 'F'.
+var netifdSpeed = regexp.MustCompile(`^([0-9]{1,7})([HF])$`)
+
+// parseNetifdSpeed reads netifd's "speed" string; nil when it is not in that
+// form or out of range.
+func parseNetifdSpeed(v string) (*int, bool) {
+	m := netifdSpeed.FindStringSubmatch(v)
+	if m == nil {
+		return nil, false
+	}
+	n, _ := strconv.Atoi(m[1])
+	if n <= 0 || n > maxPortSpeedMbps {
+		return nil, false
+	}
+	return &n, m[2] == "H"
 }
 
 func decodeAPStatus(iface string) func(json.RawMessage, *Snapshot) error {

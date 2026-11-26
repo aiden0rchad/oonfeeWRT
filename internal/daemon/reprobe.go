@@ -196,6 +196,9 @@ func (d *Daemon) reprobe(ctx context.Context, deviceID int64, auto bool) (*api.R
 	// finds the same kind may follow a switch swap or a board change, so the
 	// held reads go and the next poll lists and reads the switch afresh.
 	d.ports.forget(deviceID)
+	if d.Samples != nil {
+		d.Samples.ForgetSwitchPorts(deviceID)
+	}
 	if c := d.collectorRef(); c != nil {
 		c.RediscoverSwitchPorts(deviceID)
 	}

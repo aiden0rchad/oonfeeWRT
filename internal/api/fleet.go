@@ -554,6 +554,7 @@ func (s *Server) handleDeviceSeries(w http.ResponseWriter, r *http.Request) {
 		telemetry.KindRadioTXFailDelta, telemetry.KindRadioSignalAvg, telemetry.KindRadioClients,
 		telemetry.KindSiteWANLatency, telemetry.KindSiteWANLoss, telemetry.KindSiteWANUp,
 		telemetry.KindPollAnswered, telemetry.KindPollRoundTrip,
+		telemetry.KindPortCarrier, telemetry.KindPortRxErrors, telemetry.KindPortTxErrors, telemetry.KindPortSpeed,
 	}
 	out := map[string][]string{}
 	for _, k := range kinds {
@@ -598,8 +599,10 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// resolution=1h asks for hourly points over a range that would otherwise get
+	// 5-minute ones; any other value leaves the choice to the range.
 	series, err := s.Store.QuerySeries(r.Context(), deviceID, kind,
-		r.URL.Query().Get("key"), from, to)
+		r.URL.Query().Get("key"), from, to, r.URL.Query().Get("resolution") == "1h")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not read the series")
 		return
@@ -620,7 +623,8 @@ func knownKind(k string) bool {
 		telemetry.KindRadioNoise, telemetry.KindRadioRetryDelta,
 		telemetry.KindRadioTXFailDelta, telemetry.KindRadioSignalAvg, telemetry.KindRadioClients,
 		telemetry.KindSiteWANLatency, telemetry.KindSiteWANLoss,
-		telemetry.KindSiteWANUp, telemetry.KindPollAnswered, telemetry.KindPollRoundTrip:
+		telemetry.KindSiteWANUp, telemetry.KindPollAnswered, telemetry.KindPollRoundTrip,
+		telemetry.KindPortCarrier, telemetry.KindPortRxErrors, telemetry.KindPortTxErrors, telemetry.KindPortSpeed:
 		return true
 	}
 	return false

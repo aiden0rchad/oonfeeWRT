@@ -130,7 +130,7 @@ const readers = {
     if (!devices.some((device) => device.id === id)) throw new ApiError(404, 'no such device')
     return reply(switchPortsReport(id), signal)
   },
-  stats: (kind: string, id: number, key: string, from: number, to: number) => reply(series(kind, id, key, from, to)),
+  stats: (kind: string, id: number, key: string, from: number, to: number, hourly = false) => reply(series(kind, id, key, from, to, hourly)),
   routerReport: (from: number, to: number) => reply(routerReport(from, to)),
   clientReport: (from: number, to: number) => reply(clientReport(from, to)),
   roamReport: (from: number, to: number, client = '') => reply(roamReport(from, to, client)),

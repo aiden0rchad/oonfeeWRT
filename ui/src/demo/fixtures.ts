@@ -205,6 +205,7 @@ const metricKinds = new Set([
   'iface_rx_bps', 'iface_tx_bps', 'site_wan_latency_ms', 'site_wan_loss_pct', 'site_wan_up',
   'sys_load1', 'sys_mem_pct', 'sys_cpu_pct', 'radio_utilization_pct', 'radio_interference_pct',
   'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm', 'radio_clients',
+  'port_carrier', 'port_speed_mbps', 'port_rx_errors', 'port_tx_errors',
 ])
 
 /** Online stations per access point, as the clients list places them. */
@@ -237,6 +238,17 @@ function metricValue(kind: string, ts: number, id: number, key = '') {
     case 'site_wan_latency_ms': return ts >= latencySpike && ts < latencySpikeEnd ? 86 : 15 + rush * 8 + wave * 3
     case 'site_wan_loss_pct': return Math.floor(ts / 300) % 103 === 0 ? .4 : 0
     case 'site_wan_up': return 1
+    // A port's history (Phase 28b): link held, except the half-duplex core port, which drops now and then; errors only
+    // on the two half-duplex ports, counted per reading.
+    case 'port_carrier': {
+      // The Lab switch's history is from before it stopped answering: its first four ports had link.
+      const link = id === LAB ? (Number(key.split(':')[1]) < 4 ? 'up' : 'down') : demoPortLink(id, key)
+      if (link !== 'up') return 0
+      return id === CORE && key === 'lan8' && Math.floor(ts / 300) % 37 === 0 ? 0 : 1
+    }
+    case 'port_speed_mbps': return demoPortSpeed(id, key).speed_mbps ?? 0
+    case 'port_rx_errors': return demoPortSpeed(id, key).duplex === 'half' ? Math.round(1 + rush * 6 + Math.max(0, wave) * 4) : 0
+    case 'port_tx_errors': return demoPortSpeed(id, key).duplex === 'half' ? Math.round(rush * 3) : 0
     case 'sys_load1': return .25 + rush * .35 + wave * .12
     case 'sys_mem_pct': return 30 + (id % 7) * 4 + rush * 7 + wave * 2
     case 'sys_cpu_pct': return Math.min(97, (6 + (id % 5) * 2 + rush * 14 + wave * 3) * (id === 1 ? 1.6 : 1))
@@ -256,18 +268,32 @@ function metricValue(kind: string, ts: number, id: number, key = '') {
   }
 }
 
-export function series(kind: string, deviceID: number, key: string, from: number, to: number): Series {
+export function series(kind: string, deviceID: number, key: string, from: number, to: number, askHourly = false): Series {
   assertRange(from, to)
   if (!devices.some((device) => device.id === deviceID) || !metricKinds.has(kind)) throw new Error('Unknown demo series source.')
   // The Lounge access point's access list refuses /proc/stat: a CPU chart asked for it gets no points, as the
   // controller answers for a kind it never stored, rather than a figure.
   if (kind === 'sys_cpu_pct' && deviceID === CPU_REFUSED) return { device_id: deviceID, kind, key, resolution: to - from > 7 * day ? '1h' : '5m', points: [] }
+  const hourly = askHourly || to - from > 7 * day
   const keys = catalog(deviceID).series[kind]
-  if (!keys?.includes(key)) throw new Error('Unknown demo series key.')
-  const hourly = to - from > 7 * day
+  // A series never stored (a swconfig port with no reported speed, a port with no traffic history) answers empty, as
+  // the controller does for a known kind.
+  if (!keys?.includes(key)) return { device_id: deviceID, kind, key, resolution: hourly ? '1h' : '5m', points: [] }
   const step = hourly ? 3600 : 300
   const points: Series['points'] = []
   for (let ts = Math.ceil(from / step) * step; ts + step <= to; ts += step) {
+    // A port's hour is made of the same five-minute readings its shorter ranges show, gaps and all.
+    if (kind.startsWith('port_')) {
+      const readings: number[] = []
+      for (let at = ts; at < ts + step; at += 300) {
+        const v = portReading(kind, deviceID, key, at)
+        if (v != null) readings.push(v)
+      }
+      if (readings.length === 0) continue
+      const avg = readings.reduce((sum, v) => sum + v, 0) / readings.length
+      points.push({ ts, avg, min: Math.min(...readings), max: Math.max(...readings), cnt: readings.length })
+      continue
+    }
     // A reproducible collection gap, never converted to zero or interpolated.
     if (Math.floor(ts / step) % 211 === 0) continue
     // Nothing is stored before the controller began recording polls.
@@ -277,9 +303,20 @@ export function series(kind: string, deviceID: number, key: string, from: number
     if (kind === 'radio_clients' && uncounted(deviceID, ts)) continue
     const avg = metricValue(kind, ts, deviceID, key)
     const spread = kind === 'site_wan_up' || kind === 'site_wan_loss_pct' ? 0 : Math.abs(avg) * .06
-    points.push({ ts, avg, min: avg < 0 ? avg - spread : Math.max(0, avg - spread), max: avg + spread, cnt: hourly ? 360 : 30 })
+    const cnt = hourly ? 360 : 30
+    points.push({ ts, avg, min: avg < 0 ? avg - spread : Math.max(0, avg - spread), max: avg + spread, cnt })
   }
   return { device_id: deviceID, kind, key, resolution: hourly ? '1h' : '5m', points }
+}
+
+/** A port's one reading for the five minutes from ts (a switch's ports are read every five minutes), or null for none. */
+function portReading(kind: string, deviceID: number, key: string, ts: number): number | null {
+  // A reproducible collection gap, never converted to zero or interpolated.
+  if (Math.floor(ts / 300) % 211 === 0) return null
+  if (ts < demoPollHistoryStart || ts + 300 > silentFrom(deviceID)) return null
+  // A speed is stored only beside a reading of link that carried one.
+  if (kind === 'port_speed_mbps' && (demoPortSpeed(deviceID, key).speed_mbps == null || metricValue('port_carrier', ts, deviceID, key) === 0)) return null
+  return metricValue(kind, ts, deviceID, key)
 }
 
 /** When the demo controller began recording polls: earlier periods show the start of history, not an outage. */
@@ -436,6 +473,45 @@ const switchPorts: Record<number, string[]> = {
   [ANNEX]: ['eth0', 'eth0.1'], [LAB]: ['eth0', 'eth0.1', 'eth0.2'],
 }
 
+/** The Annex switch's swconfig ports: board.json labels and link states, by port number. */
+const annexLabels = ['lan1', 'lan2', 'lan3', 'lan4', 'wan']
+const annexLinks: SwitchPort['link'][] = ['up', 'down', 'up', 'down', 'up']
+
+/** Every port key a switch has (the ports view's key: the DSA interface, or "<switch>:<number>" on swconfig). */
+function demoPortKeys(id: number): string[] {
+  if (switchSource[id] === 'dsa') return switchPorts[id] ?? []
+  if (id === ANNEX) return annexLabels.map((_, n) => `switch0:${n}`)
+  if (id === LAB) return Array.from({ length: 8 }, (_, n) => `switch0:${n}`)
+  return []
+}
+
+/** A demo port's current link state. The Lab switch stopped answering, so its ports are unknown now. */
+function demoPortLink(id: number, key: string): SwitchPort['link'] {
+  if (id === LAB) return 'unknown'
+  if (id === ANNEX) return annexLinks[Number(key.split(':')[1])] ?? 'unknown'
+  const n = key === 'wan' ? 0 : Number(key.slice(3))
+  if (id === 1) return key === 'lan4' ? 'disabled' : key === 'lan3' ? 'down' : 'up'
+  return n === 16 ? 'disabled' : n <= 8 ? 'up' : 'down'
+}
+
+/** Each up port's negotiated speed and duplex: mostly gigabit, one 2.5 G port, a 100 Mb one, a half-duplex 10 Mb
+ *  printer port on the gateway, a half-duplex 100 Mb port on the core switch, a DSA link whose speed the router did not
+ *  report, and a swconfig link faster than swconfig can name. */
+const demoSpeeds: Record<string, Pick<SwitchPort, 'speed_mbps' | 'duplex' | 'speed_reason'>> = {
+  '1:lan2': { speed_mbps: 10, duplex: 'half' },
+  [`${CORE}:lan5`]: { speed_mbps: 2500, duplex: 'full' },
+  [`${CORE}:lan6`]: { speed_mbps: 100, duplex: 'full' },
+  [`${CORE}:lan7`]: { speed_mbps: null, duplex: null, speed_reason: 'The router reported a link but not its speed.' },
+  [`${CORE}:lan8`]: { speed_mbps: 100, duplex: 'half' },
+  [`${ANNEX}:switch0:2`]: { speed_mbps: null, duplex: 'full', speed_reason:
+    'swconfig printed no speed for this link: it names only 10, 100 and 1000 Mb/s, and some switch drivers give none.' },
+}
+
+function demoPortSpeed(id: number, key: string): Pick<SwitchPort, 'speed_mbps' | 'duplex' | 'speed_reason'> {
+  if (demoPortLink(id, key) !== 'up') return { speed_mbps: null, duplex: null }
+  return demoSpeeds[`${id}:${key}`] ?? { speed_mbps: 1000, duplex: 'full' }
+}
+
 export function catalog(id: number): { series: Record<string, string[]> } {
   const device = devices.find((item) => item.id === id)
   const radio = device != null && isAP(device)
@@ -447,6 +523,11 @@ export function catalog(id: number): { series: Record<string, string[]> } {
     ...(id === CPU_REFUSED ? {} : { sys_cpu_pct: [''] }),
     ...(id === 1 ? { site_wan_latency_ms: [''], site_wan_loss_pct: [''], site_wan_up: [''] } : {}),
     ...(radio ? Object.fromEntries(['radio_utilization_pct', 'radio_interference_pct', 'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm', 'radio_clients'].map((kind) => [kind, ['radio0', 'radio1']])) : {}),
+    // Per-port history: link and speed for every switch port, errors where the switch counts them (DSA).
+    ...(demoPortKeys(id).length ? {
+      port_carrier: demoPortKeys(id), port_speed_mbps: demoPortKeys(id).filter((key) => demoPortSpeed(id, key).speed_mbps != null),
+      ...(switchSource[id] === 'dsa' ? { port_rx_errors: demoPortKeys(id), port_tx_errors: demoPortKeys(id) } : {}),
+    } : {}),
   } }
 }
 
@@ -513,21 +594,17 @@ export function switchPortsReport(id: number): SwitchPortsResult {
   }
   const children = (port: string) => Object.entries(uplinkOf).filter(([, [parent, at]]) => parent === id && at === port)
     .map(([child]) => { const d = devices[Number(child) - 1]; return { node: `device:${d.mac}`, kind: 'device' as const, label: d.name, mac: d.mac, device_id: d.id, confidence: 'measured' } })
-  const none = { rx_bytes: null, tx_bytes: null, rx_rate: null, tx_rate: null, trend: [] }
+  const none = { rx_bytes: null, tx_bytes: null, rx_rate: null, tx_rate: null, trend: [], speed_mbps: null, duplex: null }
   if (source === 'dsa') {
     const names = switchPorts[id]
-    const link = (name: string): SwitchPort['link'] => {
-      const n = name === 'wan' ? 0 : Number(name.slice(3))
-      if (id === 1) return name === 'lan4' ? 'disabled' : name === 'lan3' ? 'down' : 'up'
-      return n === 16 ? 'disabled' : n <= 8 ? 'up' : 'down'
-    }
     const ports = names.map((name): SwitchPort => {
       const recorded = (id === 1 && name === 'wan') || portSeries[id]?.includes(name)
       const rx = recorded ? series('iface_rx_bps', id, name, demoSeconds - day, demoSeconds).points : []
       const tx = recorded ? series('iface_tx_bps', id, name, demoSeconds - day, demoSeconds).points : []
       const txAt = new Map(tx.map((point) => [point.ts, point.avg]))
       const last = (points: typeof rx) => points.length && points.at(-1)!.ts >= demoSeconds - 900 ? points.at(-1)!.avg : null
-      return { key: name, name, interface: name, link: link(name), wan: name === 'wan', ...(name === 'wan' ? {} : { bridge: 'br-lan' }),
+      return { key: name, name, interface: name, link: demoPortLink(id, name), wan: name === 'wan', ...(name === 'wan' ? {} : { bridge: 'br-lan' }),
+        ...demoPortSpeed(id, name),
         ...(id === 1 && name === 'wan' ? { upstream: true } : {}),
         rx_bytes: 4_000_000_000 + name.length * 91_234_567, tx_bytes: 1_200_000_000 + name.length * 31_234_567,
         rx_rate: last(rx), tx_rate: last(tx), trend: rx.map((point) => ({ ts: point.ts, rx: point.avg, tx: txAt.get(point.ts) ?? null })),
@@ -548,10 +625,8 @@ export function switchPortsReport(id: number): SwitchPortsResult {
     return { ...base, kind: 'swconfig', state: 'stale', read_at: demoSeconds - offlineFor, ports,
       reason: `The newest port read is ${hours} hours old; the router has not answered a port read since, so no port\u2019s state is shown as known.` }
   }
-  const labels = ['lan1', 'lan2', 'lan3', 'lan4', 'wan']
-  const links: SwitchPort['link'][] = ['up', 'down', 'up', 'down', 'up']
-  const byKey = new Map(labels.map((name, n): [string, SwitchPort] => [`switch0:${n}`, { key: `switch0:${n}`, name, switch: 'switch0', number: n,
-    link: links[n], wan: name === 'wan', ...none, rate_reason: rateReason, connected_to: [], connected_reason: swconfigReason }]))
+  const byKey = new Map(annexLabels.map((name, n): [string, SwitchPort] => [`switch0:${n}`, { key: `switch0:${n}`, name, switch: 'switch0', number: n,
+    link: annexLinks[n], wan: name === 'wan', ...none, ...demoPortSpeed(id, `switch0:${n}`), rate_reason: rateReason, connected_to: [], connected_reason: swconfigReason }]))
   return { ...base, kind: 'swconfig', state: 'ok', reason: 'Every port\u2019s link state was read.', read_at: demoSeconds - 95,
     ports: annexOrder.map((key) => byKey.get(key)!),
     order: { custom: true, revision: 1, changed_at: annexOrderAt, changed_by: 'demo-owner', missing: [] } }
@@ -901,8 +976,20 @@ export function topology(from = demoNow - day * 1000, to = demoNow, history = fa
     const seen = lastKnown.get(link.child)
     if (!seen || link.end > seen.end!) lastKnown.set(link.child, link)
   }
-  return { at: to, complete: true, truncated: false, gaps: [], nodes, edges: present.map((link) => ({ ...edge(link), last_seen: to })),
+  return { at: to, complete: true, truncated: false, gaps: [], nodes,
+    edges: present.map((link) => ({ ...edge(link), last_seen: to, ...portSpeedOf(link) })),
     last_known_edges: [...lastKnown.values()].map(edge) }
+}
+
+/** The current map's parent_port_speed: the ports view's reading of a DSA parent's port, as the controller adds it. */
+function portSpeedOf(link: LinkInterval): Pick<TopologyEdge, 'parent_port_speed'> {
+  const id = Number(/^device:(\d+)$/.exec(link.parent)?.[1])
+  if (!link.port || switchSource[id] !== 'dsa' || !switchPorts[id]?.includes(link.port)) return {}
+  const linkState = demoPortLink(id, link.port)
+  const speed = demoPortSpeed(id, link.port)
+  return { parent_port_speed: { mbps: speed.speed_mbps, duplex: speed.duplex,
+    ...(linkState === 'up' ? { fresh_for_seconds: 900 - 140 } : {}),
+    ...(linkState === 'up' ? (speed.speed_reason ? { reason: speed.speed_reason } : {}) : { reason: 'The port reports no link.' }) } }
 }
 
 /** The demo's stored scans (radioScans.json): their spans and roll-ups are this controller's own output for them, kept

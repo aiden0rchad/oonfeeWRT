@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
@@ -27,7 +28,17 @@ import (
 // it as unanswered would turn a controller event into router downtime.
 func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 	outcome := snap.Outcome()
+	// The ports view ignores auxiliary polls; of full polls it treats one that
+	// failed, or failed before the router was asked (only the controller
+	// stopping is not), as a failed port read. netifd's stand-in for the DSA
+	// port list ends on the same polls (ports.go).
+	fullPollFailed := !snap.WANOnly && !snap.LogOnly && !snap.OK()
 	if outcome == collector.PollNotMade {
+		if fullPollFailed && errors.Is(snap.Err, collector.ErrNotAsked) {
+			s.mu.Lock()
+			s.endDSAStandInLocked(snap.DeviceID)
+			s.mu.Unlock()
+		}
 		return
 	}
 	ts := snap.At.Unix()
@@ -59,6 +70,9 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 		gauge(KindPollRoundTrip, "", float64(rtt.Microseconds())/1000)
 	}
 	if !snap.OK() {
+		if fullPollFailed {
+			s.endDSAStandInLocked(dev)
+		}
 		return
 	}
 	observeWAN := func() {
@@ -133,6 +147,7 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 			rate(KindIfaceTx, name, uint64(iface.Stats.TxBytes), recreated)
 		}
 	}
+	s.observePorts(dev, ts, &snap, gauge)
 
 	for _, ap := range snap.APs {
 		// Only when it is known. A missing client count is not zero clients, and

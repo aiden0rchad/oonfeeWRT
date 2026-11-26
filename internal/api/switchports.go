@@ -47,6 +47,14 @@ type SwitchPort struct {
 	// the port unknown when that runs out, whether or not a refresh answers.
 	// A duration, not a time, so no clock difference can extend it.
 	FreshForSeconds *int64 `json:"fresh_for_seconds,omitempty"`
+	// SpeedMbps and Duplex ("full" or "half") are the negotiated speed and
+	// duplex the router reported with the reading behind a link that is "up";
+	// null when that reading did not carry them, and always null beside any
+	// other link state. SpeedReason says, for an up port, why either is null.
+	// They share the link state's freshness: FreshForSeconds ends them too.
+	SpeedMbps   *int    `json:"speed_mbps"`
+	Duplex      *string `json:"duplex"`
+	SpeedReason string  `json:"speed_reason,omitempty"`
 	// WAN marks the port the router uses as its WAN port.
 	WAN bool `json:"wan"`
 	// Bridge is the bridge the port is a member of (DSA), if any.
@@ -410,8 +418,8 @@ func (s *Server) addPortRates(ctx context.Context, res *SwitchPortsResult) {
 			}
 			continue
 		}
-		rx, errRx := s.Store.QuerySeries(ctx, res.DeviceID, string(telemetry.KindIfaceRx), p.Interface, from, now)
-		tx, errTx := s.Store.QuerySeries(ctx, res.DeviceID, string(telemetry.KindIfaceTx), p.Interface, from, now)
+		rx, errRx := s.Store.QuerySeries(ctx, res.DeviceID, string(telemetry.KindIfaceRx), p.Interface, from, now, false)
+		tx, errTx := s.Store.QuerySeries(ctx, res.DeviceID, string(telemetry.KindIfaceTx), p.Interface, from, now, false)
 		if errRx != nil || errTx != nil {
 			p.RateReason = "The recorded rates could not be read."
 			continue

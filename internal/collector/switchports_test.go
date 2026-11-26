@@ -309,3 +309,85 @@ func TestDSAPortsShareTheTopologyNetworkDevicesCall(t *testing.T) {
 		t.Fatalf("dsa ports = %d, want 5", dsa)
 	}
 }
+
+// Phase 28b. Speed and duplex come only from what each source prints for a port with link, each read as that
+// source writes it (phase-28b/refs): LuCI's sysfs speed is -1 for SPEED_UNKNOWN and its duplex may be "unknown";
+// netifd's "%d%c" says 'F' for full and for unknown alike; swconfig names only 10, 100 and 1000.
+func TestPortSpeedAndDuplexAreReadOnlyAsEachSourcePrintsThem(t *testing.T) {
+	var s Snapshot
+	if err := decodePortNetDevices(fixture(t, "getnetworkdevices-dsa.json"), &s); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]PortNetDev{}
+	for _, d := range s.SwitchPorts.NetDevs {
+		byName[d.Name] = d
+	}
+	type want struct {
+		speed  int // 0: none
+		duplex string
+	}
+	for name, w := range map[string]want{"lan1": {1000, "full"}, "lan2": {100, "half"}, "lan3": {}, "lan4": {}} {
+		d := byName[name]
+		got := 0
+		if d.SpeedMbps != nil {
+			got = *d.SpeedMbps
+		}
+		if got != w.speed || d.Duplex != w.duplex {
+			t.Errorf("%s speed = %d %q, want %d %q", name, got, d.Duplex, w.speed, w.duplex)
+		}
+	}
+	if d := byName["lan1"]; d.RxErrors == nil || d.TxErrors == nil {
+		t.Errorf("lan1 error counters missing: %+v", d)
+	}
+	// A value of the wrong type leaves the speed unknown without losing the port.
+	odd := []byte(`{"lan1":{"name":"lan1","devtype":"dsa","up":true,"link":{"carrier":true,"speed":"1000","duplex":1}}}`)
+	var o Snapshot
+	if err := decodePortNetDevices(odd, &o); err != nil || len(o.SwitchPorts.NetDevs) != 1 ||
+		o.SwitchPorts.NetDevs[0].SpeedMbps != nil || o.SwitchPorts.NetDevs[0].Duplex != "" {
+		t.Fatalf("mistyped speed = %+v, %v", o.SwitchPorts, err)
+	}
+
+	for in, w := range map[string]struct {
+		speed int
+		half  bool
+	}{"1000F": {1000, false}, "100H": {100, true}, "10H": {10, true}, "2500F": {2500, false},
+		"-1F": {}, "0F": {}, "": {}, "1000": {}, "1000X": {}, "99999999F": {}, " 1000F": {}} {
+		speed, half := parseNetifdSpeed(in)
+		got := 0
+		if speed != nil {
+			got = *speed
+		}
+		if got != w.speed || half != w.half {
+			t.Errorf("netifd %q = %d half=%v, want %d half=%v", in, got, half, w.speed, w.half)
+		}
+	}
+
+	speedOf := func(p SwconfigPort) int {
+		if p.SpeedMbps == nil {
+			return 0
+		}
+		return *p.SpeedMbps
+	}
+	mt, err := ParseSwconfigShow(fixture(t, "swconfig-show-mt7530.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if speedOf(mt[0]) != 1000 || mt[0].Duplex != "full" || speedOf(mt[3]) != 100 || mt[3].Duplex != "half" ||
+		speedOf(mt[1]) != 0 || mt[1].Duplex != "" {
+		t.Fatalf("mt7530 speeds = %+v", mt)
+	}
+	// speed_str's "unknown" (2.5 G and up, or a driver that sets none) is up with no speed; the duplex word stands.
+	un, err := ParseSwconfigShow([]byte("Global attributes:\nPort 0:\n\tlink: port:0 link:up speed:unknown full-duplex auto\n"))
+	if err != nil || un[0].Link != LinkUp || un[0].SpeedMbps != nil || un[0].Duplex != "full" {
+		t.Fatalf("speed:unknown = %+v, %v", un, err)
+	}
+	// ip17xx: the PHY's reading for a user port; the CPU port's fixed "up, 100 Mbps, cpu port" is no reading.
+	ip, err := ParseSwconfigShow(fixture(t, "swconfig-show-ip17xx.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if speedOf(ip[0]) != 100 || ip[0].Duplex != "full" || speedOf(ip[2]) != 10 || ip[2].Duplex != "half" ||
+		ip[5].Link != LinkUp || ip[5].SpeedMbps != nil || ip[5].Duplex != "" {
+		t.Fatalf("ip17xx speeds = %+v", ip)
+	}
+}

@@ -567,7 +567,7 @@ SWITCH_FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
                                "internal", "collector", "testdata", "switchports")
 SWITCH_MODES = ("default", "dsa", "swconfig", "swconfig-ar8327", "swconfig-ip17xx",
                 "swconfig-denied", "swconfig-garbage")
-switch_ports = {"mode": "default", "down": set()}
+switch_ports = {"mode": "default", "down": set(), "reads": 0}
 
 
 def switch_fixture(name):
@@ -579,9 +579,16 @@ def switch_network_devices():
     mode = switch_ports["mode"]
     if mode == "dsa":
         devs = json.loads(switch_fixture("getnetworkdevices-dsa.json"))
+        # The half-duplex port counts errors (Phase 28b): a few more each read.
+        switch_ports["reads"] += 1
+        devs["lan2"]["stats"]["rx_errors"] += 3 * switch_ports["reads"]
+        devs["lan2"]["stats"]["tx_errors"] += switch_ports["reads"]
         for name in switch_ports["down"]:
             if name in devs:
-                devs[name]["link"]["carrier"] = False
+                # A running DSA port with no link: phylink reports
+                # SPEED_UNKNOWN, printed -1, and duplex "unknown"
+                # (phase-28b/refs/linux/phylink.c, net-sysfs.c).
+                devs[name]["link"].update(carrier=False, speed=-1, duplex="unknown")
         return devs
     # A swconfig board: the switch sits behind eth0, split into VLAN devices.
     return {"eth0": {"devtype": "ethernet", "up": True},
@@ -701,6 +708,7 @@ def reset_fixture(sid):
         network_devices.update(copy.deepcopy(DEFAULT_NETWORK_DEVICES))
         switch_ports["mode"] = "default"
         switch_ports["down"] = set()
+        switch_ports["reads"] = 0
         info_calls = 0
         survey_calls = 0
         nft_runtime_mode = "live"
@@ -1683,9 +1691,14 @@ def handle_one(req):
     if obj == "network.device" and meth == "status":
         if switch_ports["mode"] == "dsa":
             status = json.loads(switch_fixture("network-device-status-dsa.json"))
+            # The same kernel counters LuCI reports (switch_network_devices).
+            status["lan2"]["statistics"]["rx_errors"] += 3 * switch_ports["reads"]
+            status["lan2"]["statistics"]["tx_errors"] += switch_ports["reads"]
             for name in switch_ports["down"]:
                 if name in status:
+                    # netifd since f429bd9 leaves "speed" out when unknown.
                     status[name]["carrier"] = False
+                    status[name].pop("speed", None)
             return ok(rid, status)
         return ok(rid, {"br-lan": {"up": True, "carrier": True, "mtu": 1500,
                                    "macaddr": "02:00:00:aa:bb:cc",

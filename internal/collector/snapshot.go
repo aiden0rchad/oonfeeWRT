@@ -541,6 +541,14 @@ type Interface struct {
 	// CarrierKnown is false when the reply omitted carrier or sent null;
 	// Carrier then reads false without the router having said so.
 	CarrierKnown bool `json:"-"`
+
+	// SpeedMbps is netifd's "speed" ("1000F": system-linux.c
+	// system_if_dump_info, snprintf "%d%c"), present only when the ethtool
+	// read gave a valid, non-zero, known speed; nil otherwise. netifd prints
+	// 'H' for DUPLEX_HALF and 'F' for anything else, DUPLEX_UNKNOWN included,
+	// so only DuplexHalf is a duplex reading: 'F' says nothing.
+	SpeedMbps  *int `json:"-"`
+	DuplexHalf bool `json:"-"`
 }
 
 // InterfaceStats keeps field presence beside each counter. OpenWrt versions

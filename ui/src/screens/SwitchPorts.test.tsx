@@ -4,13 +4,13 @@ import { SwitchPortsView } from './SwitchPorts'
 import { ApiError } from '../lib/api'
 import type { SwitchPort, SwitchPortsResult } from '../lib/api'
 
-const mocks = vi.hoisted(() => ({ switchPorts: vi.fn(), setPortOrder: vi.fn() }))
+const mocks = vi.hoisted(() => ({ switchPorts: vi.fn(), setPortOrder: vi.fn(), stats: vi.fn() }))
 vi.mock('../lib/api', async (original) => ({ ...(await original<typeof import('../lib/api')>()), api: mocks }))
 vi.mock('uplot', () => ({ default: class { setSize() {} destroy() {} } }))
 
 const port = (name: string, link: SwitchPort['link'], extra: Partial<SwitchPort> = {}): SwitchPort => ({
   key: name, name, interface: name, link, wan: false, rx_bytes: null, tx_bytes: null, rx_rate: null, tx_rate: null, trend: [],
-  connected_to: [], ...extra,
+  connected_to: [], speed_mbps: null, duplex: null, ...extra,
 })
 const result = (ports: SwitchPort[], extra: Partial<SwitchPortsResult> = {}): SwitchPortsResult => ({
   device_id: 5, device_name: 'Core switch', device_mac: '02:00:00:00:28:01', kind: 'dsa', state: 'ok', reason: 'Every port’s link state was read.', read_at: 1_800_000_000,
@@ -19,7 +19,10 @@ const result = (ports: SwitchPort[], extra: Partial<SwitchPortsResult> = {}): Sw
 })
 
 describe('SwitchPortsView', () => {
-  beforeEach(() => { vi.clearAllMocks() })
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.stats.mockImplementation((kind: string, device_id: number, key: string) => Promise.resolve({ device_id, kind, key, resolution: '5m', points: [] }))
+  })
 
   it('draws a port with no reported state as unknown with its reason, and lists only the states present', async () => {
     mocks.switchPorts.mockResolvedValue(result([
@@ -46,7 +49,7 @@ describe('SwitchPortsView', () => {
     fireEvent.keyDown(panel, { key: 'Enter' })
     expect(screen.getByRole('option', { name: 'lan2, no link' }).getAttribute('aria-selected')).toBe('true')
     expect(screen.getByRole('button', { name: 'lan2', pressed: true })).toBeTruthy()
-    expect(screen.getByRole('region', { name: 'lan2 over 24 hours' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'lan2 history' })).toBeTruthy()
   })
 
   it('shows every row again when a port the filter hides is picked on the drawing', async () => {
@@ -99,16 +102,36 @@ describe('SwitchPortsView', () => {
     let clock = 1_000_000
     const now = vi.spyOn(performance, 'now').mockImplementation(() => clock)
     try {
-      mocks.switchPorts.mockResolvedValueOnce(result([port('lan1', 'up', { fresh_for_seconds: 10 }), port('lan2', 'down', { fresh_for_seconds: 600 })]))
+      mocks.switchPorts.mockResolvedValueOnce(result([port('lan1', 'up', { fresh_for_seconds: 10, speed_mbps: 100, duplex: 'half' }), port('lan2', 'down', { fresh_for_seconds: 600 })]))
       mocks.switchPorts.mockReturnValue(new Promise(() => {}))
       render(<SwitchPortsView deviceID={5} />)
-      await screen.findByRole('option', { name: 'lan1, link up' })
+      await screen.findByRole('option', { name: 'lan1, link up, 100\u00a0Mbps half duplex' })
       clock += 16_000
       act(() => { vi.advanceTimersByTime(5_000) })
       expect(screen.getByRole('option', { name: 'lan1, unknown' })).toBeTruthy()
       expect(screen.getByRole('option', { name: 'lan2, no link' })).toBeTruthy()
     } finally {
       now.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('says a history refresh failed, with Retry, even when the answer before it was empty', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      mocks.switchPorts.mockResolvedValue(result([port('lan1', 'up')]))
+      render(<SwitchPortsView deviceID={5} />)
+      fireEvent.click(await screen.findByRole('option', { name: /^lan1/ }))
+      await screen.findByText(/Nothing was recorded for lan1/)
+      mocks.stats.mockRejectedValue(new Error('controller unreachable'))
+      act(() => { vi.advanceTimersByTime(5 * 60_000) })
+      expect((await screen.findAllByText(/The latest read of this chart failed/)).length).toBeGreaterThan(0)
+      expect(screen.queryByText(/Nothing was recorded for lan1/)).toBeNull()
+      expect(screen.getAllByRole('button', { name: 'Retry' }).length).toBeGreaterThan(0)
+      // Announced through the history section's one live region, mounted before the failure.
+      expect(within(screen.getByRole('region', { name: 'lan1 history' })).getByRole('status').textContent)
+        .toMatch(/^Latest read failed, earlier one shown: link, speed, receive errors/)
+    } finally {
       vi.useRealTimers()
     }
   })

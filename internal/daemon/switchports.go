@@ -24,8 +24,8 @@ import (
 // whose read is too old, is unknown, never assumed up or down.
 
 // portsStaleAfter is how old a port read may be before its value is no
-// longer shown: two missed read intervals plus the longest backed-off poll.
-const portsStaleAfter = 2*collector.SwitchPortsInterval + collector.DefaultMaxInterval
+// longer shown (the port history uses the same limit).
+const portsStaleAfter = collector.SwitchPortsStaleAfter
 
 // stpStaleAfter is the same rule for spanning-tree state, read on the slower
 // topology cycle.
@@ -383,6 +383,14 @@ func dsaPorts(h heldPorts, now time.Time) ([]api.SwitchPort, time.Time) {
 		if p.Link == collector.LinkUnknown {
 			p.RxBytes, p.TxBytes = nil, nil
 		} else {
+			if p.Link == collector.LinkUp {
+				if fromStatus {
+					st := h.status[nd.Name]
+					setSpeed(&p, st.SpeedMbps, netifdDuplex(st), "netifd")
+				} else {
+					setSpeed(&p, nd.SpeedMbps, nd.Duplex, "luci")
+				}
+			}
 			// The port list bounds every DSA state: past its limit the port is unknown whatever netifd says.
 			p.FreshForSeconds = freshFor(h.netdevsOKAt, now)
 			if st := h.stp[nd.Name]; st != "" && now.Sub(h.stpAt) <= stpStaleAfter {
@@ -402,6 +410,39 @@ func freshFor(okAt, now time.Time) *int64 {
 		left = 0
 	}
 	return &left
+}
+
+// netifdDuplex is the duplex beside a netifd speed. netifd prints 'H' for
+// half and 'F' for everything else, unknown included (system-linux.c
+// system_if_dump_info), so 'F' is not a reading of full, and an older
+// getNetworkDevices "full" is not carried forward over it: the link may have
+// dropped and come back half since.
+func netifdDuplex(st collector.Interface) string {
+	if st.SpeedMbps != nil && st.DuplexHalf {
+		return "half"
+	}
+	return ""
+}
+
+// setSpeed fills an up port's speed and duplex from the reading behind its
+// link, and says which of the two that reading lacked.
+func setSpeed(p *api.SwitchPort, speed *int, duplex, source string) {
+	p.SpeedMbps = speed
+	if duplex != "" {
+		d := duplex
+		p.Duplex = &d
+	}
+	switch {
+	case speed == nil && source == "swconfig":
+		p.SpeedReason = "swconfig printed no speed for this link: it names only 10, 100 and 1000 Mb/s, and some " +
+			"switch drivers give none."
+	case speed == nil:
+		p.SpeedReason = "The router reported a link but not its speed."
+	case duplex == "" && source == "netifd":
+		p.SpeedReason = "netifd gave the speed, but its duplex mark does not tell full from not known."
+	case duplex == "":
+		p.SpeedReason = "The router reported the link's speed but not its duplex."
+	}
 }
 
 // pollFailed is true while the last poll failed as a whole and none has
@@ -483,6 +524,9 @@ func swconfigPorts(h heldPorts, now time.Time) ([]api.SwitchPort, time.Time) {
 				p.Link, p.LinkReason = sp.Link, sp.Note
 				if p.Link != collector.LinkUnknown {
 					p.FreshForSeconds = freshFor(hs.okAt, now)
+				}
+				if p.Link == collector.LinkUp {
+					setSpeed(&p, sp.SpeedMbps, sp.Duplex, "swconfig")
 				}
 			}
 			out = append(out, p)

@@ -716,6 +716,16 @@ export interface TopologyEdge {
   last_seen?: number
   evidence: TopologyEvidence[]
   ambiguities: string[]
+  /** Current map only: the ports view's reading of parent_port, when the parent's switch ports are read and
+   *  parent_port is one of them. */
+  parent_port_speed?: PortSpeed
+}
+
+export interface PortSpeed {
+  mbps: number | null
+  duplex: 'full' | 'half' | null
+  reason?: string
+  fresh_for_seconds?: number
 }
 
 export interface TopologySnapshot {
@@ -2009,6 +2019,11 @@ export interface SwitchPort {
   link_reason?: string
   /** For a known link: seconds it stays fresh as of this answer. Past that the screen shows the port as unknown. */
   fresh_for_seconds?: number
+  /** Negotiated speed in Mb/s and duplex, from the reading behind an 'up' link; null when that reading lacked them
+   *  (speed_reason says which and why) and always null beside any other link state. They share fresh_for_seconds. */
+  speed_mbps: number | null
+  duplex: 'full' | 'half' | null
+  speed_reason?: string
   wan: boolean
   bridge?: string
   rx_bytes: number | null
@@ -3047,10 +3062,11 @@ export const api = {
   clientReport: (from: number, to: number) => get<ClientReport>(`/reports/clients?from=${from}&to=${to}`),
   roamReport: (from: number, to: number, client = '') =>
     get<RoamReport>(`/reports/roams?from=${from}&to=${to}${client ? `&client=${encodeURIComponent(client)}` : ''}`),
-  stats: (kind: string, deviceID: number, key: string, from: number, to: number) =>
+  /** `hourly` asks for hourly points over a range that would otherwise get 5-minute ones. */
+  stats: (kind: string, deviceID: number, key: string, from: number, to: number, hourly = false) =>
     get<Series>(
       `/stats/${kind}?device_id=${deviceID}&key=${encodeURIComponent(key)}` +
-        `&from=${from}&to=${to}`,
+        `&from=${from}&to=${to}${hourly ? '&resolution=1h' : ''}`,
     ),
 }
 

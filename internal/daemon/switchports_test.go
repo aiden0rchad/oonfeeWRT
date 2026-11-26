@@ -313,3 +313,90 @@ func TestDefaultPortOrderIsWANFirstThenNumbersAsNumbers(t *testing.T) {
 		t.Fatalf("order = %v", got)
 	}
 }
+
+// Phase 28b. A port's speed and duplex come from the reading behind its link and only for a link that is up; netifd's
+// 'F' is never a reading of full, not even beside an older LuCI "full"; a stale or failed read shows neither.
+func TestPortSpeedFollowsTheReadingBehindAnUpLinkAndExpiresWithIt(t *testing.T) {
+	now := time.Unix(200_000, 0)
+	read := now.Add(-4 * time.Minute)
+	var m portsStore
+	m.put(collector.Snapshot{DeviceID: 1, At: read, SwitchPorts: &collector.SwitchPortsRead{
+		NetDevsPart: collector.PortsPart{Asked: true, Answered: true},
+		NetDevs: []collector.PortNetDev{
+			{Name: "lan1", DevType: "dsa", AdminUp: ptr(true), Carrier: ptr(true), SpeedMbps: ptr(1000), Duplex: "full"},
+			{Name: "lan2", DevType: "dsa", AdminUp: ptr(true), Carrier: ptr(true)},
+			{Name: "lan3", DevType: "dsa", AdminUp: ptr(true), Carrier: ptr(false), SpeedMbps: ptr(100), Duplex: "half"},
+			{Name: "lan4", DevType: "dsa", AdminUp: ptr(true), Carrier: ptr(true), SpeedMbps: ptr(100)},
+		},
+	}})
+	speedOf := func(ports []api.SwitchPort) map[string]string {
+		out := map[string]string{}
+		for _, p := range ports {
+			s, d := "-", "-"
+			if p.SpeedMbps != nil {
+				s = strconv.Itoa(*p.SpeedMbps)
+			}
+			if p.Duplex != nil {
+				d = *p.Duplex
+			}
+			if (p.SpeedMbps == nil || p.Duplex == nil) && p.Link == "up" && p.SpeedReason == "" {
+				t.Errorf("%s lacks a speed or duplex without a reason", p.Name)
+			}
+			out[p.Name] = s + " " + d
+		}
+		return out
+	}
+	h, _ := m.get(1)
+	ports, _ := dsaPorts(h, now)
+	if got := speedOf(ports); got["lan1"] != "1000 full" || got["lan2"] != "- -" || got["lan3"] != "- -" || got["lan4"] != "100 -" {
+		t.Fatalf("from LuCI = %v", got)
+	}
+	// A newer status: lan1 renegotiated to 100 half ('H' is a reading); lan4's 'F' is not a reading of full.
+	m.put(collector.Snapshot{DeviceID: 1, At: now.Add(-time.Minute), NetDevsFresh: true, Interfaces: map[string]collector.Interface{
+		"lan1": {Up: true, Carrier: true, CarrierKnown: true, SpeedMbps: ptr(100), DuplexHalf: true},
+		"lan4": {Up: true, Carrier: true, CarrierKnown: true, SpeedMbps: ptr(1000)},
+	}})
+	h, _ = m.get(1)
+	ports, _ = dsaPorts(h, now)
+	if got := speedOf(ports); got["lan1"] != "100 half" || got["lan4"] != "1000 -" {
+		t.Fatalf("from netifd = %v", got)
+	}
+	m.put(collector.Snapshot{DeviceID: 1, At: now, NetDevsFresh: true, Interfaces: map[string]collector.Interface{
+		"lan1": {Up: true, Carrier: true, CarrierKnown: true, SpeedMbps: ptr(1000)},
+	}})
+	h, _ = m.get(1)
+	ports, _ = dsaPorts(h, now)
+	if got := speedOf(ports); got["lan1"] != "1000 -" {
+		t.Fatalf("netifd F after an H, beside LuCI's older full = %v", got)
+	}
+	ports, _ = dsaPorts(h, read.Add(portsStaleAfter+time.Second))
+	for _, p := range ports {
+		if p.SpeedMbps != nil || p.Duplex != nil {
+			t.Fatalf("stale port keeps a speed: %+v", p)
+		}
+	}
+
+	var sw portsStore
+	sw.put(collector.Snapshot{DeviceID: 2, At: now.Add(-time.Minute), SwitchPorts: &collector.SwitchPortsRead{
+		ListPart: collector.PortsPart{Asked: true, Answered: true}, SwitchNames: []string{"switch0"},
+		Switches: []collector.SwconfigSwitch{{Name: "switch0", Part: collector.PortsPart{Asked: true, Answered: true}, Ports: []collector.SwconfigPort{
+			{Num: 0, Link: "up", SpeedMbps: ptr(10), Duplex: "half"}, {Num: 1, Link: "up", Duplex: "full"}, {Num: 2, Link: "down"},
+		}}},
+	}})
+	hs, _ := sw.get(2)
+	sports, _ := swconfigPorts(hs, now)
+	got := speedOf(sports)
+	if got["port 0"] != "10 half" || got["port 1"] != "- full" || got["port 2"] != "- -" {
+		t.Fatalf("swconfig = %v", got)
+	}
+	sw.put(collector.Snapshot{DeviceID: 2, At: now, SwitchPorts: &collector.SwitchPortsRead{
+		Switches: []collector.SwconfigSwitch{{Name: "switch0", Part: collector.PortsPart{Asked: true, Cause: collector.CauseDecode, Err: "decode"}}},
+	}})
+	hs, _ = sw.get(2)
+	sports, _ = swconfigPorts(hs, now)
+	for _, p := range sports {
+		if p.SpeedMbps != nil || p.Duplex != nil {
+			t.Fatalf("after a failed show: %+v", p)
+		}
+	}
+}

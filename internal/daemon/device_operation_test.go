@@ -348,7 +348,7 @@ func TestDeleteDevicePurgesTelemetryBeforeSQLiteReusesItsID(t *testing.T) {
 	m.Now = func() time.Time { return base.Add(2 * telemetry.DefaultWindow) }
 	m.Tick(ctx)
 	got, err := d.Store.QuerySeries(ctx, replacement.ID, string(telemetry.KindLoad1), "",
-		base, base.Add(3*telemetry.DefaultWindow))
+		base, base.Add(3*telemetry.DefaultWindow), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func TestDeleteDeviceRemovesRollupsEvenWhenTheOrphanSweepFails(t *testing.T) {
 	d.Samples.Gauge(telemetry.SeriesKey{DeviceID: replacement.ID, Kind: telemetry.KindLoad1}, base.Add(2*time.Second).Unix(), 99)
 	m.Tick(ctx)
 	got, err := d.Store.QuerySeries(ctx, replacement.ID, string(telemetry.KindLoad1), "",
-		base.Add(-telemetry.DefaultWindow), base.Add(3*telemetry.DefaultWindow))
+		base.Add(-telemetry.DefaultWindow), base.Add(3*telemetry.DefaultWindow), false)
 	if err != nil {
 		t.Fatal(err)
 	}

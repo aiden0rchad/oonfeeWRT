@@ -133,6 +133,18 @@ export function rateFromBytes(value: number): string {
   return rate(value, 'B/s')
 }
 
+/** A negotiated link speed, given in Mb/s, in the same units as every other rate: "100 Mbps", "2.5 Gbps". */
+export function linkSpeed(mbps: Maybe): string {
+  if (!isNumber(mbps)) return UNKNOWN
+  return rate(mbps * 1e6)
+}
+
+/** The same speed short enough to print under a port on the front panel: "10M", "100M", "1G", "2.5G". */
+export function linkSpeedShort(mbps: Maybe): string {
+  if (!isNumber(mbps)) return UNKNOWN
+  return mbps >= 1000 ? `${significant(mbps / 1000, 3)}G` : `${significant(mbps, 3)}M`
+}
+
 /** A byte count in decimal units with three significant figures: "16.5 GB". */
 export function volume(bytes: Maybe): string {
   if (!isNumber(bytes)) return UNKNOWN

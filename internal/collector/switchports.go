@@ -66,6 +66,11 @@ import (
 // SwitchPortsInterval is how often a full poll carries the port reads.
 const SwitchPortsInterval = 5 * time.Minute
 
+// SwitchPortsStaleAfter is how old a port read may be before neither the
+// ports view nor the port history uses it: two missed read intervals plus
+// the longest backed-off poll.
+const SwitchPortsStaleAfter = 2*SwitchPortsInterval + DefaultMaxInterval
+
 // Link states a port read can report. The empty string is never used: a
 // value that is not known is LinkUnknown with a reason.
 const (
@@ -94,6 +99,20 @@ type PortNetDev struct {
 	Carrier *bool
 	RxBytes *uint64
 	TxBytes *uint64
+	// RxErrors and TxErrors are stats.rx_errors and tx_errors. LuCI writes 0
+	// when the sysfs read fails (strtoull of an empty string), so a drop to
+	// zero reads as a counter reset, never as a negative delta.
+	RxErrors *uint64
+	TxErrors *uint64
+	// SpeedMbps is link.speed, LuCI's atoi of /sys/class/net/<dev>/speed
+	// (luci.c:1096-1098), kept only when positive: the kernel prints
+	// SPEED_UNKNOWN as -1 (net-sysfs.c speed_show, ethtool.h:1904) and libubox
+	// formats the u32 as signed (blobmsg_json.c:269), and LuCI leaves the field
+	// out when the read fails (an interface that is not running). Duplex is
+	// link.duplex, "full" or "half"; the kernel's "unknown" and anything else
+	// is "".
+	SpeedMbps *int
+	Duplex    string
 }
 
 // SwconfigPort is one "Port <n>:" block of `swconfig dev <dev> show`.
@@ -102,6 +121,15 @@ type SwconfigPort struct {
 	Link string
 	// Note says why Link is LinkUnknown; empty otherwise.
 	Note string
+	// SpeedMbps and Duplex are the negotiated speed and duplex the link line
+	// (or ip17xx's status) printed beside link:up; nil and "" otherwise.
+	// swconfig prints "speed:unknown" for every speed but 10, 100 and 1000
+	// (cli.c speed_str), which stays nil.
+	SpeedMbps *int
+	Duplex    string
+	// FixedCPU marks ip17xx's CPU port, whose "up, 100 Mbps, cpu port" is a
+	// fixed string (ip17xx.c:1089), not a reading: no history is recorded.
+	FixedCPU bool
 }
 
 // SwconfigSwitch is one switch's show output.
@@ -288,6 +316,9 @@ func (p *poller) settleSwitchPorts(snap *Snapshot) {
 	}
 }
 
+// maxPortSpeedMbps bounds a believable link speed (800GBASE is 800000).
+const maxPortSpeedMbps = 1_000_000
+
 func decodePortNetDevices(raw json.RawMessage, s *Snapshot) error {
 	var rows map[string]struct {
 		DevType string `json:"devtype"`
@@ -297,10 +328,16 @@ func decodePortNetDevices(raw json.RawMessage, s *Snapshot) error {
 		} `json:"flags"`
 		Link *struct {
 			Carrier *bool `json:"carrier"`
+			// Raw so a value of an unexpected type leaves the speed unknown
+			// rather than failing the whole port list.
+			Speed  json.RawMessage `json:"speed"`
+			Duplex json.RawMessage `json:"duplex"`
 		} `json:"link"`
 		Stats *struct {
-			RxBytes *uint64 `json:"rx_bytes"`
-			TxBytes *uint64 `json:"tx_bytes"`
+			RxBytes  *uint64 `json:"rx_bytes"`
+			TxBytes  *uint64 `json:"tx_bytes"`
+			RxErrors *uint64 `json:"rx_errors"`
+			TxErrors *uint64 `json:"tx_errors"`
 		} `json:"stats"`
 	}
 	if err := json.Unmarshal(raw, &rows); err != nil {
@@ -315,6 +352,11 @@ func decodePortNetDevices(raw json.RawMessage, s *Snapshot) error {
 			return fmt.Errorf("invalid device name")
 		}
 		d := PortNetDev{Name: name, DevType: row.DevType}
+		// The kernel never names an interface with a colon (dev_valid_name); getifaddrs' IPv4 alias labels
+		// ("eth0:1") do. Such a row is no DSA port, which also keeps DSA keys apart from swconfig's "switch0:1".
+		if d.DevType == "dsa" && strings.Contains(name, ":") {
+			d.DevType = ""
+		}
 		if validPortName(row.Master) {
 			d.Master = row.Master
 		}
@@ -323,9 +365,19 @@ func decodePortNetDevices(raw json.RawMessage, s *Snapshot) error {
 		}
 		if row.Link != nil {
 			d.Carrier = row.Link.Carrier
+			var speed int64
+			if json.Unmarshal(row.Link.Speed, &speed) == nil && speed > 0 && speed <= maxPortSpeedMbps {
+				v := int(speed)
+				d.SpeedMbps = &v
+			}
+			var duplex string
+			if json.Unmarshal(row.Link.Duplex, &duplex) == nil && (duplex == "full" || duplex == "half") {
+				d.Duplex = duplex
+			}
 		}
 		if row.Stats != nil {
 			d.RxBytes, d.TxBytes = row.Stats.RxBytes, row.Stats.TxBytes
+			d.RxErrors, d.TxErrors = row.Stats.RxErrors, row.Stats.TxErrors
 		}
 		out = append(out, d)
 	}
@@ -408,7 +460,8 @@ var (
 	swconfigLinkInt = regexp.MustCompile(`^-?[0-9]+$`)
 	// ip17xx.c ip17xx_get_port_status (1085-1120): "up, 100 Mbps, cpu port"; or "up, %d Mbps, %s duplex" (10 or
 	// 100) or "down", then ", auto-negotiate" (" (in progress)") or ", fixed speed (%d)".
-	ip17xxStatus = regexp.MustCompile(`^(?:up, 100 Mbps, cpu port|(up, (?:10|100) Mbps, (?:full|half) duplex|down)` +
+	// Groups: 1 speed and 2 duplex of a linked user port, 3 "down".
+	ip17xxStatus = regexp.MustCompile(`^(?:up, 100 Mbps, cpu port|(?:up, (10|100) Mbps, (full|half) duplex|(down))` +
 		`(?:, auto-negotiate(?: \(in progress\))?|, fixed speed \((?:10|100)\)))$`)
 	swconfigNameRunes = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
 )
@@ -464,8 +517,9 @@ func ParseSwconfigShow(out []byte) ([]SwconfigPort, error) {
 		// The ip17xx "status" attribute is read only where that driver's shape is established: its integer "link"
 		// beside it, or no "link" at all. It never overrides a stock link line, malformed or not.
 		if status != "" && (!hasLink || linkIsInt) {
-			if l := ip17xxStatusLink(status); l != "" {
-				current.Link, current.Note = l, ""
+			if l, speed, duplex := ip17xxStatusLink(status); l != "" {
+				current.Link, current.Note, current.SpeedMbps, current.Duplex = l, "", speed, duplex
+				current.FixedCPU = status == "up, 100 Mbps, cpu port"
 			}
 		}
 		if !hasLink && current.Link == "" {
@@ -528,7 +582,7 @@ func ParseSwconfigShow(out []byte) ([]SwconfigPort, error) {
 		hasLink = true
 		value := strings.TrimPrefix(line, "\tlink: ")
 		linkIsInt = swconfigLinkInt.MatchString(strings.TrimSpace(value))
-		current.Link, current.Note = swconfigLink(current.Num, value)
+		current.Link, current.Note, current.SpeedMbps, current.Duplex = swconfigLink(current.Num, value)
 	}
 	if err := sc.Err(); err != nil {
 		return nil, err
@@ -541,37 +595,56 @@ func ParseSwconfigShow(out []byte) ([]SwconfigPort, error) {
 	return ports, nil
 }
 
-func swconfigLink(num int, value string) (string, string) {
+// swconfigLink reads one link attribute: the state, why it is unknown, and
+// beside link:up the speed and duplex cli.c printed. speed_str prints
+// "unknown" for every speed but 10, 100 and 1000, and the kernel zeroes the
+// link before the driver fills it (swconfig.c swconfig_get_link), so a driver
+// that leaves the speed unset prints "unknown" too; both stay nil. The duplex
+// word is the driver's duplex flag, which every pinned get_port_link sets from
+// the switch's status register whenever it reports a link.
+func swconfigLink(num int, value string) (string, string, *int, string) {
 	value = strings.TrimRight(value, "\r\n")
 	if strings.TrimSpace(value) == "???" {
-		return LinkUnknown, "the switch driver did not answer for this port's link"
+		return LinkUnknown, "the switch driver did not answer for this port's link", nil, ""
 	}
 	if m := swconfigLinkUp.FindStringSubmatch(value); m != nil {
 		if got, _ := strconv.Atoi(m[1]); got != num {
-			return LinkUnknown, "the link line names a different port"
+			return LinkUnknown, "the link line names a different port", nil, ""
 		}
-		return LinkUp, ""
+		var speed *int
+		switch m[2] {
+		case "10baseT", "100baseT", "1000baseT":
+			v, _ := strconv.Atoi(strings.TrimSuffix(m[2], "baseT"))
+			speed = &v
+		}
+		return LinkUp, "", speed, m[3]
 	}
 	if m := swconfigLinkDown.FindStringSubmatch(value); m != nil {
 		if got, _ := strconv.Atoi(m[1]); got != num {
-			return LinkUnknown, "the link line names a different port"
+			return LinkUnknown, "the link line names a different port", nil, ""
 		}
-		return LinkDown, ""
+		return LinkDown, "", nil, ""
 	}
-	return LinkUnknown, "this switch driver's \"link\" attribute is not a link state"
+	return LinkUnknown, "this switch driver's \"link\" attribute is not a link state", nil, ""
 }
 
-// ip17xxStatusLink reads the ip17xx "status" string; "" when it is not in that
-// driver's form ("???" included, the CLI's mark for a failed get).
-func ip17xxStatusLink(v string) string {
+// ip17xxStatusLink reads the ip17xx "status" string: the state ("" when it is
+// not in that driver's form, "???" included, the CLI's mark for a failed get)
+// and, for a linked user port, the speed and duplex read from the PHY
+// (ip17xx.c:1104-1107). The CPU port's "up, 100 Mbps, cpu port" is a fixed
+// string, not a reading, so it gives no speed.
+func ip17xxStatusLink(v string) (string, *int, string) {
 	m := ip17xxStatus.FindStringSubmatch(v)
 	switch {
 	case m == nil:
-		return ""
-	case m[1] == "down":
-		return LinkDown
+		return "", nil, ""
+	case m[3] != "":
+		return LinkDown, nil, ""
+	case m[1] == "":
+		return LinkUp, nil, ""
 	}
-	return LinkUp
+	speed, _ := strconv.Atoi(m[1])
+	return LinkUp, &speed, m[2]
 }
 
 // ParseBoardSwitches reads board.json's switch section from a getBoardJSON

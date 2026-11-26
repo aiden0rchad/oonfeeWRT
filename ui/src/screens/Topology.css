@@ -106,6 +106,8 @@
 .topology-label-pinned { color: var(--text-secondary); font-style: italic; }
 .topology-label-pinned[data-disputed='true'] { color: var(--warning); font-weight: var(--weight-semibold); }
 .topology-label-signal { font-variant-numeric: tabular-nums; }
+/* The parent port's speed, printed in the label's own ink: colour stays for what is not fine. */
+.topology-label-speed { font-variant-numeric: tabular-nums; }
 
 /* The device face (4.5): no fill of its own, a hairline outline, 4 px radius. */
 .topology-tree { position: absolute; inset: 0; pointer-events: none; }

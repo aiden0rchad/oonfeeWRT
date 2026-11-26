@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, Ref } from 'react'
 import { api, ApiError } from '../lib/api'
-import type { SwitchPort, SwitchPortsResult } from '../lib/api'
-import { rate, volume } from '../lib/format'
+import type { Point, Series, SwitchPort, SwitchPortsResult } from '../lib/api'
+import { dateTime, decimal, linkSpeed, linkSpeedShort, percent, rate, volume } from '../lib/format'
 import { Banner, Button, Unknown } from '../components/ui'
 import { Age } from '../components/Quantity'
 import { Trend } from '../components/Trend'
 import { alignChartPoints, TimeChart } from '../components/Chart'
+import type { TimeChartPoint } from '../components/Chart'
+import { RangeControl } from '../components/RangeControl'
+import type { RangeOption } from '../components/RangeControl'
 import './SwitchPorts.css'
 
 /**
@@ -47,7 +50,15 @@ export function SwitchPortsPage({ deviceID, deviceName, canOrder, onBack }: {
 const REFRESH_MS = 60_000
 
 function portLabel(port: SwitchPort) {
-  return `${port.name}${port.wan ? ' (WAN)' : ''}${port.upstream ? ', towards the internet' : ''}, ${LINK_WORD[port.link].toLowerCase()}`
+  const speed = port.link === 'up' ? `, ${speedWords(port)}` : ''
+  return `${port.name}${port.wan ? ' (WAN)' : ''}${port.upstream ? ', towards the internet' : ''}, ${LINK_WORD[port.link].toLowerCase()}${speed}`
+}
+
+/** An up port's speed and duplex in words: "1 Gbps full duplex", "speed unknown, half duplex". */
+function speedWords(port: SwitchPort) {
+  const speed = port.speed_mbps != null ? linkSpeed(port.speed_mbps) : 'speed unknown'
+  const duplex = port.duplex ? `${port.duplex} duplex` : 'duplex unknown'
+  return port.speed_mbps != null ? `${speed} ${duplex}` : `${speed}, ${duplex}`
 }
 
 /** Seconds on a monotonic clock: a change to the system clock cannot stretch or cut a reading's life. */
@@ -68,7 +79,8 @@ function expireRetained(result: SwitchPortsResult, receivedAt: number, now: numb
     state: 'stale',
     reason: 'The controller has not given a newer reading, and the last one is too old to show these ports as known.',
     ports: result.ports.map((p) => expired(p)
-      ? { ...p, link: 'unknown', link_reason: 'This reading is too old to rely on.', fresh_for_seconds: undefined, rx_rate: null, tx_rate: null }
+      ? { ...p, link: 'unknown', link_reason: 'This reading is too old to rely on.', fresh_for_seconds: undefined, rx_rate: null, tx_rate: null,
+          speed_mbps: null, duplex: null, speed_reason: undefined }
       : p),
   }
 }
@@ -209,7 +221,7 @@ export function SwitchPortsView({ deviceID, full = false, canOrder = false, onOp
               chart.current?.focus()
             }}
           />
-          {selectedPort && <PortChart port={selectedPort} ref={chart} />}
+          {selectedPort && <PortChart deviceID={deviceID} port={selectedPort} swconfig={shownResult.kind === 'swconfig'} ref={chart} />}
         </>
       )}
     </div>
@@ -318,6 +330,9 @@ function FrontPanel({ ports, selected, highlighted, onSelect, onHover, onActive,
             </span>
             <span className="ports-port-box" aria-hidden />
             <span className="ports-port-name" aria-hidden>{port.name}</span>
+            {/* Printed, never painted: colour on the panel still means only that something is not fine. */}
+            <span className="ports-port-speed" aria-hidden>{panelSpeed(port)}</span>
+            {port.link === 'up' && port.duplex === 'half' && <span className="ports-port-speed" aria-hidden>half</span>}
           </div>
         ))}
       </div>
@@ -326,6 +341,13 @@ function FrontPanel({ ports, selected, highlighted, onSelect, onHover, onActive,
       </figcaption>
     </figure>
   )
+}
+
+/** What the panel prints under a port: its speed beside a link, "unknown" when that or the link is not known, and
+ *  nothing for a port with no link, which has no speed to print. */
+function panelSpeed(port: SwitchPort) {
+  if (port.link === 'up') return port.speed_mbps != null ? linkSpeedShort(port.speed_mbps) : 'unknown'
+  return port.link === 'unknown' ? 'unknown' : ''
 }
 
 /** One line listing only the states present. */
@@ -566,7 +588,7 @@ function PortTable({ ports, swconfig, filter, onFilter, selected, highlighted, o
   }
   const noNeighbours = sameReason((p) => p.connected_reason, (p) => p.connected_to.length > 0)
   const noRates = sameReason((p) => p.rate_reason, (p) => p.rx_rate != null || p.tx_rate != null || p.trend.length > 0)
-  const columns = 2 + (noNeighbours ? 0 : 1) + (noRates ? 0 : 3)
+  const columns = 4 + (noNeighbours ? 0 : 1) + (noRates ? 0 : 3)
   return (
     <div className="ports-table-block">
       <div className="ports-chips-row">
@@ -584,7 +606,7 @@ function PortTable({ ports, swconfig, filter, onFilter, selected, highlighted, o
         {filter && <button type="button" className="ports-show-all" onClick={showAll}>Show all ports</button>}
       </div>
       {swconfig && noNeighbours && noRates
-        ? <p className="ports-note">Port interfaces, traffic and connected devices are not known. This switch only reports link status for individual ports.</p>
+        ? <p className="ports-note">This switch reports link state, and may report speed and duplex. Per-port traffic, errors and connected devices are unavailable.</p>
         : (noNeighbours || noRates) && (
           <ul className="ports-table-notes">
             {noNeighbours && <li>{noNeighbours}</li>}
@@ -597,6 +619,8 @@ function PortTable({ ports, swconfig, filter, onFilter, selected, highlighted, o
             <tr>
               <th scope="col">Port</th>
               <th scope="col">State</th>
+              <th scope="col">Speed</th>
+              <th scope="col">Duplex</th>
               {!noNeighbours && <th scope="col">Connected to</th>}
               {!noRates && <>
                 <th scope="col" className="num">Receive</th>
@@ -630,8 +654,8 @@ function PortTable({ ports, swconfig, filter, onFilter, selected, highlighted, o
                   {port.wan && <small>WAN</small>}
                   {port.upstream && <small>Towards the internet</small>}
                   {port.bridge && <small>{port.bridge}</small>}
-                  {selected === port.key && !noRates && (
-                    <button type="button" className="ports-view-traffic" onClick={onViewTraffic}>View traffic</button>
+                  {selected === port.key && (
+                    <button type="button" className="ports-view-traffic" onClick={onViewTraffic}>View history</button>
                   )}
                 </th>
                 <td data-label="State">
@@ -641,6 +665,9 @@ function PortTable({ ports, swconfig, filter, onFilter, selected, highlighted, o
                   {port.link !== 'unknown' && port.link_reason && <small>{port.link_reason}</small>}
                   {port.stp_state && <small>Spanning tree: {port.stp_state}</small>}
                 </td>
+                {/* A port with no link has no speed or duplex: the desktop cells stay blank, and a card leaves the lines out. */}
+                <td data-label="Speed" className="ports-speed" data-empty={!speedApplies(port) || undefined}>{speedCell(port, 'speed')}</td>
+                <td data-label="Duplex" data-empty={!speedApplies(port) || undefined}>{speedCell(port, 'duplex')}</td>
                 {!noNeighbours && <td data-label="Connected to"><ConnectedTo port={port} /></td>}
                 {!noRates && <>
                   <td data-label="Receive" data-rate className="num">{portRate(port.rx_rate, port)}</td>
@@ -654,6 +681,28 @@ function PortTable({ ports, swconfig, filter, onFilter, selected, highlighted, o
       </div>
     </div>
   )
+}
+
+/** Speed and duplex belong to a link that is up or whose state is not known; a port with no link has neither. */
+function speedApplies(port: SwitchPort) {
+  return port.link === 'up' || port.link === 'unknown'
+}
+
+/** A table cell for a port's speed or duplex: the reading, or "Unknown" with that field's own reason when the reading
+ *  lacked it or the link itself is not known; nothing for a port with no link. */
+function speedCell(port: SwitchPort, which: 'speed' | 'duplex') {
+  if (port.link === 'unknown') {
+    return <Unknown label="Unknown" why={`The link state is unknown, so its ${which} is too. ${port.link_reason ?? ''}`.trim()} />
+  }
+  if (port.link !== 'up') return null
+  if (which === 'speed') {
+    return port.speed_mbps != null ? linkSpeed(port.speed_mbps)
+      : <Unknown label="Unknown" why={port.speed_reason || 'The router reported a link but not its speed.'} />
+  }
+  if (port.duplex) return port.duplex === 'half' ? 'Half' : 'Full'
+  // speed_reason speaks of the duplex only when the speed was given; otherwise it is the speed's reason.
+  const why = port.speed_mbps != null && port.speed_reason ? port.speed_reason : 'The router reported a link but not its duplex.'
+  return <Unknown label="Unknown" why={why} />
 }
 
 function portRate(value: number | null, port: SwitchPort) {
@@ -711,26 +760,178 @@ function PortTrend({ port }: { port: SwitchPort }) {
   )
 }
 
-/** The selected port's 24 h receive and transmit, under the table. */
-function PortChart({ port, ref }: { port: SwitchPort; ref?: Ref<HTMLElement> }) {
-  const to = Math.floor(Date.now() / 1000)
-  const window: [number, number] = [to - 86_400, to]
-  const points = (direction: 'rx' | 'tx') => alignChartPoints(
-    port.trend.filter((pt) => pt[direction] != null).map((pt) => ({ ts: pt.ts, avg: pt[direction]!, min: pt[direction]!, max: pt[direction]!, cnt: 1 })),
-    window, '5m')
-  const plot = (direction: 'rx' | 'tx', word: string) => (
-    <TimeChart points={points(direction)} label={`${port.name} ${word.toLowerCase()}`} format={(v) => rate(v, 'B/s')}
-      height={140} floor="zero" window={window} note={`${word} · 5-minute averages`}
-      summary={`${port.name} ${word.toLowerCase()} over the last 24 hours, as 5-minute averages.`} />
-  )
+type PortRangeID = '6h' | '24h' | '7d' | '30d'
+/** The Insights ranges (Statistics), so a port's history reads over the same spans as everything else's. */
+const PORT_RANGES = [
+  { id: '6h', short: '6 h', label: '6 hours', seconds: 6 * 60 * 60 },
+  { id: '24h', short: '24 h', label: '24 hours', seconds: 24 * 60 * 60 },
+  { id: '7d', short: '7 d', label: '7 days', seconds: 7 * 24 * 60 * 60 },
+  { id: '30d', short: '30 d', label: '30 days', seconds: 30 * 24 * 60 * 60 },
+] as const satisfies readonly (RangeOption<PortRangeID> & { seconds: number })[]
+
+/** The stored history is reread this often while the chart is open. */
+const HISTORY_REFRESH_MS = 5 * 60_000
+
+type HistoryID = 'carrier' | 'speed' | 'rx_errors' | 'tx_errors' | 'rx' | 'tx'
+/** Each chart's name in the history section's one spoken status. */
+const HISTORY_TITLES: Record<HistoryID, string> = {
+  carrier: 'link', speed: 'speed', rx_errors: 'receive errors', tx_errors: 'transmit errors', rx: 'receive rate', tx: 'transmit rate',
+}
+interface HistoryQuery { id: HistoryID; kind: string; key: string }
+/** One answer for a port and range. `retained` are the series whose latest read failed and whose earlier answer for
+ *  the same port and range is still shown; `failed` are those with nothing to show. */
+interface HistoryLoad {
+  source: string; series: Partial<Record<HistoryID, { series: Series; window: [number, number] }>>; failed: HistoryID[]; retained: HistoryID[]
+}
+
+/**
+ * The selected port's stored history under the table, over an Insights range: whether it had link, its speed, its
+ * receive and transmit errors and (DSA) its traffic. swconfig gives no counters, so a swconfig port has the first two.
+ * 7 and 30 days read hourly points, which a chart this narrow can draw.
+ */
+function PortChart({ deviceID, port, swconfig, ref }: { deviceID: number; port: SwitchPort; swconfig: boolean; ref?: Ref<HTMLElement> }) {
+  const [range, setRange] = useState<PortRangeID>('24h')
+  const [revision, setRevision] = useState(0)
+  const [loaded, setLoaded] = useState<HistoryLoad | null>(null)
+  const queries = useMemo<HistoryQuery[]>(() => {
+    const out: HistoryQuery[] = [
+      { id: 'carrier', kind: 'port_carrier', key: port.key },
+      { id: 'speed', kind: 'port_speed_mbps', key: port.key },
+    ]
+    if (!swconfig) {
+      out.push({ id: 'rx_errors', kind: 'port_rx_errors', key: port.key }, { id: 'tx_errors', kind: 'port_tx_errors', key: port.key })
+      if (port.interface) {
+        out.push({ id: 'rx', kind: 'iface_rx_bps', key: port.interface }, { id: 'tx', kind: 'iface_tx_bps', key: port.interface })
+      }
+    }
+    return out
+  }, [port.key, port.interface, swconfig])
+  const source = JSON.stringify([deviceID, range, queries])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => { if (!document.hidden) setRevision((v) => v + 1) }, HISTORY_REFRESH_MS)
+    return () => window.clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    // A newer range, port or refresh owns the answer: an older request still in flight is dropped.
+    let active = true
+    const to = Math.floor(Date.now() / 1000)
+    const from = to - PORT_RANGES.find((r) => r.id === range)!.seconds
+    const hourly = range === '7d' || range === '30d'
+    Promise.allSettled(queries.map((q) => api.stats(q.kind, deviceID, q.key, from, to, hourly))).then((settled) => {
+      if (!active) return
+      setLoaded((previous) => {
+        const earlier = previous?.source === source ? previous : null
+        const next: HistoryLoad = { source, series: {}, failed: [], retained: [] }
+        settled.forEach((result, i) => {
+          const id = queries[i].id
+          if (result.status === 'fulfilled') {
+            next.series[id] = { series: result.value, window: [from, to] }
+          } else if (earlier?.series[id]) {
+            // The earlier answer for this port and range stays, with its own window, said to be the earlier one,
+            // rather than a blank; the other charts keep their new window.
+            next.series[id] = earlier.series[id]
+            next.retained.push(id)
+          } else {
+            next.failed.push(id)
+          }
+        })
+        return next
+      })
+    })
+    return () => { active = false }
+  }, [source, queries, deviceID, range, revision])
+
+  const current = loaded?.source === source ? loaded : null
+  const option = PORT_RANGES.find((r) => r.id === range)!
+  const retry = <Button onClick={() => setRevision((v) => v + 1)}>Retry</Button>
+  // One sentence for the whole port only when every read answered: a refresh that failed, even over an earlier empty
+  // answer, keeps its own chart's failure note and Retry.
+  const nothingStored = current != null && current.failed.length === 0 && current.retained.length === 0 &&
+    queries.every((q) => (current.series[q.id]?.series.points.length ?? 0) === 0)
+  const chart = (id: HistoryID, title: string, opts: {
+    format: (v: number, step?: number) => string
+    value?: (p: Point) => number
+    ceiling?: number
+    band?: string
+    empty: string
+  }) => {
+    if (!queries.some((q) => q.id === id)) return null
+    let body
+    if (!current) {
+      body = <p className="ports-note" role="status">Loading…</p>
+    } else if (current.failed.includes(id)) {
+      body = <p className="ports-note">This chart could not be read from the controller. {retry}</p>
+    } else {
+      const { series, window: win } = current.series[id] ?? { series: undefined, window: undefined }
+      const resolution = series?.resolution ?? '5m'
+      const step = resolution === '1h' ? 'hourly' : '5-minute'
+      const raw = series?.points ?? []
+      const mapped = opts.value
+        ? raw.map((p) => { const v = opts.value!(p); return { ...p, avg: v, min: v, max: v } })
+        : raw
+      const plotted = win ? alignChartPoints(mapped, win, resolution) : []
+      // The summary says what the chart draws, so a reading outside the drawn window is in neither.
+      const drawn = plotted.filter((p): p is TimeChartPoint & { avg: number; min: number; max: number } =>
+        p.avg != null && p.min != null && p.max != null)
+      const last = drawn.at(-1)
+      const what = `${port.name} ${title.toLowerCase()}`
+      body = (
+        <>
+          {current.retained.includes(id) && win && (
+            <p className="ports-note">
+              The latest read of this chart failed; this is the one read at {dateTime(win[1])}. {retry}
+            </p>
+          )}
+          {drawn.length === 0 ? <p className="ports-note">{opts.empty}</p> : (
+            <TimeChart points={plotted} label={what}
+              format={opts.format} height={120} floor="zero" ceiling={opts.ceiling} window={win}
+              note={[`${step} points`, opts.band].filter(Boolean).join(' · ')} emptyNote={opts.empty}
+              // A point is a bucket, not one reading: the summary names the bucket it stands for.
+              summary={last && `${what} over the last ${option.label}, ${step} points: latest ${opts.format(last.avg)} in ` +
+                `the ${resolution === '1h' ? 'hour' : '5 minutes'} from ${dateTime(last.ts)}; lowest ` +
+                `${opts.format(Math.min(...drawn.map((p) => p.min)))}, highest ${opts.format(Math.max(...drawn.map((p) => p.max)))}.`} />
+          )}
+        </>
+      )
+    }
+    return (
+      <div className="ports-history-cell" key={id}>
+        <h4 className="ports-chart-title">{title}</h4>
+        {body}
+      </div>
+    )
+  }
+  const historyStatus = !current ? '' : (() => {
+    const titles = (ids: HistoryID[]) => ids.map((id) => HISTORY_TITLES[id]).join(', ')
+    const parts = []
+    if (current.failed.length) parts.push(`Could not be read: ${titles(current.failed)}.`)
+    if (current.retained.length) parts.push(`Latest read failed, earlier one shown: ${titles(current.retained)}.`)
+    return parts.join(' ')
+  })()
+  // avg times cnt gives back the bucket's whole count, less floating-point noise ((29 / 7) * 7 is 29.000000000000004).
+  const errorsPerBucket = (p: Point) => Math.round(p.avg * p.cnt)
+  // Error counts are whole numbers: an axis tick between two of them is left unlabelled.
+  const wholeErrors = (v: number) => Number.isInteger(v) ? decimal(v) : ''
+  const errorsEmpty = 'No error count was recorded in this range. A count is the increase since the port\u2019s ' +
+    'previous reading, so a first reading, one after a counter reset or a restart, or one more than ten minutes ' +
+    'after the last gives none.'
+  // A count lands in the bucket where it was read and covers the time since the reading before (at most ten minutes).
+  const errorsTitle = (dir: string) => `${dir} errors read per ${range === '7d' || range === '30d' ? 'hour' : '5 minutes'}`
+  const errorsBand = 'each point totals the increases read in it; one increase can cover up to 10 minutes'
   return (
-    <section ref={ref} tabIndex={-1} className="ports-chart" aria-label={`${port.name} over 24 hours`}>
-      <h3 className="panel-section-title">{port.name}: last 24 hours</h3>
-      {/* The latest rates, which the narrow card rows leave out. */}
+    <section ref={ref} tabIndex={-1} className="ports-chart" aria-label={`${port.name} history`}>
+      <div className="ports-chart-head">
+        <h3 className="panel-section-title">{port.name}: last {option.label}</h3>
+        <RangeControl label={`${port.name} history range`} options={PORT_RANGES} value={range} onChange={setRange} />
+      </div>
       <p className="ports-note">
-        Latest receive {port.rx_rate != null ? rate(port.rx_rate, 'B/s') : 'unknown'}, transmit{' '}
-        {port.tx_rate != null ? rate(port.tx_rate, 'B/s') : 'unknown'}
-        {port.rx_rate == null || port.tx_rate == null ? `. ${port.rate_reason || 'No rate is recorded for this port.'}` : '.'}
+        {port.link === 'up' ? `Now: link up, ${speedWords(port)}.` : port.link === 'unknown' ? 'Now: unknown.' : `Now: ${LINK_WORD[port.link].toLowerCase()}.`}
+        {!swconfig && <>
+          {' '}Latest receive {port.rx_rate != null ? rate(port.rx_rate, 'B/s') : 'unknown'}, transmit{' '}
+          {port.tx_rate != null ? rate(port.tx_rate, 'B/s') : 'unknown'}
+          {port.rx_rate == null || port.tx_rate == null ? `. ${port.rate_reason || 'No rate is recorded for this port.'}` : '.'}
+        </>}
       </p>
       {(port.rx_bytes != null || port.tx_bytes != null) && (
         <p className="ports-note">
@@ -738,14 +939,32 @@ function PortChart({ port, ref }: { port: SwitchPort; ref?: Ref<HTMLElement> }) 
           sent {port.tx_bytes != null ? volume(port.tx_bytes) : 'not known'}.
         </p>
       )}
-      {port.trend.length > 0 && (
-        <>
-          <h4 className="ports-chart-title">Receive</h4>
-          {plot('rx', 'Receive')}
-          <h4 className="ports-chart-title">Transmit</h4>
-          {plot('tx', 'Transmit')}
-        </>
-      )}
+      {swconfig && <p className="ports-note">A swconfig switch gives no error or traffic counters for a port, so only link and speed are recorded.</p>}
+      {/* One live region, always mounted, so a refresh that fails is announced; the details and Retry stay by each chart. */}
+      <p className="ports-sr-only" role="status">{historyStatus}</p>
+      {nothingStored ? (
+        <p className="ports-note ports-history-empty">
+          Nothing was recorded for {port.name} in the last {option.label}. A reading is stored each time the controller
+          reads the switch&rsquo;s ports, about every five minutes.
+        </p>
+      ) : <>
+        <p className="ports-note">A gap in a line is a time with no reading, not a zero.</p>
+        <div className="ports-history">
+          {chart('carrier', 'Readings with link up (%)', {
+            format: (v) => percent(v), value: (p) => p.avg * 100, ceiling: 100,
+            empty: 'No link reading was recorded in this range.',
+          })}
+          {chart('speed', 'Average reported speed', {
+            // The axis's zero is no speed anyone negotiated; it reads in the chart's own unit rather than "0 bps".
+            format: (v) => v === 0 ? '0 Mbps' : linkSpeed(v), band: 'band: lowest to highest',
+            empty: 'No speed was recorded in this range. One is stored only beside a reading of link that carried a speed.',
+          })}
+          {chart('rx_errors', errorsTitle('Receive'), { format: wholeErrors, value: errorsPerBucket, band: errorsBand, empty: errorsEmpty })}
+          {chart('tx_errors', errorsTitle('Transmit'), { format: wholeErrors, value: errorsPerBucket, band: errorsBand, empty: errorsEmpty })}
+          {chart('rx', 'Average receive rate', { format: (v) => rate(v, 'B/s'), band: 'band: lowest to highest', empty: 'No receive rate was recorded in this range.' })}
+          {chart('tx', 'Average transmit rate', { format: (v) => rate(v, 'B/s'), band: 'band: lowest to highest', empty: 'No transmit rate was recorded in this range.' })}
+        </div>
+      </>}
     </section>
   )
 }

@@ -58,7 +58,7 @@ func TestFinalFlushPersistsCompletedBucketsWithoutWritingCurrentPartial(t *testi
 	m.tick(ctx, true)
 
 	got, err := db.QuerySeries(ctx, deviceID, string(KindLoad1), "",
-		base.Add(-5*time.Minute), base.Add(5*time.Minute))
+		base.Add(-5*time.Minute), base.Add(5*time.Minute), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestFinalFlushPersistsCompletedBucketsWithoutWritingCurrentPartial(t *testi
 	m.Now = func() time.Time { return base.Add(4 * time.Minute) }
 	m.tick(ctx, true)
 	got, err = db.QuerySeries(ctx, deviceID, string(KindLoad1), "",
-		base.Add(-5*time.Minute), base.Add(5*time.Minute))
+		base.Add(-5*time.Minute), base.Add(5*time.Minute), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestFinalFlushPersistsCompletedBucketsWithoutWritingCurrentPartial(t *testi
 	m.Now = func() time.Time { return base.Add(5 * time.Minute) }
 	m.Tick(ctx)
 	got, err = db.QuerySeries(ctx, deviceID, string(KindLoad1), "",
-		base.Add(-5*time.Minute), base.Add(10*time.Minute))
+		base.Add(-5*time.Minute), base.Add(10*time.Minute), false)
 	if err != nil {
 		t.Fatal(err)
 	}

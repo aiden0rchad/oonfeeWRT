@@ -921,6 +921,48 @@ func TestStatsValidatesItsInput(t *testing.T) {
 	}
 }
 
+// An hourly answer ends at the last hour completed by to: a historical request
+// ending at 12:05 does not get the 12:00-13:00 hour, which holds readings from
+// after it.
+func TestStatsHourlyStopsAtTheLastCompletedHour(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	dev := h.seedDevice("ap1", true, nil)
+	ctx := context.Background()
+	hour := time.Now().Truncate(time.Hour).Add(-5 * time.Hour)
+	var rows []store.RollupRow
+	for ts := hour.Unix(); ts < hour.Add(2*time.Hour).Unix(); ts += 300 {
+		rows = append(rows, store.RollupRow{DeviceID: dev.ID, Kind: "sys_load1", TS: ts, Avg: 1, Min: 1, Max: 1, Cnt: 1})
+	}
+	if err := h.db.WriteRollups(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.FoldHourly(ctx, hour.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		to   time.Time
+		want []int64
+	}{
+		{hour.Add(time.Hour + 5*time.Minute), []int64{hour.Unix()}},
+		{hour.Add(2 * time.Hour), []int64{hour.Unix(), hour.Add(time.Hour).Unix()}},
+	} {
+		w := h.do(http.MethodGet, fmt.Sprintf("/api/v1/stats/sys_load1?device_id=%d&from=%d&to=%d&resolution=1h",
+			dev.ID, hour.Add(-time.Hour).Unix(), tc.to.Unix()), nil)
+		var got store.Series
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("stats: %d %s", w.Code, w.Body.String())
+		}
+		var ts []int64
+		for _, p := range got.Points {
+			ts = append(ts, p.TS)
+		}
+		if got.Res != "1h" || fmt.Sprint(ts) != fmt.Sprint(tc.want) {
+			t.Errorf("to %v: %s hours %v, want 1h hours %v", tc.to, got.Res, ts, tc.want)
+		}
+	}
+}
+
 // A browser tab that closes does not run cleanup, so focus must expire on its
 // own — a leaked focus means a router polled every five seconds forever.
 func TestFocusIsTimeBounded(t *testing.T) {

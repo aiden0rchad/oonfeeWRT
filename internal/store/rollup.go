@@ -713,13 +713,21 @@ type Series struct {
 // Resolution is chosen from the range rather than requested: a caller asking for
 // 5-minute points over a year wants a year of data, not 105,000 points it will
 // immediately throw away. The threshold is where 5-minute retention ends, so the
-// answer is also the only one that can be complete.
+// answer is also the only one that can be complete. hourly asks for hourly
+// points over a shorter range too (a chart too narrow for 2,016 points); it
+// never asks for finer points than the range allows, and it returns only
+// hours that end by to, as the chart draws only completed buckets: an hour
+// past a historical cutoff would carry readings from after it.
 func (db *DB) QuerySeries(ctx context.Context, deviceID int64, kind, key string,
-	from, to time.Time) (*Series, error) {
+	from, to time.Time, hourly bool) (*Series, error) {
 
 	table, res := "rollup_5m", "5m"
-	if time.Since(from) > 14*24*time.Hour || to.Sub(from) > 7*24*time.Hour {
+	if hourly || time.Since(from) > 14*24*time.Hour || to.Sub(from) > 7*24*time.Hour {
 		table, res = "rollup_1h", "1h"
+	}
+	end := to.Unix() // exclusive bound on r.ts
+	if hourly {
+		end = to.Unix() - 3600 + 1 // r.ts + 3600 <= to
 	}
 	out := &Series{DeviceID: deviceID, Kind: kind, Key: key, Res: res, Points: []Point{}}
 
@@ -727,7 +735,7 @@ func (db *DB) QuerySeries(ctx context.Context, deviceID int64, kind, key string,
 SELECT r.ts, r.avg, r.min, r.max, r.cnt
   FROM `+table+` r JOIN series s ON s.id = r.series_id
  WHERE s.device_id=? AND s.kind=? AND s.key=? AND r.ts >= ? AND r.ts < ?
- ORDER BY r.ts`, deviceID, kind, key, from.Unix(), to.Unix())
+ ORDER BY r.ts`, deviceID, kind, key, from.Unix(), end)
 	if err != nil {
 		return nil, fmt.Errorf("store: query series %s/%s: %w", kind, key, err)
 	}

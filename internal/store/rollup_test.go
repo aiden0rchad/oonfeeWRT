@@ -66,7 +66,7 @@ func TestWriteRollupsCreatesSeriesOnce(t *testing.T) {
 	}
 
 	got, err := db.QuerySeries(ctx, 1, "iface_rx_bps", "eth0",
-		time.Unix(base, 0), time.Unix(base+3600, 0))
+		time.Unix(base, 0), time.Unix(base+3600, 0), false)
 	if err != nil {
 		t.Fatalf("QuerySeries: %v", err)
 	}
@@ -351,7 +351,7 @@ func TestWriteRollupsIsIdempotent(t *testing.T) {
 		}
 	}
 	got, err := db.QuerySeries(ctx, 1, "sys_load1", "",
-		time.Unix(base, 0), time.Unix(base+3600, 0))
+		time.Unix(base, 0), time.Unix(base+3600, 0), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -886,18 +886,20 @@ func TestQuerySeriesChoosesResolutionFromTheRange(t *testing.T) {
 	now := time.Now()
 
 	for _, tc := range []struct {
-		name string
-		from time.Time
-		to   time.Time
-		want string
+		name   string
+		from   time.Time
+		to     time.Time
+		hourly bool
+		want   string
 	}{
-		{"last hour", now.Add(-time.Hour), now, "5m"},
-		{"last day", now.Add(-24 * time.Hour), now, "5m"},
-		{"last month", now.Add(-30 * 24 * time.Hour), now, "1h"},
-		{"a long window inside retention", now.Add(-10 * 24 * time.Hour), now, "1h"},
+		{"last hour", now.Add(-time.Hour), now, false, "5m"},
+		{"last day", now.Add(-24 * time.Hour), now, false, "5m"},
+		{"last week asked hourly", now.Add(-7 * 24 * time.Hour), now, true, "1h"},
+		{"last month", now.Add(-30 * 24 * time.Hour), now, false, "1h"},
+		{"a long window inside retention", now.Add(-10 * 24 * time.Hour), now, false, "1h"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := db.QuerySeries(ctx, 1, "sys_load1", "", tc.from, tc.to)
+			got, err := db.QuerySeries(ctx, 1, "sys_load1", "", tc.from, tc.to, tc.hourly)
 			if err != nil {
 				t.Fatalf("QuerySeries: %v", err)
 			}
@@ -984,7 +986,7 @@ func TestPruneCollectsRollupsOfDeletedDevices(t *testing.T) {
 	}
 	// The surviving device kept its data.
 	got, err := db.QuerySeries(ctx, 2, "sys_load1", "",
-		time.Unix(base-60, 0), time.Unix(base+3600, 0))
+		time.Unix(base-60, 0), time.Unix(base+3600, 0), false)
 	if err != nil {
 		t.Fatal(err)
 	}

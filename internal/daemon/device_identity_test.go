@@ -360,7 +360,7 @@ func TestReplacementRegistrationWaitsForCommittedDeletionPurge(t *testing.T) {
 	maintainer.Now = func() time.Time { return base.Add(2 * telemetry.DefaultWindow) }
 	maintainer.Tick(ctx)
 	series, err := d.Store.QuerySeries(ctx, replacement.ID, string(telemetry.KindLoad1), "",
-		base, base.Add(3*telemetry.DefaultWindow))
+		base, base.Add(3*telemetry.DefaultWindow), false)
 	if err != nil {
 		t.Fatal(err)
 	}

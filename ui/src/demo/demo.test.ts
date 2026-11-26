@@ -101,7 +101,8 @@ describe('isolated demo', () => {
     expect(longer.resolution).toBe('1h')
     expect(longer.points.length).toBeLessThanOrEqual(744)
     await expect(api.stats('iface_rx_bps', 99, 'wan', from, demoSeconds)).rejects.toThrow(/source/)
-    await expect(api.stats('iface_rx_bps', 1, 'other', from, demoSeconds)).rejects.toThrow(/key/)
+    // A known kind with a key never stored answers empty, as the controller does.
+    expect((await api.stats('iface_rx_bps', 1, 'other', from, demoSeconds)).points).toEqual([])
     await expect(api.stats('unknown', 1, '', from, demoSeconds)).rejects.toThrow(/source/)
     for (const [start, end] of [[NaN, demoSeconds], [from, Infinity], [from, from], [demoSeconds - 32 * 86_400, demoSeconds]]) {
       await expect(api.stats('iface_rx_bps', 1, 'wan', start, end)).rejects.toThrow(/ranges/)

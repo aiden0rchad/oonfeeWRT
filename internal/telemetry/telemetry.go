@@ -115,6 +115,24 @@ const (
 	KindSiteWANLatency Kind = "site_wan_latency_ms"
 	KindSiteWANLoss    Kind = "site_wan_loss_pct"
 	KindSiteWANUp      Kind = "site_wan_up"
+
+	// Switch ports (Phase 28b), keyed by the port's key in the ports view
+	// (api.SwitchPort.Key): the interface name on a DSA switch ("lan2"),
+	// "<switch>:<port number>" on a swconfig switch ("switch0:3"). See
+	// ports.go for which reading feeds each and when nothing is recorded.
+	//
+	// port_carrier is 1 for a reading of link, 0 for a reading of none; a
+	// bucket's average is the share of readings with link and its minimum
+	// says whether the link held through every one.
+	KindPortCarrier Kind = "port_carrier"
+	// The receive and transmit error counters' increase since the previous
+	// reading of the same port, a count, never a rate: a bucket's average
+	// times its count is the errors counted in it.
+	KindPortRxErrors Kind = "port_rx_errors"
+	KindPortTxErrors Kind = "port_tx_errors"
+	// The negotiated speed in Mb/s, recorded only beside a reading of link
+	// that carried one.
+	KindPortSpeed Kind = "port_speed_mbps"
 )
 
 // IsRate reports a series derived from a counter difference rather than read
@@ -252,6 +270,15 @@ type Store struct {
 	// device, not per process: one router's slow first poll can finish after
 	// another's outcome has already opened the next window.
 	firstWindow map[int64]int64
+
+	// dsaPorts is, per device, the DSA user port names of the newest answered
+	// getNetworkDevices and when it was read: which of netifd's interfaces are
+	// switch ports on the polls between two port-list reads (ports.go).
+	dsaPorts map[int64]dsaPortList
+	// boardPorts is, per device and switch, the non-CPU port numbers the
+	// newest answered board.json gives: the ports view draws exactly these
+	// for a switch board.json names, so no series is recorded for any other.
+	boardPorts map[int64]map[string]map[int]bool
 }
 
 // New returns an empty Store.
@@ -261,6 +288,8 @@ func New(opts Options) *Store {
 		series:      map[SeriesKey]*ring{},
 		counters:    map[SeriesKey]*counterState{},
 		firstWindow: map[int64]int64{},
+		dsaPorts:    map[int64]dsaPortList{},
+		boardPorts:  map[int64]map[string]map[int]bool{},
 		ratios:      map[SeriesKey]*ratioState{},
 		quality:     map[stationQualityKey]stationQualityState{},
 		reboots:     map[int64]*rebootState{},
@@ -328,6 +357,23 @@ func (s *Store) Len() int {
 	return len(s.series)
 }
 
+// ForgetSwitchPorts drops what a device's port series learned about which
+// ports exist (the DSA port list and board.json's ports) and its port error
+// baselines, as a re-probe does for the ports view: the next answered reads
+// decide again, and a port that returns counts from its own first reading.
+// The series already recorded stay.
+func (s *Store) ForgetSwitchPorts(deviceID int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.dsaPorts, deviceID)
+	delete(s.boardPorts, deviceID)
+	for k := range s.counters {
+		if k.DeviceID == deviceID && (k.Kind == KindPortRxErrors || k.Kind == KindPortTxErrors) {
+			delete(s.counters, k)
+		}
+	}
+}
+
 // ForgetDevice removes every in-memory sample and derivation baseline owned by
 // a device. SQLite may reuse an INTEGER PRIMARY KEY after un-adoption; keeping
 // any state under that number would attach the removed router's history to the
@@ -342,6 +388,8 @@ func (s *Store) ForgetDevice(deviceID int64) {
 	}
 	s.forgetCounters(deviceID)
 	delete(s.reboots, deviceID)
+	delete(s.dsaPorts, deviceID)
+	delete(s.boardPorts, deviceID)
 	// Its evicted polls are forgotten at the next flush, their readings gone.
 }
 

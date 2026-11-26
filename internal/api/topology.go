@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -44,6 +45,20 @@ type topologyEdgeView struct {
 	LastSeen    *int64                   `json:"last_seen,omitempty"`
 	Evidence    []model.TopologyEvidence `json:"evidence"`
 	Ambiguities []string                 `json:"ambiguities"`
+	// ParentPortSpeed is the ports view's reading of the parent's port, on
+	// the current map only, when the parent is a device whose switch ports
+	// the controller reads and parent_port is one of them (a DSA port: a
+	// swconfig port has no interface a link can name). Absent otherwise.
+	ParentPortSpeed *topologyPortSpeed `json:"parent_port_speed,omitempty"`
+}
+
+// topologyPortSpeed is a port's speed as SwitchPort gives it: mbps and duplex
+// only beside a fresh "up" link, otherwise null with the reason.
+type topologyPortSpeed struct {
+	Mbps            *int    `json:"mbps"`
+	Duplex          *string `json:"duplex"`
+	Reason          string  `json:"reason,omitempty"`
+	FreshForSeconds *int64  `json:"fresh_for_seconds,omitempty"`
 }
 
 // topologyPinView is one operator pin as the current map applies it: the drawn
@@ -280,10 +295,59 @@ func (s *Server) writeTopology(w http.ResponseWriter, r *http.Request, at, cover
 		gaps = append(gaps, "topology history is truncated by retention or the 10000-interval response limit")
 	}
 	gaps = uniqueTopologyStrings(gaps)
+	if includeLive {
+		s.addTopologyPortSpeeds(r.Context(), views)
+	}
 	writeJSON(w, http.StatusOK, topologyResponse{
 		At: at, Complete: len(gaps) == 0, Truncated: truncated,
 		Nodes: nodes, Edges: views, LastKnown: lastKnownViews, Gaps: gaps, Pins: pinViews,
 	})
+}
+
+// addTopologyPortSpeeds puts the ports view's speed on each current link
+// whose parent port it reads. It asks the controller's held port reads, one
+// device at a time; nothing reads a router. A device whose ports cannot be
+// reported leaves its links without a speed, which the map shows as nothing
+// rather than a guess.
+func (s *Server) addTopologyPortSpeeds(ctx context.Context, views []topologyEdgeView) {
+	if s.SwitchPorts == nil {
+		return
+	}
+	reports := map[int64]*SwitchPortsResult{}
+	for i := range views {
+		v := &views[i]
+		if v.ParentDeviceID == nil || v.ParentPort == "" {
+			continue
+		}
+		id := *v.ParentDeviceID
+		res, seen := reports[id]
+		if !seen {
+			res, _ = s.SwitchPorts(ctx, id)
+			if res != nil && res.Kind != "dsa" {
+				res = nil
+			}
+			reports[id] = res
+		}
+		if res == nil {
+			continue
+		}
+		for _, p := range res.Ports {
+			if p.Interface != v.ParentPort {
+				continue
+			}
+			speed := &topologyPortSpeed{Mbps: p.SpeedMbps, Duplex: p.Duplex, FreshForSeconds: p.FreshForSeconds}
+			switch p.Link {
+			case "up":
+				speed.Reason = p.SpeedReason
+			case "unknown":
+				speed.Reason = "The port's link state is unknown: " + p.LinkReason
+			default:
+				speed.Reason = "The port reports no link."
+			}
+			v.ParentPortSpeed = speed
+			break
+		}
+	}
 }
 
 func topologyEdgeViewFromModel(edge model.TopologyEdge) topologyEdgeView {

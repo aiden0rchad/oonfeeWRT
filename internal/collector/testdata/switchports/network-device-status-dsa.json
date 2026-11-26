@@ -175,7 +175,7 @@
   "present": true,
   "type": "Network device",
   "up": true,
-  "carrier": false,
+  "carrier": true,
   "auth_status": false,
   "link-advertising": [
    "10baseT-H",
@@ -192,7 +192,7 @@
    "100baseT-F",
    "1000baseT-F"
   ],
-  "speed": "-1F",
+  "speed": "100H",
   "autoneg": true,
   "mtu": 1500,
   "mtu6": 1500,

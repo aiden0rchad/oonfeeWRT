@@ -9,7 +9,7 @@ import { GridPopover } from '../components/gridParts'
 import { useUrlFilters } from '../components/gridHooks'
 import { PanelSection, PropertyPanel, PropList, PropRow, usePanelMode } from '../components/PropertyPanel'
 import { DeviceGlyph } from '../components/DeviceGlyph'
-import { age, dateTimeMs, dbm, decimal } from '../lib/format'
+import { age, dateTimeMs, dbm, decimal, linkSpeed } from '../lib/format'
 import { NARROW_QUERY, useMedia } from '../lib/media'
 import { OpenPanelContext, focusPageHeading } from '../lib/pageHeading'
 import { DeviceDetailPanel, deviceFunctions, deviceGlyph, functionNames } from './Devices'
@@ -316,7 +316,7 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
   const [customFrom, setCustomFrom] = useState('')
   const [customTo, setCustomTo] = useState('')
   const [customRangeError, setCustomRangeError] = useState('')
-  const [loaded, setLoaded] = useState<{ query: string; data: TopologySnapshot; from: number; to: number; receivedAt: number } | null>(null)
+  const [loaded, setLoaded] = useState<{ query: string; data: TopologySnapshot; from: number; to: number; receivedAt: number; receivedMono: number } | null>(null)
   const [failure, setFailure] = useState<{ query: string; message: string } | null>(null)
   const [loadingQuery, setLoadingQuery] = useState<string | null>(null)
   const [historyAt, setHistoryAt] = useState(0)
@@ -344,6 +344,8 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
   const [clientsCut, setClientsCut] = useState(false)
   const [clientsFailed, setClientsFailed] = useState(false)
   const [now, setNow] = useState(() => Date.now())
+  // Seconds on a monotonic clock, as the ports view ages a port reading: a change to the system clock cannot stretch it.
+  const [mono, setMono] = useState(() => performance.now() / 1000)
   const [focusRequest, setFocusRequest] = useState(0)
   const [tableOrder, setTableOrder] = useState<string[]>([])
   const [{ open, view: viewParam }, setQuery] = useUrlFilters({ open: '', view: '' })
@@ -639,7 +641,7 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
       if (request !== generation.current) return null
       const next = normalizeTopologySnapshot(response)
       const loadedFrom = mode === 'current' ? next.at : from
-      setLoaded({ query, data: next, from: loadedFrom, to, receivedAt: Date.now() })
+      setLoaded({ query, data: next, from: loadedFrom, to, receivedAt: Date.now(), receivedMono: performance.now() / 1000 })
       if (mode === 'history') setHistoryAt(Math.max(loadedFrom, to - 1))
       setFailure(null)
       return next
@@ -688,7 +690,7 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
   }, [load, loadClients, refreshLayout, mode])
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 15_000)
+    const timer = window.setInterval(() => { setNow(Date.now()); setMono(performance.now() / 1000) }, 15_000)
     return () => window.clearInterval(timer)
   }, [])
 
@@ -1308,13 +1310,38 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
   const coverageNote = data && data.gaps.length > 0 ? `${plural(data.gaps.length, 'source')} not observed` : 'Coverage incomplete'
   const unplaced = data ? map.unplaced : []
 
+  /**
+   * The parent port's speed as the ports view reads it, for the current map: the speed (with "half duplex" for a
+   * half-duplex link) or "unknown" with why, under the ports view's freshness rule; null when the controller does not
+   * read that port, so the map says nothing rather than "unknown" on every link of a router without a Ports view.
+   */
+  const portSpeedOf = (edges: TopologyEdge[], port: string): { text: string; short: string; why?: string } | null => {
+    if (mode !== 'current' || !bounds || !port) return null
+    const speed = edges.find((edge) => edge.parent_port === port && edge.parent_port_speed)?.parent_port_speed
+    if (!speed) return null
+    const unknown = (why: string) => ({ text: 'unknown', short: 'unknown', why })
+    if (speed.fresh_for_seconds == null || mono - bounds.receivedMono > speed.fresh_for_seconds) {
+      // A reading that was fresh says only that it is too old; one already unknown keeps its own reason.
+      const old = 'The port\u2019s last reading is too old to rely on.'
+      return unknown(speed.mbps != null || !speed.reason ? old : speed.reason)
+    }
+    if (speed.mbps == null) return unknown(speed.reason || 'The router did not report this port\u2019s speed.')
+    const half = speed.duplex === 'half'
+    return {
+      text: `${linkSpeed(speed.mbps)}${half ? ' half duplex' : ''}`, short: `${linkSpeed(speed.mbps)}${half ? ' half' : ''}`,
+      why: speed.duplex ? undefined : speed.reason,
+    }
+  }
+
   const linkLabelOf = (link: MapLink) => {
     // An open group's clients hang from the group in the drawing, but their link is to the group's parent.
     let parent = map.nodes.get(link.parent)
     if (parent?.kind === 'clients' && parent.parent) parent = map.nodes.get(parent.parent)
     const name = parent?.node ? subjectOf(parent.node).name : ''
+    const speed = portSpeedOf(link.edges, link.port)
     return [
-      `linked to ${name}`, link.port && `on ${link.port}`, confidenceWords[link.confidence].toLowerCase(),
+      `linked to ${name}`, link.port && `on ${link.port}`, speed && (speed.text === 'unknown' ? 'speed unknown' : `at ${speed.text}`),
+      confidenceWords[link.confidence].toLowerCase(),
       link.disputed && 'disputed by what the routers report',
     ].filter(Boolean).join(', ')
   }
@@ -1415,6 +1442,7 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
           onClose={close}
           onOrder={setTableOrder}
           disputed={disputedEdges}
+          portSpeedOf={(edge) => portSpeedOf([edge], edge.parent_port ?? '')}
         />
         {/* The table has no "Not currently placed" column, so the list follows it. */}
         {unplacedList}
@@ -1458,6 +1486,10 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
                       style={{ left: link.route.label.x, top: link.route.label.y }} onClick={() => openLink(link)}>
                       {link.wireless && <DeviceGlyph kind="wireless" size={12} />}
                       {link.port && <span>{link.port}</span>}
+                      {(() => {
+                        const speed = portSpeedOf(link.edges, link.port)
+                        return speed && <span className="topology-label-speed">{speed.short}</span>
+                      })()}
                       {link.confidence === 'inferred' && <span className="topology-label-inferred">inferred</span>}
                       {link.confidence === 'ambiguous' && <span className="topology-label-ambiguous">?</span>}
                       {link.confidence === 'pinned' && (
@@ -1749,6 +1781,16 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
           <PanelSection title="Link">
             <PropList>
               <PropRow label="Port">{openEdge.parent_port || <Unknown why={openEdge.confidence === 'pinned' ? 'The pin names no port.' : "The source did not report the parent's port for this link."} />}</PropRow>
+              {(() => {
+                const speed = portSpeedOf([openEdge], openEdge.parent_port ?? '')
+                if (!speed) return null
+                return (
+                  <PropRow label="Port speed">
+                    {speed.text === 'unknown' ? <Unknown why={speed.why ?? 'Not reported.'} /> : speed.text}
+                    {speed.text !== 'unknown' && speed.why && <small className="topology-note"> {speed.why}</small>}
+                  </PropRow>
+                )
+              })()}
               <PropRow label="Medium">
                 <span className="topology-inline">{wireless && <DeviceGlyph kind="wireless" size={12} />}{mediumWords[openEdge.medium]}</span>
               </PropRow>
@@ -2164,7 +2206,7 @@ interface LinkRow {
  * grid draws them as list rows, so this is also the indented list.
  */
 function TopologyTable({
-  mode, nodes, edges, map, visible, showClients, subjectOf, signalOf, complete, openLinkID, docked, onOpen, onFollow, onClose, onOrder, disputed,
+  mode, nodes, edges, map, visible, showClients, subjectOf, signalOf, complete, openLinkID, docked, onOpen, onFollow, onClose, onOrder, disputed, portSpeedOf,
 }: {
   mode: Mode
   nodes: TopologyNode[]
@@ -2183,6 +2225,8 @@ function TopologyTable({
   onOrder: (ids: string[]) => void
   /** Pinned links the routers' current reports contradict. */
   disputed: ReadonlySet<string>
+  /** The parent port's speed as the map labels it (current view only), or null where the controller reads no port. */
+  portSpeedOf: (edge: TopologyEdge) => { text: string; short: string; why?: string } | null
 }) {
   const byID = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes])
   const rows = useMemo(() => {
@@ -2238,6 +2282,14 @@ function TopologyTable({
     },
     { key: 'parent', header: 'Parent', kind: 'text', render: (row) => nameOf(row.edge.parent_id) },
     { key: 'port', header: 'Port', kind: 'text', width: 96, render: (row) => row.edge.parent_port || '—' },
+    ...(mode === 'current' ? [{
+      key: 'speed', header: 'Port speed', kind: 'text' as const, width: 136, priority: 2 as const,
+      render: (row: LinkRow) => {
+        const speed = portSpeedOf(row.edge)
+        if (!speed) return '—'
+        return speed.text === 'unknown' ? <Unknown label="Unknown" why={speed.why ?? 'Not reported.'} /> : speed.text
+      },
+    }] : []),
     {
       key: 'medium', header: 'Medium', kind: 'text', width: 112,
       render: (row) => (
@@ -2282,12 +2334,16 @@ function TopologyTable({
           state: 'evidence',
           facts: [{
             header: 'Connected to',
-            render: (row) => [nameOf(row.edge.parent_id), row.edge.parent_port, radio(row.edge.medium) ? mediumWords[row.edge.medium] : ''].filter(Boolean).join(' · '),
+            render: (row) => {
+              const speed = portSpeedOf(row.edge)
+              const port = row.edge.parent_port && speed ? `${row.edge.parent_port} ${speed.text === 'unknown' ? '(speed unknown)' : speed.short}` : row.edge.parent_port
+              return [nameOf(row.edge.parent_id), port, radio(row.edge.medium) ? mediumWords[row.edge.medium] : ''].filter(Boolean).join(' · ')
+            },
           }],
         }}
         // A row grows to hold its words: a name, a port or "Pinned by operator disputed" is wrapped, never cut.
         rowsWrap={(row) => [
-          row.edge.child_id, row.edge.parent_id, row.edge.parent_port, row.edge.medium, row.edge.confidence,
+          row.edge.child_id, row.edge.parent_id, row.edge.parent_port, row.edge.medium, row.edge.confidence, portSpeedOf(row.edge)?.short,
           disputed.has(String(row.edge.id)), nameOf(row.edge.child_id), nameOf(row.edge.parent_id), row.depth,
         ].join('|')}
         panel={{
