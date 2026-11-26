@@ -507,6 +507,19 @@ CREATE TABLE IF NOT EXISTS device_port_setting (
  PRIMARY KEY (device_id, port_key)
 );
 
+-- The owner's sticky-client threshold (migration v41, Phase 31): the stored
+-- per-AP RSSI below which a client counts as weak (NULL: detection off) and
+-- how long it must stay below. Controller-side only; never sent to a router.
+-- No row means off. Keep in step with schema_v41.go.
+CREATE TABLE IF NOT EXISTS sticky_client_setting (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ rssi_dbm INTEGER CHECK (rssi_dbm IS NULL OR rssi_dbm BETWEEN -95 AND -50),
+ dwell_min INTEGER NOT NULL CHECK (dwell_min BETWEEN 5 AND 240 AND dwell_min%5=0),
+ revision INTEGER NOT NULL CHECK (revision>=1),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
+);
+
 -- ===== explicit RF scans =====
 -- radio_key is the UCI wifi-device section (radio0, radio1, ...), never a
 -- runtime phy/interface. Scans are operator-triggered; no schedule lives here.

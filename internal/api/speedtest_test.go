@@ -85,6 +85,7 @@ func (f *speedFleetSpy) Overhead(int64) (collector.Overhead, bool) {
 }
 func (f *speedFleetSpy) Degraded(int64) ([]collector.Degradation, bool) { f.call(); return nil, false }
 func (f *speedFleetSpy) Broadcasting(int64) ([]collector.AP, bool)      { f.call(); return nil, false }
+func (f *speedFleetSpy) BroadcastingNow(int64) ([]collector.AP, bool)   { f.call(); return nil, false }
 func (f *speedFleetSpy) IfaceSections(int64) (map[string]string, bool)  { f.call(); return nil, false }
 func (f *speedFleetSpy) IfaceModes(int64) (map[string]string, bool)     { f.call(); return nil, false }
 func (f *speedFleetSpy) LiveClients(int64) (int, bool)                  { f.call(); return 0, false }

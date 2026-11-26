@@ -64,6 +64,10 @@ type Fleet interface {
 	// ones this controller does not manage.
 	Broadcasting(deviceID int64) ([]collector.AP, bool)
 
+	// BroadcastingNow is Broadcasting only if the latest finished poll
+	// succeeded and read the BSS inventory; false otherwise.
+	BroadcastingNow(deviceID int64) ([]collector.AP, bool)
+
 	// IfaceSections maps a device's wireless interfaces to the UCI section that
 	// created each. False means no poll has read it — never "none have one".
 	IfaceSections(deviceID int64) (map[string]string, bool)
@@ -545,6 +549,7 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"GET /api/v1/reports/roams", store.RoleViewer, s.handleRoamReport},
 		{"GET /api/v1/clients", store.RoleViewer, s.handleClients},
 		{"GET /api/v1/clients/{mac}/observability", store.RoleViewer, s.handleClientObservability},
+		{"GET /api/v1/clients/signal", store.RoleViewer, s.handleSignalMatrix},
 		{"GET /api/v1/events", store.RoleViewer, s.handleEvents},
 		{"GET /api/v1/events/{id}", store.RoleViewer, s.handleEventDetail},
 		{"GET /api/v1/topology", store.RoleViewer, s.handleTopology},
@@ -620,6 +625,7 @@ func (s *Server) reauthenticatedRoutes() []protectedRoute {
 		{"DELETE /api/v1/integrations/adguard", store.RoleOwner, s.handleDeleteAdGuard},
 		{"PUT /api/v1/integrations/adguard/history", store.RoleOwner, s.handleSetAdGuardHistory},
 		{"PUT /api/v1/speedtests/provider", store.RoleOwner, s.handleSetSpeedTestProvider},
+		{"PUT /api/v1/clients/sticky-threshold", store.RoleOwner, s.handleSetStickyThreshold},
 		{"PUT /api/v1/alerts/private-ntfy", store.RoleOwner, s.handleSetPrivateNtfy},
 		{"POST /api/v1/accounts", store.RoleOwner, s.handleCreateAccount},
 		{"PATCH /api/v1/accounts/{id}/role", store.RoleOwner, s.handleSetAccountRole},

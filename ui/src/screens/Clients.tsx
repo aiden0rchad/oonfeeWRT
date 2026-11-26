@@ -12,6 +12,8 @@ import { evidenceSentence, evidenceShort, likely, typeOption, whyUnknownType } f
 import { Age, Quantity } from '../components/Quantity'
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { ClientObservability } from './ClientObservability'
+import { StickyCell, StickyEvidence, useSignalMatrix } from './SignalMatrix'
+import type { StickyView } from '../lib/api'
 import { ClientPolicyForm } from './ClientPolicyForm'
 import { ClientOfflineAlert } from './ClientOfflineAlert'
 import type { AlertFeed } from './ClientOfflineAlert'
@@ -105,6 +107,16 @@ export function Clients({
   // does not change on that timescale.
   const [devices, setDevices] = useState<Device[]>([])
   const pageRef = useRef<HTMLDivElement>(null)
+  // Phase 31: the sticky verdicts, read from stored signals; reads no router. A failure keeps the column out rather
+  // than over the client list, and the panel says the inference could not be read.
+  const signal = useSignalMatrix()
+  const stickyOf = (mac: string): StickyView | undefined | null => {
+    // A failed refresh withholds every verdict rather than keep an undated one: the panel says it could not be read.
+    if (signal.err) return undefined
+    if (!signal.matrix) return null
+    return signal.matrix.clients.find((c) => c.mac === mac.toLowerCase())?.sticky ?? null
+  }
+  const stickyOn = signal.matrix?.setting.rssi_dbm != null
 
   // The open client. The URL holds its MAC; `subject` holds its last known
   // record, so a client that drops off the loaded page (it went offline, a
@@ -458,6 +470,21 @@ export function Clients({
       render: (c) => c.first_seen == null ? <Unknown why={WHY.firstSeen} /> : <Age seconds={c.first_seen} />,
       sortBy: (c) => c.first_seen ?? 0,
     },
+    ...(stickyOn ? [{
+      key: 'sticky',
+      header: 'Sticky (inferred)',
+      width: 172,
+      priority: 2 as const,
+      render: (c: Client) => {
+        if (!c.online) return null
+        const v = stickyOf(c.mac)
+        return v === null ? <Unknown label="Not judged" why="No access point reported this client, so it is not judged." /> : <StickyCell view={v} />
+      },
+      sortBy: (c: Client) => {
+        const s = stickyOf(c.mac)?.state
+        return s === 'sticky' ? 0 : s === 'weak_no_alternative' ? 1 : s === 'weak_short' ? 2 : 3
+      },
+    } satisfies Column<Client>] : []),
   ]
 
   return (
@@ -514,7 +541,18 @@ export function Clients({
           onPrevious: offset > 0 ? () => setOffset(Math.max(0, offset - limit)) : undefined,
           onNext: offset + limit < page.total ? () => setOffset(offset + limit) : undefined,
         } : undefined}
-        list={{ state: { header: 'State', render: (c) => <Presence online={c.online} /> }, facts: ['ip', 'signal'] }}
+        list={{
+          state: { header: 'State', render: (c) => <Presence online={c.online} /> },
+          // DataGrid draws two facts; on a flagged row the signal and the flag take a third, full-width line (the row
+          // grows: rowsWrap), so the flag is never clipped. The other verdicts stay in the panel.
+          facts: ['ip', stickyOn ? { header: 'Signal', render: (c: Client) => {
+            const v = c.online ? stickyOf(c.mac) : null
+            return v?.state === 'sticky'
+              ? <span className="sticky-fact"><SignalValue client={c} /> · <StickyCell view={v} /></span>
+              : <SignalValue client={c} />
+          } } : 'signal'],
+        }}
+        rowsWrap={stickyOn ? (c) => String(c.online && stickyOf(c.mac)?.state === 'sticky') : undefined}
         empty="No clients seen yet. The inventory is built from the baseline poll, so it fills in within a minute of a device coming online."
         panel={{
           key: listed?.mac ?? null,
@@ -554,6 +592,7 @@ export function Clients({
           focusRequest={focusRequest}
           onClose={close}
           owner={owner}
+          sticky={stickyOf(openMAC)}
           onOpenAlertRule={onOpenAlertRule}
           onShowOnTopology={onShowOnTopology}
           alertFeed={alertFeed}
@@ -747,7 +786,7 @@ function Presence({ online }: { online: boolean }) {
  */
 function ClientPanel({
   mac, client, missing, lookupFailed, live = 'current', onRetryLookup, apName, tab, onTab, wide, onWide, onPrevious, onNext, onPinned, focusRow, focusRequest,
-  onClose, onSaved, onReviewChanges, owner, onOpenAlertRule, onShowOnTopology, alertFeed,
+  onClose, onSaved, onReviewChanges, owner, onOpenAlertRule, onShowOnTopology, alertFeed, sticky,
 }: {
   mac: string
   client: Client | null
@@ -774,6 +813,8 @@ function ClientPanel({
   onOpenAlertRule?: (id: number) => void
   onShowOnTopology?: (mac: string) => void
   alertFeed: AlertFeed | null
+  /** The client's inferred sticky verdict; undefined when it could not be read, null when there is none to show. */
+  sticky?: StickyView | null
 }) {
   const name = client ? client.name || client.mac : mac
   // The top bar names the open client ("Clients / <name>") and links back, which closes this.
@@ -868,6 +909,7 @@ function ClientPanel({
           </div>
         )}
       </PanelSection>
+      {client.online && <StickyEvidence view={sticky} />}
       <PanelSection title="Identity">
         <PropList>
           <PropRow label="Name">

@@ -723,6 +723,7 @@ func (c *Collector) Broadcasting(deviceID int64) ([]AP, bool) {
 // legitimately empty — a device with its radios off broadcasts nothing — and
 // that is an observation, not a reason to keep yesterday's list.
 func (p *poller) recordAPsLocked(snap Snapshot) {
+	p.apsCurrent = snap.APsFresh
 	if snap.APsFresh {
 		p.aps, p.apsKnown = snap.APs, true
 	}
@@ -745,6 +746,27 @@ func (p *poller) snapshotAPs() ([]AP, bool) {
 	out := make([]AP, len(p.aps))
 	copy(out, p.aps)
 	return out, true
+}
+
+// BroadcastingNow is Broadcasting narrowed to the latest finished poll: the
+// BSSes only if that poll succeeded and read the inventory. A failed poll, or
+// a successful one whose hostapd reads did not all answer, leaves the cached
+// list in place for Broadcasting but makes it no evidence of what is on air
+// now. False means "not read at the latest poll", never "nothing broadcasts".
+func (c *Collector) BroadcastingNow(deviceID int64) ([]AP, bool) {
+	c.mu.Lock()
+	p := c.pollers[deviceID]
+	c.mu.Unlock()
+	if p == nil {
+		return nil, false
+	}
+	p.mu.Lock()
+	current := p.apsCurrent
+	p.mu.Unlock()
+	if !current {
+		return nil, false
+	}
+	return p.snapshotAPs()
 }
 
 // everListedIfaces reports that some poll has successfully read this device's
@@ -1222,6 +1244,9 @@ type poller struct {
 	// "no poll has looked".
 	aps      []AP
 	apsKnown bool
+	// apsCurrent is true while the latest finished poll succeeded and read
+	// the BSS inventory (APsFresh). A failed poll clears it.
+	apsCurrent bool
 	// ifaceModes is each wireless interface's configured mode, cached from
 	// the last decoded getWirelessDevices reply.
 	ifaceModes map[string]string
@@ -1732,6 +1757,7 @@ func (p *poller) fail(ctx context.Context, snap Snapshot) {
 	p.fails++
 	p.polls++
 	p.failures++
+	p.apsCurrent = false
 	n := p.fails
 	// Keep the rpcd token after one hard failure, but stop a healthy keep-alive
 	// socket from pinning the next poll to a stale route or endpoint.

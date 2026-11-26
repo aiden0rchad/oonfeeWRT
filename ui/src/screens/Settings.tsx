@@ -50,6 +50,7 @@ import { Firmware } from './Firmware'
 import { Integrations } from './Integrations'
 import { ControllerUpdates } from './ControllerUpdates'
 import { ApplyFlowProvider, ApplyHost, siteWriteLine, useApplyFlow, useApplyFlowOptional } from './ApplyFlow'
+import { SignalMatrixSection } from './SignalMatrix'
 import './Settings.css'
 
 /** The `?section=` values. `network` is the Site section and the default, so a bare `/settings` still means it. */
@@ -304,6 +305,7 @@ function SettingsView({
               devices={devices}
               initialNetworkSection={initialNetworkSection}
               onInitialNetworkSectionHandled={onInitialNetworkSectionHandled}
+              owner={session?.role === 'owner'}
             />
           : devicesError
             ? <div role="alert"><Banner tone="critical">
@@ -442,11 +444,14 @@ function NetworkSections({
   devices,
   initialNetworkSection,
   onInitialNetworkSectionHandled,
+  owner = false,
 }: {
   tab: SettingsTab
   devices: Device[]
   initialNetworkSection?: 'ipv6' | null
   onInitialNetworkSectionHandled?: () => void
+  /** The Owner alone sets the sticky-client threshold (Phase 31). */
+  owner?: boolean
 }) {
   const flow = useApplyFlow()
   const { stage, setSiteProblems } = flow
@@ -533,7 +538,7 @@ function NetworkSections({
           onPrimaryIPv6Opened={onInitialNetworkSectionHandled}
         />
       )}
-      {tab === 'wireless' && <WirelessSection site={site} devices={devices} readOnly={readOnly} onChanged={modelChanged} />}
+      {tab === 'wireless' && <WirelessSection site={site} devices={devices} readOnly={readOnly} owner={owner} onChanged={modelChanged} />}
       {tab === 'groups' && <GroupsSection site={site} devices={devices} readOnly={readOnly} onChanged={modelChanged} />}
     </div>
   )
@@ -680,11 +685,12 @@ function InternetPlan({ readOnly }: { readOnly: string }) {
 // ---- Wireless ----
 
 function WirelessSection({
-  site, devices, readOnly, onChanged,
+  site, devices, readOnly, owner, onChanged,
 }: {
   site: Site
   devices: Device[]
   readOnly: string
+  owner: boolean
   onChanged: () => Promise<void>
 }) {
   const mode = usePanelMode()
@@ -808,6 +814,8 @@ function WirelessSection({
         open={steeringOpen}
         onOpen={(id) => { setEditing(null); setEditingMesh(null); setSteeringOpen(id) }}
       />
+
+      <SignalMatrixSection owner={owner} />
 
       <Group
         title={`Mesh backhauls · ${site.meshes.length}`}

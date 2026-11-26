@@ -1215,6 +1215,86 @@ export interface WiFiQuality {
   radios: WiFiQualityRadio[]
 }
 
+/** The owner's sticky-client threshold (Phase 31). `rssi_dbm` null: detection off. */
+export interface StickySetting {
+  rssi_dbm: number | null
+  dwell_min: number
+  revision: number
+  changed_at: number | null
+  changed_by: string
+}
+
+export type StickyState =
+  | 'sticky' | 'weak_no_alternative' | 'weak_short' | 'not_weak' | 'no_recent_reading'
+  | 'off' | 'not_associated' | 'ambiguous' | 'incomplete_read' | 'no_neighbour_list' | 'bss_not_listed'
+
+export interface StickyCandidate {
+  bssid: string
+  ssid: string
+  device_id: number | null
+  device_name: string
+  iface: string
+  /** False: in the list, but not verified as another access point of the client's network that broadcasts now. */
+  counted: boolean
+  not_counted_why?: string
+  /** The newest stored reading from an earlier stay on that access point. */
+  reading_dbm: number | null
+  /** Bucket start, Unix ms. */
+  reading_at: number | null
+  reading_why?: string
+  ruled_out: boolean
+}
+
+/** One client's inferred verdict. `inferred` is always true. Times are Unix ms except `neighbour_run_at` (s). */
+export interface StickyView {
+  state: StickyState
+  inferred: boolean
+  reason: string
+  inputs: {
+    device_id: number | null
+    device_name: string
+    iface: string
+    bssid: string
+    ssid: string
+    threshold_dbm: number | null
+    min_dwell_s: number
+    latest_dbm: number | null
+    latest_at: number | null
+    weak_since: number | null
+    dwell_s: number
+    /** The run reaches back to the start of what was read, so it is at least `dwell_s`. */
+    dwell_capped: boolean
+    /** Bucket start (Unix ms) of the newest stored reading on any other access point; the run starts after it. */
+    elsewhere_at: number | null
+    neighbour_run_at: number | null
+    candidates: StickyCandidate[]
+  }
+}
+
+/** What one access point reported about one client. Only APs that reported it have a cell: a missing cell is unknown. */
+export interface SignalCell {
+  device_id: number
+  /** Listed as associated at the AP's last poll (hostapd). `live_partial`: that poll did not read the AP whole. */
+  live: boolean
+  live_dbm: number | null
+  live_partial: boolean
+  /** Newest stored five-minute average (iwinfo, focused polls only). */
+  last_dbm: number | null
+  /** Bucket start, Unix ms. */
+  last_at: number | null
+  buckets: number
+}
+
+export interface SignalMatrix {
+  from: number
+  to: number
+  bucket_s: number
+  setting: StickySetting
+  access_points: { device_id: number; name: string; live_read: boolean }[]
+  clients: { mac: string; cells: SignalCell[]; sticky: StickyView }[]
+  sources: { name: string; used: boolean; covers: string }[]
+}
+
 export interface WiFiQualityResponse {
   generated_at: number
   resolution: string
@@ -2958,6 +3038,13 @@ export const api = {
       `/clients/${encodeURIComponent(mac)}/observability?${q}`,
     )
   },
+  /** The signal matrix and sticky-client inference. Reads no router. */
+  signalMatrix: (signal?: AbortSignal) => get<SignalMatrix>('/clients/signal', { signal }),
+  /** Owner; audited. A stale `revision` is refused with 409 and changes nothing. */
+  setStickyThreshold: (rssiDBm: number | null, dwellMin: number, revision: number) =>
+    request<StickySetting & { changed: boolean }>('/clients/sticky-threshold', {
+      method: 'PUT', body: JSON.stringify({ rssi_dbm: rssiDBm, dwell_min: dwellMin, revision }),
+    }),
   adopt: (req: {
     host: string
     name?: string

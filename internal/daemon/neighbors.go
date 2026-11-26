@@ -300,6 +300,7 @@ func (d *Daemon) DistributeNeighbours(ctx context.Context) (*api.NeighbourResult
 			byDevice[row.DeviceID] = append(byDevice[row.DeviceID], tgt)
 		}
 	}
+	res.Lists = neighbourLists(obs, desired)
 	// Phase one may have outlasted the API token a manual run was made with,
 	// and a push may outlast it too, so each device's push is checked first.
 	// The first refusal stops the run: refused before any push, nothing was
@@ -331,6 +332,31 @@ func (d *Daemon) DistributeNeighbours(ctx context.Context) (*api.NeighbourResult
 		res.Unchanged += row.Unchanged
 	}
 	return res, nil
+}
+
+// neighbourLists keeps what the cycle computed for every BSS it read, for the
+// sticky-client inference. Sorted so two cycles over one fleet compare equal.
+func neighbourLists(obs map[roaming.Target]*bssObservation, desired map[roaming.Target][]roaming.Neighbour) []api.NeighbourList {
+	out := make([]api.NeighbourList, 0, len(desired))
+	for tgt, want := range desired {
+		o := obs[tgt]
+		if o == nil || !o.ok {
+			continue
+		}
+		list := api.NeighbourList{DeviceID: tgt.DeviceID, Iface: tgt.Iface, BSSID: o.own.BSSID, SSID: o.own.SSID,
+			Neighbours: make([]api.NeighbourRef, 0, len(want))}
+		for _, n := range want {
+			list.Neighbours = append(list.Neighbours, api.NeighbourRef{DeviceID: n.DeviceID, Iface: n.Iface, BSSID: n.BSSID, SSID: n.SSID})
+		}
+		out = append(out, list)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].DeviceID != out[j].DeviceID {
+			return out[i].DeviceID < out[j].DeviceID
+		}
+		return out[i].Iface < out[j].Iface
+	})
+	return out
 }
 
 func (d *Daemon) beginNeighbourReconcileOperation() (func(), bool) {

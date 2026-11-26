@@ -1175,6 +1175,12 @@ async function installControllerFixture(
       '/api/v1/devices/trends': { from: 0, to: 0, bucket_ms: 300_000, resolution: '5m', devices: [] },
       ...(options.statistics ? { '/api/v1/devices/1/series': statisticsCatalog } : {}),
       '/api/v1/clients': clientPage,
+      // Sticky-client detection off and no access point: the Clients page reads it and shows no verdict.
+      '/api/v1/clients/signal': {
+        from: 1_787_913_600_000, to: 1_788_000_000_000, bucket_s: 300,
+        setting: { rssi_dbm: null, dwell_min: 30, revision: 0, changed_at: null, changed_by: '' },
+        access_points: [], clients: [], sources: [],
+      },
       '/api/v1/events': {
         events: [{
           ID: 1,

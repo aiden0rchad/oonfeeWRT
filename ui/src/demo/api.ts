@@ -1,5 +1,5 @@
 import type { api as ControllerAPI, AccountSession, Client, ClientObservability, EventPage, SessionInfo } from '../lib/api'
-import { adguardConfig, adguardHistory, alerts, assertRange, catalog, clientReport, clients, controllerUpdate, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, lastNeighbours, meshHealth, mqttSetting, policyMaster, radios, roamingStatus, roamReport, routerReport, series, site, speedTests, steeringStatus, switchPortsReport, topology, uplinkChain, uplinkMedium, wifiQuality } from './fixtures'
+import { adguardConfig, adguardHistory, alerts, assertRange, catalog, clientReport, clients, controllerUpdate, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, lastNeighbours, meshHealth, mqttSetting, policyMaster, radios, roamingStatus, roamReport, routerReport, series, signalMatrix, site, speedTests, steeringStatus, switchPortsReport, topology, uplinkChain, uplinkMedium, wifiQuality } from './fixtures'
 
 export type * from '../lib/api'
 export const onUnauthorized = new Set<() => void>()
@@ -136,6 +136,8 @@ const readers = {
   roamReport: (from: number, to: number, client = '') => reply(roamReport(from, to, client)),
   clients: (q?: Parameters<typeof ControllerAPI.clients>[0]) => reply(clientPage(q)),
   clientObservability: (mac: string, from: number, to: number) => reply(clientObservability(mac, from, to)),
+  // Synthetic stored signals and verdicts; the threshold is shown read-only (its PUT is refused like every write).
+  signalMatrix: (signal?: AbortSignal) => reply(signalMatrix(), signal),
   topology: (at?: number, signal?: AbortSignal) => reply(topology(undefined, at ?? demoNow), signal),
   topologyHistory: (from: number, to: number, signal?: AbortSignal) => { assertRange(from, to, 1000); return reply(topology(from, to, true), signal) },
   topologyLayout: (mode: 'current' | 'history') => reply({ mode, revision: 0, positions: {}, updated_at: 0, updated_by: '' }),

@@ -156,6 +156,14 @@ func (f fleetAdapter) Broadcasting(deviceID int64) ([]collector.AP, bool) {
 	return c.Broadcasting(deviceID)
 }
 
+func (f fleetAdapter) BroadcastingNow(deviceID int64) ([]collector.AP, bool) {
+	c := f.d.collectorRef()
+	if c == nil {
+		return nil, false
+	}
+	return c.BroadcastingNow(deviceID)
+}
+
 func (f fleetAdapter) IfaceSections(deviceID int64) (map[string]string, bool) {
 	c := f.d.collectorRef()
 	if c == nil {

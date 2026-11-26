@@ -1,7 +1,7 @@
 import type {
   Client, ClientReport, ClientReportRow, Dashboard, DashboardAccessPoint, DashboardMetric, Device, DeviceDetail, DeviceTrend, DeviceTrends, DeviceVitals, EventRow, InferredType, PortFault, PortSetting, SwitchPort, SwitchPortsResult,
   NeighbourBSS, NeighbourDevice, NeighbourResult, PolicyCapability, PolicyMaster, PolicyRow, PolicySet, RadioChannelAnalysis, RadioClientCount, RadiosResponse, RadioScanBSS, ReportFigure, RoamPair, RoamReport, RoamRow, RouterReport, Series, Site, SpeedTestCollection,
-  MeshHealthResult, RoamingAP, RoamingFlag, RoamingFlags, RoamingStatusResult, RoamingTally, SteeringNode, SteeringStatusResult, TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
+  MeshHealthResult, RoamingAP, RoamingFlag, RoamingFlags, RoamingStatusResult, RoamingTally, SignalCell, SignalMatrix, StickyCandidate, StickyView, SteeringNode, SteeringStatusResult, TopologyEdge, TopologySnapshot, WiFiQuality, WiFiQualityRadio,
 } from '../lib/api'
 import demoScans from './radioScans.json'
 import type { AlertResponse } from '../lib/alerts'
@@ -1519,4 +1519,103 @@ export const controllerUpdate: ControllerUpdateStatus = {
     // Unix milliseconds, as the controller's update record keeps them.
     last: { id: 'demo-update-1', state: 'completed', from_version: 'v0.8.4+demo', to_tag: 'v0.9.0', started_at: demoNow - 19 * day * 1000,
       finished_at: demoNow - 19 * day * 1000 + 95_000, previous: '/opt/oonfeewrt/bin/oonfeewrt.previous', backup_file: '/var/lib/oonfeewrt/backups/before-v0.9.0.oowrtbak' } },
+}
+
+const minutesText = (s: number) => { const m = Math.floor(s / 60); return m === 1 ? '1 minute' : `${m} minutes` }
+
+/**
+ * The signal matrix and sticky verdicts as GET /clients/signal answers them (Phase 31), with the owner's threshold at
+ * -72 dBm for 20 minutes. As on a real fleet, almost every client is reported by one access point only: hostapd lists
+ * associated stations, so a client is heard elsewhere only by having roamed there in the last day. A handful did. Of the
+ * weak clients, Studio phone 4 and Reception laptop are inferred sticky, Library laptop 2 and Library phone were weak
+ * with nowhere better, the monitor-only Upstairs access point's network has no neighbour list, and the rest were weak
+ * for less than the 20 minutes.
+ */
+export function signalMatrix(): SignalMatrix {
+  const threshold = -72
+  const dwellS = 20 * 60
+  const at = (minutesAgo: number) => demoNow - minutesAgo * 60_000
+  const aps = devices.filter((device) => device.functions?.includes('ap'))
+  const name = (id: number) => devices[id - 1].name
+  const cells = new Map<string, SignalCell[]>()
+  const add = (mac: string, cell: SignalCell) => cells.set(mac, [...(cells.get(mac) ?? []), cell])
+  const live = (id: number, dBm: number | null): SignalCell => ({ device_id: id, live: true, live_dbm: dBm, live_partial: id === 3 || id === GALLERY, last_dbm: dBm, last_at: dBm == null ? null : at(5), buckets: dBm == null ? 0 : 288 })
+  const earlier = (id: number, dBm: number, minutesAgo: number, buckets: number): SignalCell => ({ device_id: id, live: false, live_dbm: null, live_partial: false, last_dbm: dBm, last_at: at(minutesAgo), buckets })
+  clients.forEach((client, index) => {
+    if (client.online && client.device_id != null) {
+      add(client.mac, live(client.device_id, client.association_ambiguous ? null : client.signal ?? null))
+      // One online client in fourteen roamed here from another access point earlier in the day.
+      if (!client.association_ambiguous && frac(index, 9) < .07) {
+        const other = aps[(aps.findIndex((ap) => ap.id === client.device_id) + 1) % aps.length].id
+        add(client.mac, earlier(other, Math.round(-55 - frac(index, 10) * 20), 60 + Math.round(frac(index, 11) * 600), 6 + Math.round(frac(index, 12) * 40)))
+      }
+    } else if (!client.online && placeAP.has(client.mac) && client.last_seen != null && demoSeconds - client.last_seen < day) {
+      add(client.mac, earlier(placeAP.get(client.mac)!, Math.round(-50 - frac(index, 13) * 25), Math.ceil((demoSeconds - client.last_seen) / 300) * 5, 12))
+    }
+  })
+  const byName = (n: string) => clients.find((client) => client.name === n)!
+  const roamed: Array<[client: string, ap: number, dBm: number, minutesAgo: number]> = [
+    ['Studio phone 4', 3, -61, 70], ['Library laptop 2', 7, -79, 40], ['Library laptop 2', 2, -77, 300], ['Library phone', 7, -80, 55],
+    ['Design laptop', 3, -58, 400], ['Design laptop', 6, -66, 900], ['Design laptop', 12, -63, 1200],
+  ]
+  for (const [n, ap, dBm, ago] of roamed) add(byName(n).mac, earlier(ap, dBm, ago, 8))
+
+  const bssOf = (id: number, client: Client) => bssidOf(id, client.group === 'Guests' ? 1 : 0, client.band === '2g' ? 1 : 0)
+  const ssidOf = (client: Client) => client.group === 'Guests' ? 'Studio guests' : 'Studio demo'
+  const reading = (mac: string, id: number) => cells.get(mac)?.find((cell) => cell.device_id === id && !cell.live)
+  const candidate = (client: Client, id: number, noReading = 'this access point stored no signal for the client in the last 24 hours'): StickyCandidate => {
+    const r = reading(client.mac, id)
+    return { bssid: bssOf(id, client), ssid: ssidOf(client), device_id: id, device_name: name(id), iface: client.band === '2g' ? 'phy1-ap0' : 'phy0-ap0', counted: true,
+      reading_dbm: r?.last_dbm ?? null, reading_at: r?.last_at ?? null, ...(r ? {} : { reading_why: noReading }), ruled_out: r?.last_dbm != null && r.last_dbm < threshold }
+  }
+  // The client's own access point's other radio, which the neighbour list names but is not another access point.
+  const ownRadio = (client: Client, id: number): StickyCandidate => ({ bssid: bssOf(id, client).replace(/.$/, client.band === '2g' ? '0' : '1'), ssid: ssidOf(client),
+    device_id: id, device_name: name(id), iface: client.band === '2g' ? 'phy0-ap0' : 'phy1-ap0', counted: false,
+    not_counted_why: 'another radio of the same access point, not another access point', reading_dbm: null, reading_at: null, ruled_out: false })
+  const special: Record<string, { state: StickyView['state']; dwellMin: number; candidates: number[]; why?: string }> = {
+    'Studio phone 4': { state: 'sticky', dwellMin: 45, candidates: [3, LIBRARY] },
+    'Reception laptop': { state: 'sticky', dwellMin: 35, candidates: [GALLERY, WORKSHOP] },
+    'Library laptop 2': { state: 'weak_no_alternative', dwellMin: 60, candidates: [GARDEN, 2] },
+    'Library phone': { state: 'weak_no_alternative', dwellMin: 25, candidates: [GARDEN] },
+    'Annex thermostat': { state: 'bss_not_listed', dwellMin: 90, candidates: [] },
+  }
+  const verdict = (client: Client): StickyView => {
+    const id = client.device_id ?? null
+    const base: StickyView['inputs'] = { device_id: null, device_name: '', iface: '', bssid: '', ssid: '', threshold_dbm: threshold, min_dwell_s: dwellS,
+      latest_dbm: null, latest_at: null, weak_since: null, dwell_s: 0, dwell_capped: false, elsewhere_at: null, neighbour_run_at: lastNeighbours.at, candidates: [] }
+    if (!client.online || id == null) return { state: 'not_associated', inferred: true, inputs: base,
+      reason: 'No access point that answered recently listed this client as associated at its last poll, so it is not judged. No association report is not proof it left.' }
+    if (client.association_ambiguous) return { state: 'ambiguous', inferred: true, inputs: base,
+      reason: 'More than one access point or Wi-Fi network listed this client at the last poll, so there is no single access point to judge it on.' }
+    const upstairs = id === UPSTAIRS
+    const inputs = { ...base, device_id: id, device_name: name(id), iface: client.band === '2g' ? 'phy1-ap0' : 'phy0-ap0',
+      bssid: upstairs ? `02:00:5e:30:0a:0${client.band === '2g' ? 1 : 0}` : bssOf(id, client), ssid: upstairs ? 'Upstairs (configured on the router)' : ssidOf(client),
+      latest_dbm: client.signal ?? null, latest_at: client.signal == null ? null : at(5) }
+    if (client.signal == null) return { state: 'no_recent_reading', inferred: true, inputs,
+      reason: 'No stored signal for this client from its access point in the last two complete five-minute periods, so it is not judged. The signal is stored only while a screen is watching the access point; a gap is unknown, not weak.' }
+    if (client.signal >= threshold) return { state: 'not_weak', inferred: true, inputs, reason: 'Its latest stored signal is at or above the threshold.' }
+    const s = special[client.name] ?? { state: 'weak_short' as const, dwellMin: 5 + (client.signal % 3 === 0 ? 5 : 10), candidates: [] }
+    const elsewhere = cells.get(client.mac)?.filter((cell) => !cell.live && cell.device_id !== id).reduce<number | null>((m, cell) => Math.max(m ?? 0, cell.last_at ?? 0), null) ?? null
+    const weak = { ...inputs, weak_since: at(s.dwellMin), dwell_s: s.dwellMin * 60, elsewhere_at: elsewhere,
+      candidates: [...s.candidates.map((c) => candidate(client, c)), ...(s.state === 'sticky' ? [ownRadio(client, id)] : [])] }
+    const dwell = minutesText(weak.dwell_s)
+    switch (s.state) {
+      case 'sticky': return { state: 'sticky', inferred: true, inputs: weak, reason: `Inferred sticky: below the threshold on ${name(id)} for ${dwell} while the neighbour lists named another access point of ${weak.ssid} on the same band. Whether it would have heard the client better is not measured; a reading shown is from an earlier stay.` }
+      case 'weak_no_alternative': return { state: 'weak_no_alternative', inferred: true, inputs: weak, reason: `Weak for ${dwell}. Each other access point of ${weak.ssid} that could be checked last stored a reading of it below the threshold, from an earlier stay, so no qualifying alternative was observed.` }
+      case 'bss_not_listed': return { state: 'bss_not_listed', inferred: true, inputs: weak, reason: `Weak for ${dwell}, but the last 802.11k neighbour cycle did not read the network this client is on, so there is no list of where it could go.` }
+      default: return { state: 'weak_short', inferred: true, inputs: weak, reason: `Below the threshold for ${dwell} of stored five-minute averages, less than the 20 minutes the threshold asks for.` }
+    }
+  }
+  return {
+    from: demoNow - day * 1000, to: demoNow, bucket_s: 300,
+    setting: { rssi_dbm: threshold, dwell_min: 20, revision: 2, changed_at: demoSeconds - 3 * day, changed_by: 'owner' },
+    access_points: aps.map((ap) => ({ device_id: ap.id, name: ap.name, live_read: ap.id !== 3 && ap.id !== GALLERY })),
+    clients: clients.filter((client) => cells.has(client.mac)).map((client) => ({ mac: client.mac, cells: cells.get(client.mac)!, sticky: verdict(client) }))
+      .sort((a, b) => a.mac.localeCompare(b.mac)),
+    sources: [
+      { name: 'hostapd', used: true, covers: 'On every poll, each access point lists the clients associated to it, with their signal. Shown as "at last poll"; not stored. An access point a client is not associated to sends no report of it.' },
+      { name: 'iwinfo', used: true, covers: 'The stored five-minute signal, and the only input to the sticky verdict\'s time below the threshold. It is read only while a screen is watching that access point, so the stored history has gaps whenever nobody was, and a gap is never counted as weak. Like hostapd, it lists associated clients only.' },
+      { name: 'usteer', used: false, covers: 'The controller reads usteer\'s lists of access points only. Those lists carry no client and no signal, so usteer does not say which access points hear a client. Its per-client lists need access the controller does not have.' },
+    ],
+  }
 }

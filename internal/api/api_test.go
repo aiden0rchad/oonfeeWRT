@@ -41,6 +41,9 @@ type stubFleet struct {
 	// aps is what each device is broadcasting. Nil for a device means no poll
 	// has looked, which the API must report differently from "no BSS".
 	aps map[int64][]collector.AP
+	// apsStale marks devices whose latest poll did not read the inventory:
+	// BroadcastingNow is then false while Broadcasting keeps the old list.
+	apsStale map[int64]bool
 	// sections maps a device's interfaces to their UCI wifi-iface sections.
 	// Absent means no poll has read it, which must not read as "foreign".
 	sections map[int64]map[string]string
@@ -147,6 +150,16 @@ func (f *stubFleet) IfaceSections(id int64) (map[string]string, bool) {
 func (f *stubFleet) Broadcasting(id int64) ([]collector.AP, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	v, ok := f.aps[id]
+	return v, ok
+}
+
+func (f *stubFleet) BroadcastingNow(id int64) ([]collector.AP, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.apsStale[id] {
+		return nil, false
+	}
 	v, ok := f.aps[id]
 	return v, ok
 }
