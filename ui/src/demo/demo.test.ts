@@ -4,7 +4,7 @@ import { api, ApiError } from './api'
 import { isDemo } from './mode'
 import { Live } from './live'
 import { registerControllerApp } from './pwa'
-import { clients, demoMAC, demoNow, demoSeconds, devices, series } from './fixtures'
+import { clients, demoCabling, demoMAC, demoNow, demoSeconds, devices, series, switchPortsReport, topology } from './fixtures'
 
 const request = vi.fn(() => { throw new Error('Network use is forbidden in the isolated demo') })
 beforeEach(() => {
@@ -19,14 +19,49 @@ afterEach(() => {
 })
 
 describe('isolated demo', () => {
-  it('works out its proposed cabling by the controller\'s rules: the faulty cable is listed with no move, and no link but a measured one is judged', async () => {
+  it('works out its cable check by the controller\'s rules: the faulty cable moves only to the free port with exactly its VLANs, and no link but a measured one is judged', async () => {
+    // The plain rack read carries no cable check at all; only the opted-in read does.
+    expect(await api.rack()).not.toHaveProperty('proposals')
     const { proposals } = await api.rackWithProposals()
-    expect(proposals).not.toHaveProperty('proposals')
-    expect(proposals.left_out.map((item) => [item.child_id, item.port, item.why])).toEqual([['device:12', 'lan8', 'site_vlans']])
-    expect(proposals.left_out[0].reasons.join(' ')).toMatch(/half duplex.*firing/)
+    // lan13 is the one other port that reads as free, and it carries exactly lan8's VLANs and untagged VLAN.
+    expect(proposals.moves.map((item) => [item.child_id, item.from_port, item.to_port])).toEqual([['device:12', 'lan8', 'lan13']])
+    expect(proposals.left_out).toEqual([])
+    expect(proposals.moves[0].reasons.join(' ')).toMatch(/half duplex.*firing/)
     expect(proposals.not_considered.map((item) => [item.child_id, item.why]).sort()).toEqual([['device:10', 'inferred'], ['device:11', 'ambiguous']])
     expect(proposals.checked).toBe(2)
     expect(proposals.valid_until).toBeGreaterThan(proposals.at)
+  })
+
+  it('withholds the move when a link named the free-looking port in the last 24 hours', () => {
+    const move = demoCabling().moves[0]
+    const hour = 3_600_000
+    const view = demoCabling({ extraLinks: [{ parent: move.parent_id, child: 'device:99', port: move.to_port, medium: 'wired',
+      confidence: 'inferred', start: demoNow - 5 * hour, end: demoNow - 4 * hour }] })
+    expect(view.moves).toEqual([])
+    expect(view.left_out.map((item) => [item.child_id, item.why])).toEqual([[move.child_id, 'no_free_port']])
+    // An Internet uplink names the child's own port: one on the switch's lan13 in the last day holds it too.
+    const uplink = demoCabling({ extraLinks: [{ parent: 'synthetic:internet', child: move.parent_id, port: move.to_port, medium: 'uplink',
+      confidence: 'measured', start: demoNow - 5 * hour, end: demoNow - 4 * hour }] })
+    expect(uplink.moves).toEqual([])
+  })
+
+  it('gives one free port to one move only, and says which move took it', () => {
+    const base = demoCabling()
+    const move = base.moves[0]
+    // A second faulty measured cable on the same switch, on lan20, from another racked device.
+    const map = topology()
+    const first = map.edges.find((edge) => Number(edge.id) === move.edge_id)!
+    map.edges = [...map.edges, { ...first, id: '9001', child_id: 'device:10', parent_port: 'lan20' }]
+    const ports = (id: number) => {
+      const res = switchPortsReport(id)
+      if (`device:${id}` !== move.parent_id) return res
+      const faulty = res.ports.find((p) => p.interface === move.from_port)!
+      return { ...res, ports: [...res.ports, { ...faulty, key: 'lan20', name: 'lan20', interface: 'lan20' }] }
+    }
+    const view = demoCabling({ map, ports })
+    expect(view.moves.map((item) => [item.from_port, item.to_port])).toEqual([[move.from_port, move.to_port]])
+    expect(view.left_out.map((item) => [item.port, item.why])).toEqual([['lan20', 'no_free_port']])
+    expect(view.left_out[0].detail).toBe(`The eligible port ${move.to_port} is already the suggested destination for the cable on ${move.from_port}.`)
   })
 
   it('supplies populated read-only workspaces without network calls or shared mutable responses', async () => {

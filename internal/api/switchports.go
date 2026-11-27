@@ -99,6 +99,62 @@ type SwitchPort struct {
 	ExpectedSpeedSource string            `json:"expected_speed_source,omitempty"`
 	Transitions         *int              `json:"transitions"`
 	Faults              []PortFault       `json:"faults"`
+
+	// What the cable check (Phases 40 and 41) reads besides the above; not
+	// sent. AdminUp says the current getNetworkDevices read gave IFF_UP=true
+	// (flags.up), the only explicit "switched on" the controller has.
+	// CarrierAt is the last read (netifd status or getNetworkDevices) that
+	// reported carrier on the port since the controller started, Unix
+	// milliseconds (0: none). VLANs is the port's configured VLAN membership
+	// (nil on swconfig).
+	// LastDown says the newest completed five-minute link bucket, within the
+	// last read's freshness, held no link at all; LastDownUntil is when that
+	// bucket stops being fresh, Unix milliseconds.
+	// ReadAt is the read behind the port's known link state, Unix
+	// milliseconds (0 while the link is unknown); LinkFromLuCI says that
+	// read is the getNetworkDevices sample AdminUp comes from, not a newer
+	// netifd status beside an older IFF_UP flag.
+	ReadAt        int64      `json:"-"`
+	LinkFromLuCI  bool       `json:"-"`
+	AdminUp       bool       `json:"-"`
+	CarrierAt     int64      `json:"-"`
+	LastDown      bool       `json:"-"`
+	LastDownUntil int64      `json:"-"`
+	VLANs         *PortVLANs `json:"-"`
+}
+
+// PortVLANs is a port's VLAN membership as netifd is configured to apply it
+// (network.device status: bridge-attributes and bridge-vlans), not a reading
+// of the kernel's VLAN table. Known is false with Reason when it cannot be
+// told; Unfiltered says the bridge filters no VLAN, so each of its ports
+// carries the same traffic; otherwise Members (by ID) and PVID (0: none) are
+// the port's entries.
+type PortVLANs struct {
+	Known      bool       `json:"known"`
+	Reason     string     `json:"reason,omitempty"`
+	Bridge     string     `json:"bridge,omitempty"`
+	Unfiltered bool       `json:"unfiltered"`
+	Members    []PortVLAN `json:"members"`
+	PVID       int        `json:"pvid"`
+	// HeldGen is the holding it was worked out from (SwitchPortsResult's
+	// HeldGen); not sent.
+	HeldGen uint64 `json:"-"`
+}
+
+// PortVLAN is one VLAN a port carries, tagged or untagged.
+type PortVLAN struct {
+	ID     int  `json:"id"`
+	Tagged bool `json:"tagged"`
+}
+
+// SameVLANs says two ports' known configured memberships are the same: the
+// same bridge, and either both unfiltered or exactly the same VLANs, each
+// tagged or untagged alike, with the same PVID.
+func SameVLANs(a, b *PortVLANs) bool {
+	if a == nil || b == nil || !a.Known || !b.Known || a.Bridge == "" || a.Bridge != b.Bridge || a.Unfiltered != b.Unfiltered {
+		return false
+	}
+	return a.Unfiltered || a.PVID == b.PVID && slices.Equal(a.Members, b.Members)
 }
 
 // PortFault is one enabled port rule a port is past now, in words.
@@ -192,13 +248,26 @@ type SwitchPortsResult struct {
 	PortAlertRules []PortAlertRule `json:"port_alert_rules"`
 	AlertsReason   string          `json:"alerts_reason,omitempty"`
 	GhostReason    string          `json:"ghost_reason,omitempty"`
-	// VLANsRead says the port list behind Ports is current, so BridgeVLANs is
-	// a reading; BridgeVLANs names each bridge that read showed a VLAN device
-	// on (such as br-lan.10). The controller reads nothing else about VLANs
-	// per port, so a bridge here may hand two ports different VLANs. Not sent:
-	// the proposed cabling (Phase 40) reads them.
-	VLANsRead   bool            `json:"-"`
-	BridgeVLANs map[string]bool `json:"-"`
+	// FDBCovered names each bridge whose last topology cycle read its whole
+	// forwarding table and could name the port of every address in it (its
+	// showmacs and showstp both answered); FDBOccupied is, by bridge, each
+	// port that same read placed a learned address on; FDBCoveredAt is that
+	// cycle, Unix milliseconds. Not sent: the cable check reads them.
+	FDBCovered   map[string]bool            `json:"-"`
+	FDBOccupied  map[string]map[string]bool `json:"-"`
+	FDBCoveredAt int64                      `json:"-"`
+	// FDBUnmapped says that cycle's read held a learned address on a port
+	// number some bridge could not name, so it may be on any port. Not sent.
+	FDBUnmapped bool `json:"-"`
+	// HeldGen identifies the holding this report was built from: the polls
+	// kept so far. Not sent.
+	HeldGen uint64 `json:"-"`
+	// LLDPSeen is, by local port, each remote MAC the last topology cycle's
+	// successful LLDP read reported; LLDPAt is that cycle, Unix
+	// milliseconds (zero when the last cycle's LLDP read did not succeed).
+	// Not sent: the cable check reads them.
+	LLDPSeen map[string]map[string]bool `json:"-"`
+	LLDPAt   int64                      `json:"-"`
 }
 
 // ErrNoSuchDevice is what a SwitchPorts hook returns for an unknown device.

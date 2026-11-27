@@ -26,12 +26,15 @@ type WireGuardTunnels struct {
 // WireGuardTunnelState says whether a router's tunnels can be drawn: State
 // and Reason as WireGuardPeersResult has them; RoutesReason says why its
 // endpoints and allowed IPs are missing from an otherwise current read
-// (the ACL from before Phase 34, for example), so its peers are not drawn.
+// (the ACL from before Phase 34, for example), so its peers are not drawn;
+// KeysReason says why its interfaces' own public keys are missing (the ACL
+// from before Phase 41), so no other router's peer can be bound to it.
 type WireGuardTunnelState struct {
 	DeviceID     int64  `json:"device_id"`
 	State        string `json:"state"`
 	Reason       string `json:"reason,omitempty"`
 	RoutesReason string `json:"routes_reason,omitempty"`
+	KeysReason   string `json:"keys_reason,omitempty"`
 	ReadAt       *int64 `json:"read_at,omitempty"`
 }
 
@@ -55,10 +58,11 @@ type topologyTunnelView struct {
 	Ambiguities []string                 `json:"ambiguities"`
 }
 
-// topologyTunnels resolves the held reads into tunnel views. A client far
-// end comes from the router's own recently confirmed neighbour entries,
-// never from the inventory (which keeps a client's last address after it
-// stops reporting one, across every router's LAN).
+// topologyTunnels resolves the held reads into tunnel views. A far end is
+// only ever an adopted router, by key; a LAN host's neighbour entry at the
+// endpoint is evidence on an unresolved leaf, taken from the router's own
+// recently confirmed neighbour entries, never from the inventory (which
+// keeps a client's last address after it stops reporting one).
 func (s *Server) topologyTunnels(ctx context.Context, at int64, nodes []topologyNodeView) ([]topologyTunnelView, []WireGuardTunnelState, error) {
 	if s.WireGuardTunnels == nil {
 		return nil, nil, nil

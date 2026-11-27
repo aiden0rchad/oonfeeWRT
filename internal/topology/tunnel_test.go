@@ -40,14 +40,16 @@ func tunnelPeer(key, endpoint string, allowed ...string) TunnelPeer {
 	return p
 }
 
-// sitePair is Office and Branch with a working site-to-site tunnel: every
-// clue present, so Office's peer resolves to Branch.
+// sitePair is Office and Branch with a working site-to-site tunnel: both
+// own keys read and every clue present, so Office's peer resolves to Branch.
 func sitePair() (TunnelDevice, TunnelDevice) {
 	a := tunnelRouter(1, "00:11:22:00:00:01", "Office", "198.51.100.10/24", "10.66.0.1/24",
 		tunnelPeer(keyB, "198.51.100.20:51820", "10.66.0.2/32", "192.168.2.0/24"))
 	b := tunnelRouter(2, "00:11:22:00:00:02", "Branch", "198.51.100.20/24", "10.66.0.2/24",
 		tunnelPeer(keyA, "198.51.100.10:51820", "10.66.0.1/32", "192.168.1.0/24"))
 	b.Addresses[1].Prefix = netip.MustParsePrefix("192.168.2.1/24")
+	a.KeysRead, a.OwnKeys = true, map[string]string{"wg0": keyA}
+	b.KeysRead, b.OwnKeys = true, map[string]string{"wg0": keyB}
 	return a, b
 }
 
@@ -111,9 +113,10 @@ func unresolvedBecause(t *testing.T, name string, link TunnelLink, reason string
 	}
 }
 
-// Two adopted routers with a site-to-site tunnel resolve both ways with all
-// four clues as evidence; any one clue missing leaves an unresolved leaf.
-func TestTunnelBetweenTwoAdoptedRoutersNeedsEveryClue(t *testing.T) {
+// Two adopted routers with a site-to-site tunnel resolve both ways by key,
+// with the endpoint, allowed IP and reverse peer as evidence when they hold.
+// Without the far router's key, nothing else names it.
+func TestTunnelBetweenTwoAdoptedRoutersIsBoundByKey(t *testing.T) {
 	a, b := sitePair()
 	input := TunnelInput{At: readAt, Devices: []TunnelDevice{a, b}}
 	link := onlyTunnel(t, input, 1)
@@ -122,7 +125,7 @@ func TestTunnelBetweenTwoAdoptedRoutersNeedsEveryClue(t *testing.T) {
 		t.Fatalf("Office's tunnel = %+v, want resolved to Branch on wg0", link)
 	}
 	kinds := evidenceKinds(link)
-	for _, want := range []string{EvidenceWireGuardPeer, EvidenceTunnelEndpoint, EvidenceTunnelAllowedIP, EvidenceTunnelReverse} {
+	for _, want := range []string{EvidenceWireGuardPeer, EvidenceTunnelKey, EvidenceTunnelEndpoint, EvidenceTunnelAllowedIP, EvidenceTunnelReverse} {
 		if !kinds[want] {
 			t.Errorf("evidence kinds = %v, missing %s", kinds, want)
 		}
@@ -131,65 +134,100 @@ func TestTunnelBetweenTwoAdoptedRoutersNeedsEveryClue(t *testing.T) {
 		t.Errorf("Branch's tunnel = %+v, want resolved to Office", back)
 	}
 
+	// The key alone binds: the other clues only add evidence.
 	for name, tc := range map[string]struct {
-		change func(a, b *TunnelDevice)
-		reason string
+		change  func(a, b *TunnelDevice)
+		missing string
 	}{
-		"branch not read":      {func(a, b *TunnelDevice) { b.Read = false }, "Branch, whose WireGuard read is not current"},
-		"allowed IP elsewhere": {func(a, b *TunnelDevice) { a.Peers[0].AllowedIPs = a.Peers[0].AllowedIPs[1:] }, "no allowed IP of the peer is exactly"},
-		"no endpoint":          {func(a, b *TunnelDevice) { a.Peers[0].Endpoint = netip.AddrPort{} }, "endpoint is not one of Branch's known addresses"},
-		"branch has no peers":  {func(a, b *TunnelDevice) { b.Peers = nil }, "Branch has no peer pointing back"},
-		"reverse via a wide route": {func(a, b *TunnelDevice) { b.Peers[0].AllowedIPs = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")} },
-			"Branch has no peer pointing back"},
-		"reverse on another interface": {func(a, b *TunnelDevice) { b.Interfaces = []string{"wg0", "wg1"}; b.Peers[0].Interface = "wg1" },
-			"Branch has no peer pointing back"},
-		"reverse endpoint elsewhere": {func(a, b *TunnelDevice) { b.Peers[0].Endpoint = netip.MustParseAddrPort("192.0.2.200:51820") },
-			"no endpoint at Office's addresses"},
-		"office handshake old": {func(a, b *TunnelDevice) { a.Peers[0].LatestHandshake = readAt - TunnelHandshakeWindow - 1 }, "handshake within"},
-		"branch never shook":   {func(a, b *TunnelDevice) { b.Peers[0].LatestHandshake = 0 }, "handshake within"},
+		"no endpoint":          {func(a, b *TunnelDevice) { a.Peers[0].Endpoint = netip.AddrPort{} }, EvidenceTunnelEndpoint},
+		"allowed IP elsewhere": {func(a, b *TunnelDevice) { a.Peers[0].AllowedIPs = a.Peers[0].AllowedIPs[1:] }, EvidenceTunnelAllowedIP},
+		"mapped allowed IP": {func(a, b *TunnelDevice) {
+			a.Peers[0].AllowedIPs = []netip.Prefix{netip.MustParsePrefix("::ffff:10.66.0.2/128")}
+		}, EvidenceTunnelAllowedIP},
+		"branch lists another key":   {func(a, b *TunnelDevice) { b.Peers[0].PublicKey = keyD }, EvidenceTunnelReverse},
+		"office's own key not read":  {func(a, b *TunnelDevice) { a.KeysRead, a.OwnKeys = false, nil }, EvidenceTunnelReverse},
+		"branch's routes not read":   {func(a, b *TunnelDevice) { b.Read, b.Peers = false, nil }, EvidenceTunnelReverse},
+		"endpoint behind a NAT box":  {func(a, b *TunnelDevice) { a.Peers[0].Endpoint = netip.MustParseAddrPort("203.0.113.9:40000") }, EvidenceTunnelEndpoint},
+		"office handshake long gone": {func(a, b *TunnelDevice) { a.Peers[0].LatestHandshake = 0 }, ""},
 	} {
 		a, b := sitePair()
 		tc.change(&a, &b)
-		unresolvedBecause(t, name, onlyTunnel(t, TunnelInput{At: readAt, Devices: []TunnelDevice{a, b}}, 1), tc.reason)
+		link := onlyTunnel(t, TunnelInput{At: readAt, Devices: []TunnelDevice{a, b}}, 1)
+		checkTunnelEdge(t, link)
+		if !link.Resolved || link.Edge.ChildNode != b.Node || !evidenceKinds(link)[EvidenceTunnelKey] {
+			t.Errorf("%s = %+v, want resolved to Branch by key", name, link)
+		}
+		if tc.missing != "" && evidenceKinds(link)[tc.missing] {
+			t.Errorf("%s: evidence %s that does not hold: %+v", name, tc.missing, link.Edge.Evidence)
+		}
+	}
+
+	cabin := tunnelRouter(3, "00:11:22:00:00:03", "Cabin", "198.51.100.30/24", "10.77.0.1/24")
+	cabin.Addresses[1].Prefix = netip.MustParsePrefix("192.168.3.1/24")
+	for name, tc := range map[string]struct {
+		change func(a, b *TunnelDevice) []TunnelDevice
+		reason string
+	}{
+		"branch's keys not read": {func(a, b *TunnelDevice) []TunnelDevice { b.KeysRead, b.OwnKeys = false, nil; return nil },
+			"Branch's own public keys were not read"},
+		"key is not Branch's": {func(a, b *TunnelDevice) []TunnelDevice { b.OwnKeys = map[string]string{"wg0": keyD}; return nil },
+			"matches none of the WireGuard keys read from Branch"},
+		"branch's wg0 has no private key": {func(a, b *TunnelDevice) []TunnelDevice { b.OwnKeys = map[string]string{}; return nil },
+			"matches none of the WireGuard keys read from Branch"},
+		"key copied to Cabin": {func(a, b *TunnelDevice) []TunnelDevice {
+			c := cabin
+			c.KeysRead, c.OwnKeys = true, map[string]string{"wg0": keyB}
+			return []TunnelDevice{c}
+		}, "more than one router interface (Branch wg0, Cabin wg0)"},
+		"key copied to Cabin, now paused": {func(a, b *TunnelDevice) []TunnelDevice {
+			c := cabin
+			c.VetoKeys = map[string]string{"wg0": keyB}
+			return []TunnelDevice{c}
+		}, "was the own key of Cabin wg0 at its last read, which is not current"},
+		"office's own key": {func(a, b *TunnelDevice) []TunnelDevice { a.Peers[0].PublicKey = keyA; return nil },
+			"Office's own key on wg0"},
+		"nothing points at Branch and its keys are unread": {func(a, b *TunnelDevice) []TunnelDevice {
+			b.KeysRead, b.OwnKeys = false, nil
+			a.Peers[0].Endpoint, a.Peers[0].AllowedIPs = netip.AddrPort{}, nil
+			return nil
+		}, "no endpoint, and no allowed IP of it is a known tunnel address"},
+	} {
+		a, b := sitePair()
+		extra := tc.change(&a, &b)
+		devices := append([]TunnelDevice{a, b}, extra...)
+		unresolvedBecause(t, name, onlyTunnel(t, TunnelInput{At: readAt, Devices: devices}, 1), tc.reason)
 	}
 }
 
 // A laptop behind Branch, NATed to Branch's WAN address, uses the same
 // tunnel address as Branch's own wg0. Endpoint and allowed IP both name
-// Branch; without key pairing nothing ties the laptop's key to Branch.
+// Branch, but the laptop's key is not Branch's, so it is never Branch, even
+// beside a real Office-Branch tunnel on another interface.
 func TestTunnelHostBehindARouterWithTheSameTunnelAddressIsNotThatRouter(t *testing.T) {
-	laptop := func() (TunnelDevice, TunnelDevice) {
-		a := tunnelRouter(1, "00:11:22:00:00:01", "Office", "198.51.100.10/24", "10.66.0.1/24",
-			tunnelPeer(keyC, "198.51.100.20:40112", "10.66.0.2/32"))
-		b := tunnelRouter(2, "00:11:22:00:00:02", "Branch", "198.51.100.20/24", "10.66.0.2/24")
-		b.Addresses[1].Prefix = netip.MustParsePrefix("192.168.2.1/24")
-		return a, b
+	a := tunnelRouter(1, "00:11:22:00:00:01", "Office", "198.51.100.10/24", "10.66.0.1/24",
+		tunnelPeer(keyC, "198.51.100.20:40112", "10.66.0.2/32"))
+	b := tunnelRouter(2, "00:11:22:00:00:02", "Branch", "198.51.100.20/24", "10.66.0.2/24")
+	b.Addresses[1].Prefix = netip.MustParsePrefix("192.168.2.1/24")
+	b.KeysRead, b.OwnKeys = true, map[string]string{"wg0": keyB}
+	link := onlyTunnel(t, TunnelInput{At: readAt, Devices: []TunnelDevice{a, b}}, 1)
+	unresolvedBecause(t, "laptop", link, "the endpoint 198.51.100.20 is Branch's address, but the peer's public key matches none")
+	if kinds := evidenceKinds(link); !kinds[EvidenceTunnelEndpoint] || !kinds[EvidenceTunnelAllowedIP] || kinds[EvidenceTunnelKey] {
+		t.Errorf("laptop evidence = %v, want the endpoint and allowed IP shown and no key", kinds)
 	}
-	// Branch's wg0 has no peers at all.
-	a, b := laptop()
-	b.Peers = nil
-	unresolvedBecause(t, "branch with no peers", onlyTunnel(t, TunnelInput{At: readAt, Devices: []TunnelDevice{a, b}}, 1), "no peer pointing back")
 
-	// Branch's unrelated tunnel reuses the default addresses: its peer
-	// routes 10.66.0.1/32, but to another site.
-	a, b = laptop()
-	b.Peers = []TunnelPeer{tunnelPeer(keyD, "192.0.2.200:51820", "10.66.0.1/32")}
-	unresolvedBecause(t, "unrelated tunnel", onlyTunnel(t, TunnelInput{At: readAt, Devices: []TunnelDevice{a, b}}, 1), "no endpoint at Office's addresses")
-
-	// Branch really has a tunnel to Office too (Office's wg1): Office then
-	// has two peers at Branch's address, so neither key can be told apart.
-	a, b = laptop()
 	a.Interfaces = []string{"wg0", "wg1"}
 	a.Addresses = append(a.Addresses, TunnelAddress{Interface: "wg1", Device: "wg1", Prefix: netip.MustParsePrefix("10.77.0.1/24")})
 	a.Peers = append(a.Peers, TunnelPeer{Interface: "wg1", PublicKey: keyB, Endpoint: netip.MustParseAddrPort("198.51.100.20:51820"),
 		AllowedIPs: []netip.Prefix{netip.MustParsePrefix("10.77.0.2/32")}, LatestHandshake: readAt - 30})
-	b.Peers = []TunnelPeer{tunnelPeer(keyA, "198.51.100.10:51820", "10.66.0.1/32")}
-	unresolvedBecause(t, "laptop beside a real tunnel", peerTunnel(t, TunnelInput{At: readAt, Devices: []TunnelDevice{a, b}}, 1, keyC),
-		"more than one peer at Branch's addresses")
+	input := TunnelInput{At: readAt, Devices: []TunnelDevice{a, b}}
+	unresolvedBecause(t, "laptop beside a real tunnel", peerTunnel(t, input, 1, keyC), "matches none of the WireGuard keys read from Branch")
+	if real := peerTunnel(t, input, 1, keyB); !real.Resolved || real.Edge.ChildNode != b.Node || real.Edge.ParentPort != "wg1" {
+		t.Errorf("real tunnel = %+v, want resolved to Branch on wg1", real)
+	}
 }
 
-// Every veto wins over a set of clues that would otherwise resolve.
-func TestTunnelVetoesBeatSufficientClues(t *testing.T) {
+// Without a key match the vetoes still say first why nothing is named.
+func TestTunnelVetoesComeBeforeTheKeyReason(t *testing.T) {
 	cabin := tunnelRouter(3, "00:11:22:00:00:03", "Cabin", "198.51.100.20/24", "")
 	cabin.Interfaces = nil
 	cabin.Addresses[1].Prefix = netip.MustParsePrefix("192.168.3.1/24")
@@ -219,22 +257,9 @@ func TestTunnelVetoesBeatSufficientClues(t *testing.T) {
 			a.Peers[0].Endpoint = netip.MustParseAddrPort("198.51.100.10:51820")
 			return nil
 		}, "Office's own addresses"},
-		"endpoint of the peer pointing back is also a third router's": {func(a, b *TunnelDevice) []TunnelDevice {
-			c := tunnelRouter(3, "00:11:22:00:00:03", "Cabin", "198.51.100.10/24", "")
-			c.Interfaces = nil
-			return []TunnelDevice{c}
-		}, "also an address of Cabin"},
-		"router clock not compared": {func(a, b *TunnelDevice) []TunnelDevice {
-			a.ClockOffset = nil
-			return nil
-		}, "clock could not be compared"},
-		"router clock fast, handshake old by its own clock": {func(a, b *TunnelDevice) []TunnelDevice {
-			fast := int64(TunnelHandshakeWindow + 120)
-			a.ClockOffset = &fast
-			return nil
-		}, "handshake within"},
 	} {
 		a, b := sitePair()
+		b.KeysRead, b.OwnKeys = false, nil
 		extra := tc.change(&a, &b)
 		devices := append([]TunnelDevice{a, b}, extra...)
 		unresolvedBecause(t, name, onlyTunnel(t, TunnelInput{At: readAt, Devices: devices}, 1), tc.reason)
@@ -242,26 +267,19 @@ func TestTunnelVetoesBeatSufficientClues(t *testing.T) {
 }
 
 // Default tunnel subnets repeat: two routers with 10.0.0.2 on wg0 are both
-// named by the same allowed IP, so nothing is drawn to either, and an
-// IPv4-mapped allowed IP is an IPv6 route, not Branch's address.
-func TestTunnelRepeatedOrMappedTunnelAddressIsNeverGuessed(t *testing.T) {
+// named by the same allowed IP, so nothing is drawn to either.
+func TestTunnelRepeatedTunnelAddressIsNeverGuessed(t *testing.T) {
 	a := tunnelRouter(1, "00:11:22:00:00:01", "Office", "198.51.100.10/24", "10.0.0.1/24",
 		tunnelPeer(keyB, "", "10.0.0.2/32"))
 	b := tunnelRouter(2, "00:11:22:00:00:02", "Branch", "198.51.100.20/24", "10.0.0.2/24")
 	c := tunnelRouter(3, "00:11:22:00:00:03", "Cabin", "198.51.100.30/24", "10.0.0.2/24")
 	unresolvedBecause(t, "repeated", onlyTunnel(t, TunnelInput{At: readAt, Devices: []TunnelDevice{a, b, c}}, 1), "more than one router")
-
-	a, b = sitePair()
-	a.Peers[0].AllowedIPs = []netip.Prefix{netip.MustParsePrefix("::ffff:10.66.0.2/128")}
-	link := onlyTunnel(t, TunnelInput{At: readAt, Devices: []TunnelDevice{a, b}}, 1)
-	unresolvedBecause(t, "mapped", link, "no allowed IP of the peer is exactly")
-	if evidenceKinds(link)[EvidenceTunnelAllowedIP] {
-		t.Errorf("mapped allowed IP counted as a clue: %+v", link)
-	}
 }
 
-// A peer on the router's own LAN is a client only through the router's own
-// recently confirmed neighbour entry at the endpoint on that LAN.
+// A peer whose endpoint is a host on the router's own LAN is never named: the
+// router's recently confirmed neighbour entry at the endpoint is kept as
+// evidence on the unresolved leaf, since it names the host that held the
+// address and no read binds the peer's key to it.
 func TestTunnelToAKnownClientAddress(t *testing.T) {
 	nas := TunnelClient{Node: "client:00:11:22:33:44:55", Name: "NAS", Address: netip.MustParseAddr("192.168.1.50"),
 		Device: "br-lan", Family: 4, State: "REACHABLE"}
@@ -273,8 +291,9 @@ func TestTunnelToAKnownClientAddress(t *testing.T) {
 	}
 	link := onlyTunnel(t, TunnelInput{At: readAt, Devices: []TunnelDevice{office(nas)}}, 1)
 	checkTunnelEdge(t, link)
-	if !link.Resolved || link.Edge.ChildNode != nas.Node || !evidenceKinds(link)[EvidenceTunnelClient] {
-		t.Fatalf("client = %+v, want resolved to the NAS", link)
+	unresolvedBecause(t, "client", link, "held by NAS in Office's neighbour table, but no read binds the peer's public key to a host")
+	if link.Edge.ChildNode == nas.Node || !evidenceKinds(link)[EvidenceTunnelClient] {
+		t.Fatalf("client = %+v, want an unresolved leaf carrying the neighbour entry", link)
 	}
 
 	other := nas
@@ -314,6 +333,25 @@ func TestTunnelToAKnownClientAddress(t *testing.T) {
 	public := office(TunnelClient{Node: nas.Node, Name: "NAS", Address: netip.MustParseAddr("192.0.2.44"), Device: "eth1", Family: 4, State: "REACHABLE"})
 	public.Peers[0].Endpoint = netip.MustParseAddrPort("192.0.2.44:51820")
 	unresolvedBecause(t, "public endpoint", onlyTunnel(t, TunnelInput{At: readAt, Devices: []TunnelDevice{public}}, 1), "no match in the available router and LAN records")
+
+	// The key beats the neighbour entry: a peer whose key is Cabin's own is
+	// Cabin, wherever its endpoint sits.
+	cabin := tunnelRouter(3, "00:11:22:00:00:03", "Cabin", "198.51.100.30/24", "10.77.0.1/24")
+	cabin.Addresses[1].Prefix = netip.MustParsePrefix("192.168.3.1/24")
+	cabin.KeysRead, cabin.OwnKeys = true, map[string]string{"wg0": keyC}
+	if link := onlyTunnel(t, TunnelInput{At: readAt, Devices: []TunnelDevice{office(nas), cabin}}, 1); !link.Resolved || link.Edge.ChildNode != cabin.Node {
+		t.Errorf("router's key behind a LAN address = %+v, want Cabin", link)
+	}
+	// A router with other keys leaves the peer unresolved with the neighbour entry, and the evidence says how many
+	// routers' keys were compared.
+	cabin.OwnKeys = map[string]string{"wg0": keyD}
+	unread := tunnelRouter(2, "00:11:22:00:00:02", "Branch", "198.51.100.20/24", "10.88.0.1/24")
+	unread.Addresses[1].Prefix = netip.MustParsePrefix("192.168.2.1/24")
+	link = onlyTunnel(t, TunnelInput{At: readAt, Devices: []TunnelDevice{office(nas), cabin, unread}}, 1)
+	unresolvedBecause(t, "client beside routers", link, "held by NAS")
+	if d := link.Edge.Evidence[1].Detail; d["routers_keys_read"] != 1 || d["routers_keys_unread"] != 1 {
+		t.Errorf("client evidence = %+v, want one router's keys compared and one not read", d)
+	}
 }
 
 // No endpoint, an unreadable one, or nothing known at it: unresolved leaves

@@ -58,7 +58,25 @@
    "lan2",
    "lan3",
    "phy0-ap0"
-  ]
+  ],
+  "bridge-attributes": {
+   "stp": false,
+   "forward_delay": 2,
+   "priority": 32767,
+   "ageing_time": 300,
+   "hello_time": 2,
+   "max_age": 20,
+   "igmp_snooping": false,
+   "bridge_empty": false,
+   "multicast_querier": false,
+   "hash_max": 512,
+   "robustness": 2,
+   "query_interval": 12500,
+   "query_response_interval": 1000,
+   "last_member_interval": 100,
+   "vlan_filtering": false,
+   "stp_kernel": false
+  }
  },
  "eth0": {
   "external": false,

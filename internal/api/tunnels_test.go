@@ -70,18 +70,16 @@ func TestTopologyCurrentMapCarriesTunnelsBesideTheTree(t *testing.T) {
 	if len(got.Tunnels) != 2 {
 		t.Fatalf("tunnels = %+v, want two", got.Tunnels)
 	}
-	byResolved := map[bool]topologyTunnelView{}
 	for _, tunnel := range got.Tunnels {
-		byResolved[tunnel.Resolved] = tunnel
-		if tunnel.Medium != "tunnel" || tunnel.Confidence == "measured" || tunnel.ParentPort != "wg0" || len(tunnel.Evidence) == 0 {
-			t.Errorf("tunnel = %+v", tunnel)
+		if tunnel.Medium != "tunnel" || tunnel.Confidence != "ambiguous" || tunnel.Resolved || tunnel.ParentPort != "wg0" || len(tunnel.Evidence) == 0 ||
+			!strings.HasPrefix(tunnel.ChildID, topology.TunnelEndPrefix) || tunnel.Reason == "" {
+			t.Errorf("tunnel = %+v, want an unresolved leaf with its reason", tunnel)
 		}
 	}
-	if nas := byResolved[true]; nas.ChildID != "client:aa:bb:cc:00:00:44" || nas.ChildName != "NAS" || nas.Confidence != "inferred" {
-		t.Errorf("resolved tunnel = %+v, want the NAS", nas)
-	}
-	if leaf := byResolved[false]; !strings.HasPrefix(leaf.ChildID, topology.TunnelEndPrefix) || leaf.Reason == "" || leaf.Confidence != "ambiguous" {
-		t.Errorf("unresolved tunnel = %+v, want a leaf with its reason", leaf)
+	// The LAN host at the endpoint comes from the router's own neighbour table, never the inventory, and is
+	// evidence on the leaf, not its far end.
+	if r := got.Tunnels[0].Reason + got.Tunnels[1].Reason; !strings.Contains(r, "held by NAS") || strings.Contains(r, "Old laptop") {
+		t.Errorf("reasons = %q, want the NAS from the neighbour table", r)
 	}
 	if len(got.WireGuard) != 2 || got.WireGuard[0].DeviceID != gw.ID || got.WireGuard[1].State != "unavailable" {
 		t.Errorf("wireguard states = %+v", got.WireGuard)

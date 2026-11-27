@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,7 +15,9 @@ import (
 	"github.com/aiden0rchad/oonfeewrt/internal/api"
 	"github.com/aiden0rchad/oonfeewrt/internal/capability"
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
+	"github.com/aiden0rchad/oonfeewrt/internal/model"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
+	"github.com/aiden0rchad/oonfeewrt/internal/topology"
 )
 
 // Switch ports (Phase 28a, D17), read-only. The polls carry the port reads
@@ -69,14 +72,47 @@ type heldPorts struct {
 	stp   map[string]string
 	stpAt time.Time
 
+	// fdbCovered names each bridge whose `brctl showmacs` and `brctl
+	// showstp` both answered on the last topology cycle (fdbAt), with every
+	// learned address on a port number showstp names. A bridge new since the
+	// cycle's bridge list was taken was not asked, so it is not here.
+	// fdbOccupied is, by bridge, each port that same read placed a learned
+	// address on: taken from the read itself, so a check never sees the
+	// coverage of a cycle whose edges are not stored yet without its
+	// occupancy.
+	fdbCovered  map[string]bool
+	fdbOccupied map[string]map[string]bool
+	// fdbUnmapped says that same read held a learned address on a port
+	// number some bridge's showstp did not name: it may be on any port.
+	fdbUnmapped bool
+	fdbAt       time.Time
+
+	// lldp is, by local port, each remote MAC the last topology cycle's LLDP
+	// read reported (lldpAt is that cycle), set only when that read
+	// succeeded. A link keeps the LLDP evidence of an older read while the
+	// forwarding table still sees its address, so the cable check asks this
+	// sample, not the link, whether LLDP saw the peer there at its last read.
+	lldp   map[string]map[string]bool
+	lldpAt time.Time
+
 	// runningAt is, per interface, the last network.device status that
-	// reported carrier: it retires an older "switched off" flag.
+	// reported carrier: it retires an older "switched off" flag. carrierAt
+	// is the last read of either kind (that status, or getNetworkDevices)
+	// that reported carrier, for the cable check's "no carrier lately".
 	runningAt map[string]time.Time
+	carrierAt map[string]time.Time
+
+	// gen identifies the holding: every poll kept (answered or failed) takes
+	// the store's next number, never reused, even after forget, so a report
+	// and the VLANs worked out from the same holding carry the same gen and
+	// the cable check never joins two holdings a poll or a reset fell between.
+	gen uint64
 }
 
 type portsStore struct {
-	mu   sync.Mutex
-	byID map[int64]*heldPorts
+	mu      sync.Mutex
+	byID    map[int64]*heldPorts
+	lastGen uint64 // the last gen given out
 }
 
 // put keeps a poll's port reads. A device gets an entry with its first port
@@ -92,6 +128,8 @@ func (m *portsStore) put(s collector.Snapshot) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if h := m.byID[s.DeviceID]; h != nil {
+			m.lastGen++
+			h.gen = m.lastGen
 			h.pollFailedAt, h.pollCause = s.At, collector.CauseTransport
 			if errors.Is(s.Err, collector.ErrNotAsked) {
 				h.pollCause = collector.CauseUnknown
@@ -120,6 +158,8 @@ func (m *portsStore) put(s collector.Snapshot) {
 		h = &heldPorts{switches: map[string]*heldSwitch{}}
 		m.byID[s.DeviceID] = h
 	}
+	m.lastGen++
+	h.gen = m.lastGen
 	h.pollOKAt = s.At
 	// network.device status is asked on every poll; one that did not answer
 	// this time says nothing current, so its old carriers are dropped.
@@ -131,6 +171,7 @@ func (m *portsStore) put(s collector.Snapshot) {
 					h.runningAt = map[string]time.Time{}
 				}
 				h.runningAt[name] = s.At
+				h.sawCarrier(name, s.At)
 			}
 		}
 	} else {
@@ -149,6 +190,12 @@ func (m *portsStore) put(s collector.Snapshot) {
 			}
 		}
 		h.stp, h.stpAt = stp, s.At
+		h.fdbCovered, h.fdbOccupied, h.fdbUnmapped = fdbCoverage(s.Topology.Bridges)
+		h.fdbAt = s.At
+		h.lldp, h.lldpAt = lldpSample(s.Topology), time.Time{}
+		if h.lldp != nil {
+			h.lldpAt = s.At
+		}
 	}
 	r := s.SwitchPorts
 	if r == nil {
@@ -158,6 +205,11 @@ func (m *portsStore) put(s collector.Snapshot) {
 		h.netdevsPart, h.netdevsAt = r.NetDevsPart, s.At
 		if r.NetDevsPart.Answered {
 			h.netdevs, h.netdevsOKAt = r.NetDevs, s.At
+			for _, nd := range r.NetDevs {
+				if nd.Carrier != nil && *nd.Carrier {
+					h.sawCarrier(nd.Name, s.At)
+				}
+			}
 		}
 	}
 	if r.ListPart.Asked {
@@ -195,6 +247,84 @@ func (m *portsStore) put(s collector.Snapshot) {
 	}
 }
 
+// fdbCoverage names the bridges whose forwarding table was read whole and
+// every learned (non-local) address placed on a named port, and, by bridge,
+// the named ports holding a learned address; unmapped says some bridge's
+// read held a learned address on a port number it could not name: one its
+// showstp did not name, one it named twice, or any at all when showmacs
+// answered and showstp did not.
+func fdbCoverage(bridges []topology.BridgeObservation) (map[string]bool, map[string]map[string]bool, bool) {
+	covered, occupied, unmapped := map[string]bool{}, map[string]map[string]bool{}, false
+	for _, b := range bridges {
+		if !b.FDBRead {
+			continue
+		}
+		named, twice := map[int]string{}, map[int]bool{}
+		if b.STP != nil {
+			for _, port := range b.STP.Ports {
+				if port.Name == "" {
+					continue
+				}
+				if prior, ok := named[port.Port]; ok && prior != port.Name {
+					twice[port.Port] = true
+				}
+				named[port.Port] = port.Name
+			}
+		}
+		whole, held := true, map[string]bool{}
+		for _, e := range b.Entries {
+			if e.Local {
+				continue
+			}
+			if name, ok := named[e.Port]; ok && !twice[e.Port] {
+				held[name] = true
+			} else {
+				whole = false
+			}
+		}
+		unmapped = unmapped || !whole
+		if b.STP == nil {
+			continue // not covered: without showstp no port of this bridge can be told empty
+		}
+		covered[b.Bridge], occupied[b.Bridge] = whole, held
+	}
+	return covered, occupied, unmapped
+}
+
+// lldpSample is, by local port, the remote MACs a topology cycle's LLDP read
+// reported, or nil when that read did not succeed in the cycle.
+func lldpSample(t collector.TopologySnapshot) map[string]map[string]bool {
+	ok := false
+	for _, src := range t.Sources {
+		if src.Source == topology.SourceLLDP {
+			ok = src.State == model.TopologySourceObserved || src.State == model.TopologySourceEmpty
+		}
+	}
+	if !ok {
+		return nil
+	}
+	seen := map[string]map[string]bool{}
+	for _, l := range t.LLDP {
+		mac, err := net.ParseMAC(l.RemoteMAC)
+		if err != nil || len(mac) != 6 {
+			continue
+		}
+		if seen[l.Port] == nil {
+			seen[l.Port] = map[string]bool{}
+		}
+		seen[l.Port][strings.ToLower(mac.String())] = true
+	}
+	return seen
+}
+
+// sawCarrier records that a read at at reported carrier on name.
+func (h *heldPorts) sawCarrier(name string, at time.Time) {
+	if h.carrierAt == nil {
+		h.carrierAt = map[string]time.Time{}
+	}
+	h.carrierAt[name] = at
+}
+
 // snapshot copies a device's held reads so the report is built unlocked.
 // put replaces status, stp, board and the slices whole, so sharing those is
 // safe; runningAt and switches are written in place, so they are copied.
@@ -207,6 +337,7 @@ func (m *portsStore) get(deviceID int64) (heldPorts, bool) {
 	}
 	out := *h
 	out.runningAt = maps.Clone(h.runningAt)
+	out.carrierAt = maps.Clone(h.carrierAt)
 	out.switches = make(map[string]*heldSwitch, len(h.switches))
 	for k, v := range h.switches {
 		c := *v
@@ -286,7 +417,13 @@ func (d *Daemon) SwitchPortsReport(ctx context.Context, deviceID int64) (*api.Sw
 	var newest time.Time
 	if out.Kind == capability.SwitchPortsDSA {
 		out.Ports, newest = dsaPorts(h, now)
-		out.VLANsRead, out.BridgeVLANs = bridgeVLANs(h, now)
+		if !h.fdbAt.IsZero() && now.Sub(h.fdbAt) <= stpStaleAfter && !h.pollFailed() {
+			out.FDBCovered, out.FDBOccupied, out.FDBCoveredAt = h.fdbCovered, h.fdbOccupied, h.fdbAt.UnixMilli()
+			out.FDBUnmapped = h.fdbUnmapped
+		}
+		if !h.lldpAt.IsZero() && !h.pollFailed() {
+			out.LLDPSeen, out.LLDPAt = h.lldp, h.lldpAt.UnixMilli()
+		}
 	} else {
 		out.Ports, newest = swconfigPorts(h, now)
 	}
@@ -294,6 +431,7 @@ func (d *Daemon) SwitchPortsReport(ctx context.Context, deviceID int64) (*api.Sw
 		at := newest.Unix()
 		out.ReadAt = &at
 	}
+	out.HeldGen = h.gen
 	sortPorts(out.Ports)
 	summarisePorts(out, h, newest, now)
 	if dev.Paused() {
@@ -398,41 +536,147 @@ func dsaPorts(h heldPorts, now time.Time) ([]api.SwitchPort, time.Time) {
 				p.STPState = st
 			}
 		}
+		p.AdminUp = nd.AdminUp != nil && *nd.AdminUp && !netdevsFailed && !h.pollFailed() &&
+			now.Sub(h.netdevsOKAt) <= portsStaleAfter
+		if at := h.carrierAt[nd.Name]; !at.IsZero() {
+			p.CarrierAt = at.UnixMilli()
+		}
+		if p.Link != collector.LinkUnknown {
+			p.ReadAt = at.UnixMilli()
+			p.LinkFromLuCI = !fromStatus
+		}
 		out = append(out, p)
 	}
 	return out, newest
 }
 
-// bridgeVLANs names each bridge the last getNetworkDevices read showed an
-// 802.1q device on: a "vlan" device whose master is the bridge, or whose
-// parent (the name before the last dot) is the bridge or one of its ports.
-// read is false when that read is missing, stale or failed since. VLAN
-// filtering inside the bridge makes no device, so it is not seen here.
-func bridgeVLANs(h heldPorts, now time.Time) (read bool, bridges map[string]bool) {
-	if h.netdevsOKAt.IsZero() || h.netdevsAt.After(h.netdevsOKAt) || now.Sub(h.netdevsOKAt) > portsStaleAfter {
-		return false, nil
+// PortVLANsReport is, by port, a DSA switch's configured VLAN membership
+// from the held netifd status. Only the cable check asks for it, so an
+// ordinary port or topology read never works it out. Reads nothing from any
+// device; nil for a device whose ports were never read.
+func (d *Daemon) PortVLANsReport(_ context.Context, deviceID int64) (map[string]*api.PortVLANs, error) {
+	h, ok := d.ports.get(deviceID)
+	if !ok {
+		return nil, nil
 	}
-	master := map[string]string{}
+	return heldPortVLANs(h, time.Now()), nil
+}
+
+func heldPortVLANs(h heldPorts, now time.Time) map[string]*api.PortVLANs {
+	onPort := vlanDeviceParents(h.netdevs)
+	out := map[string]*api.PortVLANs{}
 	for _, nd := range h.netdevs {
-		master[nd.Name] = nd.Master
+		if nd.DevType == "dsa" {
+			v := portVLANs(h, nd, onPort, now)
+			v.HeldGen = h.gen
+			out[nd.Name] = v
+		}
 	}
-	bridges = map[string]bool{}
-	for _, nd := range h.netdevs {
-		if nd.DevType != "vlan" {
-			continue
-		}
-		if nd.Master != "" {
-			bridges[nd.Master] = true
-		}
-		if dot := strings.LastIndexByte(nd.Name, '.'); dot > 0 {
-			parent := nd.Name[:dot]
-			bridges[parent] = true
-			if m := master[parent]; m != "" {
-				bridges[m] = true
+	return out
+}
+
+// portVLANs is a DSA port's configured VLAN membership from the last netifd
+// status (network.device status, read on every poll; bridge.c
+// bridge_dump_info). onPort names the ports the last getNetworkDevices read
+// showed an 802.1q device on (lan1.10 on lan1): such a port carries that
+// VLAN whatever its bridge says, so its membership is not known here.
+//
+// netifd turns VLAN filtering on whenever a bridge has bridge-vlan sections
+// (config.c config_fixup_bridge_vlan_filtering), so a bridge with filtering
+// off and no VLANs filters nothing and all its ports are alike. A port's
+// PVID is the entry netifd prints with "*"; with none, netifd makes the
+// first untagged VLAN it applies the PVID (bridge.c
+// bridge_member_vlan_is_pvid), so only a single untagged VLAN is taken as
+// the PVID, and two or more leave it unknown.
+func portVLANs(h heldPorts, nd collector.PortNetDev, onPort map[string]bool, now time.Time) *api.PortVLANs {
+	unknown := func(why string) *api.PortVLANs {
+		return &api.PortVLANs{Bridge: nd.Master, Reason: why, Members: []api.PortVLAN{}}
+	}
+	switch {
+	case nd.Master == "":
+		return unknown("The port is in no bridge.")
+	case h.pollFailed() || h.status == nil || now.Sub(h.statusAt) > portsStaleAfter:
+		return unknown("netifd's device status was not read on the last poll.")
+	case onPort[nd.Name]:
+		return unknown("An 802.1q device sits on this port itself, which the bridge's settings do not show.")
+	case onPort[""]:
+		return unknown("The router lists an 802.1q device without saying which port it sits on.")
+	}
+	st, ok := h.status[nd.Master]
+	b := st.Bridge
+	switch {
+	case !ok || b == nil:
+		return unknown("netifd did not report the bridge " + nd.Master + ".")
+	case b.MembersMalformed:
+		return unknown("netifd's member list for " + nd.Master + " was not in the form netifd prints.")
+	case !slices.Contains(b.Members, nd.Name):
+		return unknown("netifd does not list this port among " + nd.Master + "'s members.")
+	case !b.AttributesKnown:
+		return unknown("netifd did not say whether " + nd.Master + " filters VLANs.")
+	case b.VLANsMalformed:
+		return unknown("netifd's VLAN list for " + nd.Master + " was not in the form netifd prints.")
+	case h.status[nd.Name].Auth:
+		return unknown("802.1X authentication is set on this port, and the VLANs it assigns are not reported.")
+	case !h.status[nd.Name].Up:
+		return unknown("netifd did not report this port as up, and it prints a port's 802.1X setting only while " +
+			"the port is up.")
+	case !b.VLANFiltering && len(b.VLANs) == 0:
+		return &api.PortVLANs{Known: true, Bridge: nd.Master, Unfiltered: true, Members: []api.PortVLAN{}}
+	case len(b.VLANs) == 0:
+		return unknown(nd.Master + " filters VLANs but netifd lists none, so the kernel's default VLAN applies, " +
+			"which netifd does not report.")
+	}
+	out := &api.PortVLANs{Known: true, Bridge: nd.Master, Members: []api.PortVLAN{}}
+	tagged := map[int]bool{}
+	var starred, untagged []int
+	for _, v := range b.VLANs {
+		for _, port := range v.Ports {
+			if port.Name != nd.Name {
+				continue
+			}
+			// One VLAN entry can list a port twice (a configured and a hotplug
+			// entry), and netifd applies whichever it finds first.
+			if _, seen := tagged[v.ID]; seen {
+				return unknown("netifd lists this port twice in VLAN " + strconv.Itoa(v.ID) + ".")
+			}
+			tagged[v.ID] = port.Tagged
+			out.Members = append(out.Members, api.PortVLAN{ID: v.ID, Tagged: port.Tagged})
+			if !port.Tagged {
+				untagged = append(untagged, v.ID)
+			}
+			if port.PVID {
+				starred = append(starred, v.ID)
 			}
 		}
 	}
-	return true, bridges
+	switch {
+	case len(starred) > 1:
+		return unknown("netifd marks more than one VLAN as this port's PVID.")
+	case len(starred) == 1:
+		out.PVID = starred[0]
+	case len(untagged) == 1:
+		out.PVID = untagged[0]
+	case len(untagged) > 1:
+		return unknown("This port is untagged in more than one VLAN with none marked as its PVID, so which one " +
+			"netifd applied depends on order.")
+	}
+	slices.SortFunc(out.Members, func(a, b api.PortVLAN) int { return a.ID - b.ID })
+	return out
+}
+
+// vlanDeviceParents names each interface the last getNetworkDevices read
+// showed an 802.1q device on, as the router reported its parent. "" stands
+// for a VLAN device whose parent was not reported, which may sit on any
+// port: a dotted name alone is not taken as its parent, since a custom name
+// can point at the wrong port.
+func vlanDeviceParents(netdevs []collector.PortNetDev) map[string]bool {
+	out := map[string]bool{}
+	for _, nd := range netdevs {
+		if nd.DevType == "vlan" {
+			out[nd.Parent] = true
+		}
+	}
+	return out
 }
 
 // freshFor is how long a state read at okAt stays within portsStaleAfter, as

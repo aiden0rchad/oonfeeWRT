@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -193,14 +194,19 @@ func TestNetworkDevicesKeepAdminStateCarrierAndCounters(t *testing.T) {
 
 func setSwitch(t *testing.T, mode string, down ...string) {
 	t.Helper()
+	setSwitchWith(t, map[string]any{"mode": mode, "down": down})
+}
+
+func setSwitchWith(t *testing.T, args map[string]any) {
+	t.Helper()
 	ctx := context.Background()
 	admin := ubus.New(ubus.Options{Host: mockAddr})
 	if err := admin.Login(ctx, "root", "good"); err != nil {
 		t.Fatalf("login: %v", err)
 	}
 	t.Cleanup(admin.Close)
-	if err := admin.Call(ctx, "__test", "set_switch", map[string]any{"mode": mode, "down": down}, nil); err != nil {
-		t.Fatalf("set_switch %s: %v", mode, err)
+	if err := admin.Call(ctx, "__test", "set_switch", args, nil); err != nil {
+		t.Fatalf("set_switch %v: %v", args, err)
 	}
 	t.Cleanup(func() {
 		_ = admin.Call(context.Background(), "__test", "set_switch", map[string]any{"mode": "default"}, nil)
@@ -310,6 +316,21 @@ func TestDSAPortsShareTheTopologyNetworkDevicesCall(t *testing.T) {
 	}
 }
 
+// Phase 41: the mock router's netifd status carries br-lan's bridge-attributes and, when told, its bridge-vlans, and
+// the poll that already reads network.device status keeps them: no new call is made for them.
+func TestDSABridgeVLANsArriveWithTheStatusThePollAlreadyReads(t *testing.T) {
+	setSwitchWith(t, map[string]any{"mode": "dsa", "vlans": []map[string]any{
+		{"id": 1, "local": true, "ports": []string{"lan1:*", "lan2:*"}}, {"id": 10, "ports": []string{"lan1:t"}}}})
+	now := time.Unix(10_000, 0)
+	p := portsPoller(&now, Target{DeviceID: 1, DSAPorts: true})
+	snap := steeringPoll(t, p)
+	b := snap.Interfaces["br-lan"].Bridge
+	if !snap.NetDevsFresh || b == nil || !b.AttributesKnown || !b.VLANFiltering || len(b.VLANs) != 2 ||
+		b.VLANs[1].Ports[0] != (NetifdVLANPort{Name: "lan1", Tagged: true}) {
+		t.Fatalf("br-lan = %+v", b)
+	}
+}
+
 // Phase 28b. Speed and duplex come only from what each source prints for a port with link, each read as that
 // source writes it (phase-28b/refs): LuCI's sysfs speed is -1 for SPEED_UNKNOWN and its duplex may be "unknown";
 // netifd's "%d%c" says 'F' for full and for unknown alike; swconfig names only 10, 100 and 1000.
@@ -389,5 +410,65 @@ func TestPortSpeedAndDuplexAreReadOnlyAsEachSourcePrintsThem(t *testing.T) {
 	if speedOf(ip[0]) != 100 || ip[0].Duplex != "full" || speedOf(ip[2]) != 10 || ip[2].Duplex != "half" ||
 		ip[5].Link != LinkUp || ip[5].SpeedMbps != nil || ip[5].Duplex != "" {
 		t.Fatalf("ip17xx speeds = %+v", ip)
+	}
+}
+
+// A bridge's configured VLANs come from network.device status as netifd prints them (bridge.c bridge_dump_info and
+// bridge_dump_port, the same at the 23.05, 24.10 and 25.12 pins): bridge-attributes' vlan_filtering, and with VLANs
+// configured, bridge-vlans whose ports read "name", "name:t", "name:*" or "name:t*". Anything else leaves the bridge's
+// VLANs unknown without losing the counters the same reply carries.
+func TestNetifdBridgeVLANsAreReadAsNetifdPrintsThem(t *testing.T) {
+	var plain, vlans Snapshot
+	if err := decodeNetDevices(fixture(t, "network-device-status-dsa.json"), &plain); err != nil {
+		t.Fatal(err)
+	}
+	if b := plain.Interfaces["br-lan"].Bridge; b == nil || !b.AttributesKnown || b.VLANFiltering || len(b.VLANs) != 0 ||
+		!slices.Equal(b.Members, []string{"lan1", "lan2", "lan3", "phy0-ap0"}) || plain.Interfaces["lan1"].Bridge != nil {
+		t.Fatalf("plain = %+v", b)
+	}
+	if err := decodeNetDevices(fixture(t, "network-device-status-dsa-vlans.json"), &vlans); err != nil {
+		t.Fatal(err)
+	}
+	b := vlans.Interfaces["br-lan"].Bridge
+	if b == nil || !b.VLANFiltering || b.VLANsMalformed || len(b.VLANs) != 3 || b.VLANs[1].ID != 10 ||
+		!slices.Equal(b.VLANs[0].Ports, []NetifdVLANPort{{Name: "lan1", PVID: true}, {Name: "lan2"}, {Name: "lan3", PVID: true}}) ||
+		!slices.Equal(b.VLANs[1].Ports, []NetifdVLANPort{{Name: "lan1", Tagged: true}, {Name: "lan2", Tagged: true}, {Name: "lan3"}}) {
+		t.Fatalf("vlans = %+v", b)
+	}
+	if got := decodeNetifdBridge(nil, []byte(`{"vlan_filtering":true}`), []byte(`[{"id":10,"ports":["lan1:t*"]}]`)); got.VLANsMalformed ||
+		got.VLANs[0].Ports[0] != (NetifdVLANPort{Name: "lan1", Tagged: true, PVID: true}) {
+		t.Fatalf("t* = %+v", got)
+	}
+	for _, bad := range []string{`[{"id":10,"ports":["lan1:"]}]`, `[{"id":10,"ports":["lan1:u"]}]`, `[{"id":0,"ports":[]}]`,
+		`[{"ports":["lan1"]}]`, `[{"id":10,"ports":[7]}]`, `{"id":10}`} {
+		if got := decodeNetifdBridge(nil, []byte(`{"vlan_filtering":true}`), []byte(bad)); !got.VLANsMalformed || got.VLANs != nil {
+			t.Errorf("%s = %+v", bad, got)
+		}
+	}
+	if got := decodeNetifdBridge([]byte(`["lan1"]`), []byte(`{"vlan_filtering":1}`), nil); got.AttributesKnown {
+		t.Errorf("a non-boolean vlan_filtering = %+v", got)
+	}
+	// A malformed table does not cost the counters.
+	row := []byte(`{"br-lan":{"up":true,"carrier":true,"statistics":{"rx_bytes":5},"bridge-members":["lan1"],"bridge-vlans":"x"}}`)
+	var s Snapshot
+	if err := decodeNetDevices(row, &s); err != nil || !s.Interfaces["br-lan"].Stats.RxBytesKnown || !s.Interfaces["br-lan"].Bridge.VLANsMalformed {
+		t.Fatalf("err=%v %+v", err, s.Interfaces["br-lan"])
+	}
+}
+
+// A member list with one entry not a name is not netifd's form: no member is
+// taken from it, so a valid name beside the bad entry cannot pass for one.
+func TestNetifdBridgeMembersAreAllOrNothing(t *testing.T) {
+	for raw, want := range map[string][]string{
+		`["lan1","lan2"]`: {"lan1", "lan2"},
+		`["lan1",null]`:   nil,
+		`["lan1",7]`:      nil,
+		`null`:            nil,
+		`"lan1"`:          nil,
+	} {
+		b := decodeNetifdBridge([]byte(raw), []byte(`{"vlan_filtering":false}`), nil)
+		if !slices.Equal(b.Members, want) || b.MembersMalformed != (want == nil) || !b.AttributesKnown {
+			t.Errorf("%s: members %v malformed %v", raw, b.Members, b.MembersMalformed)
+		}
 	}
 }

@@ -242,7 +242,7 @@ func decodeTopologyFDB(bridge string) func(json.RawMessage, *Snapshot) error {
 			return err
 		}
 		observation := s.topologyBridge(bridge)
-		observation.Entries = rows
+		observation.Entries, observation.FDBRead = rows, true
 		s.topologyEvidence(topology.SourceBridgeFDB, len(rows))
 		return nil
 	}

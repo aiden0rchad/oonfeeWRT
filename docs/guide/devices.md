@@ -281,12 +281,13 @@ acknowledged ACL refresh below.
 The **WireGuard** tab of a device shows its peers as the polls last read them,
 about every 5 minutes, through stock rpcd: `/usr/bin/wg show interfaces`,
 `/usr/bin/wg show all latest-handshakes`, `/usr/bin/wg show all transfer`,
-`/usr/bin/wg show all endpoints` and `/usr/bin/wg show all allowed-ips`,
-exactly those five command lines and nothing that can print a private or
-preshared key. The last two feed the WireGuard tunnels on the topology
-(Clients and topology guide); a router on the access list from before they
-were added still shows its peers here, and the acknowledged ACL refresh adds
-the two reads. Opening the tab reads no router. Each peer is listed by public
+`/usr/bin/wg show all endpoints`, `/usr/bin/wg show all allowed-ips` and
+`/usr/bin/wg show all public-key`, exactly those six command lines and nothing
+that can print a private or preshared key (`public-key` prints each
+interface's own public key only). The last three feed the WireGuard tunnels
+on the topology (Clients and topology guide); a router on the access list from
+before they were added still shows its peers here, and the acknowledged ACL
+refresh adds the missing reads. Opening the tab reads no router. Each peer is listed by public
 key on its interface with its latest handshake, its received and sent bytes
 and a 24-hour traffic trend; select a peer for its full key, its traffic rate
 over 6 hours to 30 days, and its stale threshold.

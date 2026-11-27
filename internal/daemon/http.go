@@ -52,6 +52,7 @@ func (d *Daemon) routes() (http.Handler, error) {
 	d.api.RoamingStatus = d.RoamingStatusReport
 	d.api.SteeringStatus = d.SteeringStatusReport
 	d.api.SwitchPorts = d.SwitchPortsReport
+	d.api.PortVLANs = d.PortVLANsReport
 	d.api.WireGuardPeers = d.WireGuardPeersReport
 	d.api.WireGuardTunnels = d.WireGuardTunnelsReport
 	d.api.OnAir = d.OnAirReport

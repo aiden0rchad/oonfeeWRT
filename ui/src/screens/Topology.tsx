@@ -2044,15 +2044,11 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
       const mark = tunnelMark && tunnelMark.includes(openTunnel.id) ? tunnelMark : null
       const list = mark ? tunnels.filter((tunnel) => mark.includes(tunnel.id)) : tunnels
       const at = list.indexOf(openTunnel)
-      // A resolved tunnel the map does not draw: say why, and offer what would show it.
+      // A resolved tunnel (always to an adopted router) the map does not draw: say why.
       let mapNote: ReactNode
       if (openTunnel.resolved && view === 'map') {
         const hidden = [openTunnel.parent_id, openTunnel.child_id].find((id) => map.shownAs.get(id) !== id || !layout.positions.has(id))
-        const group = hidden ? map.nodes.get(map.shownAs.get(hidden) ?? '') : undefined
-        if (hidden && group?.kind === 'clients') {
-          mapNote = <>Not drawn on the map: {nameOf(hidden)} is inside a collapsed client group.{' '}
-            <button type="button" className="topology-text-button" onClick={() => toggleGroup(group)}>Expand client group</button></>
-        } else if (hidden) {
+        if (hidden) {
           mapNote = `Not drawn on the map: ${hidden === openTunnel.child_id && openTunnel.child_name ? openTunnel.child_name : nameOf(hidden)} is not placed on it.`
         }
       }

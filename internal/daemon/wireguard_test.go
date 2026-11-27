@@ -256,11 +256,12 @@ func TestWireGuardReportAndHandshakeEventsFollowTheRule(t *testing.T) {
 }
 
 // The tunnel map's input is the held reads only: two routers whose reads
-// point at each other resolve, addresses follow the newest netifd read
-// whether or not it carried WireGuard and expire on their own, a router
-// whose last poll failed offers its addresses but no peers, and one on the
-// Phase 33 ACL says why its peers are not drawn. Reading it calls no router
-// (the daemon runs no collector).
+// list each other's own keys resolve, addresses follow the newest netifd
+// read whether or not it carried WireGuard and expire on their own (they
+// then stop being evidence), a router whose last poll failed offers its
+// addresses but no peers or keys, one on the Phase 34 ACL says why no peer
+// can be bound to it, and one on the Phase 33 ACL says why its peers are
+// not drawn. Reading it calls no router (the daemon runs no collector).
 func TestWireGuardTunnelsReportFromHeldReads(t *testing.T) {
 	ctx := context.Background()
 	d := openDaemon(t)
@@ -270,7 +271,7 @@ func TestWireGuardTunnelsReportFromHeldReads(t *testing.T) {
 	a := seedAP(t, d, "02:00:00:00:34:01", "office", "192.0.2.41", capability.Present)
 	b := seedAP(t, d, "02:00:00:00:34:02", "branch", "192.0.2.42", capability.Present)
 	keyA, keyB := wgTestKey, "RVadpX9Le/Ry16hk70eBRRyuY4P+6fsK5AxZqhzkdbc="
-	snap := func(dev *store.Device, wan, wg, peerKey, peerEndpoint, peerWG string) collector.Snapshot {
+	snap := func(dev *store.Device, wan, wg, ownKey, peerKey, peerEndpoint, peerWG string) collector.Snapshot {
 		s := wgSnapshot(dev, time.Now().Add(-time.Minute), time.Minute)
 		s.WireGuard.Interfaces[0].Peers[0].PublicKey = peerKey
 		s.Networks = []collector.Network{{Name: "wan", CIDR: wan, Upstream: true, Device: "eth1"}, {Name: "wg0", CIDR: wg, Device: "wg0"}}
@@ -279,6 +280,7 @@ func TestWireGuardTunnelsReportFromHeldReads(t *testing.T) {
 			{Interface: "wg0", PublicKey: peerKey}: {Endpoint: netip.MustParseAddrPort(peerEndpoint),
 				AllowedIPs: []netip.Prefix{netip.MustParsePrefix(peerWG)}},
 		}}
+		s.WireGuard.Keys = collector.WireGuardOwnKeys{ByInterface: map[string]string{"wg0": ownKey}}
 		return s
 	}
 	links := func() []topology.TunnelLink {
@@ -289,24 +291,34 @@ func TestWireGuardTunnelsReportFromHeldReads(t *testing.T) {
 		}
 		return topology.InferTunnels(topology.TunnelInput{At: time.Now().Unix(), Devices: held.Devices})
 	}
-	resolvedFrom := func(id int64) bool {
+	from := func(id int64) topology.TunnelLink {
+		t.Helper()
 		for _, link := range links() {
 			if *link.Edge.ParentDeviceID == id {
-				return link.Resolved
+				return link
+			}
+		}
+		t.Fatalf("no tunnel from %d", id)
+		return topology.TunnelLink{}
+	}
+	hasEndpoint := func(link topology.TunnelLink) bool {
+		for _, e := range link.Edge.Evidence {
+			if e.Kind == topology.EvidenceTunnelEndpoint {
+				return true
 			}
 		}
 		return false
 	}
-	aSnap := snap(a, "198.51.100.10/24", "10.66.0.1/24", keyB, "198.51.100.20:51820", "10.66.0.2/32")
+	aSnap := snap(a, "198.51.100.10/24", "10.66.0.1/24", keyA, keyB, "198.51.100.20:51820", "10.66.0.2/32")
 	d.recordWireGuard(ctx, aSnap)
-	bSnap := snap(b, "198.51.100.20/24", "10.66.0.2/24", keyA, "198.51.100.10:51820", "10.66.0.1/32")
+	bSnap := snap(b, "198.51.100.20/24", "10.66.0.2/24", keyB, keyA, "198.51.100.10:51820", "10.66.0.1/32")
 	d.recordWireGuard(ctx, bSnap)
 	held, err := d.WireGuardTunnelsReport(ctx)
-	if err != nil || len(held.Devices) != 2 {
+	if err != nil || len(held.Devices) != 2 || !held.Devices[1].KeysRead || held.Devices[1].DeviceID != a.ID || held.Devices[1].OwnKeys["wg0"] != keyA {
 		t.Fatalf("report = %+v, %v", held, err)
 	}
-	if !resolvedFrom(a.ID) || !resolvedFrom(b.ID) {
-		t.Fatalf("links = %+v, want both directions resolved", links())
+	if !from(a.ID).Resolved || !from(b.ID).Resolved || !hasEndpoint(from(b.ID)) {
+		t.Fatalf("links = %+v, want both directions resolved with the endpoint as evidence", links())
 	}
 	// The handshake reaches the map in the router's unix seconds, as the
 	// peers view gives it (ParseWireGuard holds milliseconds).
@@ -315,46 +327,64 @@ func TestWireGuardTunnelsReportFromHeldReads(t *testing.T) {
 	}
 
 	// A is renumbered and a later poll without a WireGuard read sees it:
-	// the map uses the new WAN address at once, so B's peer of A (endpoint
-	// at the old one) no longer resolves.
+	// the map uses the new WAN address at once, so B's endpoint at the old
+	// one is no longer evidence (the key still binds).
 	renumbered := collector.Snapshot{DeviceID: a.ID, MAC: a.MAC, At: time.Now(),
 		Networks:   []collector.Network{{Name: "wan", CIDR: "198.51.100.99/24", Upstream: true, Device: "eth1"}, {Name: "wg0", CIDR: "10.66.0.1/24", Device: "wg0"}},
 		NetworksAt: time.Now()}
 	d.recordWireGuard(ctx, renumbered)
-	if resolvedFrom(b.ID) {
-		t.Errorf("B's peer resolved against A's old address: %+v", links())
+	if l := from(b.ID); !l.Resolved || hasEndpoint(l) {
+		t.Errorf("B's peer after A's renumbering = %+v, want resolved by key without the old endpoint", l)
 	}
 	d.recordWireGuard(ctx, aSnap)
-	if resolvedFrom(b.ID) {
+	if hasEndpoint(from(b.ID)) {
 		t.Errorf("an older netifd read carried with a WireGuard read replaced a newer one: %+v", links())
 	}
 
 	// A's netifd refresh has failed for longer than the address window:
-	// its addresses expire, so B's peer of A has nothing to match.
+	// its addresses expire and stop being evidence.
 	d.wireGuard.forget(a.ID)
 	old := aSnap
 	old.NetworksAt = time.Now().Add(-collector.TunnelAddressesStaleAfter - time.Minute)
 	d.recordWireGuard(ctx, old)
-	if resolvedFrom(b.ID) {
-		t.Errorf("B's peer resolved against A's expired addresses: %+v", links())
+	if hasEndpoint(from(b.ID)) {
+		t.Errorf("B's endpoint matched A's expired addresses: %+v", links())
 	}
 	d.wireGuard.forget(a.ID)
 	aSnap.At, aSnap.NetworksAt = time.Now(), time.Now()
 	d.recordWireGuard(ctx, aSnap)
-	if !resolvedFrom(b.ID) {
+	if !hasEndpoint(from(b.ID)) {
 		t.Fatalf("after a fresh read of A: %+v", links())
 	}
 
 	// B's next poll fails: its read is no longer current, so it draws no
-	// tunnel and gives no allowed-IP or reverse clue; A's peer becomes an
-	// unresolved leaf.
+	// tunnel and names no one, and its recent keys still veto a match by the
+	// same key; A's peer becomes an unresolved leaf.
 	d.recordWireGuard(ctx, collector.Snapshot{DeviceID: b.ID, MAC: b.MAC, At: time.Now(), Err: errors.New("timeout")})
-	if l := links(); len(l) != 1 || l[0].Resolved || !strings.Contains(l[0].Reason, "whose WireGuard read is not current") {
+	if l := links(); len(l) != 1 || l[0].Resolved || !strings.Contains(l[0].Reason, "at its last read, which is not current") {
 		t.Fatalf("after B's failed poll: %+v", l)
 	}
 
-	// B on the Phase 33 ACL: peers current, routes refused.
+	// B on the Phase 34 ACL: peers and routes current, own keys refused.
 	bSnap.At = time.Now()
+	bSnap.WireGuard.Keys = collector.WireGuardOwnKeys{Reason: collector.WireGuardKeysAccessReason, Cause: collector.CausePermission}
+	d.recordWireGuard(ctx, bSnap)
+	held, _ = d.WireGuardTunnelsReport(ctx)
+	for i, state := range held.States {
+		if state.DeviceID == b.ID && (!strings.Contains(state.KeysReason, "refreshing controller access") || !held.Devices[i].Read || held.Devices[i].KeysRead) {
+			t.Errorf("B on the Phase 34 ACL = %+v / %+v", state, held.Devices[i])
+		}
+	}
+	// B's keys from its last successful own-key read, within the address
+	// window, still veto: a refused key read never makes a shared key unique.
+	if l := from(a.ID); l.Resolved || !strings.Contains(l.Reason, "at its last read, which is not current") {
+		t.Errorf("A's peer of B without B's keys = %+v", l)
+	}
+	if l := from(b.ID); !l.Resolved {
+		t.Errorf("B's peer of A (A's keys read) = %+v, want resolved", l)
+	}
+
+	// B on the Phase 33 ACL: peers current, routes and keys refused.
 	bSnap.WireGuard.Routes = collector.WireGuardRoutes{Reason: collector.WireGuardRoutesAccessReason, Cause: collector.CausePermission}
 	d.recordWireGuard(ctx, bSnap)
 	held, _ = d.WireGuardTunnelsReport(ctx)
@@ -362,6 +392,27 @@ func TestWireGuardTunnelsReportFromHeldReads(t *testing.T) {
 		if state.DeviceID == b.ID && (state.State != "peers" || !strings.Contains(state.RoutesReason, "refreshing controller access") || held.Devices[i].Read) {
 			t.Errorf("B on the Phase 33 ACL = %+v / %+v", state, held.Devices[i])
 		}
+	}
+
+	// C holds B's key too. C's next WireGuard read fails as a whole and an
+	// access refresh drops C's held state: C's last own keys still veto, so
+	// A's peer with that key, which two routers hold, names neither.
+	bSnap = snap(b, "198.51.100.20/24", "10.66.0.2/24", keyB, keyA, "198.51.100.10:51820", "10.66.0.1/32")
+	bSnap.At = time.Now()
+	d.recordWireGuard(ctx, bSnap)
+	if !from(a.ID).Resolved {
+		t.Fatalf("A's peer of B before C = %+v", from(a.ID))
+	}
+	c := seedAP(t, d, "02:00:00:00:34:03", "annex", "192.0.2.43", capability.Present)
+	cSnap := snap(c, "198.51.100.30/24", "10.67.0.1/24", keyB, keyA, "198.51.100.10:51820", "10.67.0.2/32")
+	cSnap.At = time.Now()
+	d.recordWireGuard(ctx, cSnap)
+	failed := cSnap
+	failed.WireGuard = &collector.WireGuardRead{State: collector.WireGuardUnavailable, Reason: "the router gave no answer"}
+	d.recordWireGuard(ctx, failed)
+	d.wireGuard.forget(c.ID)
+	if l := from(a.ID); l.Resolved {
+		t.Errorf("A's peer whose key B and C hold, after C's failed read and refresh = %+v", l)
 	}
 }
 

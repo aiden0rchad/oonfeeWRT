@@ -57,14 +57,37 @@
 .rack-legend { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); color: var(--text-secondary); font-size: var(--text-xs); }
 .rack-legend-item { display: inline-flex; align-items: center; gap: var(--space-2); }
 
-/* ---- proposed cabling (Phase 40) ----
- * Advice, never an observation: text only, in a dashed box with an "Advice, not observed" badge. Nothing is drawn
- * in the rack, so no proposal can be read as a link. Borders and the toggle mark stay neutral. */
+/* ---- the cable check (Phases 40 and 41) ----
+ * Advice, never an observation: text in a dashed box with an "Advice, not observed" badge, and a suggested move drawn
+ * in its own colour (--advice, used by no other topology or rack mark), its own long dash (inferred is 4 4, ambiguous
+ * 1 4, pinned 10 3 2 3, WireGuard 7 3), its own lanes beyond the observed ones, a halo that opens a gap in any observed
+ * line it crosses, a hollow end dot, and the word "suggested" on every label. It never takes .topology-link, so no
+ * observed-link style can apply to it. Borders and the toggle mark stay neutral. */
+.rack-proposal-halo { fill: none; stroke: var(--surface-0); stroke-width: 6; }
+.rack-proposal-line { fill: none; stroke: var(--advice); stroke-width: 2; stroke-dasharray: 14 5; }
+.rack-proposal-end { fill: var(--surface-0); stroke: var(--advice); stroke-width: 1.5; }
+.rack-proposal-port {
+  fill: var(--advice); font-size: 12px; font-family: var(--font-mono); font-style: italic;
+  paint-order: stroke; stroke: var(--surface-0); stroke-width: 4px; stroke-linejoin: round;
+}
+.rack-proposal-sample { flex: none; overflow: visible; }
+.rack-proposal-sample line { stroke: var(--advice); stroke-width: 2; stroke-dasharray: 14 5; }
+.rack-proposal-sample circle { fill: var(--surface-0); stroke: var(--advice); stroke-width: 1.5; }
+.rack-proposal-sample-wrap { display: inline-flex; align-items: flex-start; padding-top: 6px; }
 .rack-proposal-toggle { display: inline-flex; align-items: center; gap: var(--space-2); }
-.rack-proposal-toggle-box { flex: none; width: 12px; height: 12px; box-sizing: border-box; border: 1.5px solid var(--text-secondary); border-radius: 2px; }
-.rack-proposal-toggle[aria-pressed='true'] .rack-proposal-toggle-box {
-  border-color: var(--text-primary); background: var(--text-primary);
-  box-shadow: inset 0 0 0 2px var(--surface-0);
+.rack-proposal-toggle-box {
+  flex: none; display: inline-flex; width: 12px; height: 12px; box-sizing: border-box;
+  border: 1.5px solid var(--text-secondary); border-radius: 2px;
+}
+/* On: a check drawn in the text colour, so it survives forced colours (no fill to lose). */
+.rack-proposal-toggle[aria-pressed='true'] .rack-proposal-toggle-box { border-color: var(--text-primary); }
+.rack-proposal-toggle-box svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.rack-proposal-free { margin-top: var(--space-1); font-size: var(--text-xs); color: var(--text-secondary); }
+.rack-proposal-free summary { cursor: pointer; color: var(--accent-text); }
+.rack-proposal-free p { margin: var(--space-1) 0 0; }
+@media (pointer: coarse) {
+  /* display: list-item keeps the disclosure marker that display: flex would drop. */
+  .rack-proposal-free summary { display: list-item; min-height: 44px; line-height: 44px; }
 }
 .rack-proposal-hint { flex-basis: 100%; display: grid; gap: var(--space-1); }
 .rack-proposal-caveat { color: var(--text-primary); }
@@ -154,5 +177,7 @@
   .rack-frame, .rack-slot-box { stroke: CanvasText; }
   .rack-slot[data-problem='true'] .rack-slot-box { stroke: Highlight; }
   .rack-port { stroke: Canvas; fill: CanvasText; }
+  .rack-proposal-line, .rack-proposal-end, .rack-proposal-sample line, .rack-proposal-sample circle { stroke: LinkText; }
+  .rack-proposal-port { fill: LinkText; stroke: Canvas; }
   .rack-proposals, .rack-proposal-badge { border-color: LinkText; }
 }

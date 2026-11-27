@@ -6,7 +6,7 @@ import type {
 import demoScans from './radioScans.json'
 import type { AlertResponse } from '../lib/alerts'
 import type { AdGuardConfig, AdGuardHistory, AdGuardHistoryRange, AdGuardHour, MQTTSetting } from '../lib/integrations'
-import type { CablingNotConsidered, CablingProposals, ControllerUpdateStatus, RackLayout, TopologyEvidence, TopologyTunnel, TopologyWireGuardState, WireGuardPeer, WireGuardPeersResult } from '../lib/api'
+import type { CablingLeftOut, CablingNotConsidered, CablingProposals, ControllerUpdateStatus, PortVLANs, RackLayout, TopologyEvidence, TopologyTunnel, TopologyWireGuardState, WireGuardPeer, WireGuardPeersResult } from '../lib/api'
 
 // Original synthetic fixtures. No captured controller responses or identities.
 // Locally administered MAC addresses and RFC 5737 documentation networks only.
@@ -102,7 +102,7 @@ const things: Array<[word: string, type: InferredType, wired: boolean, band?: '2
  *  clients join Reception while the Gallery access point's polling is paused; the Archive is mostly powered off. */
 const places: Array<[place: string, ap: number, switchPort: [number, string]]> = [
   ['Studio', 2, [CORE, 'lan9']], ['Bench', 2, [CORE, 'lan10']], ['Hall', 3, [CORE, 'lan11']], ['Library', LIBRARY, [CORE, 'lan12']],
-  ['Garden', GARDEN, [CORE, 'lan13']], ['Workshop', WORKSHOP, [CORE, 'lan14']], ['Reception', RECEPTION, [CORE, 'lan15']],
+  ['Garden', GARDEN, [CORE, 'lan14']], ['Workshop', WORKSHOP, [CORE, 'lan14']], ['Reception', RECEPTION, [CORE, 'lan15']],
   ['Gallery', RECEPTION, [CORE, 'lan16']], ['Annex', UPSTAIRS, [ANNEX, 'lan3']], ['Archive', UPSTAIRS, [ANNEX, 'lan4']],
 ]
 /** The switch port each online wired client's cable is seen on, by MAC. */
@@ -1053,20 +1053,50 @@ export const demoRack: RackLayout = {
   ] },
 }
 
+/** The core switch's configured VLAN membership in the demo, as netifd's status of br-lan would give it: VLAN
+ *  filtering off and no bridge-vlans, so every port in br-lan is alike. Any other device's ports are unknown, as on a
+ *  router whose status the controller has not read. */
+function demoPortVLANs(device: number, iface: string): PortVLANs {
+  const n = Number(/^lan(\d+)$/.exec(iface)?.[1])
+  if (device !== CORE || !n) return { known: false, reason: 'The port\u2019s VLANs were not read.', unfiltered: false, members: [], pvid: 0 }
+  return { known: true, bridge: 'br-lan', unfiltered: true, members: [], pvid: 0 }
+}
+
+const sameVLANs = (a: PortVLANs, b: PortVLANs) => a.known && b.known && !!a.bridge && a.bridge === b.bridge && a.unfiltered === b.unfiltered &&
+  (a.unfiltered || a.pvid === b.pvid && a.members.length === b.members.length && a.members.every((m, i) => m.id === b.members[i].id && m.tagged === b.members[i].tagged))
+
 /**
- * GET /topology/rack?proposals=1 for the demo: the controller's proposed-cabling rules (internal/api/cabling.go) run
- * over the demo's own map, rack, port reads and site. The Reception access point's cable on the core switch's lan8
- * has faults and, as on a controller, no move is proposed (here because the site has a VLAN network); the Annex
- * switch's link is ambiguous and the Upstairs access point's is inferred, so neither is judged. The demo holds no
- * LLDP source reads, so its measured links stand for ones the parent's latest LLDP read confirmed.
+ * GET /topology/rack?proposals=1 for the demo: the controller's cable-check rules (internal/api/cabling.go) run over
+ * the demo's own map, rack and port reads. The Reception access point's cable on the core switch's lan8 has faults,
+ * and lan13 is the one other port that reads as free (every other one has a link, or a link named it in the last 24
+ * hours), in br-lan, which filters no VLAN, so a move to lan13 is suggested.
+ * The Annex switch's link is ambiguous and the Upstairs access point's is inferred, so neither is judged. The demo
+ * holds no LLDP source reads, forwarding-table coverage, admin state or carrier history, so its measured links stand
+ * for ones the parent's latest LLDP read confirmed, and its ports read as covered, switched on and never seen with a
+ * link.
  */
-export function demoCabling(): CablingProposals {
+export function demoCabling({ extraLinks = [], ports = switchPortsReport, map = topology() }: {
+  /** Links a test adds to the demo's stored link history. */
+  extraLinks?: LinkInterval[]
+  /** Each device's port read (the demo's own unless a test gives another). */
+  ports?: typeof switchPortsReport
+  /** The current map (the demo's own unless a test gives another). */
+  map?: TopologySnapshot
+} = {}): CablingProposals {
   const at = demoNow
-  const out: CablingProposals = { at, valid_until: at, left_out: [], not_considered: [], checked: 0, checked_edges: [], incomplete: [] }
-  const map = topology()
+  const out: CablingProposals = { at, valid_until: at, moves: [], left_out: [], not_considered: [], checked: 0, checked_edges: [], incomplete: [] }
   const racked = new Set((demoRack.rack?.slots ?? []).map((slot) => slot.node_id).filter((id) => map.nodes.some((node) => node.id === id && node.kind === 'device')))
   const deviceOf = (node: string) => Number(/^device:(\d+)$/.exec(node)?.[1]) || null
-  const siteVLANs = site.networks.some((n) => n.enabled && n.vlan > 1)
+  // Every port a current link or one in the last 24 hours names, in the rack or not, whatever its confidence. An
+  // Internet uplink's port is the child's own WAN-side port, so it counts for the device at the child end.
+  const dayAgo = at - 24 * 3_600_000
+  const portOf = (parent: string, child: string, port: string) => `${parent === 'synthetic:internet' ? child : parent} ${port}`
+  const used = new Set([
+    ...map.edges.filter((e) => e.parent_port).map((e) => portOf(e.parent_id, e.child_id, e.parent_port!)),
+    ...[...linkIntervals, ...extraLinks].filter((l) => l.port && l.start < at && (l.end == null || l.end > dayAgo)).map((l) => portOf(l.parent, l.child, l.port!)),
+  ])
+  // Destinations already given to a move in this response.
+  const taken = new Map<string, string>()
   const seenSince = at - 31 * 60_000
   const cable = (e: TopologyEdge): CablingNotConsidered['why'] | '' =>
     e.confidence !== 'measured' ? e.confidence as CablingNotConsidered['why']
@@ -1090,7 +1120,7 @@ export function demoCabling(): CablingProposals {
     if (why) { skip(why); continue }
     if ((peers.get(`${e.parent_id} ${e.parent_port}`)?.size ?? 0) > 1) { skip('shared_port'); continue }
     if ((e.last_seen ?? 0) < seenSince) { skip('not_recent'); continue }
-    const res = switchPortsReport(deviceOf(e.parent_id)!)
+    const res = ports(deviceOf(e.parent_id)!)
     const cur = res.kind === 'dsa' && !res.paused && res.state === 'ok' ? res.ports.find((p) => p.interface === e.parent_port) : undefined
     if (!cur || (cur.fresh_for_seconds ?? 0) <= 0 || cur.link === 'unknown') { skip('ports_unread'); continue }
     out.checked++
@@ -1112,9 +1142,28 @@ export function demoCabling(): CablingProposals {
       if (f.condition === 'port_flapping' && f.rule_state === 'firing') reasons.push(`Port rule "${f.rule_name}" is firing: ${f.text.replace(/\.$/, '')}.`)
     }
     if (reasons.length === 0) continue
-    // The demo's port reads are current and list no VLAN device, so only the site's networks can say VLANs are in use.
-    out.left_out.push({ edge_id: Number(e.id), child_id: e.child_id, parent_id: e.parent_id, port: e.parent_port!, reasons,
-      why: siteVLANs ? 'site_vlans' : 'vlans_unread' })
+    const cv = demoPortVLANs(deviceOf(e.parent_id)!, e.parent_port!)
+    const leave = (why: CablingLeftOut['why'], detail?: string) => out.left_out.push({ edge_id: Number(e.id), child_id: e.child_id,
+      parent_id: e.parent_id, port: e.parent_port!, reasons, why, ...(detail ? { detail } : {}) })
+    if (!cv.known) { leave('vlans_unknown', cv.reason); continue }
+    if (!cv.unfiltered) {
+      leave('vlans_unknown', `${cv.bridge} filters VLANs, and netifd\u2019s status of such a bridge does not show VLANs set on a port\u2019s own device or added while it runs, so two ports cannot be shown to match.`)
+      continue
+    }
+    const free = res.ports.filter((p) => p.interface && p.interface !== cur.interface && !used.has(`${e.parent_id} ${p.interface}`) && (p.fresh_for_seconds ?? 0) > 0 &&
+      !p.wan && !p.upstream && (p.connected_to ?? []).length === 0 && p.transitions === 0 && (p.faults ?? []).length === 0 && !p.alert_setting?.expect_empty)
+    const fits = (p: SwitchPortsResult['ports'][number]) => p.link === 'down' && p.bridge === cur.bridge && sameVLANs(cv, demoPortVLANs(deviceOf(e.parent_id)!, p.interface!))
+    const match = free.find((p) => fits(p) && !taken.has(`${e.parent_id} ${p.interface}`))
+    const lent = free.find((p) => fits(p) && taken.has(`${e.parent_id} ${p.interface}`))
+    if (match) {
+      taken.set(`${e.parent_id} ${match.interface}`, e.parent_port!)
+      out.moves.push({ id: `move:${e.id}`, edge_id: Number(e.id), child_id: e.child_id, parent_id: e.parent_id, parent_device_id: deviceOf(e.parent_id)!,
+        from_port: e.parent_port!, to_port: match.interface!, reasons, vlans: cv, port_read_at: res.read_at ?? null, to_port_read_at: res.read_at ?? 0 })
+    } else if (lent) {
+      leave('no_free_port', `The eligible port ${lent.interface} is already the suggested destination for the cable on ${taken.get(`${e.parent_id} ${lent.interface}`)}.`)
+    } else if (free.some((p) => p.link === 'down' && p.bridge === cur.bridge)) leave('vlans_differ')
+    else if (free.some((p) => p.link === 'disabled' || p.link === 'down')) leave('needs_setting')
+    else leave('no_free_port')
   }
   if (valid > 0) out.valid_until = valid
   return out
@@ -1125,7 +1174,7 @@ function mbpsWords(mbps: number) {
 }
 
 /** One link over time: from `start` until `end`, or still present when `end` is null. All in Unix milliseconds. */
-interface LinkInterval { parent: string; child: string; port: string; medium: TopologyEdge['medium']; confidence: TopologyEdge['confidence']; start: number; end: number | null; ambiguities?: string[] }
+export interface LinkInterval { parent: string; child: string; port: string; medium: TopologyEdge['medium']; confidence: TopologyEdge['confidence']; start: number; end: number | null; ambiguities?: string[] }
 
 /** Every link the demo has ever had, as dated intervals: each device's uplink since adoption until it stopped answering,
  *  and each client's associations from its first sighting, split at each roam, until it left. */
@@ -1833,10 +1882,11 @@ export function wireGuardReport(id: number): WireGuardPeersResult {
 /** The gateway's own public key, as the Upstairs access point's peer names it. */
 const demoWGGatewayKey = demoWGKey(9)
 
-/** The current map's tunnels (Phase 34), as the controller would infer them from the reads above: the gateway's
- *  first peer is the Upstairs access point (endpoint, allowed IP, a peer pointing back and fresh handshakes on both
- *  sides all agree), its second is a client its neighbour table confirms at its LAN endpoint, its third's public
- *  endpoint names nothing known and stays unresolved. */
+/** The current map's tunnels (Phases 34 and 41), as the controller would infer them from the reads above: the
+ *  gateway's first peer is the Upstairs access point (its key is Upstairs's own wg0 key; endpoint, allowed IP and the
+ *  key listed back agree), its second is a client its neighbour table confirms at its LAN endpoint, its third's
+ *  endpoint is Upstairs's address but its key is not Upstairs's own (a host behind it), so it stays unresolved, and
+ *  the core switch is still on the Phase 34 access list, so its own keys are not read. */
 function demoTunnels(): { tunnels: TopologyTunnel[]; wireguard: TopologyWireGuardState[] } {
   const at = demoSeconds * 1000
   const client = clients.find((item) => item.online && wiredPort.has(item.mac)) ?? clients[0]
@@ -1853,14 +1903,18 @@ function demoTunnels(): { tunnels: TopologyTunnel[]; wireguard: TopologyWireGuar
     { ...base, id: `wg:${ref(1, first.key)}`, parent_id: 'device:1', parent_device_id: 1, child_id: `device:${UPSTAIRS}`, child_name: up,
       confidence: 'inferred', resolved: true, evidence: [
         peer(1, first.key, '203.0.113.40:51820', ['10.44.0.2/32', '192.168.20.0/24'], demoSeconds - first.handshakeAge),
-        clue(1, 'tunnel_endpoint_address', `${gw}'s WireGuard read gives the peer the endpoint 203.0.113.40, which is ${up}'s address on wan.`),
+        clue(UPSTAIRS, 'tunnel_public_key', `${up}'s own-key read gives its WireGuard interface wg0 the public key ${first.key}, and ${gw} lists that key as a peer on wg0.`),
         clue(1, 'tunnel_allowed_ip', `${gw}'s WireGuard read gives the peer the allowed IP 10.44.0.2/32, and netifd on ${up} reports that address on its WireGuard interface wg0.`),
-        clue(UPSTAIRS, 'tunnel_reverse_peer', `${up}'s WireGuard read has a peer on wg0 whose allowed IP 10.44.0.1/32 is ${gw}'s wg0 address and whose endpoint 198.51.100.7 is ${gw}'s address on wan. Both peers completed a handshake within 5 minutes of their reads, and each is the only peer of its router at the other's addresses; these reciprocal matches support pairing the two peers, which the reads cannot prove by key.`),
+        clue(1, 'tunnel_endpoint_address', `${gw}'s WireGuard read gives the peer the endpoint 203.0.113.40, which is ${up}'s address on wan.`),
+        clue(UPSTAIRS, 'tunnel_reverse_peer', `${up} lists ${gw}'s own wg0 key as a peer on wg0: each configuration names the other.`),
       ] },
-    { ...base, id: `wg:${ref(1, fourth.key)}`, parent_id: 'device:1', parent_device_id: 1, child_id: `client:${client.mac}`, child_name: client.name,
-      confidence: 'inferred', resolved: true, evidence: [
+    { ...base, id: `wg:${ref(1, fourth.key)}`, parent_id: 'device:1', parent_device_id: 1, child_id: `tunnel:${ref(1, fourth.key)}`, child_name: 'Unresolved peer',
+      confidence: 'ambiguous', resolved: false,
+      reason: `the endpoint ${client.ipv4} is held by ${client.name} in ${gw}'s neighbour table, but no read binds the peer's public key to a host, so the far end is not named`,
+      ambiguities: [`the far end of this tunnel is unresolved: the endpoint ${client.ipv4} is held by ${client.name} in ${gw}'s neighbour table, but no read binds the peer's public key to a host, so the far end is not named`],
+      evidence: [
         peer(1, fourth.key, `${client.ipv4}:41222`, ['10.44.0.3/32'], demoSeconds - fourth.handshakeAge),
-        clue(1, 'tunnel_client_address', `The peer's endpoint ${client.ipv4} is in ${gw}'s own subnet 192.0.2.0/24 (lan), the peer completed a handshake within 5 minutes of the read, and ${gw}'s neighbour table, read recently, has exactly one confirmed entry there: ${client.name} (REACHABLE) on br-lan.`,
+        clue(1, 'tunnel_client_address', `The peer's endpoint ${client.ipv4} is in ${gw}'s own subnet 192.0.2.0/24 (lan), the peer completed a handshake within 5 minutes of the read, and ${gw}'s neighbour table, read recently, has exactly one confirmed entry there: ${client.name} (REACHABLE) on br-lan. The peer's key is not the own key of any of the 4 other routers whose keys were read (4 not read). The entry names the LAN host seen at the endpoint address; the owner of the peer key is unknown.`,
           'ip-4-neigh'),
       ] },
     { ...base, id: `wg:${ref(1, second.key)}`, parent_id: 'device:1', parent_device_id: 1, child_id: `tunnel:${ref(1, second.key)}`, child_name: 'Unresolved peer',
@@ -1870,22 +1924,27 @@ function demoTunnels(): { tunnels: TopologyTunnel[]; wireguard: TopologyWireGuar
       evidence: [peer(1, second.key, '192.0.2.211:51820', ['10.44.0.4/32'], demoSeconds - second.handshakeAge)] },
     { ...base, id: `wg:${ref(1, third.key)}`, parent_id: 'device:1', parent_device_id: 1, child_id: `tunnel:${ref(1, third.key)}`, child_name: 'Unresolved peer',
       confidence: 'ambiguous', resolved: false,
-      reason: "no match in the available router and LAN records for this peer's endpoint or tunnel address",
-      ambiguities: ["the far end of this tunnel is unresolved: no match in the available router and LAN records for this peer's endpoint or tunnel address"],
-      evidence: [peer(1, third.key, '203.0.113.77:51820', ['10.44.0.9/32'], demoSeconds - third.handshakeAge)] },
+      reason: `the endpoint 203.0.113.40 is ${up}'s address, but the peer's public key matches none of the WireGuard keys read from ${up} at its last read (it may be a host behind it, or an old configuration)`,
+      ambiguities: [`the far end of this tunnel is unresolved: the endpoint 203.0.113.40 is ${up}'s address, but the peer's public key matches none of the WireGuard keys read from ${up} at its last read (it may be a host behind it, or an old configuration)`],
+      evidence: [
+        peer(1, third.key, '203.0.113.40:40112', ['10.44.0.9/32'], demoSeconds - third.handshakeAge),
+        clue(1, 'tunnel_endpoint_address', `${gw}'s WireGuard read gives the peer the endpoint 203.0.113.40, which is ${up}'s address on wan.`),
+      ] },
     { ...base, id: `wg:${ref(UPSTAIRS, demoWGGatewayKey)}`, parent_id: `device:${UPSTAIRS}`, parent_device_id: UPSTAIRS, child_id: 'device:1', child_name: gw,
       confidence: 'inferred', resolved: true, evidence: [
         peer(UPSTAIRS, demoWGGatewayKey, '198.51.100.7:51820', ['10.44.0.1/32'], demoSeconds - 70),
-        clue(UPSTAIRS, 'tunnel_endpoint_address', `${up}'s WireGuard read gives the peer the endpoint 198.51.100.7, which is ${gw}'s address on wan.`),
+        clue(1, 'tunnel_public_key', `${gw}'s own-key read gives its WireGuard interface wg0 the public key ${demoWGGatewayKey}, and ${up} lists that key as a peer on wg0.`),
         clue(UPSTAIRS, 'tunnel_allowed_ip', `${up}'s WireGuard read gives the peer the allowed IP 10.44.0.1/32, and netifd on ${gw} reports that address on its WireGuard interface wg0.`),
-        clue(1, 'tunnel_reverse_peer', `${gw}'s WireGuard read has a peer on wg0 whose allowed IP 10.44.0.2/32 is ${up}'s wg0 address and whose endpoint 203.0.113.40 is ${up}'s address on wan. Both peers completed a handshake within 5 minutes of their reads, and each is the only peer of its router at the other's addresses; these reciprocal matches support pairing the two peers, which the reads cannot prove by key.`),
+        clue(UPSTAIRS, 'tunnel_endpoint_address', `${up}'s WireGuard read gives the peer the endpoint 198.51.100.7, which is ${gw}'s address on wan.`),
+        clue(1, 'tunnel_reverse_peer', `${gw} lists ${up}'s own wg0 key as a peer on wg0: each configuration names the other.`),
       ] },
   ]
   // Each router's state is its WireGuard tab's, so the map and the tab never disagree.
   const wireguard = devices.map((device): TopologyWireGuardState => {
     const report = wireGuardReport(device.id)
     return { device_id: device.id, state: report.state, ...(report.reason ? { reason: report.reason } : {}),
-      ...(report.read_at != null ? { read_at: report.read_at } : {}) }
+      ...(report.read_at != null ? { read_at: report.read_at } : {}),
+      ...(device.id === CORE ? { keys_reason: 'The router’s access list does not let the controller read its WireGuard interfaces’ own public keys; refreshing controller access on this device installs the current list, which adds exactly that wg read.' } : {}) }
   })
   return { tunnels, wireguard }
 }

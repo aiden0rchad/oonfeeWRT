@@ -59,6 +59,8 @@
 				"/usr/bin/wg show interfaces": [ "exec" ],
 				"/usr/bin/wg show all latest-handshakes": [ "exec" ],
 				"/usr/bin/wg show all transfer": [ "exec" ],
+				"/usr/bin/wg show all endpoints": [ "exec" ],
+				"/usr/bin/wg show all allowed-ips": [ "exec" ],
 				"/usr/sbin/nlbw -c json -g *": [ "exec" ]
 			}
 		},

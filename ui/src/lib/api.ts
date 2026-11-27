@@ -791,6 +791,9 @@ export interface TopologyWireGuardState {
   reason?: string
   /** Why the endpoints and allowed IPs are missing from an otherwise current read; its peers are then not drawn. */
   routes_reason?: string
+  /** Why the interfaces' own public keys are missing from an otherwise current read; no other router's peer can then
+   *  be named as this router. */
+  keys_reason?: string
   read_at?: number
 }
 
@@ -875,16 +878,49 @@ export interface RackLayoutConflict {
   layout: RackLayout
 }
 
-/** A measured cable in the rack with a port fault. No move is ever proposed, because which VLANs each port carries
- *  cannot be read: the site's networks use VLANs, the parent's last device list shows a VLAN device on the bridge (or
- *  could not tell), or neither, and the ports' VLANs are still unread. */
+/** A port's VLAN membership as netifd is configured to apply it (network.device status), not an observed reading of
+ *  the switch. `unfiltered`: the bridge filters no VLAN, so all its ports carry the same traffic. */
+export interface PortVLANs {
+  known: boolean
+  reason?: string
+  bridge?: string
+  unfiltered: boolean
+  members: Array<{ id: number; tagged: boolean }>
+  /** The untagged VLAN (0: none). */
+  pvid: number
+}
+
+/** A suggested move of a faulty measured cable to another port of the same parent, with exactly the same configured
+ *  VLANs (Phase 41). Advice to try, never an observation: an empty-looking socket can hold a cable to a switched-off
+ *  device. */
+export interface CablingMove {
+  id: string
+  edge_id: number
+  child_id: string
+  parent_id: string
+  parent_device_id: number
+  from_port: string
+  to_port: string
+  reasons: string[]
+  /** The configured membership both ports share. */
+  vlans: PortVLANs
+  /** The parent's newest port read, Unix seconds. */
+  port_read_at: number | null
+  /** The read behind the destination port's link state, Unix seconds (0: not known). */
+  to_port_read_at: number
+}
+
+/** A measured cable in the rack with a port fault and no move, with why: its port's configured VLANs are not known,
+ *  whether the other ports are in use cannot be told, no free-looking port has the same VLANs, the only free-looking
+ *  ports would need a setting, or none looks free. `detail` says what could not be read. */
 export interface CablingLeftOut {
   edge_id: number
   child_id: string
   parent_id: string
   port: string
   reasons: string[]
-  why: 'site_vlans' | 'device_vlans' | 'vlans_unread'
+  why: 'vlans_unknown' | 'usage_unknown' | 'vlans_differ' | 'needs_setting' | 'no_free_port'
+  detail?: string
 }
 
 /** A link between two racked devices that is not judged. */
@@ -897,13 +933,14 @@ export interface CablingNotConsidered {
   why: 'inferred' | 'ambiguous' | 'pinned' | 'not_wired' | 'no_port' | 'shared_port' | 'not_recent' | 'lldp_unconfirmed' | 'ports_unread'
 }
 
-/** Proposed cabling (Phase 40, off by default), worked out by the controller only when the rack is read with
- *  proposals, from measured links between racked devices and the held port reads. */
+/** The cable check (Phase 40, off by default; moves since Phase 41), worked out by the controller only when the rack
+ *  is read with proposals, from measured links between racked devices and the held port reads. */
 export interface CablingProposals {
   /** Unix milliseconds. */
   at: number
   /** When the oldest reading behind it stops being current, Unix milliseconds; equal to `at` when no cable was checked. */
   valid_until: number
+  moves: CablingMove[]
   left_out: CablingLeftOut[]
   not_considered: CablingNotConsidered[]
   /** Measured cables in the rack whose parent port was read and judged. */

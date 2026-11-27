@@ -5,20 +5,21 @@ import { Age } from '../components/Quantity'
 import { dateTimeMs, decimal } from '../lib/format'
 
 /**
- * WireGuard tunnels on the topology (Phase 34). A tunnel is a WireGuard peer of one router: drawn to the far end
- * only when the controller named it by evidence (another adopted router whose endpoint, tunnel address, peer back
- * and fresh handshakes all agree, or a client the router's own neighbour table confirms at a LAN endpoint),
- * otherwise a leaf marked unresolved, with the reason. It is never part of the tree, never measured: a peer is
- * configuration and runtime state, and a handshake is not proof the tunnel carries traffic.
+ * WireGuard tunnels on the topology (Phases 34 and 41). A tunnel is a WireGuard peer of one router: drawn to the far
+ * end only when the controller named it by evidence (another adopted router whose own interface key is the peer's
+ * key, or a client the router's own neighbour table confirms at a LAN endpoint), otherwise a leaf marked unresolved,
+ * with the reason. It is never part of the tree, never measured: a peer is configuration and runtime state, and a
+ * handshake is not proof the tunnel carries traffic.
  */
 
 /** The words for each kind of tunnel evidence, in the order the panel lists them. */
 export const tunnelEvidenceWords: Record<string, string> = {
   wireguard_peer: 'WireGuard peer, read from the router',
-  tunnel_endpoint_address: "Endpoint is the far router's address",
-  tunnel_allowed_ip: "Allowed IP is the far router's tunnel address",
-  tunnel_reverse_peer: 'The far router has a peer pointing back, both recently shook hands',
-  tunnel_client_address: "Endpoint is a host this router's neighbour table confirms on its LAN",
+  tunnel_public_key: "The peer's key is the far router's own interface key",
+  tunnel_endpoint_address: "Endpoint is an adopted router's address",
+  tunnel_allowed_ip: "Allowed IP is an adopted router's tunnel address",
+  tunnel_reverse_peer: "The far router lists this router's own key back",
+  tunnel_client_address: 'LAN host seen at the endpoint address. The owner of the peer key is unknown.',
 }
 
 const stateWords: Record<string, string> = {
@@ -63,24 +64,36 @@ export function TunnelList({ tunnels, states, nameOf, deviceNode, openID, onOpen
 }) {
   const byRouter = new Map<string, TopologyTunnel[]>()
   for (const tunnel of tunnels) byRouter.set(tunnel.parent_id, [...(byRouter.get(tunnel.parent_id) ?? []), tunnel])
-  const blocked = states.filter((state) => state.state === 'unavailable' || state.routes_reason)
+  const blocked = states.filter((state) => state.state === 'unavailable' || state.routes_reason || state.keys_reason)
   const quiet = states.filter((state) => state.state === 'absent' || state.state === 'no_peers' || state.state === 'not_read')
-  const unchecked = states.filter((state) => state.state === 'unavailable' || state.state === 'not_read' || state.routes_reason).length
-  // Shown whenever some router's tunnels are missing, a read still pending included: the gap is said, never hidden.
-  if (tunnels.length === 0 && unchecked === 0) return null
+  // A router whose peer read found none has no peers to miss, whatever its route read said. One whose peers were
+  // read but not their endpoints and allowed IPs has peers the map leaves out; one whose peer read failed, peers
+  // nobody saw.
+  const failed = states.filter((state) => state.state === 'unavailable' || state.state === 'not_read').length
+  const routeless = states.filter((state) => state.routes_reason && state.state === 'peers').length
+  const unchecked = failed + routeless
+  // Shown whenever some router's tunnels or own keys are missing, a read still pending included: the gap is said,
+  // never hidden.
+  if (tunnels.length === 0 && unchecked === 0 && blocked.length === 0) return null
   const resolved = tunnels.filter((tunnel) => tunnel.resolved).length
-  const missing = `tunnels could not be read on ${decimal(unchecked)} ${unchecked === 1 ? 'router' : 'routers'}, so their peers are missing`
+  const routers = (count: number) => `${decimal(count)} ${count === 1 ? 'router' : 'routers'}`
+  const missing = [
+    ...(failed > 0 ? [`tunnels could not be read on ${routers(failed)}, so their peers are missing`] : []),
+    ...(routeless > 0 ? [`peers were read on ${routers(routeless)} but are left off the map, because their endpoints and allowed IPs could not be read`] : []),
+  ].join('; ')
   return (
     <section className="topology-tunnels" aria-labelledby="topology-tunnels-title">
       <div className="topology-tunnels-head">
         <h2 id="topology-tunnels-title">WireGuard tunnels</h2>
         <span className="topology-note">
-          {tunnels.length === 0 && unchecked === states.length
+          {tunnels.length === 0 && failed === states.length
             ? 'Tunnels could not be read on any router, so no tunnel can be shown.'
-            : tunnels.length === 0
-              ? `No peers found on the routers that could be read; ${missing}.`
+            : tunnels.length === 0 && unchecked === states.length
+              ? `No tunnel can be shown: ${missing}.`
+              : tunnels.length === 0
+                ? `No peers found on the routers that could be read${unchecked > 0 ? `; ${missing}` : ''}.`
               : <>
-                {decimal(tunnels.length)} {tunnels.length === 1 ? 'peer' : 'peers'}, {decimal(resolved)} with a known far end
+                {decimal(tunnels.length)} {tunnels.length === 1 ? 'peer' : 'peers'}, {decimal(resolved)} named as an adopted router by its key
                 {unchecked > 0 ? `; ${missing}` : ''}.
                 Read from WireGuard state, not measured: a tunnel is drawn only where the evidence names its far end.
               </>}
@@ -115,13 +128,21 @@ export function TunnelList({ tunnels, states, nameOf, deviceNode, openID, onOpen
         ))}
         {blocked.map((state) => {
           const node = deviceNode(state.device_id)
+          // Each gap on its own line: a router whose route reads and own-key read both failed says both.
+          const gaps: [string, string][] = state.state === 'unavailable'
+            ? [[stateWords.unavailable, state.reason ?? '']]
+            : [
+              ...(state.routes_reason ? [['Tunnels not drawn', state.routes_reason] as [string, string]] : []),
+              ...(state.keys_reason ? [['Own keys not read', state.keys_reason] as [string, string]] : []),
+            ]
           return (
             <li key={`state-${state.device_id}`}>
               <span className="topology-tunnel-router">{node ? nameOf(node) : `Device ${state.device_id}`}</span>
-              <p className="topology-tunnel-blocked">
-                <strong>{state.state === 'unavailable' ? stateWords.unavailable : 'Tunnels not drawn'}</strong>
-                {' '}{state.state === 'unavailable' ? state.reason : state.routes_reason}
-              </p>
+              <div className="topology-tunnel-gaps">
+                {gaps.map(([title, why]) => (
+                  <p key={title} className="topology-tunnel-blocked"><strong>{title}</strong>{' '}{why}</p>
+                ))}
+              </div>
             </li>
           )
         })}
@@ -170,7 +191,7 @@ export function TunnelPanel({ tunnel, nameOf, onShow, now, stepper, markPosition
     return (
       <PropRow label={label}>
         {open
-          ? <button type="button" className="topology-text-button" onClick={open}><span>{name}</span></button>
+          ? <button type="button" className="topology-text-button topology-tunnel-end-button" onClick={open}><span>{name}</span></button>
           : <span>{name}</span>}
       </PropRow>
     )
@@ -198,14 +219,17 @@ export function TunnelPanel({ tunnel, nameOf, onShow, now, stepper, markPosition
       <PanelSection title="Evidence">
         <p className="topology-tunnel-verdict">
           <TunnelSample resolved={tunnel.resolved} />
-          <span>{tunnel.resolved ? 'Inferred from WireGuard state' : 'Far end not known'}</span>
+          <span>{!tunnel.resolved ? 'Far end not known'
+            : tunnel.evidence.some((evidence) => evidence.kind === 'tunnel_public_key') ? "Named by the far router's own key"
+              : 'Inferred from WireGuard state'}</span>
         </p>
         <p className="topology-panel-note">
           Not a measured connection: {nameOf(tunnel.parent_id)}'s WireGuard configuration and runtime state say this peer
           exists, and a handshake is not proof the tunnel carries traffic.
         </p>
         <ul className="topology-evidence-list">
-          {tunnel.evidence.map((evidence, index) => (
+          {/* The key match names the far end, so it leads; the rest support it, in the order given. */}
+          {[...tunnel.evidence].sort((a, b) => Number(b.kind === 'tunnel_public_key') - Number(a.kind === 'tunnel_public_key')).map((evidence, index) => (
             <li key={`${evidence.kind}-${index}`}>
               <span className="topology-evidence-kind">{tunnelEvidenceWords[evidence.kind] ?? evidence.kind}</span>
               <span className="topology-evidence-source">

@@ -856,6 +856,10 @@ func decodeNetDevices(raw json.RawMessage, s *Snapshot) error {
 				RxErrors  *int64 `json:"rx_errors"`
 				TxErrors  *int64 `json:"tx_errors"`
 			} `json:"statistics"`
+			Auth    *bool           `json:"auth"`
+			Members json.RawMessage `json:"bridge-members"`
+			Attrs   json.RawMessage `json:"bridge-attributes"`
+			VLANs   json.RawMessage `json:"bridge-vlans"`
 		}
 		if err := json.Unmarshal(row, &present); err != nil {
 			return fmt.Errorf("%s presence: %w", name, err)
@@ -872,6 +876,10 @@ func decodeNetDevices(raw json.RawMessage, s *Snapshot) error {
 			iface.Stats.TxPacketsKnown = present.Stats.TxPackets != nil
 			iface.Stats.RxErrorsKnown = present.Stats.RxErrors != nil
 			iface.Stats.TxErrorsKnown = present.Stats.TxErrors != nil
+		}
+		iface.Auth = present.Auth != nil && *present.Auth
+		if present.Members != nil || present.Attrs != nil {
+			iface.Bridge = decodeNetifdBridge(present.Members, present.Attrs, present.VLANs)
 		}
 		if (iface.Stats.RxBytesKnown && iface.Stats.RxBytes < 0) ||
 			(iface.Stats.TxBytesKnown && iface.Stats.TxBytes < 0) {
@@ -892,6 +900,66 @@ func decodeNetDevices(raw json.RawMessage, s *Snapshot) error {
 	// rule everything else here follows.
 	s.NetDevsFresh = true
 	return nil
+}
+
+// netifdVLANPort is bridge.c bridge_dump_port's "%s%s%s%s": the name, then
+// ":" with "t" (tagged) and/or "*" (PVID). A name never holds ':' (the
+// kernel's dev_valid_name refuses it).
+var netifdVLANPort = regexp.MustCompile(`^([^:\s]+)(?::(t?)(\*?))?$`)
+
+// decodeNetifdBridge reads a bridge's bridge-members, bridge-attributes and
+// bridge-vlans (bridge.c bridge_dump_info). Anything not in netifd's form
+// leaves that part unknown rather than failing the whole status reply, which
+// also carries every interface's counters.
+func decodeNetifdBridge(members, attrs, vlans json.RawMessage) *NetifdBridge {
+	b := &NetifdBridge{}
+	if members != nil {
+		var names []*string
+		if json.Unmarshal(members, &names) != nil || names == nil || slices.Contains(names, nil) {
+			b.MembersMalformed = true
+		} else {
+			b.Members = make([]string, 0, len(names))
+			for _, name := range names {
+				b.Members = append(b.Members, *name)
+			}
+		}
+	}
+	var a struct {
+		VLANFiltering *bool `json:"vlan_filtering"`
+	}
+	if json.Unmarshal(attrs, &a) == nil && a.VLANFiltering != nil {
+		b.AttributesKnown, b.VLANFiltering = true, *a.VLANFiltering
+	}
+	if vlans == nil {
+		return b
+	}
+	var rows []struct {
+		ID *int `json:"id"`
+		// netifd always opens the array (bridge_dump_vlan), so a missing or
+		// null one is not netifd's form.
+		Ports *[]string `json:"ports"`
+	}
+	if json.Unmarshal(vlans, &rows) != nil || rows == nil {
+		b.VLANsMalformed = true
+		return b
+	}
+	for _, row := range rows {
+		if row.ID == nil || *row.ID < 1 || *row.ID > 4094 || row.Ports == nil {
+			b.VLANsMalformed = true
+			return b
+		}
+		v := NetifdBridgeVLAN{ID: *row.ID}
+		for _, port := range *row.Ports {
+			m := netifdVLANPort.FindStringSubmatch(port)
+			if m == nil || strings.HasSuffix(port, ":") {
+				b.VLANsMalformed = true
+				return b
+			}
+			v.Ports = append(v.Ports, NetifdVLANPort{Name: m[1], Tagged: m[2] == "t", PVID: m[3] == "*"})
+		}
+		b.VLANs = append(b.VLANs, v)
+	}
+	return b
 }
 
 // netifdSpeed is netifd's "%d%c" speed: Mb/s, then 'H' or 'F'.

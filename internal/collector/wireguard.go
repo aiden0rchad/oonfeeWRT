@@ -15,15 +15,16 @@ import (
 	"github.com/aiden0rchad/oonfeewrt/internal/ubus"
 )
 
-// WireGuard peers (Phases 33 and 34), read-only. Every WireGuardInterval a
-// full poll carries stock rpcd file.exec calls of five command lines, inside
-// its existing batch:
+// WireGuard peers (Phases 33, 34 and 41), read-only. Every WireGuardInterval
+// a full poll carries stock rpcd file.exec calls of six command lines,
+// inside its existing batch:
 //
 //	/usr/bin/wg show interfaces
 //	/usr/bin/wg show all latest-handshakes
 //	/usr/bin/wg show all transfer
 //	/usr/bin/wg show all endpoints      (Phase 34)
 //	/usr/bin/wg show all allowed-ips    (Phase 34)
+//	/usr/bin/wg show all public-key     (Phase 41)
 //	/usr/bin/wg show interfaces   (again, last)
 //
 // The interface list is read on both sides of the others: an interface
@@ -31,14 +32,16 @@ import (
 // peers" or leave them out, and a list that changed makes the read
 // unavailable.
 //
-// The five lines are the controller ACL's only wg grants, exact lines, because rpcd
+// The six lines are the controller ACL's only wg grants, exact lines, because rpcd
 // matches an exec ACL entry against the executable and its arguments joined
 // by single spaces with an fnmatch in which '*' crosses spaces: a wildcard
 // would also grant `dump` or `private-key`. OpenWrt's wireguard-tools installs
 // wg at /usr/bin/wg on every release since 23.05. Sources and line numbers:
-// phase-33/refs/SOURCES.md and phase-34/refs/SOURCES.md. Nothing else of wg
-// is read: no private or preshared key can reach the controller, because
-// the five commands never print one.
+// phase-33/refs/SOURCES.md, phase-34/refs/SOURCES.md and
+// phase-41/refs/SOURCES.md. Nothing else of wg is read: no private or
+// preshared key can reach the controller, because the six commands never
+// print one (`public-key` prints each interface's own public key, from
+// device->public_key, at both pinned tags).
 //
 // The outcome is one of four states. "No WireGuard on this router" (wg
 // answered and lists no interface), "no peers" (interfaces, none with a
@@ -48,15 +51,16 @@ import (
 // read, or output that does not parse. A missing wg is not "no WireGuard":
 // kmod-wireguard without wireguard-tools is still a WireGuard router.
 //
-// The endpoints and allowed-ips reads (the tunnel map's evidence) are
-// judged apart: a router whose ACL predates Phase 34 refuses only them, and
-// its peers are still read; only Routes is then unavailable, with its own
-// reason.
+// The endpoints and allowed-ips reads (the tunnel map's address clues) and
+// the public-key read (the tunnel map's key binding) are judged apart: a
+// router whose ACL predates Phase 34 or Phase 41 refuses only them, and its
+// peers are still read; only Routes or Keys is then unavailable, with its
+// own reason.
 //
 // # Cost
 //
-// Six process spawns, so on the slow interval DEVICE-BUDGET gives
-// file.exec, not every poll. A router without wg costs six stat calls in
+// Seven process spawns, so on the slow interval DEVICE-BUDGET gives
+// file.exec, not every poll. A router without wg costs seven stat calls in
 // rpcd every interval and no spawn.
 
 // WireGuardCommand is the wg binary the grant names.
@@ -102,6 +106,9 @@ type WireGuardRead struct {
 	// Routes is the endpoints and allowed-ips reading of the same peers,
 	// meaningful only beside State peers or no_peers.
 	Routes WireGuardRoutes
+	// Keys is the public-key reading of the same interfaces: each one's own
+	// public key, meaningful only beside State peers or no_peers.
+	Keys WireGuardOwnKeys
 	// RouterClockOffset is the router's clock minus the controller's, in
 	// seconds, when the same poll read the router's clock; handshake times
 	// are the router's, so a handshake age is judged on its clock.
@@ -138,6 +145,17 @@ type WireGuardRoute struct {
 	AllowedIPs         []netip.Prefix
 }
 
+// WireGuardOwnKeys is what `wg show all public-key` said: each interface's
+// own public key, by interface name. Reason is empty when it was read and
+// names exactly the interfaces the interface list named; otherwise it says
+// why ByInterface is empty. An interface without a private key prints
+// "(none)" (src_show.c maybe_key) and is absent from ByInterface.
+type WireGuardOwnKeys struct {
+	Reason      string
+	Cause       DegradationCause
+	ByInterface map[string]string
+}
+
 // Reasons a read is unavailable. They are shown to the owner as written.
 const (
 	WireGuardAccessReason = "the router's access list does not let the controller run the wg reads; " +
@@ -162,6 +180,16 @@ const (
 		"addresses and prefixes, so nothing from it is used"
 	wireGuardRoutesBoundReason = "the router lists more allowed IPs than the controller keeps (" +
 		"16384), so no endpoint or allowed IP from this read is used"
+	// WireGuardKeysAccessReason: an ACL from before Phase 41, which grants
+	// the peers and tunnel reads and not the own-key read.
+	WireGuardKeysAccessReason = "the router's access list does not let the controller read its WireGuard interfaces' own public keys; " +
+		"refreshing controller access on this device installs the current list, which adds exactly that wg read"
+	wireGuardKeysBatchFullReason = "this poll's request to the router was near its size limit, so the public-key read was " +
+		"left out rather than send a second request; the peers were still read"
+	wireGuardKeysParseReason = "the answer to the public-key read could not be read as interface names and public keys, " +
+		"so no key from it is used"
+	wireGuardKeysChurnReason = "the public-key read did not name exactly the interfaces the interface list named, " +
+		"so no key from it is used; the next one is due at the usual interval"
 )
 
 const (
@@ -170,6 +198,7 @@ const (
 	wgTransfer
 	wgEndpoints
 	wgAllowedIPs
+	wgPublicKeys
 	wgInterfacesAgain
 	wgReads
 )
@@ -180,14 +209,19 @@ var wireGuardParams = [wgReads][]string{
 	{"show", "all", "transfer"},
 	{"show", "all", "endpoints"},
 	{"show", "all", "allowed-ips"},
+	{"show", "all", "public-key"},
 	{"show", "interfaces"},
 }
 
 var wireGuardWhat = [wgReads]string{"list its WireGuard interfaces", "read WireGuard handshakes", "read WireGuard transfer counters",
-	"read WireGuard endpoints", "read WireGuard allowed IPs", "list its WireGuard interfaces"}
+	"read WireGuard endpoints", "read WireGuard allowed IPs", "read its WireGuard interfaces' own public keys", "list its WireGuard interfaces"}
 
 // routeRead reports the two Phase 34 reads, judged apart from the rest.
 func routeRead(read int) bool { return read == wgEndpoints || read == wgAllowedIPs }
+
+// apartRead reports the reads whose failure leaves the peers read standing:
+// the two route reads and the Phase 41 key read.
+func apartRead(read int) bool { return routeRead(read) || read == wgPublicKeys }
 
 // wireGuardPoll is a poll's raw WireGuard evidence; settleWireGuard reads it.
 type wireGuardPoll struct {
@@ -200,9 +234,12 @@ type wireGuardPoll struct {
 	// of the wg reads.
 	bootBefore, bootAfter string
 	// routeReason and routeCause say why the endpoints or allowed-ips read
-	// failed; the peers read can still stand.
+	// failed; keyReason and keyCause why the public-key read did. The peers
+	// read can still stand.
 	routeReason string
 	routeCause  DegradationCause
+	keyReason   string
+	keyCause    DegradationCause
 }
 
 // fail keeps the first reason, except that a refusal or a missing binary
@@ -215,9 +252,19 @@ func (w *wireGuardPoll) fail(reason string, cause DegradationCause) {
 }
 
 // failRead routes a failure of one read to the peers read or, for the
-// endpoints and allowed-ips reads, to Routes only.
+// endpoints and allowed-ips reads, to Routes only, and for the public-key
+// read to Keys only.
 func (w *wireGuardPoll) failRead(read int, reason string, cause DegradationCause) {
-	if !routeRead(read) {
+	switch {
+	case read == wgPublicKeys:
+		if reason == WireGuardAccessReason {
+			reason = WireGuardKeysAccessReason
+		}
+		if w.keyReason == "" || (cause == CausePermission && w.keyCause != CausePermission) {
+			w.keyReason, w.keyCause = reason, cause
+		}
+		return
+	case !routeRead(read):
 		w.fail(reason, cause)
 		return
 	}
@@ -324,10 +371,10 @@ func (snap *Snapshot) wireGuardFailed(spec call, status ubus.Status, cause Degra
 // if the whole batch still goes out as one request: a batch near the chunk
 // limit (internal/ubus/batch.go) leaves them out rather than cost the
 // router a second request. The Phase 33 reads (peers, handshakes, traffic)
-// are fitted first; the two route reads are added only if they fit too, so
-// they never push out the peers read and its alerts. It stamps the attempt,
-// so a refused, missing or left-out read is retried at the next interval
-// rather than on every poll.
+// are fitted first; the two route reads are added only if they fit too, and
+// the key read only if it fits beside them, so they never push out the
+// peers read and its alerts. It stamps the attempt, so a refused, missing or
+// left-out read is retried at the next interval rather than on every poll.
 func (p *poller) takeWireGuard(c *ubus.Client, snap *Snapshot, calls []call) []call {
 	p.mu.Lock()
 	now := p.c.now()
@@ -341,10 +388,10 @@ func (p *poller) takeWireGuard(c *ubus.Client, snap *Snapshot, calls []call) []c
 	// The kernel boot ID (already granted for the CPU reading) on both
 	// sides: rates are taken only between reads of one boot, which uptime
 	// alone cannot prove near a sample boundary.
-	build := func(routes bool) []call {
+	build := func(routes, keys bool) []call {
 		with := append(calls[:len(calls):len(calls)], wireGuardBootIDCall(true))
 		for read := range wgReads {
-			if routes || !routeRead(read) {
+			if (routes || !routeRead(read)) && (keys || read != wgPublicKeys) {
 				with = append(with, wireGuardCall(read))
 			}
 		}
@@ -357,10 +404,14 @@ func (p *poller) takeWireGuard(c *ubus.Client, snap *Snapshot, calls []call) []c
 		}
 		return c.FitsOneRequest(invs)
 	}
-	if with := build(true); fits(with) {
+	if with := build(true, true); fits(with) {
 		return with
 	}
-	if with := build(false); fits(with) {
+	snap.wireGuard.keyReason, snap.wireGuard.keyCause = wireGuardKeysBatchFullReason, CauseUnsupported
+	if with := build(true, false); fits(with) {
+		return with
+	}
+	if with := build(false, false); fits(with) {
 		snap.wireGuard.routeReason, snap.wireGuard.routeCause = wireGuardRoutesBatchFullReason, CauseUnsupported
 		return with
 	}
@@ -403,7 +454,7 @@ func parseWireGuardReads(deviceID int64, w *wireGuardPoll) *WireGuardRead {
 		return &WireGuardRead{State: WireGuardUnavailable, Reason: w.reason, Cause: w.cause}
 	}
 	for read := range wgReads {
-		if !w.got[read] && !routeRead(read) {
+		if !w.got[read] && !apartRead(read) {
 			return &WireGuardRead{State: WireGuardUnavailable, Cause: CauseUnknown,
 				Reason: "the router gave no answer when asked to " + wireGuardWhat[read]}
 		}
@@ -437,7 +488,55 @@ func parseWireGuardReads(deviceID int64, w *wireGuardPoll) *WireGuardRead {
 		}
 	}
 	out.Routes = parseWireGuardRoutes(w, parsed.Interfaces)
+	out.Keys = parseWireGuardKeys(w)
 	return out
+}
+
+// parseWireGuardKeys reads the public-key answer (src_show.c ugly_print
+// :295-298, the same at v1.0.20210914 and v1.0.20260223; `wg show all`
+// passes with_interface, so every line is `<iface>\t<key>\n`, the key being
+// "(none)" for an interface without a private key). It keeps the keys only
+// when the lines name exactly the interfaces the interface list named, each
+// once: an interface added, removed or renamed between the reads would
+// otherwise leave one interface with another's key.
+func parseWireGuardKeys(w *wireGuardPoll) WireGuardOwnKeys {
+	if w.keyReason != "" {
+		return WireGuardOwnKeys{Reason: w.keyReason, Cause: w.keyCause}
+	}
+	if !w.got[wgPublicKeys] {
+		return WireGuardOwnKeys{Reason: "the router gave no answer when asked to " + wireGuardWhat[wgPublicKeys], Cause: CauseUnknown}
+	}
+	listed := strings.Fields(w.out[wgInterfaces])
+	names := make(map[string]bool, len(listed))
+	for _, name := range listed {
+		names[name] = true
+	}
+	seen := map[string]bool{}
+	keys := map[string]string{}
+	out := w.out[wgPublicKeys]
+	if out != "" && !strings.HasSuffix(out, "\n") {
+		return WireGuardOwnKeys{Reason: wireGuardKeysParseReason, Cause: CauseDecode}
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		if line == "" && out == "" {
+			break
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) != 2 || fields[0] == "" || (fields[1] != "(none)" && !wireGuardKeyShaped(fields[1])) {
+			return WireGuardOwnKeys{Reason: wireGuardKeysParseReason, Cause: CauseDecode}
+		}
+		if !names[fields[0]] || seen[fields[0]] {
+			return WireGuardOwnKeys{Reason: wireGuardKeysChurnReason, Cause: CauseDevice}
+		}
+		seen[fields[0]] = true
+		if fields[1] != "(none)" {
+			keys[fields[0]] = fields[1]
+		}
+	}
+	if len(seen) != len(names) {
+		return WireGuardOwnKeys{Reason: wireGuardKeysChurnReason, Cause: CauseDevice}
+	}
+	return WireGuardOwnKeys{ByInterface: keys}
 }
 
 // maxWireGuardAllowedIPs bounds what one read keeps of allowed-ips.

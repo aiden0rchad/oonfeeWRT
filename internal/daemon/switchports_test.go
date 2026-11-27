@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/aiden0rchad/oonfeewrt/internal/api"
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
+	"github.com/aiden0rchad/oonfeewrt/internal/model"
 	"github.com/aiden0rchad/oonfeewrt/internal/topology"
 )
 
@@ -103,32 +106,142 @@ func TestDSAPortLinkComesFromTheNewestReadAndNeverOutlivesAFailure(t *testing.T)
 	}
 }
 
-// The proposed cabling (Phase 40) moves a cable only inside a bridge with no VLAN device on it, so a VLAN device on
-// the bridge or on one of its ports marks the bridge, and a failed or stale port list is not a reading at all.
-func TestBridgeVLANsComeOnlyFromACurrentDeviceList(t *testing.T) {
+// The cable check (Phase 41) moves a cable only between ports whose configured VLANs are known to match. They come
+// from netifd's status of the bridge (bridge.c bridge_dump_info): a bridge with filtering off and no VLANs makes
+// every port alike; with bridge-vlans each port has its entries and its PVID ("*", or its one untagged VLAN). Two
+// untagged VLANs with no PVID mark, an 802.1q device on the port itself, a port netifd does not list, 802.1X on the
+// port, a missing table or a stale status leave it unknown. The FDB coverage is per bridge, and IFF_UP is explicit.
+func TestPortVLANsComeFromTheCurrentNetifdStatusOfTheBridge(t *testing.T) {
 	now := time.Unix(100_000, 0)
-	var m portsStore
-	m.put(collector.Snapshot{DeviceID: 1, At: now.Add(-time.Minute), SwitchPorts: &collector.SwitchPortsRead{
-		NetDevsPart: collector.PortsPart{Asked: true, Answered: true},
-		NetDevs: []collector.PortNetDev{
-			{Name: "lan1", DevType: "dsa", Master: "br-lan"}, {Name: "lan2", DevType: "dsa", Master: "br-guest"},
-			{Name: "lan3", DevType: "dsa", Master: "br-iot"}, {Name: "br-lan", DevType: "bridge"},
-			{Name: "br-guest.20", DevType: "vlan"}, {Name: "lan3.30", DevType: "vlan"}, {Name: "eth0.2", DevType: "vlan"},
-		},
-	}})
-	h, _ := m.get(1)
-	read, got := bridgeVLANs(h, now)
-	if !read || got["br-lan"] || !got["br-guest"] || !got["br-iot"] {
-		t.Fatalf("read=%v bridges=%v", read, got)
+	up, down := true, false
+	netdevs := []collector.PortNetDev{
+		{Name: "lan1", DevType: "dsa", Master: "br-lan", AdminUp: &up, Carrier: &up},
+		{Name: "lan2", DevType: "dsa", Master: "br-lan", AdminUp: &up, Carrier: &down},
+		{Name: "lan3", DevType: "dsa", Master: "br-lan", Carrier: &down},
+		{Name: "lan4", DevType: "dsa", Master: "br-lan", AdminUp: &up, Carrier: &down},
+		{Name: "lan5", DevType: "dsa", Master: "br-lan", AdminUp: &up, Carrier: &down},
+		{Name: "lan6", DevType: "dsa", Master: "br-lan", AdminUp: &up, Carrier: &down},
+		{Name: "lan5.30", DevType: "vlan", Parent: "lan5"}, {Name: "br-lan", DevType: "bridge"},
+		{Name: "iot", DevType: "vlan", Parent: "lan6"},
 	}
-	if read, _ := bridgeVLANs(h, now.Add(portsStaleAfter)); read {
-		t.Fatal("a stale device list counted as a reading")
+	members := []string{"lan1", "lan2", "lan3", "lan4", "lan5"}
+	poll := func(at time.Time, br *collector.NetifdBridge, auth bool) heldPorts {
+		var m portsStore
+		ifaces := map[string]collector.Interface{"br-lan": {Bridge: br}}
+		for _, name := range []string{"lan1", "lan2", "lan3", "lan4", "lan5", "lan6"} {
+			ifaces[name] = collector.Interface{Up: true, Auth: auth && name == "lan4"}
+		}
+		m.put(collector.Snapshot{DeviceID: 1, At: at, NetDevsFresh: true,
+			Interfaces:  ifaces,
+			SwitchPorts: &collector.SwitchPortsRead{NetDevsPart: collector.PortsPart{Asked: true, Answered: true}, NetDevs: netdevs},
+			Topology: collector.TopologySnapshot{Cycle: true, Bridges: []topology.BridgeObservation{
+				{Bridge: "br-lan", FDBRead: true, Entries: []topology.FDBEntry{{Port: 1, MAC: "02:00:00:00:00:01"}, {Port: 7, Local: true}},
+					STP: &topology.STPState{Bridge: "br-lan", Ports: []topology.STPPort{{Name: "lan1", Port: 1}}}},
+				{Bridge: "br-guest", FDBRead: true, Entries: []topology.FDBEntry{{Port: 2, MAC: "02:00:00:00:00:02"}},
+					STP: &topology.STPState{Bridge: "br-guest"}},
+				{Bridge: "br-iot", STP: &topology.STPState{Bridge: "br-iot"}},
+			}}})
+		h, _ := m.get(1)
+		return h
 	}
-	m.put(collector.Snapshot{DeviceID: 1, At: now, SwitchPorts: &collector.SwitchPortsRead{
-		NetDevsPart: collector.PortsPart{Asked: true, Cause: collector.CausePermission, Err: "denied"}}})
-	h, _ = m.get(1)
-	if read, _ := bridgeVLANs(h, now); read {
-		t.Fatal("a failed device list counted as a reading")
+	vlans := heldPortVLANs
+
+	h := poll(now, &collector.NetifdBridge{Members: members, AttributesKnown: true}, false)
+	got := vlans(h, now)
+	if v := got["lan1"]; !v.Known || !v.Unfiltered || !api.SameVLANs(v, got["lan2"]) {
+		t.Fatalf("unfiltered lan1 = %+v, lan2 = %+v", v, got["lan2"])
+	}
+	for name, why := range map[string]string{"lan5": "802.1q device", "lan6": "802.1q device"} {
+		if v := got[name]; v.Known || !strings.Contains(v.Reason, why) {
+			t.Errorf("%s = %+v", name, v)
+		}
+	}
+	// A dotted name alone does not place a VLAN device: without a reported
+	// parent it may sit on any port.
+	if got := vlanDeviceParents([]collector.PortNetDev{{Name: "lan1.10", DevType: "vlan"}}); !got[""] || got["lan1"] {
+		t.Errorf("parentless VLAN device = %v", got)
+	}
+	if got := vlans(poll(now, &collector.NetifdBridge{Members: members, AttributesKnown: true}, true), now); got["lan4"].Known {
+		t.Errorf("802.1X port = %+v", got["lan4"])
+	}
+	if got := vlans(h, now.Add(portsStaleAfter+time.Second)); got["lan1"].Known {
+		t.Errorf("stale status = %+v", got["lan1"])
+	}
+	if got := vlans(poll(now, &collector.NetifdBridge{Members: members}, false), now); got["lan1"].Known {
+		t.Errorf("no bridge-attributes = %+v", got["lan1"])
+	}
+	if got := vlans(poll(now, &collector.NetifdBridge{Members: members, AttributesKnown: true, VLANFiltering: true}, false), now); got["lan1"].Known {
+		t.Errorf("filtering with no VLANs = %+v", got["lan1"])
+	}
+
+	// A held entry dropped (ACL refresh, reprobe) and read again never gives a gen an earlier holding had.
+	var store portsStore
+	put := func() uint64 {
+		store.put(collector.Snapshot{DeviceID: 1, At: now, NetDevsFresh: true,
+			SwitchPorts: &collector.SwitchPortsRead{NetDevsPart: collector.PortsPart{Asked: true, Answered: true}, NetDevs: netdevs}})
+		held, _ := store.get(1)
+		return held.gen
+	}
+	first := put()
+	store.forget(1)
+	if again := put(); again == first {
+		t.Errorf("gen %d reused after forget", again)
+	}
+
+	// A learned address the read could not place: showstp failed, or named the port number twice.
+	entry := []topology.FDBEntry{{Port: 3, MAC: "02:00:00:00:00:03"}}
+	for name, b := range map[string]topology.BridgeObservation{
+		"no showstp": {Bridge: "br-lan", FDBRead: true, Entries: entry},
+		"named twice": {Bridge: "br-lan", FDBRead: true, Entries: entry, STP: &topology.STPState{Bridge: "br-lan",
+			Ports: []topology.STPPort{{Name: "lan3", Port: 3}, {Name: "lan4", Port: 3}}}},
+	} {
+		covered, _, unmapped := fdbCoverage([]topology.BridgeObservation{b})
+		if !unmapped || covered["br-lan"] {
+			t.Errorf("%s: covered %v unmapped %v", name, covered, unmapped)
+		}
+	}
+
+	filtered := &collector.NetifdBridge{Members: members, AttributesKnown: true, VLANFiltering: true, VLANs: []collector.NetifdBridgeVLAN{
+		{ID: 1, Ports: []collector.NetifdVLANPort{{Name: "lan1", PVID: true}, {Name: "lan2"}, {Name: "lan3", PVID: true}}},
+		{ID: 10, Ports: []collector.NetifdVLANPort{{Name: "lan1", Tagged: true}, {Name: "lan2", Tagged: true}, {Name: "lan3"}}},
+	}}
+	got = vlans(poll(now, filtered, false), now)
+	want := []api.PortVLAN{{ID: 1}, {ID: 10, Tagged: true}}
+	if v := got["lan1"]; !v.Known || v.Unfiltered || v.PVID != 1 || !slices.Equal(v.Members, want) {
+		t.Fatalf("lan1 = %+v", v)
+	}
+	// lan2's one untagged VLAN is its PVID, as netifd applies it: the same membership as lan1.
+	if !api.SameVLANs(got["lan1"], got["lan2"]) {
+		t.Fatalf("lan2 = %+v", got["lan2"])
+	}
+	// lan3 is untagged in VLANs 1 and 10; the "*" on 1 settles its PVID, but it is still not lan1's membership.
+	if v := got["lan3"]; !v.Known || v.PVID != 1 || api.SameVLANs(got["lan1"], v) {
+		t.Fatalf("lan3 = %+v", v)
+	}
+	filtered.VLANs[0].Ports[2].PVID = false
+	if v := vlans(poll(now, filtered, false), now)["lan3"]; v.Known || !strings.Contains(v.Reason, "more than one VLAN") {
+		t.Fatalf("lan3 with two untagged VLANs and no PVID = %+v", v)
+	}
+	// A port listed twice in one VLAN (netifd applies whichever it finds first) is not known.
+	filtered.VLANs[0].Ports = append(filtered.VLANs[0].Ports, collector.NetifdVLANPort{Name: "lan1", Tagged: true})
+	if v := vlans(poll(now, filtered, false), now)["lan1"]; v.Known || !strings.Contains(v.Reason, "twice in VLAN 1") {
+		t.Fatalf("lan1 listed twice = %+v", v)
+	}
+	// netifd prints 802.1X only for a port that is up, so a port it does not report up is not known.
+	notUp := poll(now, &collector.NetifdBridge{Members: members, AttributesKnown: true}, false)
+	notUp.status["lan2"] = collector.Interface{}
+	if v := vlans(notUp, now)["lan2"]; v.Known {
+		t.Fatalf("port not up = %+v", v)
+	}
+
+	// IFF_UP only where the current list says so; the FDB covers a bridge only with every learned address named.
+	ports, _ := dsaPorts(h, now)
+	if !ports[1].AdminUp || ports[2].AdminUp {
+		t.Fatalf("admin = %v %v", ports[1].AdminUp, ports[2].AdminUp)
+	}
+	if !maps.Equal(h.fdbCovered, map[string]bool{"br-lan": true, "br-guest": false}) || !h.fdbOccupied["br-lan"]["lan1"] ||
+		len(h.fdbOccupied["br-lan"]) != 1 {
+		t.Fatalf("coverage = %v, occupied = %v", h.fdbCovered, h.fdbOccupied)
 	}
 }
 
@@ -427,5 +540,30 @@ func TestPortSpeedFollowsTheReadingBehindAnUpLinkAndExpiresWithIt(t *testing.T) 
 		if p.SpeedMbps != nil || p.Duplex != nil {
 			t.Fatalf("after a failed show: %+v", p)
 		}
+	}
+}
+
+// The cable check asks the last topology cycle's LLDP read, not a link's kept evidence, what LLDP saw on a port: each
+// cycle replaces it, and a cycle whose LLDP read failed leaves none.
+func TestHeldLLDPSampleIsTheLastCyclesSuccessfulRead(t *testing.T) {
+	var m portsStore
+	cycle := func(at time.Time, state model.TopologySourceState, links ...topology.LLDPLink) heldPorts {
+		m.put(collector.Snapshot{DeviceID: 1, At: at, SwitchPorts: &collector.SwitchPortsRead{},
+			Topology: collector.TopologySnapshot{Cycle: true, LLDP: links,
+				Sources: []model.TopologySourceObservation{{DeviceID: 1, Source: topology.SourceLLDP, State: state}}}})
+		h, _ := m.get(1)
+		return h
+	}
+	t0 := time.Unix(500_000, 0)
+	h := cycle(t0, model.TopologySourceObserved, topology.LLDPLink{DeviceID: 1, Port: "lan1", RemoteMAC: "02:AA:00:00:00:01"},
+		topology.LLDPLink{DeviceID: 1, Port: "lan1", RemoteMAC: "02:aa:00:00:00:02"})
+	if !h.lldpAt.Equal(t0) || len(h.lldp["lan1"]) != 2 || !h.lldp["lan1"]["02:aa:00:00:00:01"] {
+		t.Fatalf("first read: at %v, %v", h.lldpAt, h.lldp)
+	}
+	if h = cycle(t0.Add(time.Minute), model.TopologySourceError); h.lldp != nil || !h.lldpAt.IsZero() {
+		t.Fatalf("after a failed read: at %v, %v", h.lldpAt, h.lldp)
+	}
+	if h = cycle(t0.Add(2*time.Minute), model.TopologySourceEmpty); h.lldp == nil || len(h.lldp) != 0 {
+		t.Fatalf("a read that saw no one: %v", h.lldp)
 	}
 }

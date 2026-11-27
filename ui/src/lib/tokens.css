@@ -60,6 +60,9 @@
   --series-6: #008300;
   --series-7: #9085e9;
   --series-8: #e66767;
+  /* Advice marks only (the cable check's suggested moves): never a status. 6.05:1 on surface-0. Same value as
+   * series-7, which no topology or rack mark uses. */
+  --advice: #9085e9;
 
   --shadow-card: none;
   --shadow-raised: 0 8px 28px rgb(0 0 0 / 0.45);
@@ -155,6 +158,9 @@
   --series-6: #008300;
   --series-7: #4a3aa7;
   --series-8: #e34948;
+  /* Advice marks only (the cable check's suggested moves): never a status. 8.56:1 on surface-0. Same value as
+   * series-7, which no topology or rack mark uses. */
+  --advice: #4a3aa7;
 
   --shadow-card: none;
   --shadow-raised: 0 8px 28px rgb(20 23 28 / 0.12);

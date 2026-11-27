@@ -94,6 +94,8 @@ type PortNetDev struct {
 	Name    string
 	DevType string
 	Master  string
+	// Parent is LuCI's "parent", the device an 802.1q device sits on.
+	Parent string
 	// AdminUp is flags.up (IFF_UP); Carrier is link.carrier.
 	AdminUp *bool
 	Carrier *bool
@@ -323,6 +325,7 @@ func decodePortNetDevices(raw json.RawMessage, s *Snapshot) error {
 	var rows map[string]struct {
 		DevType string `json:"devtype"`
 		Master  string `json:"master"`
+		Parent  string `json:"parent"`
 		Flags   *struct {
 			Up *bool `json:"up"`
 		} `json:"flags"`
@@ -359,6 +362,9 @@ func decodePortNetDevices(raw json.RawMessage, s *Snapshot) error {
 		}
 		if validPortName(row.Master) {
 			d.Master = row.Master
+		}
+		if validPortName(row.Parent) {
+			d.Parent = row.Parent
 		}
 		if row.Flags != nil {
 			d.AdminUp = row.Flags.Up

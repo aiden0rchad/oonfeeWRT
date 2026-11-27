@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/model"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
@@ -23,8 +25,16 @@ const (
 )
 
 func cabPort(iface, link string, edit ...func(*SwitchPort)) SwitchPort {
-	fresh := int64(600)
-	p := SwitchPort{Key: iface, Name: iface, Interface: iface, Link: link, Bridge: "br-lan", FreshForSeconds: &fresh, Faults: []PortFault{}}
+	fresh, none := int64(600), 0
+	p := SwitchPort{Key: iface, Name: iface, Interface: iface, Link: link, Bridge: "br-lan", FreshForSeconds: &fresh, Faults: []PortFault{},
+		ConnectedTo: []PortNeighbour{}, Transitions: &none, AdminUp: link != "disabled", LastDown: link == "down",
+		VLANs: &PortVLANs{Known: true, Bridge: "br-lan", Unfiltered: true, Members: []PortVLAN{}}}
+	if p.LastDown {
+		p.LastDownUntil = cabAt + 3_600_000
+	}
+	if link != "unknown" {
+		p.ReadAt, p.LinkFromLuCI = cabAt-60_000, true
+	}
 	if link == "up" {
 		full, gig := "full", 1000
 		p.Duplex, p.SpeedMbps, p.ExpectedSpeedMbps, p.ExpectedSpeedSource = &full, &gig, &gig, "history"
@@ -35,22 +45,50 @@ func cabPort(iface, link string, edit ...func(*SwitchPort)) SwitchPort {
 	return p
 }
 
-// cabEdge is a link the parent (device 1) reported by LLDP at cabAt.
+// cabEdge is a link the parent (device 1) reported by LLDP at cabAt, the
+// child's address seen on the port.
 func cabEdge(id int64, parent, child, port, confidence string) model.TopologyEdge {
 	pid := int64(1)
 	return model.TopologyEdge{ID: id, ChildNode: child, ParentNode: parent, ParentDeviceID: &pid, ParentPort: port,
 		Medium: "wired", Confidence: confidence, Ambiguities: []string{}, LastSeen: cabAt,
-		Evidence: []model.TopologyEvidence{{Kind: "lldp_neighbor", Source: topology.SourceLLDP, DeviceID: &pid}}}
+		Evidence: []model.TopologyEvidence{{Kind: "lldp_neighbor", Source: topology.SourceLLDP, DeviceID: &pid,
+			Detail: map[string]any{"local_port": port, "remote_mac": strings.TrimPrefix(child, "device:")}}}}
 }
 
 func halfDuplex(p *SwitchPort) { half := "half"; p.Duplex = &half }
 
+// cabInput holds the parent's last LLDP read as seeing each given link's
+// child on its port.
 func cabInput(edges []model.TopologyEdge, ports ...SwitchPort) cablingInput {
 	read := int64(1_795_000_000)
+	seen := map[string]map[string]bool{}
+	for _, e := range edges {
+		if seen[e.ParentPort] == nil {
+			seen[e.ParentPort] = map[string]bool{}
+		}
+		seen[e.ParentPort][strings.TrimPrefix(e.ChildNode, "device:")] = true
+	}
 	return cablingInput{At: cabAt, MaxAge: cabAge, Racked: map[string]bool{cabCore: true, cabAnnex: true, cabAP: true}, Edges: edges,
 		LLDP: map[int64]model.TopologySourceObservation{1: {DeviceID: 1, Source: topology.SourceLLDP, State: model.TopologySourceObserved, ObservedAt: cabAt}},
 		Ports: map[int64]*SwitchPortsResult{1: {DeviceID: 1, Kind: "dsa", State: "ok", ReadAt: &read, Ports: ports,
-			VLANsRead: true, BridgeVLANs: map[string]bool{}}}}
+			FDBCovered: map[string]bool{"br-lan": true}, FDBCoveredAt: cabAt, LLDPSeen: seen, LLDPAt: cabAt}},
+		History: map[string]map[string]bool{}, HistoryRead: map[string]bool{cabCore: true}, CarrierSeen: map[int64]map[string]bool{1: {}}}
+}
+
+func cabLeft(v cablingView) []string {
+	var out []string
+	for _, l := range v.LeftOut {
+		out = append(out, l.Port+" "+l.Why)
+	}
+	return out
+}
+
+func cabMoves(v cablingView) []string {
+	var out []string
+	for _, m := range v.Moves {
+		out = append(out, m.FromPort+">"+m.ToPort)
+	}
+	return out
 }
 
 func cabWhys(items []cablingNotConsidered) []string {
@@ -61,11 +99,11 @@ func cabWhys(items []cablingNotConsidered) []string {
 	return out
 }
 
-// A measured cable whose port shows a fault is listed with its faults and never moved: the ports' VLANs cannot be
-// read, so even a bridge with no sign of VLANs gets "vlans_unread". Site VLANs and a VLAN device on the bridge (or no
-// current device list) say so instead. A healthy port is judged and gets nothing. The view expires with the oldest
-// reading behind it.
-func TestProposedCablingListsFaultsAndNeverProposesAMove(t *testing.T) {
+// A measured cable whose port shows a fault is moved to a free-looking port of the same parent only when that port
+// has the same configured VLANs, sits in the same bridge, is switched on with no link (and the newest bucket agrees),
+// and nothing says it is in use. A healthy port is judged and gets nothing. The view expires with the oldest reading
+// behind it, the destination's and the forwarding-table read's included.
+func TestCableCheckMovesOnlyToAPortWithTheSameConfiguredVLANs(t *testing.T) {
 	slow := func(p *SwitchPort) { hundred := 100; p.SpeedMbps = &hundred; p.ExpectedSpeedSource = "owner" }
 	flapping := func(p *SwitchPort) {
 		p.Faults = []PortFault{{RuleName: "Core flapping", Condition: "port_flapping", RuleState: "firing", Text: "lan2: at least 6 link changes seen between polls"}}
@@ -74,46 +112,128 @@ func TestProposedCablingListsFaultsAndNeverProposesAMove(t *testing.T) {
 	in := cabInput(edges, cabPort("lan1", "up", slow, halfDuplex), cabPort("lan2", "up", flapping), cabPort("lan3", "down"))
 	in.LLDP[1] = model.TopologySourceObservation{State: model.TopologySourceObserved, ObservedAt: cabAt - 60_000}
 	stale := int64(120)
-	in.Ports[1].Ports[1].FreshForSeconds = &stale
+	in.Ports[1].Ports[2].FreshForSeconds = &stale
 	got := proposeCabling(in)
-	if got.Checked != 2 || len(got.LeftOut) != 2 || len(got.NotConsidered) != 0 {
+	// One free port, two faulty cables: the first takes it and the second is told there is none left.
+	if got.Checked != 2 || !slices.Equal(cabMoves(got), []string{"lan1>lan3"}) || !slices.Equal(cabLeft(got), []string{"lan2 no_free_port"}) {
 		t.Fatalf("got %+v", got)
 	}
-	if l := got.LeftOut[0]; l.Why != "vlans_unread" || l.Port != "lan1" || !slices.Equal(l.Reasons, []string{
+	if m := got.Moves[0]; !m.VLANs.Unfiltered || m.ChildID != cabAnnex || !slices.Equal(m.Reasons, []string{
 		"lan1 negotiated half duplex at the last read.",
 		"lan1 negotiated 100 Mb/s at the last read; expected 1 Gb/s (the owner's setting).",
 	}) {
-		t.Fatalf("lan1 = %+v", l)
+		t.Fatalf("move = %+v", m)
 	}
-	if l := got.LeftOut[1]; l.Why != "vlans_unread" ||
-		!slices.Equal(l.Reasons, []string{`Port rule "Core flapping" is firing: lan2: at least 6 link changes seen between polls.`}) {
-		t.Fatalf("lan2 = %+v", l)
+	if got.LeftOut[0].Reasons[0] != `Port rule "Core flapping" is firing: lan2: at least 6 link changes seen between polls.` {
+		t.Fatalf("lan2 = %+v", got.LeftOut[0])
 	}
-	// lan2's read stays current for 120 s; the LLDP read until a minute short of the window.
+	// lan3's read stays current for 120 s.
 	if got.ValidUntil != cabAt+120_000 {
 		t.Fatalf("valid until %d", got.ValidUntil)
 	}
+	// The destination's newest down bucket stops being fresh first: the view ends with it.
+	in.Ports[1].Ports[2].LastDownUntil = cabAt + 60_000
+	if got := proposeCabling(in); got.ValidUntil != cabAt+60_000 {
+		t.Fatalf("valid until %d with the bucket ending first", got.ValidUntil)
+	}
 
-	for want, edit := range map[string]func(*cablingInput){
-		"site_vlans":   func(in *cablingInput) { in.SiteVLANs = true },
-		"device_vlans": func(in *cablingInput) { in.Ports[1].BridgeVLANs["br-lan"] = true },
-		"no list":      func(in *cablingInput) { in.Ports[1].VLANsRead = false },
-		// A known unbridged port shows no VLAN device; its VLANs are still unread.
-		"no bridge": func(in *cablingInput) { in.Ports[1].Ports[0].Bridge = "" },
+	filtered := func(pvid int, members ...PortVLAN) func(*SwitchPort) {
+		return func(p *SwitchPort) {
+			p.VLANs = &PortVLANs{Known: true, Bridge: "br-lan", Members: members, PVID: pvid}
+		}
+	}
+	lan := []PortVLAN{{ID: 1}, {ID: 10, Tagged: true}}
+	for name, tc := range map[string]struct {
+		edit func(*cablingInput)
+		want string
+	}{
+		// On a bridge that filters, netifd's bridge-vlans does not show every VLAN a port has, so equal entries are
+		// never taken as equal ports.
+		"same filtered VLANs": {func(in *cablingInput) {
+			filtered(1, lan...)(&in.Ports[1].Ports[0])
+			filtered(1, lan...)(&in.Ports[1].Ports[1])
+		}, "vlans_unknown"},
+		"other tagged VLANs": {func(in *cablingInput) {
+			filtered(1, lan...)(&in.Ports[1].Ports[0])
+			filtered(1, PortVLAN{ID: 1}, PortVLAN{ID: 20, Tagged: true})(&in.Ports[1].Ports[1])
+		}, "vlans_unknown"},
+		"filtered against unfiltered": {func(in *cablingInput) { filtered(1, lan...)(&in.Ports[1].Ports[1]) }, "vlans_differ"},
+		"destination unknown":         {func(in *cablingInput) { in.Ports[1].Ports[1].VLANs = &PortVLANs{Bridge: "br-lan", Reason: "x"} }, "vlans_differ"},
+		"faulty port unknown": {func(in *cablingInput) {
+			in.Ports[1].Ports[0].VLANs = &PortVLANs{Bridge: "br-lan", Reason: "netifd's device status was not read on the last poll."}
+		}, "vlans_unknown"},
+		"history unread":   {func(in *cablingInput) { in.HistoryRead = map[string]bool{} }, "usage_unknown"},
+		"buckets unread":   {func(in *cablingInput) { in.CarrierSeen = map[int64]map[string]bool{} }, "usage_unknown"},
+		"bridge uncovered": {func(in *cablingInput) { in.Ports[1].FDBCovered["br-lan"] = false }, "usage_unknown"},
+		"other bridge only covered": {func(in *cablingInput) {
+			in.Ports[1].FDBCovered = map[string]bool{"br-guest": true}
+		}, "usage_unknown"},
+		"coverage old": {func(in *cablingInput) { in.Ports[1].FDBCoveredAt = cabAt - cabAge }, "usage_unknown"},
+		"rules unread": {func(in *cablingInput) { in.Ports[1].AlertsReason = "The stored port readings could not be read" }, "usage_unknown"},
+		"in the fdb read": {func(in *cablingInput) {
+			in.Ports[1].FDBOccupied = map[string]map[string]bool{"br-lan": {"lan3": true}}
+		}, "no_free_port"},
+		"upstream": {func(in *cablingInput) { in.Ports[1].Ports[1].Upstream = true }, "no_free_port"},
+		"unnamed address": {func(in *cablingInput) {
+			in.Raw = []model.TopologyEdge{{ChildNode: "client:02:00:00:00:00:99", ParentNode: cabCore, Medium: "wired", LastSeen: cabAt}}
+		}, "usage_unknown"},
+		"admin unknown": {func(in *cablingInput) { in.Ports[1].Ports[1].AdminUp = false }, "no_free_port"},
+		"bucket up":     {func(in *cablingInput) { in.Ports[1].Ports[1].LastDown = false }, "no_free_port"},
+		// A netifd status newer than the IFF_UP flag: the port may have been switched off in between.
+		"link newer than admin flag": {func(in *cablingInput) { in.Ports[1].Ports[1].LinkFromLuCI = false }, "no_free_port"},
+		"carrier in the day":         {func(in *cablingInput) { in.CarrierSeen[1] = map[string]bool{"lan3": true} }, "no_free_port"},
+		"netifd carrier":             {func(in *cablingInput) { in.Ports[1].Ports[1].CarrierAt = cabAt - 3_600_000 }, "no_free_port"},
+		"old netifd carrier": {func(in *cablingInput) {
+			in.Ports[1].Ports[1].CarrierAt = cabAt - maxTopologyLastKnownAge.Milliseconds()
+		}, "move"},
+		"no hour of buckets": {func(in *cablingInput) { in.Ports[1].Ports[1].Transitions = nil }, "no_free_port"},
+		"link last day":      {func(in *cablingInput) { in.History = map[string]map[string]bool{cabCore: {"lan3": true}} }, "no_free_port"},
+		"pinned":             {func(in *cablingInput) { in.Pins = []model.TopologyPin{{ParentNode: cabCore, ParentPort: "lan3"}} }, "no_free_port"},
+		"something behind": {func(in *cablingInput) {
+			in.Ports[1].Ports[1].ConnectedTo = []PortNeighbour{{Node: "client:02:00:00:00:00:98"}}
+		}, "no_free_port"},
+		"fdb unknown": {func(in *cablingInput) { in.Ports[1].Ports[1].ConnectedReason = "unknown" }, "no_free_port"},
+		"keep empty":  {func(in *cablingInput) { in.Ports[1].Ports[1].AlertSetting.ExpectEmpty = true }, "no_free_port"},
+		"wan":         {func(in *cablingInput) { in.Ports[1].Ports[1].WAN = true }, "no_free_port"},
+		"disabled":    {func(in *cablingInput) { in.Ports[1].Ports[1].Link, in.Ports[1].Ports[1].AdminUp = "disabled", false }, "needs_setting"},
+		"other bridge": {func(in *cablingInput) {
+			in.Ports[1].Ports[1].Bridge = "br-guest"
+			in.Ports[1].Ports[1].VLANs.Bridge = "br-guest"
+		}, "needs_setting"},
+		// Port and VLAN readings that name different bridges are two holdings, not one reading.
+		"vlans from another holding": {func(in *cablingInput) { in.Ports[1].Ports[0].VLANs.Bridge = "br-guest" }, "vlans_unknown"},
+		// Any bridge's read with an address on an unnamed port: that address may be on the destination.
+		"unmapped address in the held read": {func(in *cablingInput) { in.Ports[1].FDBUnmapped = true }, "usage_unknown"},
+		// The latest LLDP sample saw a neighbour on the destination before any link to it was stored.
+		"lldp neighbour on destination": {func(in *cablingInput) {
+			in.Ports[1].LLDPSeen["lan3"] = map[string]bool{"02:00:00:00:00:97": true}
+		}, "no_free_port"},
+		"down bucket no longer fresh": {func(in *cablingInput) { in.Ports[1].Ports[1].LastDownUntil = cabAt }, "no_free_port"},
+		// A closed Internet uplink of the parent within the day, stored under the synthetic node, names its port.
+		"recent uplink": {func(in *cablingInput) {
+			in.Raw = append(in.Raw, model.TopologyEdge{ChildNode: cabCore, ParentNode: topology.InternetNode, ParentPort: "lan3",
+				Medium: "uplink", LastSeen: cabAt - 3_600_000})
+		}, "no_free_port"},
 	} {
 		in := cabInput(edges[:1], cabPort("lan1", "up", halfDuplex), cabPort("lan3", "down"))
-		edit(&in)
-		why := map[string]string{"no list": "device_vlans", "no bridge": "vlans_unread"}[want]
-		if why == "" {
-			why = want
+		tc.edit(&in)
+		got := proposeCabling(in)
+		if tc.want == "move" {
+			if !slices.Equal(cabMoves(got), []string{"lan1>lan3"}) {
+				t.Errorf("%s: %+v", name, got)
+			}
+			continue
 		}
-		if got := proposeCabling(in); len(got.LeftOut) != 1 || got.LeftOut[0].Why != why {
-			t.Fatalf("%s: %+v", want, got)
+		if len(got.Moves) != 0 || !slices.Equal(cabLeft(got), []string{"lan1 " + tc.want}) {
+			t.Errorf("%s: want %s, got %+v", name, tc.want, got)
+		}
+		if name == "faulty port unknown" && got.LeftOut[0].Detail != "netifd's device status was not read on the last poll." {
+			t.Errorf("%s: detail %q", name, got.LeftOut[0].Detail)
 		}
 	}
 
 	in = cabInput(edges[:1], cabPort("lan1", "up"), cabPort("lan3", "down"))
-	if got := proposeCabling(in); got.Checked != 1 || len(got.LeftOut) != 0 || len(got.Incomplete) != 0 || !slices.Equal(got.CheckedEdges, []int64{1}) {
+	if got := proposeCabling(in); got.Checked != 1 || len(got.LeftOut)+len(got.Moves) != 0 || len(got.Incomplete) != 0 || !slices.Equal(got.CheckedEdges, []int64{1}) {
 		t.Fatalf("healthy: %+v", got)
 	}
 	// A port read with no speed or duplex, or no alert state, is judged on what it has and says what it lacked.
@@ -182,17 +302,26 @@ func TestProposedCablingJudgesOnlyConfirmedMeasuredCablesInTheRack(t *testing.T)
 		},
 		"lldp unread": func(in *cablingInput) { delete(in.LLDP, 1) },
 		// The latest LLDP read came after the link was last seen: it did not see this peer on this port.
-		"lldp missed":  func(in *cablingInput) { in.Edges[0].LastSeen = cabAt - 1 },
-		"fdb only":     func(in *cablingInput) { in.Edges[0] = noLLDP },
-		"ports_unread": func(in *cablingInput) { in.Ports[1].State = "partial" },
-		"stale port":   func(in *cablingInput) { zero := int64(0); in.Ports[1].Ports[0].FreshForSeconds = &zero },
-		"paused":       func(in *cablingInput) { in.Ports[1].Paused = true },
-		"unlisted":     func(in *cablingInput) { in.Ports[1].Ports[0].Interface = "lan9" },
-		"unread":       func(in *cablingInput) { delete(in.Ports, 1) },
+		"lldp missed": func(in *cablingInput) { in.Edges[0].LastSeen = cabAt - 1 },
+		// The forwarding table kept the link current, but the last LLDP read did not see the peer: the
+		// link's LLDP evidence is from an older read.
+		"lldp evidence old": func(in *cablingInput) {
+			in.Ports[1].LLDPSeen = map[string]map[string]bool{"lan2": {"02:00:00:00:40:02": true}}
+		},
+		"lldp sample old": func(in *cablingInput) { in.Ports[1].LLDPAt = cabAt - cabAge },
+		// That same read saw a second neighbour on lan1, which the map did not keep as a link.
+		"shared in the read": func(in *cablingInput) { in.Ports[1].LLDPSeen["lan1"]["02:00:00:00:00:77"] = true },
+		"fdb only":           func(in *cablingInput) { in.Edges[0] = noLLDP },
+		"ports_unread":       func(in *cablingInput) { in.Ports[1].State = "partial" },
+		"stale port":         func(in *cablingInput) { zero := int64(0); in.Ports[1].Ports[0].FreshForSeconds = &zero },
+		"paused":             func(in *cablingInput) { in.Ports[1].Paused = true },
+		"unlisted":           func(in *cablingInput) { in.Ports[1].Ports[0].Interface = "lan9" },
+		"unread":             func(in *cablingInput) { delete(in.Ports, 1) },
 	} {
 		in := cabInput(slices.Clone(one), cabPort("lan1", "up", halfDuplex))
 		edit(&in)
-		why := map[string]string{"shared_port": "shared_port", "shared ambiguous": "shared_port", "not_recent": "not_recent"}[want]
+		why := map[string]string{"shared_port": "shared_port", "shared ambiguous": "shared_port", "shared in the read": "shared_port",
+			"not_recent": "not_recent"}[want]
 		if why == "" && (len(want) > 4 && want[:4] == "lldp" || want == "fdb only") {
 			why = "lldp_unconfirmed"
 		} else if why == "" {
@@ -204,9 +333,11 @@ func TestProposedCablingJudgesOnlyConfirmedMeasuredCablesInTheRack(t *testing.T)
 	}
 }
 
-// Through the route, on stored readings: nothing is worked out unless asked, the faulty measured cable is listed from
-// the stored link and port readings as the Ports tab sees them with no move, a site VLAN says so, a later failed LLDP
-// read stops it being judged, a running topology read makes it wait, and no router is called.
+// Through the route, on stored readings: nothing is worked out unless asked; the faulty measured cable is moved to the
+// free port with the same configured VLANs, worked out from the stored link and port readings as the Ports tab sees
+// them; a bridge the forwarding table did not cover, a link on that port earlier in the day or carrier in a bucket
+// earlier in the day stop the move; a later failed LLDP read stops it being judged, a running topology read makes it
+// wait, and no router is called.
 func TestRackProposalsRouteIsOptInAndReadsOnlyTheController(t *testing.T) {
 	sc := newPortScene(t)
 	h := sc.h
@@ -214,14 +345,21 @@ func TestRackProposalsRouteIsOptInAndReadsOnlyTheController(t *testing.T) {
 	h.srv.Fleet = spy
 	child := topologyDevice(t, h, "02:00:00:00:40:02", "Annex switch", sc.now)
 	parent, childNode := topology.DeviceNodeFor(sc.dev.MAC), topology.DeviceNodeFor(child.MAC)
-	reads := 0
+	reads, vlanReads, covered, vlanGen := 0, 0, true, uint64(0)
+	h.srv.PortVLANs = func(context.Context, int64) (map[string]*PortVLANs, error) {
+		vlanReads++
+		plain := &PortVLANs{Known: true, Bridge: "br-lan", Unfiltered: true, Members: []PortVLAN{}, HeldGen: vlanGen}
+		return map[string]*PortVLANs{"lan1": plain, "lan2": plain}, nil
+	}
 	h.srv.SwitchPorts = func(_ context.Context, id int64) (*SwitchPortsResult, error) {
 		reads++
 		res := &SwitchPortsResult{DeviceID: id, DeviceName: "switch", DeviceMAC: sc.dev.MAC, Kind: "dsa", State: "ok",
-			VLANsRead: true, BridgeVLANs: map[string]bool{}}
+			FDBCovered: map[string]bool{"br-lan": covered}, FDBCoveredAt: sc.now.UnixMilli(),
+			LLDPSeen: map[string]map[string]bool{"lan1": {"02:00:00:00:40:02": true}}, LLDPAt: sc.now.UnixMilli()}
 		fresh, hundred, full := int64(600), 100, "full"
 		for _, k := range []string{"lan1", "lan2"} {
-			p := SwitchPort{Key: k, Name: k, Interface: k, Link: "down", Bridge: "br-lan", FreshForSeconds: &fresh}
+			p := SwitchPort{Key: k, Name: k, Interface: k, Link: "down", Bridge: "br-lan", FreshForSeconds: &fresh, AdminUp: true,
+				ReadAt: sc.now.UnixMilli(), LinkFromLuCI: true}
 			if k == "lan1" {
 				p.Link, p.SpeedMbps, p.Duplex = "up", &hundred, &full
 			}
@@ -232,7 +370,8 @@ func TestRackProposalsRouteIsOptInAndReadsOnlyTheController(t *testing.T) {
 	ctx := context.Background()
 	if err := h.db.SaveTopologyEdge(ctx, &model.TopologyEdge{ChildNode: childNode, ParentNode: parent, ParentDeviceID: &sc.dev.ID,
 		ParentPort: "lan1", Medium: "wired", Confidence: "measured", ValidFrom: sc.now.Add(-60e9).UnixMilli(), LastSeen: sc.now.UnixMilli(),
-		Evidence:    []model.TopologyEvidence{{Kind: "lldp_neighbor", Source: topology.SourceLLDP, DeviceID: &sc.dev.ID, Detail: map[string]any{}}},
+		Evidence: []model.TopologyEvidence{{Kind: "lldp_neighbor", Source: topology.SourceLLDP, DeviceID: &sc.dev.ID,
+			Detail: map[string]any{"local_port": "lan1", "remote_mac": "02:00:00:00:40:02"}}},
 		Ambiguities: []string{}}); err != nil {
 		t.Fatal(err)
 	}
@@ -243,8 +382,13 @@ func TestRackProposalsRouteIsOptInAndReadsOnlyTheController(t *testing.T) {
 		}
 	}
 	lldp(model.TopologySourceObserved, sc.now.UnixMilli())
-	// lan1 fell from 1 Gb/s six days ago to 100 Mb/s.
+	if err := h.db.SaveTopologySourceState(ctx, model.TopologySourceObservation{DeviceID: sc.dev.ID, Source: topology.SourceBridgeFDB,
+		State: model.TopologySourceObserved, ObservedAt: sc.now.UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	// lan1 fell from 1 Gb/s six days ago to 100 Mb/s; lan2 has had no link for the last hour.
 	sc.carrier("lan1", "111111111111")
+	sc.carrier("lan2", "000000000000")
 	sc.reading(telemetry.KindPortSpeed, "lan1", sc.bucket(6*288), 1000)
 	sc.reading(telemetry.KindPortSpeed, "lan1", sc.bucket(0), 100)
 	if err := h.db.WriteRollups(ctx, sc.rows); err != nil {
@@ -256,9 +400,13 @@ func TestRackProposalsRouteIsOptInAndReadsOnlyTheController(t *testing.T) {
 		t.Fatalf("save: %d %s", saved.Code, saved.Body.String())
 	}
 
+	// Neither the rack nor the map works out VLANs unless the check is asked for.
+	h.do(http.MethodGet, "/api/v1/topology", nil)
+	reads = 0
+	spy.calls.Store(0) // the map's own read; only the rack's calls are counted below
 	plain := h.json(h.do(http.MethodGet, "/api/v1/topology/rack", nil))
-	if _, has := plain["proposals"]; has || reads != 0 {
-		t.Fatalf("worked out unasked: reads=%d %v", reads, plain)
+	if _, has := plain["proposals"]; has || vlanReads != 0 || reads != 0 {
+		t.Fatalf("worked out unasked: port reads=%d, vlan reads=%d %v", reads, vlanReads, plain)
 	}
 	for _, q := range []string{"proposals=0", "proposals=1&proposals=1", "proposals=1&x=%zz"} {
 		if w := h.do(http.MethodGet, "/api/v1/topology/rack?"+q, nil); w.Code != http.StatusBadRequest {
@@ -278,19 +426,74 @@ func TestRackProposalsRouteIsOptInAndReadsOnlyTheController(t *testing.T) {
 		return body.Proposals
 	}
 	got := read()
-	if got.Checked != 1 || len(got.LeftOut) != 1 || got.LeftOut[0].Why != "vlans_unread" || got.LeftOut[0].ChildID != childNode ||
-		got.LeftOut[0].Reasons[0] != "lan1 negotiated 100 Mb/s at the last read; expected 1 Gb/s (the highest in the last 7 days)." {
+	if got.Checked != 1 || len(got.LeftOut) != 0 || len(got.Moves) != 1 || got.Moves[0].ChildID != childNode ||
+		got.Moves[0].FromPort != "lan1" || got.Moves[0].ToPort != "lan2" || !got.Moves[0].VLANs.Unfiltered ||
+		got.Moves[0].Reasons[0] != "lan1 negotiated 100 Mb/s at the last read; expected 1 Gb/s (the highest in the last 7 days)." {
 		t.Fatalf("view = %+v", got)
 	}
-	if raw := h.json(h.do(http.MethodGet, "/api/v1/topology/rack?proposals=1", nil))["proposals"].(map[string]any); raw["proposals"] != nil {
-		t.Fatalf("a list of moves was sent: %v", raw)
+	why := func() string {
+		t.Helper()
+		got := read()
+		if len(got.Moves) != 0 || len(got.LeftOut) != 1 {
+			t.Fatalf("view = %+v", got)
+		}
+		return got.LeftOut[0].Why
 	}
-
-	if err := h.db.SaveNetwork(ctx, &model.Network{Name: "iot", VLAN: 20, CIDR: "10.20.0.1/24", Zone: "iot", Enabled: true}); err != nil {
+	covered = false
+	if w := why(); w != "usage_unknown" {
+		t.Fatalf("an uncovered bridge: %s", w)
+	}
+	covered = true
+	// lan2 saw carrier in a bucket twenty hours ago.
+	sc.rows = nil
+	sc.carrier("lan2", "1"+strings.Repeat(".", 240))
+	if err := h.db.WriteRollups(ctx, sc.rows); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(); len(got.LeftOut) != 1 || got.LeftOut[0].Why != "site_vlans" {
-		t.Fatalf("with a site VLAN = %+v", got)
+	if w := why(); w != "no_free_port" {
+		t.Fatalf("carrier earlier in the day: %s", w)
+	}
+	if _, err := h.db.SQL().ExecContext(ctx, `DELETE FROM rollup_5m WHERE max>=1 AND series_id IN (SELECT id FROM series WHERE key='lan2')`); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); len(got.Moves) != 1 {
+		t.Fatalf("without that bucket = %+v", got)
+	}
+	// The alert rules cannot be read while the port buckets can: no rule is known not to fire, so no port is free.
+	var alertState []byte
+	hadState := h.db.SQL().QueryRowContext(ctx, `SELECT state_json FROM controller_alert_state WHERE id=1`).Scan(&alertState) == nil
+	if _, err := h.db.SQL().ExecContext(ctx, `INSERT OR REPLACE INTO controller_alert_state (id, state_json) VALUES (1, '{')`); err != nil {
+		t.Fatal(err)
+	}
+	if w := why(); w != "usage_unknown" {
+		t.Fatalf("with the alert rules unreadable: %s", w)
+	}
+	restore := `DELETE FROM controller_alert_state WHERE id=1`
+	args := []any{}
+	if hadState {
+		restore, args = `UPDATE controller_alert_state SET state_json=? WHERE id=1`, []any{alertState}
+	}
+	if _, err := h.db.SQL().ExecContext(ctx, restore, args...); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); len(got.Moves) != 1 {
+		t.Fatalf("with the alert rules readable again = %+v", got)
+	}
+	// A poll kept between the port view and the VLAN read: the two holdings are never joined.
+	vlanGen = 1
+	if w := why(); w != "vlans_unknown" {
+		t.Fatalf("VLANs from a later holding: %s", w)
+	}
+	vlanGen = 0
+	// A link on lan2 that closed three hours ago.
+	if err := h.db.SaveTopologyEdge(ctx, &model.TopologyEdge{ChildNode: "client:02:00:00:00:00:77", ParentNode: parent, ParentDeviceID: &sc.dev.ID,
+		ParentPort: "lan2", Medium: "wired", Confidence: "measured", ValidFrom: sc.now.Add(-5 * time.Hour).UnixMilli(),
+		ValidTo: ptrInt64(sc.now.Add(-3 * time.Hour).UnixMilli()), LastSeen: sc.now.Add(-3 * time.Hour).UnixMilli(),
+		Evidence: []model.TopologyEvidence{}, Ambiguities: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if w := why(); w != "no_free_port" {
+		t.Fatalf("a link earlier in the day: %s", w)
 	}
 
 	// The forwarding table can keep the link fresh after LLDP fails; a failed LLDP read stops it being judged.

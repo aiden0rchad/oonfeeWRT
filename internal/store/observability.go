@@ -481,6 +481,62 @@ SELECT id, child_node, child_mac, parent_node, parent_device_id,
 	return edges, truncated, nil
 }
 
+// TopologyPortsUsedBetween is, for each of parentNodes, every port a link
+// from that parent named at some point in [from,to), and every local port an
+// uplink of that node (a link from it up to uplinkParent, the synthetic
+// Internet node, whose parent_port is the node's own WAN-side port) named:
+// distinct pairs only, so no row's evidence is decoded and the answer is
+// bounded by the parents' ports, not by how many links came and went. The
+// cable check (Phase 41) reads it for the parents it might propose a move
+// on, never for the site.
+func (db *DB) TopologyPortsUsedBetween(ctx context.Context, parentNodes []string, uplinkParent string, from, to int64) (map[string]map[string]bool, error) {
+	if from <= 0 || to <= from {
+		return nil, errors.New("store: port history requires 0 < from < to")
+	}
+	out := map[string]map[string]bool{}
+	if len(parentNodes) == 0 {
+		return out, nil
+	}
+	if len(parentNodes) > 512 {
+		return nil, errors.New("store: port history takes at most 512 parents")
+	}
+	in := "(?" + strings.Repeat(",?", len(parentNodes)-1) + ")"
+	args := make([]any, 0, 2*len(parentNodes)+5)
+	for _, node := range parentNodes {
+		args = append(args, node)
+	}
+	args = append(args, to, from, uplinkParent)
+	for _, node := range parentNodes {
+		args = append(args, node)
+	}
+	args = append(args, to, from)
+	rows, err := db.sql.QueryContext(ctx, `
+SELECT parent_node, parent_port FROM topology_edges
+ WHERE parent_node IN `+in+`
+ AND parent_port IS NOT NULL AND parent_port <> ''
+ AND valid_from < ? AND (valid_to IS NULL OR valid_to > ?)
+UNION
+SELECT child_node, parent_port FROM topology_edges
+ WHERE parent_node = ? AND child_node IN `+in+`
+ AND parent_port IS NOT NULL AND parent_port <> ''
+ AND valid_from < ? AND (valid_to IS NULL OR valid_to > ?)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var node, port string
+		if err := rows.Scan(&node, &port); err != nil {
+			return nil, err
+		}
+		if out[node] == nil {
+			out[node] = map[string]bool{}
+		}
+		out[node][port] = true
+	}
+	return out, rows.Err()
+}
+
 func scanTopologyEdges(rows *sql.Rows) ([]model.TopologyEdge, error) {
 	defer rows.Close()
 	out := []model.TopologyEdge{}

@@ -218,17 +218,6 @@ func (db *DB) networks(ctx context.Context) ([]model.Network, error) {
 	return db.networksOn(ctx, db.sql)
 }
 
-// SiteHasVLANNetwork reports whether an enabled site network uses a VLAN
-// above 1.
-func (db *DB) SiteHasVLANNetwork(ctx context.Context) (bool, error) {
-	var n int
-	if err := db.sql.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM networks WHERE enabled=1 AND vlan>1`).Scan(&n); err != nil {
-		return false, fmt.Errorf("store: site VLAN networks: %w", err)
-	}
-	return n > 0, nil
-}
-
 func (db *DB) networksOn(ctx context.Context, q siteReader) ([]model.Network, error) {
 	rows, err := q.QueryContext(ctx,
 		`SELECT id, name, vlan, cidr, zone, dhcp_json, ipv6_json, enabled

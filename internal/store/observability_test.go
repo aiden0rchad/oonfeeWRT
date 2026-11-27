@@ -1155,6 +1155,33 @@ func TestLatestClosedTopologyEdgesSinceReturnsOnePerChild(t *testing.T) {
 	}
 }
 
+func TestTopologyPortsUsedBetweenCountsAParentsOwnUplinkPort(t *testing.T) {
+	ctx := context.Background()
+	db := open(t)
+	ptr := func(value int64) *int64 { return &value }
+	sw, other := "device:02:00:00:00:00:21", "device:02:00:00:00:00:22"
+	for _, edge := range []*model.TopologyEdge{
+		// The switch's own uplink, closed inside the window: stored under the Internet node, port on the switch.
+		{ChildNode: sw, ParentNode: "synthetic:internet", ParentPort: "lan5", Medium: "uplink", Confidence: "measured", ValidFrom: 100, ValidTo: ptr(250), LastSeen: 249},
+		{ChildNode: "device:02:00:00:00:00:31", ParentNode: sw, ParentPort: "lan2", Medium: "wired", Confidence: "measured", ValidFrom: 220, LastSeen: 260},
+		// Another router's uplink, and one of the switch's that ended before the window: neither counts.
+		{ChildNode: other, ParentNode: "synthetic:internet", ParentPort: "wan", Medium: "uplink", Confidence: "measured", ValidFrom: 100, LastSeen: 260},
+		{ChildNode: sw, ParentNode: "synthetic:internet", ParentPort: "lan9", Medium: "uplink", Confidence: "measured", ValidFrom: 100, ValidTo: ptr(150), LastSeen: 149},
+	} {
+		edge.Evidence, edge.Ambiguities = []model.TopologyEvidence{}, []string{}
+		if err := db.SaveTopologyEdge(ctx, edge); err != nil {
+			t.Fatal(err)
+		}
+	}
+	used, err := db.TopologyPortsUsedBetween(ctx, []string{sw}, "synthetic:internet", 200, 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(used) != 1 || len(used[sw]) != 2 || !used[sw]["lan5"] || !used[sw]["lan2"] {
+		t.Fatalf("used = %v", used)
+	}
+}
+
 func TestApplyTopologyObservationCommitsOrRollsBackAsOneUnit(t *testing.T) {
 	db := open(t)
 	ctx := context.Background()

@@ -426,10 +426,10 @@ rack…** asks first. Every save and removal is an audit event
 (`topology_rack.save`, `topology_rack.remove`) naming the account and the rack
 before and after. Nothing is sent to a router.
 
-### Proposed cabling
+### Check cables
 
-**Proposed cabling** above the rack drawing is off each time the rack is
-opened, for every account; the choice is not remembered. While it is off the
+**Check cables** above the rack drawing is off each time the rack is opened,
+for every account; the choice is not remembered. While it is off the
 controller works nothing out and the screen shows nothing of it. Turned on, the
 rack is read again with the check, shown for the saved rack only (not while the
 form is open). It is worked out again whenever the map is read again and when
@@ -439,15 +439,13 @@ what was checked, or a link the check never saw, nothing is shown until the
 cables are checked again. If the map is being read at that moment, the check
 waits a second and asks again, up to four times.
 
-It is advice, never an observation, and it is text only: it sits in a dashed
-box marked "Advice, not observed" below the drawing (first on a phone), and
-nothing is added to the drawing. It lists each **measured** cable between two
-devices in the rack whose parent port shows a fault at its last read (half
-duplex, a speed below the expected one, or a firing flapping rule), under
-**Measured cables with a port fault**, with the faults. A check the reading
-could not make (no duplex or speed, no expected speed, port rules unread) is
-listed under **Checks the last reading could not make**; such a cable is not
-called clean.
+It is advice, never an observation: it sits in a dashed box marked "Advice, not
+observed" below the drawing (first on a phone). It lists each **measured** cable
+between two devices in the rack whose parent port shows a fault at its last
+read (half duplex, a speed below the expected one, or a firing flapping rule),
+with the faults. A check the reading could not make (no duplex or speed, no
+expected speed, port rules unread) is listed under **Checks the last reading
+could not make**; such a cable is not called clean.
 
 A cable is judged only when the parent's latest LLDP read, within the last 31
 minutes, saw it on that port; no other link that LLDP read or a measured link
@@ -455,14 +453,56 @@ names that port; and the parent's last complete, current DSA port read lists
 the port. Every other link between racked devices is listed under **Links not
 judged** with why: inferred, ambiguous or pinned links are never used.
 
-No move to another port is ever proposed, and no port is called free. A move
-is safe only when both ports carry the same VLANs, and stock OpenWrt does not
-show that to the controller: VLAN filtering set inside a bridge leaves no trace
-in what it reads. So each faulty cable says why no move is proposed (the site's
-networks use VLANs; the parent's device list shows a VLAN device on the bridge,
-or is not current; or neither, but the ports' VLANs still cannot be read).
-Stock interfaces also cannot prove a port is free: a cable to a switched-off
-device reads the same as an empty socket. Check the switch's VLAN settings and
+For a faulty cable, a **suggested move** to another port of the same device is
+listed under **Suggested moves** and, on a wide screen, drawn in the rack as a
+separate violet long-dashed line in a lane of its own, with a hollow end dot and
+the label "suggested: *port*"; it never takes an observed link's style. One that
+cannot be labelled in full, and every move on a phone (where the drawing scrolls
+and a label could sit off screen), is listed only. A move is suggested only when
+all of these hold for the other port:
+
+- **The same bridge, one that filters no VLAN.** netifd's status of the bridge
+  (`network.device status`, its `bridge-attributes` and `bridge-vlans`), which
+  the poll already reads, says VLAN filtering is off and no VLAN is configured,
+  so no port in it is set apart by VLAN. That is what netifd is configured to
+  apply, not a reading of the switch, and the screen says "configured, not
+  observed". On a bridge that filters VLANs no move is suggested: netifd's
+  status leaves out VLANs set on a port's own device section and those added
+  while it runs, so two ports with equal entries may still differ. Membership
+  is also unknown on swconfig switches, for a port in no bridge, when the
+  status was not read on the last poll or lacks the bridge, its members or its
+  filtering setting, when netifd does not report the port as up (it prints a
+  port's 802.1X setting only then), when an 802.1q device sits on the port
+  itself (by LuCI's reported parent; a VLAN device whose parent LuCI does not
+  report may sit on any port, so it makes every port unknown) or 802.1X is set on it, when
+  netifd's member list is not a list of names, and
+  when a port is listed twice in one VLAN; the faulty cable then says why.
+- **Nothing says the port is in use.** The bridge's whole forwarding table was
+  read on the last topology cycle with every address on a named port, and that
+  same read placed none on this one; no bridge's read and no stored link holds
+  a wired address on a port it could not name; the latest LLDP read names no
+  neighbour on the port; no current, pinned or last-24-hour link names the
+  port (the device's own Internet uplink counts as a link on its port); the
+  last 24 hours of the device's links could be read; and its port rules could
+  be read and judged. The port reading and the VLAN reading must come from the
+  same held poll and name the same bridge.
+- **Switched on with no link.** The current device list gives the port
+  `IFF_UP` and no carrier, the newest completed five-minute link record agrees
+  and is still current, no link change was seen in the last hour, and no
+  carrier was recorded on it in the last 24 hours (by a link record, a record
+  straddling either end counting, or by a held port read); it is neither the
+  WAN nor the upstream port, no port rule is firing on it, and the owner has
+  not marked it to stay empty. The suggestion shows the time of the port read
+  behind it and lapses when that link record or the port read stops being
+  current. Two faulty cables never get the same port: the second says which
+  suggestion already goes there.
+
+Otherwise the cable is listed under **Port faults with no suggested move**, with
+why: its port's VLANs are not known (and what was missing), whether the other
+ports are in use cannot be told, no free-looking port has exactly its VLANs, the
+only free-looking ports are switched off or in another bridge (a move would
+need a setting), or none looks free. Stock interfaces cannot prove a port is
+free: a cable to a switched-off device reads the same as an empty socket, so
 look at the port before moving a cable. Nothing is saved, audited or sent to a
 router.
 
@@ -470,9 +510,10 @@ router.
 
 On the current map, each WireGuard peer of a router whose read is current is a
 tunnel, listed under **WireGuard tunnels** below the map or table. The reads are
-the router's own WireGuard state (`/usr/bin/wg show all endpoints` and
-`/usr/bin/wg show all allowed-ips`, beside the Phase 33 peer reads, about every
-5 minutes, through stock rpcd); opening the map reads no router.
+the router's own WireGuard state (`/usr/bin/wg show all endpoints`,
+`/usr/bin/wg show all allowed-ips` and `/usr/bin/wg show all public-key`,
+beside the Phase 33 peer reads, about every 5 minutes, through stock rpcd);
+opening the map reads no router.
 
 A tunnel is configuration and runtime state, not a measured connection. It is
 never part of the tree, never moves a node, never counts as placement
@@ -484,35 +525,40 @@ router's unresolved peers are one dotted stub ending in a leaf.
 The controller names the far end only by evidence it can show, and every clue
 is listed in the tunnel's panel:
 
-- **Another adopted router**, only when all of these agree: the peer's endpoint
-  is that router's address (an address netifd reported in the last 25 minutes,
-  or the address the controller polls it at); a host-length allowed IP of the
-  peer is the address of that router's own WireGuard interface; that router has
-  exactly one peer on that interface whose allowed IP is this router's tunnel
-  address and whose endpoint is this router's address, and no other router
-  holds that endpoint; both peers completed a handshake within 5 minutes of
-  their reads, judged on each router's own clock (a router whose clock could
-  not be compared in the same poll never counts as recent); and each is the
-  only peer of its router at the other's addresses. These reciprocal matches
-  support pairing the two peers, but they are not proof of who holds the keys:
-  the reads print no interface's own public key. A laptop behind the far router
-  using its tunnel address does not satisfy them; two such hosts whose
-  configurations mirror each other exactly would.
-- **A client**, when the endpoint is in exactly one of the router's own LAN
-  subnets, the peer completed a handshake within 5 minutes of the read, and the
+- **Another adopted router**, only by key: the peer's public key is the own
+  public key of one of that router's WireGuard interfaces (read by
+  `wg show all public-key` in that router's current read), and of no other
+  router's interface. The endpoint, an allowed IP at that interface's address
+  and the far router listing this router's own key back are shown as further
+  evidence when they hold, but none is needed and none alone names a router:
+  an endpoint behind NAT is the NAT box's address, and default tunnel subnets
+  repeat across unrelated tunnels. A peer whose endpoint or allowed IP points
+  at an adopted router but whose key is not one of its keys stays unresolved
+  with that reason (it may be a host behind the router, or an old
+  configuration), and so does one whose key two routers hold, or this
+  router's own key. A router's own keys from its last successful own-key
+  read, within the last 25 minutes, still count against a match by the same
+  key while its current read lacks them (paused, failed, or the key read
+  refused), so losing one of two holders names no one.
+- **Never a LAN host.** When no router clue points anywhere, the endpoint is
+  in exactly one of the router's own LAN subnets and no other router holds it,
+  the peer completed a handshake within 5 minutes of the read, and the
   router's own neighbour table, read completely in the last 25 minutes, has
   exactly one REACHABLE entry at that address on that subnet's interface (not
-  DELAY or PROBE, which are still being confirmed, nor STALE). Static entries
-  (`/etc/ethers`, permanent ARP), host hints and DHCP leases only give the
-  client its name; they never make the match. A failed poll drops the table. A
-  neighbour entry names the LAN host the endpoint belongs to at that moment; an
-  address handed to another host in between, or a relay on the LAN, would be
-  named instead.
+  DELAY or PROBE, nor STALE), the panel shows that host as evidence, but the
+  peer stays **Unresolved**: the entry names the host that held the address at
+  that moment, and no read binds a peer's key to a host (an address handed to
+  another host in between, or a relay on the LAN, would be named instead).
+  The key only rules out the routers whose keys were read; the panel says how
+  many were not. Static entries (`/etc/ethers`, permanent ARP), host hints and
+  DHCP leases only give the host its name. A failed poll drops the table.
 
-Some clues veto a match however many others agree: an endpoint two routers
-hold, an endpoint of a router that runs no WireGuard (a host behind it), a
-link-local endpoint, the router's own address, or a tunnel address that a
-router whose read is not current (a paused one included) also holds.
+For a peer whose key matches no router, some clues veto an address match
+however many others agree: an endpoint two routers hold, an endpoint of a
+router that runs no WireGuard (a host behind it), a link-local endpoint, the
+router's own address, or a tunnel address that a router whose read is not
+current (a paused one included) also holds. None of these can name the peer:
+only a key does.
 
 Such a tunnel has confidence **inferred**. Anything else stays a leaf marked
 **Unresolved**, with the reason. No tunnel is drawn to an end the evidence
@@ -520,9 +566,12 @@ does not name.
 
 A router whose WireGuard cannot be read is listed with why (no `wg` installed,
 an access list that does not grant the reads, a failed or old read). A router
-on the access list from before the two reads were added still shows its peers
-in its WireGuard tab, but its tunnels are not drawn until the acknowledged ACL
-refresh adds them. Tunnels are not shown in historical mode.
+on the access list from before the endpoint and allowed-IP reads were added
+still shows its peers in its WireGuard tab, but its tunnels are not drawn until
+the acknowledged ACL refresh adds them. A router on the list from before the
+own-key read was added (Phase 41) has its tunnels drawn, but no other router's
+peer can be named as it, and the list says so until the refresh. Tunnels are
+not shown in historical mode.
 
 ## Historical topology
 

@@ -259,23 +259,25 @@ THERMAL_DIR = "/sys/devices/virtual/thermal"
 THERMAL_ALIAS = "/sys/class/thermal"
 
 
-# WireGuard (Phases 33 and 34). OpenWrt's wireguard-tools installs wg at
+# WireGuard (Phases 33, 34 and 41). OpenWrt's wireguard-tools installs wg at
 # /usr/bin/wg (phase-33/refs/SOURCES.md §2). rpcd looks the binary up BEFORE it
 # checks the ACL, so a router without wireguard-tools answers NOT_FOUND
-# (status 4) to any wg call; with it, only the shipped ACL's five exact command
+# (status 4) to any wg call; with it, only the shipped ACL's six exact command
 # lines run, and any other argument list is PERMISSION_DENIED (status 6), as
 # rpcd would. The output follows src_show.c's printf formats (phase-33 SOURCES.md
-# §3, phase-34 SOURCES.md §1): `show interfaces` joins the names with single
-# spaces and a newline (nothing at all for none); `show all latest-handshakes`,
-# `transfer`, `endpoints` and `allowed-ips` print one tab-separated line per
-# peer and nothing for an interface without one. An endpoint is
-# `addr:port`, `[v6addr]:port` or `(none)`; allowed IPs are `addr/cidr`
-# joined by single spaces, or `(none)`. version "2021" prints endpoints as
-# v1.0.20210914 (OpenWrt 23.05) does: the interface name once per interface,
-# before its peers.
+# §3, phase-34 SOURCES.md §1, phase-41 SOURCES.md §1): `show interfaces` joins
+# the names with single spaces and a newline (nothing at all for none); `show
+# all latest-handshakes`, `transfer`, `endpoints` and `allowed-ips` print one
+# tab-separated line per peer and nothing for an interface without one; `show
+# all public-key` prints `iface\tkey` per interface, `(none)` without a private
+# key. An endpoint is `addr:port`, `[v6addr]:port` or `(none)`; allowed IPs are
+# `addr/cidr` joined by single spaces, or `(none)`. version "2021" prints
+# endpoints as v1.0.20210914 (OpenWrt 23.05) does: the interface name once per
+# interface, before its peers.
 #   mode: missing (no wg, status 4; the default, as on most routers) |
 #   denied (an ACL from before Phase 33: status 6) | phase33 (the Phase 33
-#   ACL: the three peer reads run, endpoints and allowed-ips are status 6) |
+#   ACL: the three peer reads run, endpoints, allowed-ips and public-key are
+#   status 6) | phase34 (the Phase 34 ACL: public-key is status 6) |
 #   absent (wg, no interface) | nopeers (interfaces, no peer) | peers | stderr
 #   (one interface cannot be read: stderr line, skipped, exit 0,
 #   src_show.c:403) | exit (wg fails: exit 1) | garbage (stdout that is not
@@ -286,15 +288,19 @@ THERMAL_ALIAS = "/sys/class/thermal"
 # addresses: {iface: "10.0.0.1/24"}: each WireGuard interface's netifd
 # interface (proto wireguard, l3_device = the interface name, as netifd's
 # wireguard proto creates it: phase-34/refs/SOURCES.md §2). wan: the WAN
-# address network.interface dump reports.
+# address network.interface dump reports. own_keys: {iface: key}: each
+# interface's own public key (missing: "(none)").
 # Counters grow at their rate from `epoch`; reset puts them back to 0.
 WG_ALLOWED = (["show", "interfaces"], ["show", "all", "latest-handshakes"],
               ["show", "all", "transfer"], ["show", "all", "endpoints"],
-              ["show", "all", "allowed-ips"])
+              ["show", "all", "allowed-ips"], ["show", "all", "public-key"])
 WG_PHASE33 = (["show", "interfaces"], ["show", "all", "latest-handshakes"],
               ["show", "all", "transfer"])
+WG_PHASE34 = WG_ALLOWED[:5]
 WIREGUARD_DEFAULT = {"mode": "missing", "interfaces": ["wg0", "wg1"], "version": "2026",
                      "addresses": {"wg0": "10.66.0.1/24", "wg1": "10.77.0.1/24"},
+                     "own_keys": {"wg0": "HQownKeyWg0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                                  "wg1": "HQownKeyWg1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
                      "wan": "203.0.113.7", "peers": [
     {"iface": "wg0", "key": "XMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA=", "age": 75,
      "rx_rate": 42000, "tx_rate": 9000, "rx": 918273645, "tx": 123456789,
@@ -330,6 +336,10 @@ def wg_output(params):
         peers = [p for p in peers if p["iface"] != skipped]
     if params == ["show", "interfaces"]:
         return (" ".join(ifaces) + "\n") if ifaces else "", "", 0
+    if params == ["show", "all", "public-key"]:
+        keys = wireguard.get("own_keys", {})
+        return "".join(f"{name}\t{keys.get(name) or '(none)'}\n" for name in ifaces
+                       if not (mode == "stderr" and stderr and name == ifaces[-1])), stderr, 0
     lines = []
     elapsed = max(0.0, now - wireguard["epoch"])
     printed = set()
@@ -716,7 +726,11 @@ SWITCH_MODES = ("default", "dsa", "swconfig", "swconfig-ar8327", "swconfig-ip17x
 # ports' netifd speed strings ("100H"); fdb: DSA port -> MACs the bridge
 # forwarding table holds there (Phase 29). With fdb set, those ports join
 # br-lan and brctl showstp/showmacs answer from this state.
-switch_ports = {"mode": "default", "down": set(), "reads": 0, "flap": set(), "speeds": {}, "fdb": {}}
+# vlans: br-lan's bridge-vlans as netifd prints them (Phase 41: bridge.c
+# bridge_dump_vlan, ports "lan1", "lan1:t", "lan1:*", "lan1:t*"); set, the
+# DSA status reports vlan_filtering on, as netifd does for any bridge with
+# bridge-vlan sections.
+switch_ports = {"mode": "default", "down": set(), "reads": 0, "flap": set(), "speeds": {}, "fdb": {}, "vlans": []}
 
 
 def switch_link_down(name):
@@ -889,6 +903,7 @@ def reset_fixture(sid):
         switch_ports["flap"] = set()
         switch_ports["speeds"] = {}
         switch_ports["fdb"] = {}
+        switch_ports["vlans"] = []
         info_calls = 0
         survey_calls = 0
         nft_runtime_mode = "live"
@@ -1250,7 +1265,8 @@ def exec_cmd(rid, cmd, params):
             if wireguard["mode"] == "missing":
                 return err(rid, 4)
             if wireguard["mode"] == "denied" or list(params) not in WG_ALLOWED or \
-                    (wireguard["mode"] == "phase33" and list(params) not in WG_PHASE33):
+                    (wireguard["mode"] == "phase33" and list(params) not in WG_PHASE33) or \
+                    (wireguard["mode"] == "phase34" and list(params) not in WG_PHASE34):
                 return err(rid, 6)
             stdout, stderr, code = wg_output(list(params))
         return ok(rid, {"code": code, "stdout": stdout, "stderr": stderr})
@@ -1668,6 +1684,8 @@ def handle_one(req):
         switch_ports["flap"] = {str(v) for v in (args.get("flap") or [])}
         switch_ports["speeds"] = {str(k): str(v) for k, v in (args.get("speeds") or {}).items()}
         switch_ports["fdb"] = {str(k): [str(m) for m in v] for k, v in (args.get("fdb") or {}).items()}
+        switch_ports["vlans"] = [{"id": int(v["id"]), "local": bool(v.get("local", False)),
+                                  "ports": [str(p) for p in v.get("ports") or []]} for v in (args.get("vlans") or [])]
         return ok(rid, {"mode": mode})
     if obj == "__test" and meth == "set_procstat":
         # mode as above; cores; busy (per-core base shares); reboot (uptime,
@@ -1699,7 +1717,7 @@ def handle_one(req):
         # mode as above; peers/interfaces replace the defaults; reset: the
         # counters start again from 0 now; defaults: back to start.
         mode = args.get("mode", wireguard["mode"])
-        if mode not in ("missing", "denied", "phase33", "absent", "nopeers", "peers", "stderr", "exit", "garbage"):
+        if mode not in ("missing", "denied", "phase33", "phase34", "absent", "nopeers", "peers", "stderr", "exit", "garbage"):
             return err(rid, 2)
         with lock:
             if args.get("defaults"):
@@ -1714,6 +1732,8 @@ def handle_one(req):
                 wireguard["peers"] = [dict(p) for p in args["peers"]][:64]
             if isinstance(args.get("addresses"), dict):
                 wireguard["addresses"] = {str(k)[:15]: str(v) for k, v in args["addresses"].items()}
+            if isinstance(args.get("own_keys"), dict):
+                wireguard["own_keys"] = {str(k)[:15]: str(v) for k, v in args["own_keys"].items()}
             if isinstance(args.get("wan"), str):
                 wireguard["wan"] = args["wan"]
             if args.get("version") in ("2021", "2026"):
@@ -2013,6 +2033,11 @@ def handle_one(req):
             for name in switch_ports["fdb"]:
                 if name not in status:
                     status[name] = copy.deepcopy(status["lan3"])
+                if name not in status["br-lan"]["bridge-members"]:
+                    status["br-lan"]["bridge-members"].append(name)
+            if switch_ports["vlans"]:
+                status["br-lan"]["bridge-attributes"]["vlan_filtering"] = True
+                status["br-lan"]["bridge-vlans"] = copy.deepcopy(switch_ports["vlans"])
             for name, speed in switch_ports["speeds"].items():
                 status.setdefault(name, {"up": True, "statistics": {}})
                 status[name].update(carrier=True, speed=speed)

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { api, ApiError } from '../lib/api'
-import type { CablingProposals, Rack, RackLayout, RackLayoutConflict, TopologyEdge, TopologyNode } from '../lib/api'
+import { useMedia } from '../lib/media'
+import type { CablingMove, CablingProposals, PortVLANs, Rack, RackLayout, RackLayoutConflict, TopologyEdge, TopologyNode } from '../lib/api'
 import { Button } from '../components/ui'
 import { dateTimeMs, decimal } from '../lib/format'
 import {
@@ -34,8 +35,10 @@ const LANE_GAP = 16
 const RIGHT_PAD = 12
 const DEFAULT_WIDTH = 640
 const RACK_BODY_MAX = 560
-/** Below this width the rack lists come first and the drawing is drawn at this width, scrolling, when asked for. */
+/** Below this width the rack lists come first and the drawing, fitted to the screen, follows when asked for. */
 const PHONE_WIDTH = 480
+/** The cable check's toggle and section name (Phase 41; "Proposed cabling" in Phase 40). */
+const CHECK_LABEL = 'Check cables'
 
 const plural = (count: number, one: string, many = `${one}s`) => `${decimal(count)} ${count === 1 ? one : many}`
 
@@ -402,12 +405,14 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
   const proposalView = proposalsOn && !draft && layout.rack && picture && cabling && cabling.revision === layout.revision &&
     (cabling.expiresAt == null || cabling.expiresAt > Date.now())
     ? currentCabling(cabling.view, edges, picture.inside.map(({ edge }) => edge)) : null
+  const drawnMoves = proposalView && picture ? proposalView.view.moves : []
   const phone = width < PHONE_WIDTH
   const proposalStatus = !proposalsOn || cablingError ? ''
     : !proposalView ? (cablingChecked.current ? 'Rechecking against the latest readings…' : 'Checking the measured cables…')
       : proposalView.changed > 0 ? 'Rechecking: the map has changed since the last check.'
-        : proposalView.view.left_out.length > 0
-          ? `${plural(proposalView.view.left_out.length, 'measured cable')} with a port fault. No move is proposed: which VLANs each port carries cannot be read.`
+        : proposalView.view.moves.length + proposalView.view.left_out.length > 0
+          ? `${plural(proposalView.view.moves.length + proposalView.view.left_out.length, 'measured cable')} with a port fault: ${proposalView.view.moves.length === 0
+            ? 'no move is suggested' : plural(proposalView.view.moves.length, 'suggested move')}. Listed below.`
           : cablingEmpty(proposalView.view)
   return (
     <section ref={section} className="rack" aria-labelledby={`${id}-title`}>
@@ -426,7 +431,11 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
             {layout.rack && (
               <button type="button" className="topology-tool rack-proposal-toggle" aria-pressed={proposalsOn} onClick={toggleProposals}
                 aria-describedby={`${id}-proposal-hint`}>
-                <span className="rack-proposal-toggle-box" aria-hidden="true" />Proposed cabling
+                <span className="rack-proposal-toggle-box" aria-hidden="true">
+                  {proposalsOn && (
+                    <svg viewBox="0 0 12 12" width="12" height="12" focusable="false"><polyline points="2.5,6.5 5,9 9.5,3.5" /></svg>
+                  )}
+                </span>{CHECK_LABEL}
               </button>
             )}
             <button ref={editButton} type="button" className="topology-tool" disabled={!canEdit} onClick={startEditing}
@@ -436,12 +445,13 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
                 {proposalsOn
                   ? <>
                     <span className="rack-proposal-caveat">
-                      Advice, not observations. No move to another port is proposed and no port is called free: which VLANs
-                      each port carries cannot be read, and an empty-looking socket can hold a cable to a switched-off device.
+                      Advice, not observations. A move is suggested only to a port that reads as free in the same bridge,
+                      one that filters no VLAN (configured, not observed), and an empty-looking socket can hold a cable to
+                      a switched-off device: look first.
                     </span>
                     <span role="status" aria-live="polite">{proposalStatus}</span>
                   </>
-                  : 'Off: nothing is worked out or shown. It is off again each time the rack is opened.'}
+                  : 'Off: nothing is worked out or shown. When on, it checks the measured cables in this rack and may suggest a port move. It is off again each time the rack is opened.'}
               </span>
             )}
             {!canEdit && <span id={`${id}-access`} className="topology-note">{editReason}</span>}
@@ -513,9 +523,10 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
             </>
           )}
           {(!phone || shown.draft || drawingAsked) && (
-            <RackDrawing rack={shown.rack} picture={picture} width={phone ? PHONE_WIDTH : width} nameOf={nameOf}
+            <RackDrawing rack={shown.rack} picture={picture} width={width} nameOf={nameOf}
               problems={shown.draft ? problemSlotNodes(draft!, problemSlots) : new Set()}
-              disputed={disputed} openLinkID={openLinkID} onShowLink={onShowLink} onShowNode={onShowNode} scrolls={phone} />
+              disputed={disputed} openLinkID={openLinkID} onShowLink={onShowLink} onShowNode={onShowNode} scrolls={phone}
+              moves={shown.draft ? [] : drawnMoves} />
           )}
           {(!phone || shown.draft) && (
             <>
@@ -536,7 +547,7 @@ function problemSlotNodes(draft: RackDraft, indexes: ReadonlySet<number>) {
   return new Set([...indexes].map((index) => draft.slots[index]?.node_id).filter(Boolean))
 }
 
-function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLinkID, onShowLink, onShowNode, scrolls }: {
+function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLinkID, onShowLink, onShowNode, scrolls, moves }: {
   rack: Rack
   picture: RackPicture
   width: number
@@ -546,82 +557,126 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
   openLinkID: string | null
   onShowLink: (id: string) => void
   onShowNode: (id: string) => void
-  /** On a phone only the SVG scrolls sideways, in its own frame; the note and legend wrap at the screen's width. */
+  /** On a phone the drawing is fitted to the screen and, only when it still does not fit, scrolls sideways in its own
+   *  frame; the note and legend wrap at the screen's width. */
   scrolls: boolean
+  /** Suggested moves to draw (empty when the check is off): each in its own lane beyond the observed links, never in
+   *  an observed link's style. */
+  moves: CablingMove[]
 }) {
+  // On a phone or any touch screen the drawing opens nothing: the 44 px rows of the lists are the way in.
+  const coarse = useMedia('(pointer: coarse)')
+  const listActs = scrolls || coarse
   // In a draft, a link that touches a slot with a problem is listed only: its slot may be drawn squeezed beside
   // another, and a line from it could run through its neighbour.
   const drawn = picture.inside.filter(({ edge }) => !problems.has(edge.child_id) && !problems.has(edge.parent_id))
   const heldBack = picture.inside.length - drawn.length + picture.unplaced.length
-  const lanes = drawn.reduce((most, link) => Math.max(most, link.lane + 1), 0)
-  // Room beside the rack for the longest parent port in full, as far as the width allows with a readable rack body.
-  const longest = drawn.reduce((most, { edge }) => Math.max(most, (edge.parent_port || '?').length), 0)
-  const labelZone = Math.max(LABEL_ZONE, Math.min(Math.ceil(longest * PORT_CHAR_W) + 12, width - GUTTER - 140 - lanes * LANE_GAP - RIGHT_PAD))
-  const channel = lanes > 0 ? labelZone + lanes * LANE_GAP + RIGHT_PAD : RIGHT_PAD
-  // As wide as a rack reads on screen: wider rows put the cable channel far from the names it joins.
-  const body = Math.max(140, Math.min(RACK_BODY_MAX, width - GUTTER - channel))
-  const total = GUTTER + body + channel
-  const bodyRight = GUTTER + body
+  const observedLanes = drawn.reduce((most, link) => Math.max(most, link.lane + 1), 0)
   const slotOf = new Map(picture.slots.map(({ slot }) => [slot.node_id, slot]))
-
-  // The link ends on each device, highest other end first, so links to higher devices leave nearer its top.
-  const byDevice = new Map<string, Array<{ key: string; other: number }>>()
   const middle = (id: string) => {
     const slot = slotOf.get(id)!
     return slot.position_u + slot.height_u / 2
   }
-  for (const { edge } of drawn) {
-    for (const [end, other] of [[edge.child_id, edge.parent_id], [edge.parent_id, edge.child_id]] as const) {
-      const list = byDevice.get(end) ?? []
-      list.push({ key: `${edge.id}:${end}`, other: middle(other) })
-      byDevice.set(end, list)
-    }
-  }
-  // A U is drawn taller when a device's ends would otherwise sit closer than END_GAP, with LABEL_TOP above the first
-  // end for its port name, up to U_HEIGHT_MAX. A device whose ends still do not fit has its port names in the lists
-  // below only, rather than names that could be read against the wrong line.
-  const block = (count: number) => LABEL_TOP + (count - 1) * END_GAP + END_BOTTOM
-  const unit = Math.min(U_HEIGHT_MAX, Math.max(U_HEIGHT, ...[...byDevice].map(([device, list]) =>
-    Math.ceil((block(list.length) + 6) / slotOf.get(device)!.height_u))))
-  const height = rack.height_u * unit
-  const top = (position: number, size: number) => (rack.height_u - (position + size - 1)) * unit
-
-  // Overlapping slots (only a draft can have them) share the width side by side, so both stay readable; a link
-  // leaves from its own slot's right edge.
   const columnOf = slotColumns(picture.slots.map(({ slot }) => slot))
-  const box = (id: string) => {
-    const [column, columns] = columnOf.get(id) ?? [0, 1]
-    // Many overlapping draft slots share one row: each keeps a sliver rather than a zero or negative width.
-    const w = Math.max(4, (body - 8 - (columns - 1) * 4) / columns)
-    return { x: GUTTER + 4 + column * (w + 4), w }
-  }
-  const ends = new Map<string, number>()
-  const unlabelled = new Set<string>()
-  for (const [device, list] of byDevice) {
-    const slot = slotOf.get(device)!
-    const y0 = top(slot.position_u, slot.height_u) + 3
-    const room = slot.height_u * unit - 6
-    list.sort((a, b) => b.other - a.other)
-    if (room < block(list.length)) {
-      unlabelled.add(device)
-      list.forEach((end, index) => ends.set(end.key, y0 + (room * (index + 1)) / (list.length + 1)))
-      continue
-    }
-    // The ends as one block, centred in the slot: the first has its port name's height above it.
-    const start = y0 + (room - block(list.length)) / 2 + LABEL_TOP
-    list.forEach((end, index) => ends.set(end.key, start + index * END_GAP))
-  }
+  const portText = (port: string | undefined, room: number) => port ? cut(port, room, PORT_CHAR_W) : '?'
+  const moveText = (move: CablingMove) => `suggested: ${move.to_port}`
+  // The drawing for a set of moves. A move gets a lane of its own outside every observed lane, packed among the moves
+  // the same way, so it never shares or crosses into an observed link's lane, and ends of its own on each device, so
+  // its label never sits on an observed line.
+  const plan = (candidates: CablingMove[]) => {
+    const moveLanes: Array<Array<readonly [number, number]>> = []
+    const placedMoves = candidates.map((move) => {
+      const [a, b] = [middle(move.child_id), middle(move.parent_id)]
+      const [low, high] = [Math.min(a, b), Math.max(a, b)]
+      let lane = moveLanes.findIndex((used) => used.every(([l, h]) => high < l || low > h))
+      if (lane < 0) { lane = moveLanes.length; moveLanes.push([]) }
+      moveLanes[lane].push([low, high])
+      return { move, lane: observedLanes + lane }
+    })
+    const lanes = observedLanes + moveLanes.length
+    // Room beside the rack for the longest parent port in full, as far as the width allows with a readable rack body.
+    const longest = Math.max(drawn.reduce((most, { edge }) => Math.max(most, (edge.parent_port || '?').length), 0),
+      ...placedMoves.map(({ move }) => moveText(move).length))
+    const labelZone = Math.max(LABEL_ZONE, Math.min(Math.ceil(longest * PORT_CHAR_W) + 12, width - GUTTER - 140 - lanes * LANE_GAP - RIGHT_PAD))
+    const channel = lanes > 0 ? labelZone + lanes * LANE_GAP + RIGHT_PAD : RIGHT_PAD
+    // As wide as a rack reads on screen: wider rows put the cable channel far from the names it joins.
+    const body = Math.max(140, Math.min(RACK_BODY_MAX, width - GUTTER - channel))
+    const bodyRight = GUTTER + body
 
+    // The link ends on each device, highest other end first, so links to higher devices leave nearer its top.
+    const byDevice = new Map<string, Array<{ key: string; other: number }>>()
+    const addEnds = (key: string, child: string, parent: string) => {
+      for (const [end, other] of [[child, parent], [parent, child]] as const) {
+        const list = byDevice.get(end) ?? []
+        list.push({ key: `${key}:${end}`, other: middle(other) })
+        byDevice.set(end, list)
+      }
+    }
+    for (const { edge } of drawn) addEnds(String(edge.id), edge.child_id, edge.parent_id)
+    for (const { move } of placedMoves) addEnds(move.id, move.child_id, move.parent_id)
+    // A U is drawn taller when a device's ends would otherwise sit closer than END_GAP, with LABEL_TOP above the first
+    // end for its port name, up to U_HEIGHT_MAX. A device whose ends still do not fit has its port names in the lists
+    // below only, rather than names that could be read against the wrong line.
+    const block = (count: number) => LABEL_TOP + (count - 1) * END_GAP + END_BOTTOM
+    const unit = Math.min(U_HEIGHT_MAX, Math.max(U_HEIGHT, ...[...byDevice].map(([device, list]) =>
+      Math.ceil((block(list.length) + 6) / slotOf.get(device)!.height_u))))
+    const top = (position: number, size: number) => (rack.height_u - (position + size - 1)) * unit
+
+    // Overlapping slots (only a draft can have them) share the width side by side, so both stay readable; a link
+    // leaves from its own slot's right edge.
+    const box = (id: string) => {
+      const [column, columns] = columnOf.get(id) ?? [0, 1]
+      // Many overlapping draft slots share one row: each keeps a sliver rather than a zero or negative width.
+      const w = Math.max(4, (body - 8 - (columns - 1) * 4) / columns)
+      return { x: GUTTER + 4 + column * (w + 4), w }
+    }
+    const ends = new Map<string, number>()
+    const unlabelled = new Set<string>()
+    for (const [device, list] of byDevice) {
+      const slot = slotOf.get(device)!
+      const y0 = top(slot.position_u, slot.height_u) + 3
+      const room = slot.height_u * unit - 6
+      list.sort((a, b) => b.other - a.other)
+      if (room < block(list.length)) {
+        unlabelled.add(device)
+        list.forEach((end, index) => ends.set(end.key, y0 + (room * (index + 1)) / (list.length + 1)))
+        continue
+      }
+      // The ends as one block, centred in the slot: the first has its port name's height above it.
+      const start = y0 + (room - block(list.length)) / 2 + LABEL_TOP
+      list.forEach((end, index) => ends.set(end.key, start + index * END_GAP))
+    }
+    const shortened = drawn.filter(({ edge, lane }) => !unlabelled.has(edge.parent_id) && edge.parent_port &&
+      portText(edge.parent_port, bodyRight + labelZone + lane * LANE_GAP - (box(edge.parent_id).x + box(edge.parent_id).w) - 8) !== edge.parent_port).length
+    // A move is drawn only with its "suggested: port" label in full, never as an unlabelled dashed line that could be
+    // read as an observed one.
+    const labelled = placedMoves.filter(({ move, lane }) => {
+      if (unlabelled.has(move.parent_id)) return false
+      const b = box(move.parent_id)
+      return portText(moveText(move), bodyRight + labelZone + lane * LANE_GAP - (b.x + b.w) - 8) === moveText(move)
+    })
+    return { labelled, labelZone, body, bodyRight, total: GUTTER + body + channel, unit, height: rack.height_u * unit, top, box, ends, unlabelled, shortened }
+  }
+  // Observed links are laid out first. Moves are drawn only when every move whose measured link is drawn fits with its
+  // label in full at no cost to an observed port name; otherwise none is drawn and all are listed with the cable check,
+  // so advice never shortens or hides what was observed. On a phone moves are listed only: the drawing may scroll,
+  // and a label off screen would leave a line that reads as an observed one.
+  const candidates = (scrolls ? [] : moves).filter((move) => drawn.some(({ edge }) => String(edge.id) === String(move.edge_id)))
+  const observed = plan([])
+  const withMoves = candidates.length > 0 ? plan(candidates) : observed
+  const fits = withMoves.labelled.length === candidates.length && withMoves.shortened <= observed.shortened &&
+    [...withMoves.unlabelled].every((device) => observed.unlabelled.has(device))
+  const { labelled: labelledMoves, labelZone, body, bodyRight, total, unit, height, top, box, ends, unlabelled, shortened } = fits ? withMoves : observed
+  const listOnly = moves.length - labelledMoves.length
   const counts: Partial<Record<Confidence, number>> = {}
   drawn.forEach(({ edge }) => { counts[edge.confidence] = (counts[edge.confidence] ?? 0) + 1 })
-  const portText = (port: string | undefined, room: number) => port ? cut(port, room, PORT_CHAR_W) : '?'
-  const shortened = drawn.filter(({ edge, lane }) => !unlabelled.has(edge.parent_id) && edge.parent_port &&
-    portText(edge.parent_port, bodyRight + labelZone + lane * LANE_GAP - (box(edge.parent_id).x + box(edge.parent_id).w) - 8) !== edge.parent_port).length
   // On a phone the lists come before the drawing, so nothing here says "below".
   const lists = scrolls ? 'the link list' : 'the list below'
   const summary = `${rack.name}, ${rack.height_u} U, as entered: ${picture.slots.map(({ slot, node }) =>
     `${node ? nameOf(slot.node_id) : `${slot.label} (no longer adopted)`} at ${rackSpan(slot.position_u, slot.height_u)}`).join('; ') || 'no devices'}. ` +
-    `${plural(picture.inside.length, 'link')} between devices in the rack, listed ${scrolls ? 'in the link list' : 'below'}.`
+    `${plural(picture.inside.length, 'link')} between devices in the rack, listed ${scrolls ? 'in the link list' : 'below'}.` +
+    (labelledMoves.length > 0 ? ` ${plural(labelledMoves.length, 'suggested move')}, advice and not observed, drawn as separate long-dashed lines and listed with the cable check: ${
+      labelledMoves.map(({ move }) => `${nameOf(move.parent_id)} ${move.from_port} to ${move.to_port}`).join('; ')}.` : '')
   const svg = (
       <svg className="rack-svg" width={total} height={height + 2} viewBox={`0 -1 ${total} ${height + 2}`} role="img" aria-label={summary}>
         <defs>
@@ -651,7 +706,7 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
           const nameRoom = room - tag.length * CHAR_W - 12
           return (
             <g key={slot.node_id} className="rack-slot" data-removed={node ? undefined : 'true'} data-problem={problems.has(slot.node_id) || undefined}
-              onClick={node ? () => onShowNode(slot.node_id) : undefined}>
+              onClick={node && !listActs ? () => onShowNode(slot.node_id) : undefined}>
               <title>{`${name}${state}, ${span}: position and height entered by an operator`}</title>
               <rect className="rack-slot-box" x={x} y={y + 2} width={w} height={h - 4} rx={3} />
               {!node && <rect className="rack-slot-hatch" x={x} y={y + 2} width={w} height={h - 4} rx={3} fill="url(#rack-hatch)" />}
@@ -670,13 +725,30 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
           return (
             <g key={edge.id} className="topology-link rack-link" data-confidence={edge.confidence} data-edges={String(edge.id)}
               data-disputed={disputed.has(String(edge.id)) || undefined} data-highlighted={openLinkID === String(edge.id) || undefined}
-              onClick={() => onShowLink(String(edge.id))}>
+              onClick={listActs ? undefined : () => onShowLink(String(edge.id))}>
               <title>{label}</title>
-              <path className="topology-link-hit" d={d} />
+              {/* On a phone or a touch screen the 44 px rows of the link list open a link; a 12 px stroke is no touch target. */}
+              {!listActs && <path className="topology-link-hit" d={d} />}
               <path className="topology-link-line" d={d} />
               {!unlabelled.has(edge.parent_id) && (
                 <text className="rack-port" x={xp + 4} y={yp - 4}>{portText(edge.parent_port, x - xp - 8)}</text>
               )}
+            </g>
+          )
+        })}
+        {labelledMoves.map(({ move, lane }) => {
+          const x = bodyRight + labelZone + lane * LANE_GAP
+          const yc = ends.get(`${move.id}:${move.child_id}`)!
+          const yp = ends.get(`${move.id}:${move.parent_id}`)!
+          const [xc, xp] = [move.child_id, move.parent_id].map((id) => { const b = box(id); return b.x + b.w })
+          const d = `M ${xc} ${yc} H ${x} V ${yp} H ${xp}`
+          return (
+            <g key={move.id} className="rack-proposal" data-proposal={move.id}>
+              <title>{`Suggested, not observed: move ${nameOf(move.child_id)}\u2019s cable on ${nameOf(move.parent_id)} from ${move.from_port} to ${move.to_port}`}</title>
+              <path className="rack-proposal-halo" d={d} />
+              <path className="rack-proposal-line" d={d} />
+              <circle className="rack-proposal-end" cx={xp + 3} cy={yp} r={2.5} />
+              <text className="rack-proposal-port" x={xp + 4} y={yp - 4}>{moveText(move)}</text>
             </g>
           )
         })}
@@ -690,9 +762,10 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
           line at the parent device; ? when the link names no port.
           {unlabelled.size > 0 && ` A device with more links than its height can label has its port names in ${lists} only.`}
           {shortened > 0 && ` ${shortened === 1 ? 'One port name is' : `${decimal(shortened)} port names are`} shortened to fit; ${lists} has them in full.`}
+          {listOnly > 0 && ` ${listOnly === 1 ? 'One suggested move is' : `${decimal(listOnly)} suggested moves are`} not drawn here (${scrolls ? 'on a narrow screen moves are not drawn' : 'there is no room to draw every move with its label without crowding the observed links, or its link is not drawn'}) and ${listOnly === 1 ? 'is' : 'are'} listed with the cable check only.`}
         </p>
       )}
-      {scrolls
+      {scrolls && total > width
         ? (
           <>
             <p className="topology-note rack-scroll-hint" aria-hidden="true">Swipe or scroll sideways to see the whole drawing.</p>
@@ -706,6 +779,9 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
         {(Object.keys(counts) as Confidence[]).map((confidence) => (
           <span key={confidence} className="rack-legend-item"><LineSample confidence={confidence} />{confidenceWords[confidence]} link</span>
         ))}
+        {labelledMoves.length > 0 && (
+          <span className="rack-legend-item rack-legend-proposal"><ProposalSample />Suggested move: advice, not an observed link</span>
+        )}
         {heldBack > 0 && (
           <span className="rack-legend-item">
             {heldBack === 1 ? 'One link is' : `${decimal(heldBack)} links are`} not drawn while a slot it touches has a problem
@@ -766,15 +842,39 @@ const notConsideredWords: Record<CablingProposals['not_considered'][number]['why
   ports_unread: (parent) => `${parent} has no complete, fresh port read that lists this port`,
 }
 
-const leftOutWords: Record<CablingProposals['left_out'][number]['why'], (parent: string, child: string) => string> = {
-  site_vlans: () => 'No move is proposed: this site\u2019s networks use VLANs, and which VLANs each port carries cannot be read.',
-  device_vlans: (parent) => `No move is proposed: ${parent}\u2019s last port read shows a VLAN device on this bridge, or no current device list to tell, and which VLANs each port carries cannot be read.`,
-  vlans_unread: (parent, child) => `No move is proposed: ${parent} shows no sign of VLANs, but VLANs set inside a bridge leave no trace the controller can read, so another port could put ${child} on another network.`,
+const leftOutWords: Record<CablingProposals['left_out'][number]['why'], (parent: string, detail: string) => string> = {
+  vlans_unknown: (_, detail) => `No move is suggested: this port\u2019s configured VLANs cannot be shown to match another port\u2019s. ${detail}`,
+  usage_unknown: (parent, detail) => `No move is suggested: whether ${parent}\u2019s other ports are in use cannot be told. ${detail}`,
+  vlans_differ: (parent) => `No move is suggested: no matching VLAN configuration could be confirmed on a port of ${parent} that reads as free.`,
+  needs_setting: (parent) => `No move is suggested: the only ports on ${parent} that read as free are switched off or in another bridge, so moving the cable there would first need a settings change.`,
+  no_free_port: (parent, detail) => `No move is suggested: no other eligible port on ${parent} is available for this move. ${detail}`,
+}
+
+/** A port's configured VLANs in words, for a suggested move: both ports share them. */
+function vlansWords(v: PortVLANs) {
+  if (v.unfiltered) return `${v.bridge}, which filters no VLAN and has none configured, so no port in it is set apart by VLAN`
+  const untagged = v.members.filter((m) => !m.tagged).map((m) => m.id)
+  const tagged = v.members.filter((m) => m.tagged).map((m) => m.id)
+  const parts = [
+    untagged.length > 0 ? `VLAN ${untagged.join(', ')} untagged` : 'no untagged VLAN',
+    ...(tagged.length > 0 ? [`VLAN ${tagged.join(', ')} tagged`] : []),
+  ]
+  return `${parts.join(', ')}${v.pvid > 0 ? `, PVID ${v.pvid}` : ''} in ${v.bridge}`
+}
+
+function ProposalSample() {
+  return (
+    <svg className="rack-proposal-sample" width="28" height="8" viewBox="0 0 28 8" aria-hidden="true" focusable="false">
+      <line x1="1" y1="4" x2="23" y2="4" /><circle cx="25" cy="4" r="2.5" />
+    </svg>
+  )
 }
 
 /** The rows of a view whose link the map still draws as the same link (same ends, same port; a judged cable also
- *  still measured), and how many links differ: a row whose link changed or went, and a link between racked devices
- *  the view never saw. Any difference means the view is withheld as a whole until the cables are checked again. */
+ *  still measured), and how many links differ: a row whose link changed or went, a link between racked devices
+ *  the view never saw, and a move whose destination port any current link now uses (an Internet uplink counts for
+ *  the device at its child end, whose own port it names). Any difference means the view is withheld as a whole until
+ *  the cables are checked again. */
 function currentCabling(view: CablingProposals, edges: TopologyEdge[], inside: TopologyEdge[]): { view: CablingProposals; changed: number } {
   const byID = new Map(edges.map((edge) => [String(edge.id), edge]))
   const measured = (edge: TopologyEdge) => edge.confidence === 'measured' && edge.ambiguities.length === 0
@@ -784,11 +884,15 @@ function currentCabling(view: CablingProposals, edges: TopologyEdge[], inside: T
       (!judged || measured(edge))
   }
   const seen = new Set([...view.checked_edges, ...view.not_considered.map((item) => item.edge_id)].map(String))
-  const changed = view.left_out.filter((item) => !same(item, true)).length +
+  const changed = view.moves.filter((item) => !same({ ...item, port: item.from_port }, true)).length +
+    view.left_out.filter((item) => !same(item, true)).length +
     view.not_considered.filter((item) => !same(item, false)).length +
     view.checked_edges.filter((id) => { const edge = byID.get(String(id)); return !edge || !measured(edge) }).length +
-    inside.filter((edge) => !seen.has(String(edge.id))).length
-  return changed === 0 ? { view, changed } : { view: { ...view, left_out: [], not_considered: [], incomplete: [] }, changed }
+    inside.filter((edge) => !seen.has(String(edge.id))).length +
+    view.moves.filter((item) => edges.some((edge) => edge.parent_id === 'synthetic:internet'
+      ? edge.child_id === item.parent_id && edge.parent_port === item.to_port
+      : edge.parent_id === item.parent_id && edge.parent_port === item.to_port)).length
+  return changed === 0 ? { view, changed } : { view: { ...view, moves: [], left_out: [], not_considered: [], incomplete: [] }, changed }
 }
 
 /** Why a view lists no faulty cable, in words: the status beside the toggle and the section both say it. */
@@ -805,8 +909,8 @@ function cablingEmpty(v: CablingProposals) {
 }
 
 /**
- * The proposed cabling as text (Phase 40): every measured cable with a port fault and why no move is proposed, and
- * the links that are not judged. The short caveat is beside the toggle and the full basis here.
+ * The cable check as text (Phases 40 and 41): every suggested move, every measured cable with a port fault and why no
+ * move is suggested, and the links that are not judged. The short caveat is beside the toggle and the full basis here.
  */
 function CablingSection({ view, changed, error, nameOf }: {
   view: CablingProposals | null
@@ -815,10 +919,11 @@ function CablingSection({ view, changed, error, nameOf }: {
   nameOf: (id: string) => string
 }) {
   // The disclosure stays mounted while the toggle is on, so a recheck neither closes it nor takes focus from it.
+  const faulty = view ? view.moves.length + view.left_out.length : 0
   return (
     <section className="rack-proposals" aria-labelledby="rack-proposals-title">
       <h3 id="rack-proposals-title">
-        Proposed cabling <span className="rack-proposal-badge">Advice, not observed</span>
+        {CHECK_LABEL} <span className="rack-proposal-badge">Advice, not observed</span>
       </h3>
       <details className="rack-proposal-basis">
         <summary>How cables are checked</summary>
@@ -830,12 +935,25 @@ function CablingSection({ view, changed, error, nameOf }: {
           days) or a firing flapping rule, at that read; a check the reading could not make is listed, not passed.
         </p>
         <p>
-          <strong>No move to another port is ever proposed.</strong> A move is safe only if both ports carry the same
-          VLANs, and stock OpenWrt does not show that to the controller: VLANs set inside a bridge leave no trace in
-          what it reads, and a port can be alone in its own VLAN. For the same reason no port is called free, and
-          stock interfaces cannot prove one is: a cable to a switched-off device reads the same as an empty socket.
+          <strong>A move is suggested only within a bridge that filters no VLAN:</strong> netifd on the router (its
+          network.device status) reports the bridge with VLAN filtering off and no VLAN configured, so no port in it is
+          set apart by VLAN. That is the configuration, not a reading of the switch chip. On a bridge that filters VLANs no
+          move is suggested: netifd&apos;s status does not show VLANs set on a port&apos;s own device or added while it
+          runs, so two ports cannot be shown to match.
         </p>
-        <p>Check the switch&apos;s VLAN settings and look at the port before moving a cable. Nothing here is saved or sent to a router.</p>
+        <p>
+          <strong>&ldquo;Reads as free&rdquo; means only what the controller can read:</strong> the port is switched on
+          with no link at its last complete port read, and the newest five-minute link record agrees; no link change in
+          the last hour, no link in the last 24 hours, and no carrier recorded in the last 24 hours; the bridge&apos;s whole
+          forwarding table was read on the last topology cycle with every address on a named port, and none on this one;
+          no current, pinned or last-24-hour link names it; it is neither the WAN nor the upstream port, its port rules
+          could be judged and none is firing on it, and the
+          owner has not marked it to stay empty.
+        </p>
+        <p>
+          Stock OpenWrt cannot prove a port is free: a cable to a switched-off device reads the same as an empty socket, so
+          look at the port before moving a cable. Nothing here is saved or sent to a router.
+        </p>
       </details>
       {error
         ? <p role="alert" className="rack-message rack-message-alert">The cables could not be checked ({error}). Nothing is shown.</p>
@@ -850,24 +968,55 @@ function CablingSection({ view, changed, error, nameOf }: {
             )
             : (
               <>
-                {view.left_out.length > 0
-                  ? (
-                    <>
-                      <h4 className="rack-proposal-subhead">Measured cables with a port fault <span className="topology-count">{decimal(view.left_out.length)}</span></h4>
-                      <ul role="list" className="rack-link-list">
-                        {view.left_out.map((item) => (
-                          <li key={item.edge_id} className="rack-proposal-row">
-                            <div className="rack-proposal-text">
-                              <p>{nameOf(item.child_id)} to {nameOf(item.parent_id)} <span className="rack-link-port">{item.port}</span></p>
-                              <ul role="list" className="rack-proposal-reasons">{item.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
-                              <p className="rack-link-extra">{leftOutWords[item.why](nameOf(item.parent_id), nameOf(item.child_id))}</p>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    </>
-                  )
-                  : <p className="topology-note rack-proposal-empty">{cablingEmpty(view)}</p>}
+                {view.moves.length > 0 && (
+                  <>
+                    <h4 className="rack-proposal-subhead">Suggested moves <span className="topology-count">{decimal(view.moves.length)}</span></h4>
+                    <ul role="list" className="rack-link-list">
+                      {view.moves.map((move) => (
+                        <li key={move.id} className="rack-proposal-row" data-proposal={move.id}>
+                          <span className="rack-proposal-sample-wrap" aria-hidden="true"><ProposalSample /></span>
+                          <div className="rack-proposal-text">
+                            <p><strong>Suggested, not observed:</strong> move {nameOf(move.child_id)}&apos;s cable on {nameOf(move.parent_id)} from{' '}
+                              <span className="rack-link-port">{move.from_port}</span> to <span className="rack-link-port">{move.to_port}</span>.</p>
+                            <ul role="list" className="rack-proposal-reasons">{move.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+                            <p className="rack-link-extra">
+                              Both ports are configured with {vlansWords(move.vlans)} (configured, not observed).
+                            </p>
+                            <details className="rack-proposal-free">
+                              <summary>Why {move.to_port} reads as free</summary>
+                              <p>
+                                At {move.to_port_read_at > 0 ? `its port read of ${dateTimeMs(move.to_port_read_at * 1000)}` : 'the last port read'}{' '}
+                                {move.to_port} was switched on with no link, and the newest five-minute link record agrees. No link
+                                change was seen on it in the last hour, no link in the last 24 hours, and no carrier was recorded in
+                                the last 24 hours. The last forwarding-table read of {move.vlans.bridge} placed no address on it, and
+                                no current, pinned or last-24-hour link names it. It is not the WAN or upstream port, and no port rule
+                                is firing on it. A cable to a switched-off device reads the same: look at the port before moving
+                                the cable.
+                              </p>
+                            </details>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+                {view.left_out.length > 0 && (
+                  <>
+                    <h4 className="rack-proposal-subhead">Port faults with no suggested move <span className="topology-count">{decimal(view.left_out.length)}</span></h4>
+                    <ul role="list" className="rack-link-list">
+                      {view.left_out.map((item) => (
+                        <li key={item.edge_id} className="rack-proposal-row">
+                          <div className="rack-proposal-text">
+                            <p>{nameOf(item.child_id)} to {nameOf(item.parent_id)} <span className="rack-link-port">{item.port}</span></p>
+                            <ul role="list" className="rack-proposal-reasons">{item.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+                            <p className="rack-link-extra">{leftOutWords[item.why](nameOf(item.parent_id), item.detail ?? '').trim()}</p>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+                {faulty === 0 && <p className="topology-note rack-proposal-empty">{cablingEmpty(view)}</p>}
                 {view.incomplete.length > 0 && (
                   <>
                     <h4 className="rack-proposal-subhead">Checks the last reading could not make <span className="topology-count">{decimal(view.incomplete.length)}</span></h4>

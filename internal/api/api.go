@@ -154,6 +154,11 @@ type Server struct {
 	// already took (Phase 28a). Optional, and free: it reads no device.
 	// Returns ErrNoSuchDevice for an unknown id.
 	SwitchPorts func(context.Context, int64) (*SwitchPortsResult, error)
+	// PortVLANs reports, by port, one DSA switch's configured VLAN
+	// membership from the held netifd status (Phase 41). Only the cable
+	// check asks for it. Optional, and free: it reads no device; nil when
+	// the device's ports were never read.
+	PortVLANs func(context.Context, int64) (map[string]*PortVLANs, error)
 	// WireGuardPeers reports one device's last polled WireGuard read with
 	// each peer judged against its threshold (Phase 33). Optional, and free:
 	// it reads no device. Returns ErrNoSuchDevice for an unknown id.

@@ -560,6 +560,54 @@ type Interface struct {
 	// so only DuplexHalf is a duplex reading: 'F' says nothing.
 	SpeedMbps  *int `json:"-"`
 	DuplexHalf bool `json:"-"`
+
+	// Bridge is netifd's own account of a bridge device, nil for any other
+	// device; Auth is netifd's "auth" (802.1X on the port), printed only for
+	// an active device that has it set. Both are configured state: what
+	// netifd was told and applied, not a kernel reading (see NetifdBridge).
+	Bridge *NetifdBridge `json:"-"`
+	Auth   bool          `json:"-"`
+}
+
+// NetifdBridge is what network.device status prints for a bridge (netifd
+// bridge.c bridge_dump_info, the same at the 23.05, 24.10 and 25.12 pins in
+// phase-41/refs): its members, its "bridge-attributes" table and, when the
+// configuration has bridge-vlan sections, "bridge-vlans".
+//
+// It is configuration as netifd holds it, not the kernel's VLAN table: a
+// VLAN set by hand (`bridge vlan add`, a script), a member device's own
+// "vlan" option and a VLAN range given by a hotplug are not printed. So it
+// is labelled configured membership wherever it is shown.
+type NetifdBridge struct {
+	// Members are bridge-members; MembersMalformed says that array was there
+	// but not a list of names (a null or non-string entry), so no member is
+	// taken from it and membership is not known.
+	Members          []string
+	MembersMalformed bool
+	// AttributesKnown says the reply carried bridge-attributes with a boolean
+	// vlan_filtering; VLANFiltering is that value.
+	AttributesKnown bool
+	VLANFiltering   bool
+	// VLANs are the bridge-vlans entries, in netifd's order; VLANsMalformed
+	// says that array was there but not in netifd's form, so the bridge's
+	// membership is not known.
+	VLANs          []NetifdBridgeVLAN
+	VLANsMalformed bool
+}
+
+// NetifdBridgeVLAN is one bridge-vlans entry (bridge.c bridge_dump_vlan).
+type NetifdBridgeVLAN struct {
+	ID    int
+	Ports []NetifdVLANPort
+}
+
+// NetifdVLANPort is one "ports" string of a bridge-vlans entry, printed by
+// bridge.c bridge_dump_port as the name, then ":" and "t" when tagged
+// and/or "*" when it is the port's PVID.
+type NetifdVLANPort struct {
+	Name   string
+	Tagged bool
+	PVID   bool
 }
 
 // InterfaceStats keeps field presence beside each counter. OpenWrt versions

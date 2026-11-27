@@ -84,8 +84,11 @@ type portJudgement struct {
 	// nil when neither series has a reading (swconfig never has).
 	Errors *int64
 	// downSince is when, in Unix milliseconds, the port was certainly down:
-	// the end of the first bucket of its current all-down run.
-	downSince int64
+	// the end of the first bucket of its current all-down run. freshUntil is
+	// when the newest bucket stops being fresh (its end plus
+	// portEvidenceMaxAge), Unix milliseconds.
+	downSince  int64
+	freshUntil int64
 	// Ghosts are the MACs the newest forwarding table read places on the
 	// port while it was down or expected empty; empty for an opted-out port.
 	// ghostsDown: at least one came from the link-down clock. ghostSince is
@@ -216,7 +219,7 @@ func (s *Server) judgeHeldPorts(ctx context.Context, held *SwitchPortsResult, no
 			p.Gap = true
 		default:
 			newest := series[n-1]
-			p.Fresh = true
+			p.Fresh, p.freshUntil = true, newest.TS+bucketMS+portEvidenceMaxAge.Milliseconds()
 			p.Transitions = countTransitions(series)
 			p.Up, p.Down = newest.Min == 1, newest.Max == 0
 			// The oldest fresh port dates the evidence, so a healthy sibling
@@ -683,9 +686,11 @@ func (s *Server) addPortAlerts(ctx context.Context, res *SwitchPortsResult, snap
 		res.Ports[i].Faults = []PortFault{}
 	}
 	var rules []alerts.RuleView
-	ghost := false
+	ghost, listFailed := false, false
 	if s.Alerts != nil {
-		if collection, err := s.Alerts.List(ctx); err == nil {
+		collection, err := s.Alerts.List(ctx)
+		listFailed = err != nil
+		if err == nil {
 			for _, rule := range collection.Rules {
 				if rule.DeviceID != res.DeviceID || !portRule(rule.Condition) || !strings.EqualFold(rule.TargetIdentity, res.DeviceMAC) {
 					continue
@@ -707,6 +712,10 @@ func (s *Server) addPortAlerts(ctx context.Context, res *SwitchPortsResult, snap
 		return
 	}
 	res.AlertsReason, res.GhostReason = j.Reason, j.FDBReason
+	if listFailed && res.AlertsReason == "" {
+		// No rule was read, so none can be said to be past its threshold.
+		res.AlertsReason = "The port rules could not be read"
+	}
 	byKey := make(map[string]portJudgement, len(j.Ports))
 	for _, p := range j.Ports {
 		byKey[p.Key] = p
@@ -729,7 +738,7 @@ func (s *Server) addPortAlerts(ctx context.Context, res *SwitchPortsResult, snap
 		}
 		if p.Fresh {
 			n := p.Transitions
-			port.Transitions = &n
+			port.Transitions, port.LastDown, port.LastDownUntil = &n, p.Down, p.freshUntil
 		}
 	}
 	if res.Paused {

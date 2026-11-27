@@ -876,15 +876,13 @@ describe('Topology tunnels', () => {
       { id: 'wg:1:wg0:AAAA', child_id: 'device:2', child_name: 'Hall AP', parent_id: 'device:1', parent_device_id: 1, parent_port: 'wg0',
         medium: 'tunnel', confidence: 'inferred', resolved: true, last_seen: at, ambiguities: [], evidence: [
           wgPeer(1, 'AAAAkey', '192.0.2.2:51820'),
+          { kind: 'tunnel_public_key', source: 'wg.show', device_id: 2, detail: { summary: "Hall AP's own-key read gives its WireGuard interface wg0 the public key AAAAkey, and Gateway lists that key as a peer on wg0." } },
           { kind: 'tunnel_endpoint_address', source: 'wg.show', device_id: 1, detail: { summary: "The peer's endpoint 192.0.2.2 is Hall AP's address on wan." } },
           { kind: 'tunnel_allowed_ip', source: 'wg.show', device_id: 1, detail: { summary: "The peer's allowed IP 10.44.0.2/32 is the address of Hall AP's WireGuard interface wg0." } },
         ] },
       { id: 'wg:1:wg0:BBBB', child_id: 'tunnel:1:wg0:BBBB', child_name: 'Unresolved peer', parent_id: 'device:1', parent_device_id: 1, parent_port: 'wg0',
         medium: 'tunnel', confidence: 'ambiguous', resolved: false, last_seen: at, reason: 'the peer has no endpoint yet',
         ambiguities: ['the far end of this tunnel is unresolved: the peer has no endpoint yet'], evidence: [wgPeer(1, 'BBBBkey', '')] },
-      // A client folded into the clients group: the group is not the far end, so no route is drawn to it.
-      { id: 'wg:1:wg0:CCCC', child_id: phone, child_name: 'Phone', parent_id: 'device:1', parent_device_id: 1, parent_port: 'wg0',
-        medium: 'tunnel', confidence: 'inferred', resolved: true, last_seen: at, ambiguities: [], evidence: [wgPeer(1, 'CCCCkey', '192.0.2.4:51820')] },
     ],
     wireguard: [
       { device_id: 1, state: 'peers', read_at: at / 1000 },
@@ -900,14 +898,12 @@ describe('Topology tunnels', () => {
     expect(within(tree).getAllByRole('treeitem')).toHaveLength(6)
     const drawn = [...document.querySelectorAll('.topology-link')].flatMap((link) => link.getAttribute('data-edges')!.split(' '))
     expect(drawn.sort()).toEqual(['1', '2', '3', '4', '5', '6', '7'])
-    // One route, to the resolved router peer, and one leaf for the unresolved peer. The phone is folded into its
-    // group, so nothing is drawn to the group; its row is in the list.
+    // One route, to the resolved router peer, and one leaf for the unresolved peer.
     expect(document.querySelectorAll('.topology-tunnel:not([data-resolved="false"])')).toHaveLength(1)
     expect(document.querySelectorAll('.topology-tunnel[data-resolved="false"]')).toHaveLength(1)
     expect(document.querySelector('.topology-tunnel-label[data-resolved="false"]')!.textContent).toBe('wg0 · 1 unresolved')
     const list = screen.getByRole('region', { name: 'WireGuard tunnels' })
     expect(within(list).getByText('Hall AP')).toBeTruthy()
-    expect(within(list).getByText('Phone')).toBeTruthy()
     expect(within(list).getByText('Far end unresolved')).toBeTruthy()
     expect(within(list).getByText(/no \/usr\/bin\/wg/)).toBeTruthy()
     expect(list.textContent).not.toMatch(/(?<!not )measured/i)
@@ -919,20 +915,6 @@ describe('Topology tunnels', () => {
     expect(within(panel).getByText(/Not a measured connection/)).toBeTruthy()
   })
 
-  it('says why a resolved tunnel is not drawn and expands the client group that hides its far end', async () => {
-    api.topology.mockResolvedValue(tunnelled)
-    render(<Topology />)
-    const list = await screen.findByRole('region', { name: 'WireGuard tunnels' })
-    fireEvent.click(within(list).getByRole('button', { name: /Phone/ }))
-    const panel = await screen.findByRole('dialog', { name: 'Phone via Gateway wg0' })
-    expect(panel.textContent).toContain('Not drawn on the map: Phone is inside a collapsed client group.')
-    // Opened from the list, the arrows walk the list, not a map mark.
-    expect(panel.textContent).not.toMatch(/peers on this mark/)
-    fireEvent.click(within(panel).getByRole('button', { name: 'Expand client group' }))
-    await waitFor(() => expect(document.querySelectorAll('.topology-tunnel:not([data-resolved="false"])')).toHaveLength(2))
-    expect(screen.getByRole('dialog', { name: 'Phone via Gateway wg0' }).textContent).not.toMatch(/Not drawn on the map/)
-  })
-
   it('opens a resolved tunnel with every clue, and shows no tunnel in history', async () => {
     api.topology.mockResolvedValue(tunnelled)
     api.topologyHistory.mockResolvedValue(current)
@@ -940,9 +922,10 @@ describe('Topology tunnels', () => {
     const list = await screen.findByRole('region', { name: 'WireGuard tunnels' })
     fireEvent.click(within(list).getByRole('button', { name: /Hall AP/ }))
     const panel = await screen.findByRole('dialog', { name: 'Hall AP via Gateway wg0' })
-    expect(within(panel).getByText("Endpoint is the far router's address")).toBeTruthy()
-    expect(within(panel).getByText("Allowed IP is the far router's tunnel address")).toBeTruthy()
-    expect(within(panel).getByText('Inferred from WireGuard state')).toBeTruthy()
+    expect(within(panel).getByText("The peer's key is the far router's own interface key")).toBeTruthy()
+    expect(within(panel).getByText("Endpoint is an adopted router's address")).toBeTruthy()
+    expect(within(panel).getByText("Allowed IP is an adopted router's tunnel address")).toBeTruthy()
+    expect(within(panel).getByText("Named by the far router's own key")).toBeTruthy()
     expect(panel.textContent).not.toMatch(/(?<!not a )measured/i)
 
     fireEvent.click(screen.getByRole('button', { name: 'History' }))
@@ -962,14 +945,16 @@ describe('Topology tunnels', () => {
     expect(list.textContent).not.toMatch(/0 peers/)
     unmount()
 
-    // Peers read, but the endpoint and allowed-IP reads refused (the Phase 33 ACL): its peers are missing too.
+    // Peers read, but the endpoint and allowed-IP reads refused (the Phase 33 ACL): its peers are left off the map, and
+    // the summary says they were read rather than that the read failed.
     api.topology.mockResolvedValue({ ...current, tunnels: [], wireguard: [
       { device_id: 1, state: 'peers', read_at: 1, routes_reason: 'The router refused the endpoint reads.' },
       { device_id: 2, state: 'unavailable', reason: 'The router refused the read.' },
     ] })
     const second = render(<Topology />)
     list = await screen.findByRole('region', { name: 'WireGuard tunnels' })
-    expect(list.textContent).toContain('Tunnels could not be read on any router')
+    expect(list.textContent).toContain('tunnels could not be read on 1 router, so their peers are missing; peers were read on 1 router but are left off the map')
+    expect(list.textContent).not.toContain('Tunnels could not be read on any router')
     second.unmount()
 
     // One router read and empty, one failed: no "0 peers", and the section stays for a read still pending.

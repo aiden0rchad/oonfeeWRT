@@ -65,6 +65,28 @@ type wireGuardStore struct {
 	// disabled and re-enabled, edited or deleted between two reads starts
 	// from what the next read shows, never from the old baseline.
 	ruleGen map[int64]uint64
+	// keys is, per router, its last successful own-key read, kept apart
+	// from byID: a later poll whose WireGuard read failed, or whose key read
+	// was refused, malformed or skipped, replaces what byID holds, and must
+	// not make a key one router shared with another look like that other
+	// router's alone. forget leaves it, so an ACL refresh or reprobe does
+	// not clear it either; it is used only as a veto, within the address
+	// window, and only for the router whose MAC read it.
+	keys map[int64]heldKeys
+}
+
+type heldKeys struct {
+	mac  string
+	keys map[string]string
+	at   time.Time
+}
+
+// ownKeys is the router's last successful own-key read.
+func (m *wireGuardStore) ownKeys(id int64) (heldKeys, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k, ok := m.keys[id]
+	return k, ok
 }
 
 // heldAddresses is a router's interface addresses (netifd) and neighbour
@@ -134,6 +156,14 @@ func (m *wireGuardStore) put(s collector.Snapshot) {
 	}
 	if s.WireGuard != nil {
 		h.read, h.at = s.WireGuard, s.At
+		// Only an explicit own-key answer replaces the saved keys (an empty
+		// map is a valid answer); an unavailable read carries none.
+		if k := s.WireGuard.Keys; k.Reason == "" && k.ByInterface != nil {
+			if m.keys == nil {
+				m.keys = map[int64]heldKeys{}
+			}
+			m.keys[s.DeviceID] = heldKeys{mac: s.MAC, keys: k.ByInterface, at: s.At}
+		}
 	}
 	m.putAddresses(s)
 }
@@ -467,7 +497,21 @@ func (d *Daemon) WireGuardTunnelsReport(ctx context.Context) (*api.WireGuardTunn
 				}
 			}
 		}
+		if k, ok := d.wireGuard.ownKeys(dev.ID); ok && strings.EqualFold(k.mac, dev.MAC) &&
+			now.Sub(k.at) <= collector.TunnelAddressesStaleAfter && !(current.usable && h.read.Keys.Reason == "") {
+			// Paused, failed, stale, refreshed, or read now without its own
+			// keys, but read with them recently: those keys still veto a
+			// match by the same key, so losing one of two holders names no one.
+			device.VetoKeys = maps.Clone(k.keys)
+		}
 		if current.usable {
+			// The own keys stand on their own: a router on the Phase 34 ACL
+			// still draws its peers, but no router can be bound to its keys.
+			if h.read.Keys.Reason != "" {
+				state.KeysReason = sentence(h.read.Keys.Reason)
+			} else {
+				device.KeysRead, device.OwnKeys = true, maps.Clone(h.read.Keys.ByInterface)
+			}
 			if h.read.Routes.Reason != "" {
 				state.RoutesReason = sentence(h.read.Routes.Reason)
 			} else {
