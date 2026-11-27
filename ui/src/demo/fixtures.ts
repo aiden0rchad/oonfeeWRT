@@ -6,7 +6,7 @@ import type {
 import demoScans from './radioScans.json'
 import type { AlertResponse } from '../lib/alerts'
 import type { AdGuardConfig, AdGuardHistory, AdGuardHistoryRange, AdGuardHour, MQTTSetting } from '../lib/integrations'
-import type { ControllerUpdateStatus } from '../lib/api'
+import type { ControllerUpdateStatus, WireGuardPeer, WireGuardPeersResult } from '../lib/api'
 
 // Original synthetic fixtures. No captured controller responses or identities.
 // Locally administered MAC addresses and RFC 5737 documentation networks only.
@@ -230,11 +230,30 @@ export function assertRange(from: number, to: number, unit = 1) {
   }
 }
 
+/** A fixed, made-up WireGuard public key: 32 bytes in standard base64. No real key is used. */
+function demoWGKey(n: number) { return btoa(String.fromCharCode(...Array.from({ length: 32 }, (_, i) => (n * 53 + i * 29 + 7) & 255))) }
+/** The gateway's WireGuard peers (Phase 33): one in use with a threshold, one past its threshold since its traffic stopped,
+ *  and one idle with none, which is never judged. `quietFor` is how long ago its counters last moved. */
+const demoWGPeers = [
+  { key: demoWGKey(1), handshakeAge: 70, quietFor: 0, threshold: 15 as number | null, rx: 1_843_000_000, tx: 421_000_000, scale: 1 },
+  { key: demoWGKey(2), handshakeAge: 2 * 3600 + 600, quietFor: 2 * 3600 + 600, threshold: 15 as number | null, rx: 9_210_000_000, tx: 3_090_000_000, scale: 2.4 },
+  { key: demoWGKey(3), handshakeAge: 9 * 3600, quietFor: 9 * 3600, threshold: null as number | null, rx: 120_400_000, tx: 30_900_000, scale: .15 },
+]
+const demoWGSeriesKey = (key: string) => `wg0 ${key}`
+/** A peer's rate is from its counters between two reads: zero once they stop moving, never a gap. */
+function demoWGRate(kind: string, ts: number, key: string) {
+  const peer = demoWGPeers.find((p) => demoWGSeriesKey(p.key) === key)
+  if (!peer || ts >= demoSeconds - peer.quietFor) return 0
+  const rush = Math.pow(Math.max(0, Math.sin(ts / day * Math.PI * 2 - 1)), 2)
+  const base = (30_000 + rush * 380_000 + Math.max(0, Math.sin(ts / 900)) * 60_000) * peer.scale
+  return kind === 'wg_peer_rx_bps' ? base : base * .28
+}
+
 const metricKinds = new Set([
   'iface_rx_bps', 'iface_tx_bps', 'site_wan_latency_ms', 'site_wan_loss_pct', 'site_wan_up',
   'sys_load1', 'sys_mem_pct', 'sys_cpu_pct', 'sys_temp_c', 'radio_utilization_pct', 'radio_interference_pct',
   'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm', 'radio_clients',
-  'port_carrier', 'port_speed_mbps', 'port_rx_errors', 'port_tx_errors',
+  'port_carrier', 'port_speed_mbps', 'port_rx_errors', 'port_tx_errors', 'wg_peer_rx_bps', 'wg_peer_tx_bps',
 ])
 
 /** Online stations per access point, as the clients list places them. */
@@ -285,6 +304,7 @@ function metricValue(kind: string, ts: number, id: number, key = '') {
     case 'sys_mem_pct': return 30 + (id % 7) * 4 + rush * 7 + wave * 2
     case 'sys_cpu_pct': return Math.min(97, (6 + (id % 5) * 2 + rush * 14 + wave * 3) * (id === 1 ? 1.6 : 1))
     case 'sys_temp_c': return demoTemp(ts, id)
+    case 'wg_peer_rx_bps': case 'wg_peer_tx_bps': return demoWGRate(kind, ts, key)
     case 'radio_utilization_pct': return (14 + (id % 5) * 3 + rush * 15 + wave * 4) * busy
     case 'radio_interference_pct': return 3.5 + rush * 2 + wave
     case 'radio_retry_delta_pct': return (2.5 + rush * 3 + wave) * (id === GARDEN || id === WORKSHOP ? 1.8 : 1)
@@ -620,6 +640,7 @@ export function catalog(id: number): { series: Record<string, string[]> } {
     // The same older list refuses the thermal zones, and the core switch has none, so neither has a temperature series.
     ...(id === CPU_REFUSED || id === NO_SENSOR ? {} : { sys_temp_c: [''] }),
     ...(id === 1 ? { site_wan_latency_ms: [''], site_wan_loss_pct: [''], site_wan_up: [''] } : {}),
+    ...(id === 1 ? { wg_peer_rx_bps: demoWGPeers.map((p) => demoWGSeriesKey(p.key)), wg_peer_tx_bps: demoWGPeers.map((p) => demoWGSeriesKey(p.key)) } : {}),
     ...(radio ? Object.fromEntries(['radio_utilization_pct', 'radio_interference_pct', 'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm', 'radio_clients'].map((kind) => [kind, ['radio0', 'radio1']])) : {}),
     // Per-port history: link and speed for every switch port, errors where the switch counts them (DSA).
     ...(demoPortKeys(id).length ? {
@@ -1397,11 +1418,21 @@ export const alerts: AlertResponse = {
     { id: PORT_RULES.ghost, name: 'Core switch ghosts', condition: 'port_ghost', category: 'port', urgency: 'warning', device_id: CORE, threshold: 0, hold_seconds: 900, cooldown_seconds: 3600, enabled: true,
       state: 'firing', since: demoSeconds - 4 * 3600, value: 1, observed_at: demoSeconds - 140, open_incident_id: 6,
       reason: `lan12 (link down): ${demoGhostMAC}; lan11 is left out of ghost rules` },
+    // Phase 33: the gateway's remote-site peer stopped handshaking; the idle phone has no threshold and is never counted.
+    { id: 17, name: 'Gateway WireGuard peers', condition: 'wireguard_stale', category: 'device', urgency: 'warning', device_id: 1, threshold: 0, hold_seconds: 900, cooldown_seconds: 3600, enabled: true,
+      state: 'firing', since: demoSeconds - 95 * 60, value: 1, observed_at: demoSeconds, open_incident_id: 10,
+      reason: `Handshake older than its threshold, which is not proof the tunnel is down: wg0 ${demoWGKey(2).slice(0, 8)}… (handshake 2 hours 10 minutes old, threshold 15 minutes)` },
   ],
   incidents: [
     { id: 9, rule_id: 15, rule_name: 'Workshop temperature', device_id: WORKSHOP, device_name: devices[WORKSHOP - 1].name, condition: 'temperature_high', category: 'system', urgency: 'warning',
       state: 'firing', started_at: demoSeconds - 2400, resolved_at: null, value: Math.round(demoTemp(demoSeconds - 2400, WORKSHOP) * 10) / 10, delivery_state: 'not_configured', delivery_error: '',
       channels: [{ channel: 1, state: 'sent' }] },
+    // The handshake is 2 h 10 min old. A peer counts once its handshake is older than 15 min, so on the five-minute
+    // reads the first that qualified found it 20 min old (1 h 50 min ago); every read since kept it past for the
+    // 15-minute hold, so the incident opened 1 h 35 min ago with the handshake 35 minutes old.
+    { id: 10, rule_id: 17, rule_name: 'Gateway WireGuard peers', device_id: 1, device_name: devices[0].name, condition: 'wireguard_stale', category: 'device', urgency: 'warning',
+      state: 'firing', started_at: demoSeconds - 95 * 60, resolved_at: null, value: 1, delivery_state: 'not_configured', delivery_error: '',
+      detail: `wg0 ${demoWGKey(2).slice(0, 8)}… (handshake 35 minutes old, threshold 15 minutes)`, channels: [{ channel: 1, state: 'sent' }] },
     { id: 2, rule_id: 7, rule_name: 'Lab switch offline', device_id: LAB, device_name: devices[LAB - 1].name, condition: 'device_offline', category: 'device', urgency: 'critical',
       state: 'firing', started_at: demoSeconds - offlineFor + 300, resolved_at: null, value: 1, delivery_state: 'not_configured', delivery_error: '',
       channels: [{ channel: 1, state: 'sent' }] },
@@ -1659,5 +1690,37 @@ export function signalMatrix(): SignalMatrix {
       { name: 'iwinfo', used: true, covers: 'The stored five-minute signal, and the only input to the sticky verdict\'s time below the threshold. It is read only while a screen is watching that access point, so the stored history has gaps whenever nobody was, and a gap is never counted as weak. Like hostapd, it lists associated clients only.' },
       { name: 'usteer', used: false, covers: 'The controller reads usteer\'s lists of access points only. Those lists carry no client and no signal, so usteer does not say which access points hear a client. Its per-client lists need access the controller does not have.' },
     ],
+  }
+}
+
+/** GET /devices/{id}/wireguard for the demo: every state the tab can show, each on its own device. */
+export function wireGuardReport(id: number): WireGuardPeersResult {
+  const device = devices.find((item) => item.id === id)!
+  const base = { device_id: id, device_name: device.name, device_mac: device.mac, paused: id === GALLERY, interval_s: 300, stale_after_s: 900,
+    fresh_for_s: 0,
+    rule_active: id === 1, interfaces: [] }
+  const read = { ...base, read_at: demoSeconds, fresh_for_s: 900 }
+  switch (id) {
+    case 1: return { ...read, state: 'peers', interfaces: [{ name: 'wg0', peers: demoWGPeers.map((p): WireGuardPeer => {
+      const judgement = p.threshold == null ? 'off' : p.handshakeAge > p.threshold * 60 ? 'past' : 'within'
+      return {
+        public_key: p.key, handshake_state: 'observed', last_handshake: demoSeconds - p.handshakeAge, handshake_age_s: p.handshakeAge,
+        rx_bytes: p.rx, tx_bytes: p.tx, series_key: demoWGSeriesKey(p.key), stale_after_min: p.threshold,
+        setting_revision: p.threshold == null ? 0 : 1, setting_changed_at: p.threshold == null ? null : demoSeconds - 6 * day,
+        ...(p.threshold == null ? {} : { setting_changed_by: 'demo-owner' }), judgement,
+        judgement_reason: judgement === 'off'
+          ? 'No stale threshold is set, so this peer is never judged: a peer with no traffic does not handshake, and an old handshake can mean the tunnel is simply idle'
+          : `The latest handshake was ${judgement === 'past' ? 'older than' : 'within'} its threshold of 15 minutes when last read`,
+      }
+    }) }] }
+    case CORE: return { ...read, state: 'no_peers', interfaces: [{ name: 'wg0', peers: [] }] }
+    // The controller's own sentences for each case (internal/daemon/wireguard.go, internal/collector/wireguard.go).
+    case CPU_REFUSED: return { ...base, state: 'unavailable', read_at: null,
+      reason: 'The router’s access list does not let the controller run the three wg reads; refreshing controller access on this device installs the current list, which grants exactly them.' }
+    case ANNEX: return { ...base, state: 'unavailable', read_at: null,
+      reason: 'The router has no /usr/bin/wg (OpenWrt package wireguard-tools), so WireGuard cannot be read.' }
+    case LAB: return { ...base, state: 'unavailable', read_at: demoSeconds - offlineFor, reason: 'The router did not answer the last poll, so the last WireGuard read is not current.' }
+    case GALLERY: return { ...base, state: 'not_read', read_at: null, reason: 'Polling of this device is paused, so WireGuard is not read.' }
+    default: return { ...read, state: 'absent' }
   }
 }

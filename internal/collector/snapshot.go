@@ -248,8 +248,12 @@ type Snapshot struct {
 	cpuBootAfter  string
 	// Temp is this poll's device temperature, or why it has none
 	// (thermal.go); thermal is the raw evidence settleThermal reads.
-	Temp       TempReading
-	thermal    thermalPoll
+	Temp    TempReading
+	thermal thermalPoll
+	// WireGuard is this poll's WireGuard reading, nil when the poll did not
+	// carry the reads (wireguard.go); wireGuard is their raw evidence.
+	WireGuard  *WireGuardRead
+	wireGuard  wireGuardPoll
 	Interfaces map[string]Interface
 
 	// NetDevsFresh records that network.device status ANSWERED on this poll.

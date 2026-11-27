@@ -503,6 +503,24 @@ current poll interval — with a control to loosen it.
 > router's: it says nothing about rpcd or a sensor driver that sleeps on a
 > bus read inside `temp_show`, and has not been measured on hardware.
 >
+> **Phase 33 adds the WireGuard read to the same batch, every 5 minutes.**
+> One poll in five-minute intervals carries rpcd `file.exec` of
+> `/usr/bin/wg show interfaces`, `/usr/bin/wg show all latest-handshakes`,
+> `/usr/bin/wg show all transfer` and `/usr/bin/wg show interfaces` again
+> (an interface that came or went while they ran makes the read unavailable),
+> with the kernel boot ID read on both sides (rates are taken only between
+> reads of one boot). That is four process spawns per interval, not per poll;
+> a router without `wg` answers each exec with NOT_FOUND after a stat and
+> spawns nothing. The reads go last and are left out, with the read
+> unavailable, if the batch would otherwise need a second request: still one
+> request per poll. On the mock router (two interfaces, four peers, 300
+> polls per side, three rounds, an Apple-silicon laptop, 2026-11-26) a poll
+> carrying the read sent 955 more request bytes and received 1,074 more
+> response bytes, and its median round trip was 66 to 101 µs longer. That is
+> the mock's Python, not a router's: it says nothing about rpcd forking `wg`,
+> netlink dumps of a busy interface, or a router with many peers, and has not
+> been measured on hardware.
+>
 > **Packages we installed.** Empty, and reported rather than omitted: "the
 > controller installs no packages" is the claim ARCHITECTURE §0 makes, and a
 > field that only appears once it is non-empty cannot be used to check it.

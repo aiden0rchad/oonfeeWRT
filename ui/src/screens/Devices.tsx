@@ -35,6 +35,7 @@ import { Unadopt } from './Unadopt'
 import { Adopt } from './Adopt'
 import { DeviceOverrides } from './DeviceOverrides'
 import { SwitchPortsView } from './SwitchPorts'
+import { WireGuardPeersView } from './WireGuardPeers'
 import type { LiveStats } from '../lib/live'
 import { DeviceGlyph } from '../components/DeviceGlyph'
 import './Inventory.css'
@@ -52,6 +53,7 @@ export function Devices({
   devicesLoadedAt,
   canOrderPorts = false,
   canSetPortAlerts = false,
+  canSetPeerThresholds = false,
   onOpenPorts,
 }: {
   devices: Device[]
@@ -72,6 +74,8 @@ export function Devices({
   canOrderPorts?: boolean
   /** The owner: may set a port's alert settings (saved on the controller only). */
   canSetPortAlerts?: boolean
+  /** The owner: may set a WireGuard peer's stale threshold (saved on the controller only). */
+  canSetPeerThresholds?: boolean
   /** Opens a device's ports full width (/devices/<id>/ports). */
   onOpenPorts?: (id: number) => void
 }) {
@@ -438,6 +442,7 @@ export function Devices({
           tab={panelTab}
           canOrderPorts={canOrderPorts}
           canSetPortAlerts={canSetPortAlerts}
+          canSetPeerThresholds={canSetPeerThresholds}
           onOpenPorts={onOpenPorts && (() => onOpenPorts(openID))}
           onTab={(next) => show(openID, next)}
           onPrevious={step(-1)}
@@ -458,12 +463,14 @@ export function Devices({
   )
 }
 
-export type DeviceTab = 'overview' | 'insights' | 'ports' | 'manage'
-/** Ports is listed only for a device with a switch the controller can read (`switch_ports`). */
+export type DeviceTab = 'overview' | 'insights' | 'ports' | 'wireguard' | 'manage'
+/** Ports is listed only for a device with a switch the controller can read (`switch_ports`). WireGuard is listed for
+ *  every device, since "no WireGuard on this router" is itself a reading. */
 const DEVICE_TABS: { id: DeviceTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'insights', label: 'Insights' },
   { id: 'ports', label: 'Ports' },
+  { id: 'wireguard', label: 'WireGuard' },
   { id: 'manage', label: 'Manage' },
 ]
 function isDeviceTab(value: string): value is DeviceTab {
@@ -796,6 +803,7 @@ export function DeviceDetailPanel({
   extra,
   canOrderPorts = false,
   canSetPortAlerts = false,
+  canSetPeerThresholds = false,
   onOpenPorts,
 }: {
   id: number
@@ -822,6 +830,8 @@ export function DeviceDetailPanel({
   canOrderPorts?: boolean
   /** The owner: the Ports tab offers a port's alert settings. */
   canSetPortAlerts?: boolean
+  /** The owner: the WireGuard tab offers a peer's stale threshold. */
+  canSetPeerThresholds?: boolean
   /** Opens this device's ports full width; without it the Ports tab has no such link (Topology). */
   onOpenPorts?: () => void
 }) {
@@ -1589,7 +1599,8 @@ export function DeviceDetailPanel({
       {/* Keyed on the device: an acknowledgement ticked for one device never shows, even for a frame, on the next. */}
       <Fragment key={id}>
         {tab === 'overview' ? overview : tab === 'insights' ? insights
-          : tab === 'ports' ? <SwitchPortsView deviceID={id} canOrder={canOrderPorts && !isDemo} canSetAlerts={canSetPortAlerts && !isDemo} onOpenFull={onOpenPorts} /> : null}
+          : tab === 'ports' ? <SwitchPortsView deviceID={id} canOrder={canOrderPorts && !isDemo} canSetAlerts={canSetPortAlerts && !isDemo} onOpenFull={onOpenPorts} />
+          : tab === 'wireguard' ? <WireGuardPeersView deviceID={id} canSet={canSetPeerThresholds && !isDemo} /> : null}
         {/* Mounted while hidden: an ACL refresh, LLDP step or re-probe keeps its receipt across tab switches. */}
         <div hidden={tab !== 'manage'}>
           {isDemo && <p className="panel-vitals-note">Sample controls: the demo cannot rename, pause, refresh, inspect or remove a device, so every control here is off.</p>}
@@ -2142,33 +2153,41 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated, 
           </Banner>
         </div>
       ) : (
-        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
           {monitorOnly ? (
             <>
               This default-off action restores the read-only <code>oonfeewrt-monitor</code> observation ACL in{' '}
               <code>/usr/share/rpcd/acl.d/oonfeewrt.json</code>. It can replace that one rpcd ACL file and verify
               supported observations, but grants no UCI writes, Apply access, package changes, client steering,
-              or controller configuration ownership. It includes the read-only temperature reads listed below.
+              or controller configuration ownership. It includes the read-only temperature and WireGuard reads listed below.
             </>
           ) : (
             <>
               This default-off action installs the payload if missing or replaces its one rpcd ACL JSON file on the router:{' '}
-              <code>/usr/share/rpcd/acl.d/oonfeewrt.json</code>. It adds controller access to supported observations and
-              permits later acknowledged Apply operations for controller-owned network, wireless, firewall and DHCP sections,
-              plus managed 802.11k neighbour-list updates. It also grants the controller read-only access to usteer
-              status on this managed device (its two node lists, never its settings), and the read-only temperature
-              reads listed below. It cannot disconnect or steer clients and
-              installs no package, binary, daemon, service, or firmware. Leave it off or cancel to keep the router
-              unchanged; blocked observations remain explicit gaps.
+              <code>/usr/share/rpcd/acl.d/oonfeewrt.json</code>. It grants reads of supported observations (including
+              usteer&rsquo;s two node lists, never its settings, and the temperature and WireGuard reads below) and permits
+              later acknowledged Apply operations for controller-owned network, wireless, firewall and DHCP sections and
+              802.11k neighbour lists. It cannot disconnect or steer clients and installs no package, binary, daemon,
+              service, or firmware. Leave it off or cancel to keep the router unchanged; blocked observations remain
+              explicit gaps.
             </>
           )}
-          <div style={{ fontSize: 12, marginTop: 8, overflowWrap: 'anywhere' }}>
+          <div style={{ marginTop: 8, overflowWrap: 'anywhere' }}>
             <strong style={{ color: 'var(--text-primary)' }}>Temperature reads</strong>
             <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
               <li>list <code>/sys/devices/virtual/thermal</code></li>
               <li>read <code>temp</code> and <code>type</code> in <code>/sys/devices/virtual/thermal/thermal_zoneN/</code>, for zones 0 to 99</li>
             </ul>
             Read only, and nothing else under <code>/sys</code> is added.
+            <strong style={{ color: 'var(--text-primary)', display: 'block', marginTop: 8 }}>WireGuard reads</strong>
+            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+              <li><code>/usr/bin/wg show interfaces</code></li>
+              <li><code>/usr/bin/wg show all latest-handshakes</code></li>
+              <li><code>/usr/bin/wg show all transfer</code></li>
+            </ul>
+            Exactly these three command lines, and no other <code>wg</code> command: they print interface names,
+            peer public keys, handshake times and byte counts, never a private or preshared key. Nothing is installed:
+            a router without the <code>wireguard-tools</code> package reports WireGuard as unavailable.
           </div>
           <p>
             This action also registers the ACL in <code>/etc/sysupgrade.conf</code> so firmware upgrades

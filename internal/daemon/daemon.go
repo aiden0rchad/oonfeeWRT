@@ -115,6 +115,13 @@ type Daemon struct {
 	// poller registration that follows are one step. See Track.
 	trackMu sync.Mutex
 
+	// livePause orders a pause's commit against the live WireGuard helper
+	// check (ReadWireGuard): the check holds its device's read lock from its
+	// last pause check through its router call, and a pause takes the write
+	// lock around its commit. So a check either finishes before the pause
+	// commits or sees it, and never starts a router call after it.
+	livePause livePauseGate
+
 	// api is built in routes(), which Open calls; it is kept so the maintenance
 	// tick can sweep expired sessions.
 	api *api.Server
@@ -159,6 +166,8 @@ type Daemon struct {
 	// ports retains each switch's last port reads (Phase 28a), in RAM for the
 	// same reason.
 	ports portsStore
+	// wireGuard retains each device's last WireGuard read (Phase 33), in RAM.
+	wireGuard wireGuardStore
 
 	maint         *telemetry.Maintainer
 	maintDone     chan struct{}

@@ -219,6 +219,7 @@ export function Integrations({ devices, session }: { devices: Device[]; session:
         {canCheck && <Button kind="primary" disabled={wgBusy || !deviceID} onClick={() => void checkWG()}>{wgBusy ? 'Checking WireGuard…' : 'Check WireGuard'}</Button>}
       </div>
       <p className="settings-note">Manual helper installation and a separate scoped read grant are required. No private or pre-shared key is requested. Handshake age is not proof of end-to-end VPN connectivity.</p>
+      <p className="settings-note">Without the helper, the polled peer list is on each device&rsquo;s WireGuard tab{deviceID ? <> (<a href={`/devices?open=${deviceID}&tab=wireguard`}>open it for this router</a>)</> : null}. This check makes no router call while the device is paused or when this controller does not poll routers.</p>
       {!canCheck && <p className="settings-readonly">{isDemo ? 'This demo does not contact a router.' : 'An Admin or Owner can request this read-only check.'}</p>}
       {wgError && <p role="alert" className="integration-error">WireGuard check unavailable: {wgError}</p>}
       {wireguard && <section className="integration-result" aria-label="WireGuard observations">

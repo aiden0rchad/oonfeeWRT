@@ -1,5 +1,5 @@
 import type { api as ControllerAPI, AccountSession, Client, ClientObservability, EventPage, SessionInfo } from '../lib/api'
-import { adguardConfig, adguardHistory, alerts, assertRange, catalog, clientReport, clients, controllerUpdate, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, lastNeighbours, meshHealth, mqttSetting, policyMaster, radios, roamingStatus, roamReport, routerReport, series, signalMatrix, site, speedTests, steeringStatus, switchPortsReport, topology, uplinkChain, uplinkMedium, wifiQuality } from './fixtures'
+import { adguardConfig, adguardHistory, alerts, assertRange, catalog, clientReport, clients, controllerUpdate, dashboard, demoNow, demoSeconds, deviceDetail, deviceTrends, devices, events, lastNeighbours, meshHealth, mqttSetting, policyMaster, radios, roamingStatus, roamReport, routerReport, series, signalMatrix, site, speedTests, steeringStatus, switchPortsReport, topology, uplinkChain, uplinkMedium, wifiQuality, wireGuardReport } from './fixtures'
 
 export type * from '../lib/api'
 export const onUnauthorized = new Set<() => void>()
@@ -129,6 +129,10 @@ const readers = {
   switchPorts: (id: number, signal?: AbortSignal) => {
     if (!devices.some((device) => device.id === id)) throw new ApiError(404, 'no such device')
     return reply(switchPortsReport(id), signal)
+  },
+  wireGuardPeers: (id: number, signal?: AbortSignal) => {
+    if (!devices.some((device) => device.id === id)) throw new ApiError(404, 'no such device')
+    return reply(wireGuardReport(id), signal)
   },
   stats: (kind: string, id: number, key: string, from: number, to: number, hourly = false) => reply(series(kind, id, key, from, to, hourly)),
   routerReport: (from: number, to: number) => reply(routerReport(from, to)),

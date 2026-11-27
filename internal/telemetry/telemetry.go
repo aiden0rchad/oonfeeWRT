@@ -136,6 +136,12 @@ const (
 	// The negotiated speed in Mb/s, recorded only beside a reading of link
 	// that carried one.
 	KindPortSpeed Kind = "port_speed_mbps"
+
+	// WireGuard peer traffic in bytes/sec (Phase 33), keyed by
+	// WireGuardPeerKey: received from and sent to the peer, from wg's
+	// cumulative transfer counters (wireguard.go has the rate rules).
+	KindWGPeerRx Kind = "wg_peer_rx_bps"
+	KindWGPeerTx Kind = "wg_peer_tx_bps"
 )
 
 // IsRate reports a series derived from a counter difference rather than read
@@ -143,7 +149,7 @@ const (
 // why the first sample after a gap or a reboot produces nothing at all.
 func (k Kind) IsRate() bool {
 	switch k {
-	case KindIfaceRx, KindIfaceTx, KindStaRx, KindStaTx:
+	case KindIfaceRx, KindIfaceTx, KindStaRx, KindStaTx, KindWGPeerRx, KindWGPeerTx:
 		return true
 	}
 	return false

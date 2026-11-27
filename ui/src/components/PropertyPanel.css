@@ -103,6 +103,16 @@
 
 /* A full-width sheet has the room: a long name wraps in full (an event code, a username) instead of being cut. */
 .property-panel[data-mode='sheet'] .property-panel-name { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; white-space: normal; }
+/* On a narrow or zoomed sheet the name keeps a readable width: previous, next and close wrap below it rather than
+ * squeezing the name to a letter per line. */
+.property-panel[data-mode='sheet'] .property-panel-header { flex-wrap: wrap; }
+.property-panel[data-mode='sheet'] .property-panel-face { flex-basis: 8rem; }
+/* Narrow or zoomed: the wrapped header gives the tab's content the height, with close and the arrows kept at their
+ * touch size, so the first rows of a tab are on the first screen. */
+@media (max-width: 22em) {
+  .property-panel[data-mode='sheet'] .property-panel-header { min-height: 0; row-gap: 0; padding-top: var(--space-2); padding-bottom: 0; }
+  .property-panel[data-mode='sheet'] .property-panel-content { padding: var(--space-3) var(--space-4); }
+}
 
 .property-panel-meta {
   display: flex;

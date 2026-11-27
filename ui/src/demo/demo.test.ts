@@ -58,9 +58,9 @@ describe('isolated demo', () => {
       'clientReport', 'clients', 'dashboard', 'device', 'deviceSeries', 'deviceTrends', 'devices', 'diagnostics', 'eventDetail', 'events', 'firmware',
       'lastNeighbours', 'meshHealth', 'mqtt', 'policies', 'radios', 'restoreSuppression', 'restores', 'roamReport', 'roamingStatus', 'routerReport',
       'scanPlan', 'session', 'setupState', 'signalMatrix', 'site', 'speedTests', 'stats', 'steeringStatus', 'switchPorts', 'topology', 'topologyHistory', 'topologyLayout',
-      'updates', 'wifiQuality', 'wlan'])
+      'updates', 'wifiQuality', 'wireGuardPeers', 'wlan'])
     const denied = methods.filter((name) => !supported.has(name))
-    expect(denied).toEqual(expect.arrayContaining(['setup', 'login', 'logout', 'adopt', 'scan', 'scanRadio', 'startSpeedTest', 'checkFirmware', 'applySite', 'uploadRestore', 'saveAlertRule', 'saveAdguard', 'deleteAdguard', 'checkAdguard', 'checkWireGuard', 'setPortOrder', 'setStickyThreshold']))
+    expect(denied).toEqual(expect.arrayContaining(['setup', 'login', 'logout', 'adopt', 'scan', 'scanRadio', 'startSpeedTest', 'checkFirmware', 'applySite', 'uploadRestore', 'saveAlertRule', 'saveAdguard', 'deleteAdguard', 'checkAdguard', 'checkWireGuard', 'setPortOrder', 'setStickyThreshold', 'setWireGuardPeerSetting']))
     for (const name of [...denied, 'futureMutation']) {
       const method = (api as unknown as Record<string, (...args: unknown[]) => unknown>)[name]
       if (name === 'backupDownloadURL') expect(() => method('example')).toThrow(ApiError)

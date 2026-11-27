@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
 	"github.com/aiden0rchad/oonfeewrt/internal/api"
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 	"github.com/aiden0rchad/oonfeewrt/internal/radio"
@@ -21,6 +22,11 @@ func (d *Daemon) routes() (http.Handler, error) {
 	d.api = api.New(d.Store, fleetAdapter{d}, d, d.Log)
 	d.api.Keys = d.Keys
 	d.api.WireGuard = d
+	d.api.Alerts.RuleChanged = func(deviceID int64, condition string) {
+		if condition == alerts.WireGuardStale {
+			d.wireGuard.ruleChanged(deviceID)
+		}
+	}
 	d.api.RestoreOwnerInstanceID = d.restoreOwnerInstanceID
 	d.api.RequestRestart = d.RequestRestoreRestart
 	d.api.RouterWriteSuppression = d.RouterWriteSuppression()
@@ -46,6 +52,7 @@ func (d *Daemon) routes() (http.Handler, error) {
 	d.api.RoamingStatus = d.RoamingStatusReport
 	d.api.SteeringStatus = d.SteeringStatusReport
 	d.api.SwitchPorts = d.SwitchPortsReport
+	d.api.WireGuardPeers = d.WireGuardPeersReport
 	d.api.OnAir = d.OnAirReport
 	d.api.RadioScan = d
 	d.api.DiagnosticsDir = filepath.Join(d.Config.DataDir, "diagnostics")
@@ -98,6 +105,7 @@ func (d *Daemon) routes() (http.Handler, error) {
 		d.Track(dev)
 	}
 	d.api.Park = d.Park
+	d.api.HoldForPause = d.livePause.holdForPause
 	apiHandler := d.api.Routes()
 	mux.Handle("/api/v1/", apiHandler)
 	// The web app answers every address the controller does not otherwise

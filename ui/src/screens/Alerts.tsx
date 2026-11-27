@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api } from '../lib/api'
 import type { Device, SessionInfo } from '../lib/api'
-import { CATEGORIES, CATEGORY_OF, categoryLabel, DEFAULT_URGENCY, EVALUATION_OLD, EVALUATION_PENDING, evaluationStale as staleEvaluation, isPortCondition, nextAlertsRequest, openIncidentCount, PORT_HOLD_MIN_SECONDS, RULE_STATE, URGENCIES, urgencyOf, urgencyRank } from '../lib/alerts'
+import { CATEGORIES, CATEGORY_OF, categoryLabel, DEFAULT_URGENCY, EVALUATION_OLD, EVALUATION_PENDING, evaluationStale as staleEvaluation, isPortCondition, nextAlertsRequest, openIncidentCount, PORT_HOLD_MIN_SECONDS, RULE_STATE, URGENCIES, urgencyOf, urgencyRank, WIREGUARD_HOLD_MIN_SECONDS } from '../lib/alerts'
 import type { AlertChannel, AlertCondition, AlertIncident, AlertResponse, AlertRule, AlertRuleInput, AlertUrgency } from '../lib/alerts'
 import { Button, Field, Status, Unknown } from '../components/ui'
 import { DataGrid } from '../components/DataGrid'
@@ -30,6 +30,7 @@ const CONDITIONS: Record<AlertCondition, { label: string; unit: string; remedy: 
   port_flapping: { label: 'Port flapping', unit: 'changes', remedy: 'Open the device’s Ports view and the port’s history: the link chart marks each change seen between polls. Reseat or replace the cable, try another port, and check the device at the far end for power saving or a reboot loop. Changes between two polls are not seen, so the true number may be higher.' },
   port_degraded: { label: 'Degraded link', unit: 'ports', remedy: 'A link below the speed it usually negotiates is most often a damaged cable or connector (a 1 Gb/s link that needs all four pairs falls back to 100 Mb/s on two), or a far end set to a fixed speed. Rising errors point the same way. Replace or reseat the cable; if the port now runs at a lower speed on purpose, set its expected speed on the Ports view.' },
   port_ghost: { label: 'Ghost device', unit: 'MACs', remedy: 'The switch still holds a device’s address on a port whose link is down, or on a port expected empty. Usually it ages out within minutes; one that stays may be a device behind an unmanaged switch, a misreported port, or something plugged in where nothing should be. Open the Ports view to see the port, and opt it out if it is normal there.' },
+  wireguard_stale: { label: 'WireGuard handshake stale', unit: 'peers', remedy: 'Open the device’s WireGuard tab to see which peers are past their threshold. An old handshake is not proof the tunnel is down: a peer with no traffic does not handshake. Check whether the peer should be sending (a persistent keepalive, or traffic you expect), then its endpoint, its internet connection and the router’s firewall. If the peer is idle on purpose, raise or turn off its threshold.' },
 }
 /** A device-wide share that fires above its threshold, so 100 % could never fire. */
 const shareCondition = (condition: AlertCondition) => condition === 'memory_use' || condition === 'cpu_use'
@@ -90,7 +91,7 @@ const errorText = (cause: unknown) => cause instanceof Error ? cause.message : S
 const conditionLabel = (condition: AlertCondition) => CONDITIONS[condition]?.label ?? condition
 /** A configured threshold by 4.9: "> 80 ms", "> 3%", "< 80% of plan", "> 30 roams/h". Device offline and ghost have none. */
 const threshold = (rule: Pick<AlertRule, 'condition' | 'threshold'>) =>
-  isOffline(rule.condition) || rule.condition === 'port_ghost' ? ''
+  isOffline(rule.condition) || rule.condition === 'port_ghost' || rule.condition === 'wireguard_stale' ? ''
     : rule.condition === 'speed_below_plan' ? `<${NBSP}${measure(rule.threshold, '%')} of plan`
     : rule.condition === 'roam_rate' ? `>${NBSP}${roams(rule.threshold)}/h`
     : rule.condition === 'port_flapping' ? `>${NBSP}${decimal(rule.threshold, 0)} observed/h`
@@ -121,7 +122,8 @@ const observed = (condition: AlertCondition, value: number | null, missing: stri
     // A floor: a drop and return between two polls is not seen.
     : condition === 'port_flapping' ? (long ? `at least ${count(value, 'link change', 'link changes')} seen between polls in an hour, on the port with the most` : `≥${NBSP}${count(value, 'change', 'changes')}/h`)
     : condition === 'port_degraded' ? count(value, 'port', 'ports')
-    : condition === 'port_ghost' ? count(value, 'MAC', 'MACs') : ''
+    : condition === 'port_ghost' ? count(value, 'MAC', 'MACs')
+    : condition === 'wireguard_stale' ? count(value, 'peer', 'peers') : ''
 /** The same value in a panel row, where a missing one is said inline rather than behind a small popover target (4.12). */
 const observedInline = (condition: AlertCondition, value: number | null, missing: string): ReactNode =>
   !isOffline(condition) && value == null ? missing : observed(condition, value, missing, true)
@@ -183,9 +185,10 @@ function DeliveryFact({ incident }: { incident: AlertIncident }) {
   </span>
 }
 
-function RuleState({ rule }: { rule: Pick<AlertRule, 'state'> }) {
+/** `quiet`: beside an incident, whose urgency carries the colour, the rule's state is a neutral word. */
+function RuleState({ rule, quiet = false }: { rule: Pick<AlertRule, 'state'>; quiet?: boolean }) {
   const state = RULE_STATE[rule.state] ?? { word: rule.state, tone: 'unknown' as const }
-  return <Status value={rule.state} word={state.word} tone={state.tone} />
+  return <Status value={rule.state} word={state.word} tone={quiet ? 'neutral' : state.tone} />
 }
 
 /**
@@ -799,7 +802,11 @@ function RulePanel({
       setError('A port rule must be sustained for at least 5 minutes, one port read.')
       return
     }
-    if (!locked && !isOffline(draft.condition) && !port && draft.condition !== 'speed_below_plan' && draft.condition !== 'roam_rate' && draft.condition !== 'temperature_high' && (!(draft.threshold > 0) ||
+    if (!locked && wireguard && draft.hold_seconds < WIREGUARD_HOLD_MIN_SECONDS) {
+      setError('A WireGuard rule must be sustained for at least 5 minutes, one WireGuard read.')
+      return
+    }
+    if (!locked && !isOffline(draft.condition) && !port && !wireguard && draft.condition !== 'speed_below_plan' && draft.condition !== 'roam_rate' && draft.condition !== 'temperature_high' && (!(draft.threshold > 0) ||
       (shareCondition(draft.condition) && draft.threshold >= 100) || (draft.condition === 'wan_loss' && draft.threshold > 100))) {
       setError(draft.condition === 'memory_use' ? 'The memory threshold must be greater than zero and below 100%.'
         : draft.condition === 'cpu_use' ? 'The CPU threshold must be greater than zero and below 100%.'
@@ -820,6 +827,8 @@ function RulePanel({
   const speed = draft.condition === 'speed_below_plan'
   const roaming = draft.condition === 'roam_rate'
   const port = isPortCondition(draft.condition)
+  // A stale-handshake rule has no threshold of its own: each peer's is set on the peer, on the device's WireGuard tab.
+  const wireguard = draft.condition === 'wireguard_stale'
   // A client rule is made from the client's panel and follows that one MAC: its condition and client stay fixed.
   const client = draft.condition === 'client_offline'
   // A port rule judges a switch's ports: only devices with a Ports view are offered. A ghost rule needs a switch
@@ -830,7 +839,11 @@ function RulePanel({
     ? devices.filter((device) => device.switch_ports && (!ghost || device.switch_ports === 'dsa' || device.id === draft.device_id))
     : devices
 
-  const enabledBox = <label className="alerts-checkbox"><input type="checkbox" checked={draft.enabled} disabled={busy} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />Enable this rule</label>
+  const enabledBox = <>
+    <label className="alerts-checkbox"><input type="checkbox" checked={draft.enabled} disabled={busy} aria-describedby={draft.condition === 'wireguard_stale' ? 'alerts-wg-enable-help' : undefined}
+      onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />Enable this rule</label>
+    {draft.condition === 'wireguard_stale' && <p className="alerts-panel-notice" id="alerts-wg-enable-help">Save with this box checked to evaluate this rule. This device logs handshake events while at least one WireGuard rule is enabled.</p>}
+  </>
   // What the condition reads and when it awaits evidence, beside the threshold it qualifies; the threshold and
   // sustained-time fields name it as their description.
   const evidenceID = `${formID}-evidence`
@@ -858,6 +871,8 @@ function RulePanel({
         ? 'Either can open an incident on its own: a port whose link is up below the speed expected of it, or a port whose receive and transmit errors together in the last hour are above this number. The expected speed is the highest the port negotiated in the last seven days unless the owner sets one on the Ports view. swconfig switches give no error counts, so only speed counts there. A port with no current reading decides nothing.'
       : draft.condition === 'port_ghost'
         ? 'Two waits apply, one after the other. First, the 15-minute wait (one topology cycle) starts once both are true: the port’s link is down or it is marked “nothing should be connected here”, and the bridge has seen the address on it. A forwarding-table read after that wait that still shows the address there makes it a ghost; an address that ages out or is flushed when a cable is pulled is gone by then, so it never counts. Then the rule fires once later reads, each fresh, have kept showing a ghost for the whole sustained time below; a missed read starts that time again. Ports opted out on the Ports view are left out.'
+      : wireguard
+        ? 'An incident opens when every read (about every five minutes) across the sustained time finds at least one peer past its threshold, not necessarily the same one. With no current read or no peer with a threshold, the rule waits and opens or recovers no incident. A handshake age is not proof of connectivity: an idle peer stops handshaking.'
       : draft.condition === 'device_offline'
         ? 'Offline rules need an adopted device that has answered before and is still polled; a collection gap alone never confirms recovery.'
         : 'WAN rules need fresh stored gateway probes; missing measurements leave the rule awaiting evidence.'}</p>
@@ -884,17 +899,19 @@ function RulePanel({
           const next = event.target.value as AlertCondition
           const toSpeed = next === 'speed_below_plan'
           const toPort = isPortCondition(next)
+          const toWireGuard = next === 'wireguard_stale'
           // A ghost rule needs a switch confirmed as DSA; the other port rules any switch with a Ports view.
           const switches = devices.filter((device) => next === 'port_ghost' ? device.switch_ports === 'dsa' : device.switch_ports)
           const keepDevice = toPort ? switches.some((device) => device.id === draft.device_id) : draft.device_id > 0
           setDraft({
             ...draft,
             condition: next,
-            threshold: next === 'device_offline' || next === 'port_ghost' ? 0 : next === 'wan_latency' ? 100 : toSpeed ? 80 : shareCondition(next) ? 90
+            threshold: next === 'device_offline' || next === 'port_ghost' || toWireGuard ? 0 : next === 'wan_latency' ? 100 : toSpeed ? 80 : shareCondition(next) ? 90
               : next === 'temperature_high' ? 80 : next === 'roam_rate' ? 30 : next === 'port_flapping' ? 4 : next === 'port_degraded' ? 100 : 5,
             // A below-plan rule has no device and no hold; a device rule needs both, and a port rule a switch.
             device_id: toSpeed ? 0 : keepDevice ? draft.device_id : ((toPort ? switches : devices)[0]?.id ?? 0),
-            hold_seconds: toSpeed ? 0 : toPort ? Math.max(PORT_HOLD_MIN_SECONDS, draft.hold_seconds) : draft.hold_seconds || 300,
+            hold_seconds: toSpeed ? 0 : toPort ? Math.max(PORT_HOLD_MIN_SECONDS, draft.hold_seconds)
+              : toWireGuard ? Math.max(WIREGUARD_HOLD_MIN_SECONDS, draft.hold_seconds) : draft.hold_seconds || 300,
             // The new condition's default urgency, unless the owner has picked one.
             urgency: urgencyChosen ? draft.urgency : DEFAULT_URGENCY[next],
           })
@@ -929,12 +946,14 @@ function RulePanel({
         : draft.condition === 'temperature_high'
           ? <Field label="Above (whole °C from 1 to 149, average over five minutes; check the board maker’s limit)" type="number" required min="1" max="149" step="1" aria-describedby={evidenceID}
             value={draft.threshold} onChange={(event) => setDraft({ ...draft, threshold: Number(event.target.value) })} />
+          : wireguard
+          ? <p className="alerts-text">No threshold here: each peer’s stale threshold is set on the device’s WireGuard tab (Devices → WireGuard). Peers without one are never counted.</p>
           : !isOffline(draft.condition) && draft.condition !== 'port_ghost' && <Field label={shareCondition(draft.condition) ? 'Above (% average over five minutes)' : `Above (${condition.unit})`}
             type="number" required min="0" max={draft.condition === 'wan_loss' || shareCondition(draft.condition) ? 100 : 60000} step="any"
             aria-describedby={evidenceID}
             value={draft.threshold} onChange={(event) => setDraft({ ...draft, threshold: Number(event.target.value) })} />}
       {evidenceHelp}
-      {!speed && <Field label="Sustained for (minutes)" type="number" required min={port ? 5 : 1} max="1440" step="1" aria-describedby={evidenceID} value={draft.hold_seconds / 60}
+      {!speed && <Field label="Sustained for (minutes)" type="number" required min={port || wireguard ? 5 : 1} max="1440" step="1" aria-describedby={evidenceID} value={draft.hold_seconds / 60}
         onChange={(event) => setDraft({ ...draft, hold_seconds: Number(event.target.value) * 60 })} />}
       <Field label="Notification cooldown (minutes)" type="number" required min="1" max="10080" step="1" value={draft.cooldown_seconds / 60}
         onChange={(event) => setDraft({ ...draft, cooldown_seconds: Number(event.target.value) * 60 })} />
@@ -953,7 +972,6 @@ function RulePanel({
       </select></label>
       <p className="alerts-text" id="alerts-urgency-help">Urgency sets the colour and order of this rule’s incidents and travels with every notification. It never changes the sustained time, the cooldown, or when an incident opens or recovers.</p>
     </fieldset>
-    {!locked && enabledBox}
   </form>
 
   // Each button of the delete pair replaces itself, so focus moves to its counterpart instead of dropping to <body>.
@@ -967,7 +985,9 @@ function RulePanel({
     ;(confirmDelete ? confirmButton : deleteButton).current?.focus()
   }, [confirmDelete, busy])
 
+  // Enabling sits beside Save, in view, so whether the saved rule will run is decided where it is saved.
   const footer = owner && (rule || isNew) ? <>
+    {!locked && enabledBox}
     <button type="submit" form={formID} className="ui-button" data-kind="primary" disabled={busy || (!speed && !client && !draft.device_id)}>{busy ? 'Saving…' : 'Save rule'}</button>
     {/* Cancel returns the urgency picker with the draft: an existing rule's urgency is its own, never the default. */}
     <Button disabled={busy} onClick={() => { if (isNew) onClose(); else { setDraft(initial()); setUrgencyChosen(true); setError('') } }}>Cancel</Button>
@@ -1092,7 +1112,7 @@ function IncidentPanel({
           {observedInline(incident.condition, incident.value, 'No measurement was recorded for this incident')}{incident.value != null && fromHost(incident.condition)}
         </PropRow>}
         {/* Which ports, and what each showed, when it opened: the value alone is only a count. */}
-        {incident.detail && <PropRow label="Ports when opened">{incident.detail}</PropRow>}
+        {incident.detail && <PropRow label={incident.condition === 'wireguard_stale' ? 'Peers when opened' : 'Ports when opened'}>{incident.detail}</PropRow>}
         <PropRow label="Started">{dateTime(incident.started_at)}</PropRow>
         {incident.state === 'resolved' && <PropRow label="Recovered">{when(incident.resolved_at)}</PropRow>}
         <PropRow label="Webhook delivery"><DeliveryState incident={incident} /></PropRow>
@@ -1111,13 +1131,16 @@ function IncidentPanel({
       {isPortCondition(incident.condition) && incident.device_id > 0 && (
         <p className="alerts-text"><a href={`/devices/${incident.device_id}/ports`}>Open the Ports view of {device}</a></p>
       )}
+      {incident.condition === 'wireguard_stale' && incident.device_id > 0 && (
+        <p className="alerts-text"><a href={`/devices?open=${incident.device_id}&tab=wireguard`}>Open the WireGuard tab of {device}</a></p>
+      )}
       <p className="alerts-text">Missing evidence never confirms that an incident has recovered.</p>
     </PanelSection>}
     {incident && <PanelSection title="Rule">
       {rule ? <>
         <PropList>
           <PropRow label="Rule">{rule.name}</PropRow>
-          <PropRow label="State now"><RuleState rule={rule} /></PropRow>
+          <PropRow label="State now"><RuleState rule={rule} quiet /></PropRow>
           {threshold(rule) && <PropRow label="Threshold">{threshold(rule)}{fromHost(rule.condition)}</PropRow>}
           <PropRow label={sustainedLabel(rule.condition)}>{sustained(rule)}</PropRow>
         </PropList>

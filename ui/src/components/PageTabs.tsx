@@ -1,4 +1,4 @@
-import type { KeyboardEvent, MouseEvent } from 'react'
+import { useEffect, useRef, type KeyboardEvent, type MouseEvent } from 'react'
 import './PageTabs.css'
 
 export interface PageTab { id: string; label: string; href: string }
@@ -21,6 +21,27 @@ export function PageTabs({ label, tabs, current, onSelect, idPrefix }: {
   idPrefix: string
 }) {
   const tabID = (id: string) => `${idPrefix}-tab-${id}`
+  const listRef = useRef<HTMLDivElement>(null)
+  // A row wider than its space scrolls sideways: the selected tab is brought into it, so a tab opened from a link is
+  // seen selected, and again when the row narrows while open (a window resized, or zoomed). Only the row scrolls,
+  // never the page.
+  useEffect(() => {
+    const list = listRef.current
+    if (!list) return
+    const reveal = () => {
+      const tab = list.querySelector<HTMLElement>(`[aria-selected="true"]`)
+      if (!tab || list.scrollWidth <= list.clientWidth) return
+      const left = tab.getBoundingClientRect().left - list.getBoundingClientRect().left + list.scrollLeft
+      if (left < list.scrollLeft || left + tab.offsetWidth > list.scrollLeft + list.clientWidth) {
+        list.scrollLeft = Math.max(0, left - (list.clientWidth - tab.offsetWidth) / 2)
+      }
+    }
+    reveal()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(reveal)
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [current])
 
   const onClick = (event: MouseEvent<HTMLAnchorElement>, id: string) => {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
@@ -40,7 +61,7 @@ export function PageTabs({ label, tabs, current, onSelect, idPrefix }: {
     requestAnimationFrame(() => document.getElementById(tabID(tabs[next].id))?.focus())
   }
 
-  return <div className="page-tabs" role="tablist" aria-label={label}>
+  return <div className="page-tabs" role="tablist" aria-label={label} ref={listRef}>
     {tabs.map((tab, index) => <a
       key={tab.id}
       className="page-tab"

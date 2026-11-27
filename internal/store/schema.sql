@@ -520,6 +520,20 @@ CREATE TABLE IF NOT EXISTS sticky_client_setting (
  changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
 );
 
+-- The owner's per-peer WireGuard stale-handshake threshold (Phase 33). NULL
+-- (and no row) is off; only public keys are stored. Controller-side only;
+-- never sent to a router. Keep in step with schema_v42.go.
+CREATE TABLE IF NOT EXISTS wireguard_peer_setting (
+ device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+ interface TEXT NOT NULL CHECK (length(interface) BETWEEN 1 AND 15),
+ public_key TEXT NOT NULL CHECK (length(public_key)=44),
+ stale_after_min INTEGER CHECK (stale_after_min IS NULL OR stale_after_min BETWEEN 5 AND 10080),
+ revision INTEGER NOT NULL CHECK (revision>=1),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64),
+ PRIMARY KEY (device_id, interface, public_key)
+);
+
 -- ===== explicit RF scans =====
 -- radio_key is the UCI wifi-device section (radio0, radio1, ...), never a
 -- runtime phy/interface. Scans are operator-triggered; no schedule lives here.

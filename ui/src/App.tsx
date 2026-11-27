@@ -1256,6 +1256,7 @@ export function App() {
                 onOpenDeviceHandled={clearItemRequest}
                 canOrderPorts={session?.role === 'owner' || session?.role === 'admin'}
                 canSetPortAlerts={session?.role === 'owner'}
+                canSetPeerThresholds={session?.role === 'owner'}
                 onOpenPorts={openPorts}
               />
             )}

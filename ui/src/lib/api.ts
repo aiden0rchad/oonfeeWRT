@@ -2192,6 +2192,50 @@ export interface SwitchPortsResult {
   ghost_reason?: string
 }
 
+/** One device's last polled WireGuard read (Phase 33), from `wg show` through stock rpcd. Reading it contacts no router. */
+export interface WireGuardPeersResult {
+  device_id: number
+  device_name: string
+  /** Sent back with a threshold change, so an ID since given to another device is refused. */
+  device_mac: string
+  paused: boolean
+  /** `absent`: wg answered and lists no WireGuard interface. `no_peers`: interfaces, none with a peer. `unavailable`:
+   *  refused, wg not installed, a failed read, an unanswering router or a read too old; `reason` says which. */
+  state: 'not_read' | 'absent' | 'no_peers' | 'peers' | 'unavailable'
+  reason?: string
+  read_at: number | null
+  interval_s: number
+  stale_after_s: number
+  /** How much longer the read may be shown as current, counted by the controller when it answered; 0 unless the
+   *  state is peers, no_peers or absent. */
+  fresh_for_s: number
+  /** An enabled stale-handshake rule exists on this device; until one does, no peer alerts and no handshake event is written. */
+  rule_active: boolean
+  interfaces: WireGuardInterface[]
+}
+export interface WireGuardInterface { name: string; peers: WireGuardPeer[] }
+/** A peer as last read. Only its public key is read; no private or preshared key ever is. */
+export interface WireGuardPeer {
+  public_key: string
+  handshake_state: 'observed' | 'never' | 'unavailable'
+  /** The router's unix seconds; null for never and unavailable. */
+  last_handshake: number | null
+  /** The handshake's age when the poll read it, on the router's clock. */
+  handshake_age_s: number | null
+  rx_bytes: number | null
+  tx_bytes: number | null
+  /** The key of this peer's wg_peer_rx_bps and wg_peer_tx_bps series. */
+  series_key: string
+  /** The owner's stale threshold in minutes; null: off, never judged. */
+  stale_after_min: number | null
+  setting_revision: number
+  setting_changed_at: number | null
+  /** Shown to admins and the owner only. */
+  setting_changed_by?: string
+  judgement: 'off' | 'within' | 'past' | 'never' | 'unknown'
+  judgement_reason: string
+}
+
 export interface SteeringStatusResult {
   devices: SteeringDevice[]
   interval_s: number
@@ -2959,6 +3003,15 @@ export const api = {
     request<{ changed: boolean; setting: PortSetting }>(`/devices/${id}/ports/${encodeURIComponent(key)}/setting`, {
       method: 'PUT', body: JSON.stringify({ ...setting, revision, device }),
     }),
+  /** Reads no device: the WireGuard read the polls already took, each peer judged against its opt-in threshold. */
+  wireGuardPeers: (id: number, signal?: AbortSignal) => get<WireGuardPeersResult>(`/devices/${id}/wireguard`, { signal }),
+  /** Owner only. One peer's stale threshold in minutes (null turns it off), saved on the controller and audited; never
+   *  sent to a router. A stale `revision` is refused with 409 and changes nothing. */
+  setWireGuardPeerSetting: (id: number, iface: string, publicKey: string, staleAfterMin: number | null, revision: number, device: string) =>
+    request<{ changed: boolean; setting: { stale_after_min: number | null; revision: number; changed_at: number | null; changed_by?: string } }>(
+      `/devices/${id}/wireguard/peer-setting`, {
+        method: 'PUT', body: JSON.stringify({ interface: iface, public_key: publicKey, stale_after_min: staleAfterMin, revision, device }),
+      }),
   setPollInterval: (id: number, seconds: number) =>
     post<{ poll_interval_s: number }>(`/devices/${id}/poll-interval`, { seconds }),
   /** Pause or resume polling. Writes nothing to any router: the controller

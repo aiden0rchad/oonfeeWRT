@@ -276,6 +276,39 @@ The reads are already allowed by the shipped access lists; a router on an
 older list shows the ports as unknown with the reason, and the fix is the
 acknowledged ACL refresh below.
 
+### Read a device's WireGuard peers
+
+The **WireGuard** tab of a device shows its peers as the polls last read them,
+about every 5 minutes, through stock rpcd: `/usr/bin/wg show interfaces`,
+`/usr/bin/wg show all latest-handshakes` and `/usr/bin/wg show all transfer`,
+exactly those three command lines and nothing that can print a private or
+preshared key. Opening the tab reads no router. Each peer is listed by public
+key on its interface with its latest handshake, its received and sent bytes
+and a 24-hour traffic trend; select a peer for its full key, its traffic rate
+over 6 hours to 30 days, and its stale threshold.
+
+- **No WireGuard interfaces on this router**: the router answered and lists none.
+- **No peers configured**: WireGuard interfaces exist, none has a peer.
+- **WireGuard read unavailable**: the read failed, with the reason: `wg` is
+  not at `/usr/bin/wg` (OpenWrt's `wireguard-tools` package), the access list
+  does not allow the read, an interface came or went during the read, the
+  router did not answer, or it answered but a reading the poll needs was
+  refused or unreadable. This says nothing about whether WireGuard or peers exist.
+
+A handshake age is not proof of connectivity: a peer with no traffic does not
+handshake, so an old handshake can be an idle tunnel. No peer is called down.
+A peer is judged only against a **stale threshold** the Owner sets on that peer
+(off by default, saved on the controller and recorded in the audit log;
+nothing is sent to the router). A peer with a threshold and no handshake yet
+counts as past it. Judgements feed an alert only through a
+[WireGuard handshake rule](./alerts.md), which is off until one is created.
+
+Rates come from the byte counters of two reads in a row of the same router
+boot: there is no rate on a peer's first read, after a counter reset, after a
+restart, or across missed reads. A router on an access list older than this
+release shows the read as unavailable; the fix is the acknowledged ACL refresh
+below, whose preview names the three commands.
+
 ### Read the effective WAN series
 
 For a Gateway, the selector introduced in v0.1.3 uses the kernel device proved by the installed

@@ -279,6 +279,7 @@ func (c *Collector) Add(t Target) {
 			// A refusal by the old router says nothing about the new one.
 			p.cpuDeniedAt, p.cpuDeniedReason = time.Time{}, ""
 			p.resetThermalLocked()
+			p.resetWireGuardLocked()
 		}
 		if scheduleChanged && p.cpuPrev != nil {
 			// The next full poll moves with the new schedule; the saved
@@ -342,6 +343,7 @@ func (c *Collector) RefreshAccess(deviceID int64) bool {
 	p.steeringAt = time.Time{}
 	p.cpuDeniedAt = time.Time{}
 	p.resetThermalLocked()
+	p.resetWireGuardLocked()
 	p.resetSwitchPortsLocked()
 	p.mu.Unlock()
 	return true
@@ -1314,7 +1316,9 @@ type poller struct {
 	thermalMissing  bool
 	thermalBlocked  string
 	thermalDeniedAt time.Time
-	wanProbeAt      time.Time
+	// wgAt stamps the last WireGuard read attempt (takeWireGuard).
+	wgAt       time.Time
+	wanProbeAt time.Time
 	// wanInterval is zero in production, which means the fixed one-minute
 	// contract. Tests shorten it without exposing a rate-raising option.
 	wanInterval          time.Duration

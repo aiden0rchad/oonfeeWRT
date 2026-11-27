@@ -151,6 +151,11 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 		}
 	}
 	s.observePorts(dev, ts, &snap, gauge)
+	wgUptime := snap.Uptime
+	if snap.UptimeUnknown {
+		wgUptime = -1
+	}
+	s.observeWireGuard(dev, ts, wgUptime, snap.WireGuard)
 
 	for _, ap := range snap.APs {
 		// Only when it is known. A missing client count is not zero clients, and

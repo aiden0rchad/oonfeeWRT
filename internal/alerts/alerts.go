@@ -123,6 +123,21 @@ const (
 	PortErrorsMax = 1_000_000_000
 )
 
+// WireGuardStale counts a device's WireGuard peers that have an owner-set
+// stale threshold and, in the current polled read, a latest handshake older
+// than it or none since the peer was configured (Phase 33). A peer without a
+// threshold is never counted: an idle peer does not handshake, so no default
+// could tell idle from down, and a handshake age is not proof of
+// connectivity either way. It fires when any peer is, for longer than the
+// hold, which is at least one WireGuard read interval. The threshold is
+// zero: each peer's lives on the peer.
+const (
+	WireGuardStale = "wireguard_stale"
+	// WireGuardHoldMin is one WireGuard read interval
+	// (collector.WireGuardInterval).
+	WireGuardHoldMin = 5 * 60
+)
+
 func portCondition(condition string) bool {
 	return condition == PortFlapping || condition == PortDegraded || condition == PortGhost
 }
@@ -179,6 +194,7 @@ var conditionClasses = map[string]struct{ category, urgency string }{
 	PortFlapping:     {CategoryPort, UrgencyWarning},
 	PortDegraded:     {CategoryPort, UrgencyWarning},
 	PortGhost:        {CategoryPort, UrgencyWarning},
+	WireGuardStale:   {CategoryDevice, UrgencyWarning},
 }
 
 // CategoryOf is the category of a condition, empty for an unknown one.
@@ -253,6 +269,9 @@ func (c Config) Validate() error {
 		if portCondition(c.Condition) && c.HoldSeconds < PortHoldMin {
 			return fmt.Errorf("a port rule's hold_seconds must be at least %d, one port-read window", PortHoldMin)
 		}
+		if c.Condition == WireGuardStale && c.HoldSeconds < WireGuardHoldMin {
+			return fmt.Errorf("a WireGuard rule's hold_seconds must be at least %d, one WireGuard read interval", WireGuardHoldMin)
+		}
 	}
 	if c.Condition != ClientOffline && c.MAC != "" {
 		return errors.New("mac is only for client_offline rules")
@@ -319,8 +338,12 @@ func (c Config) Validate() error {
 		if c.Threshold != 0 {
 			return errors.New("port_ghost threshold must be zero")
 		}
+	case WireGuardStale:
+		if c.Threshold != 0 {
+			return errors.New("wireguard_stale threshold must be zero; each peer's stale threshold is set on the peer")
+		}
 	default:
-		return errors.New("condition must be device_offline, client_offline, wan_latency, wan_loss, memory_use, cpu_use, temperature_high, roam_rate, speed_below_plan, port_flapping, port_degraded, or port_ghost")
+		return errors.New("condition must be device_offline, client_offline, wan_latency, wan_loss, memory_use, cpu_use, temperature_high, roam_rate, speed_below_plan, port_flapping, port_degraded, port_ghost, or wireguard_stale")
 	}
 	return nil
 }
@@ -682,6 +705,11 @@ type Manager struct {
 	// publishing was turned on or its broker changed. Neither call may wait
 	// or call back in: the publisher only queues what it is given.
 	Transitions func() func([]Incident)
+	// RuleChanged, when set, is called under the manager's lock after a
+	// rule is created, edited, enabled, disabled or deleted and the change
+	// is saved, with the device and condition it had before and has after
+	// (both, when an edit moved it). It must not wait or call back in.
+	RuleChanged func(deviceID int64, condition string)
 }
 
 // inflightSend is a claimed notice, or a test, whose request is running
@@ -903,12 +931,16 @@ func (m *Manager) SaveRule(ctx context.Context, id int64, config Config, resolve
 		if err := m.save(ctx, s); err != nil {
 			return RuleView{}, err
 		}
+		m.ruleChanged(s.Rules[index].Rule)
 		return viewOf(s.Rules[index]), nil
 	}
+	before := s.Rules[index].Rule
 	m.replaceRule(&s, index, id, config, identity)
 	if err := m.save(ctx, s); err != nil {
 		return RuleView{}, err
 	}
+	m.ruleChanged(before)
+	m.ruleChanged(s.Rules[index].Rule)
 	return viewOf(s.Rules[index]), nil
 }
 
@@ -936,6 +968,7 @@ func (m *Manager) SetRuleEnabled(ctx context.Context, id int64, enabled bool) (R
 		if err := m.save(ctx, s); err != nil {
 			return RuleView{}, err
 		}
+		m.ruleChanged(s.Rules[index].Rule)
 		return viewOf(s.Rules[index]), nil
 	}
 	return RuleView{}, ErrNotFound
@@ -1005,9 +1038,34 @@ func (m *Manager) DeleteRule(ctx context.Context, id int64) error {
 		s.Rules = append(s.Rules[:i], s.Rules[i+1:]...)
 		// Deletion stops evaluation and queued sends. It never invents recovery.
 		m.cancelRuleDeliveries(&s, id)
-		return m.save(ctx, s)
+		if err := m.save(ctx, s); err != nil {
+			return err
+		}
+		m.ruleChanged(rule.Rule)
+		return nil
 	}
 	return ErrNotFound
+}
+
+// ruleChanged tells RuleChanged about a saved change to rule r; a rule
+// slot that was empty (a new rule's "before") is skipped.
+func (m *Manager) ruleChanged(r Rule) {
+	if m.RuleChanged != nil && r.ID != 0 {
+		m.RuleChanged(r.DeviceID, r.Condition)
+	}
+}
+
+// WithRules runs fn with the stored rules under the manager's lock, so no
+// rule is created, changed, enabled, disabled or deleted while fn runs. fn
+// must not call back into the manager.
+func (m *Manager) WithRules(ctx context.Context, fn func([]RuleRecord) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, err := m.Store.LoadAlertState(ctx)
+	if err != nil {
+		return err
+	}
+	return fn(s.Rules)
 }
 
 type DeliveryRequest struct {
@@ -1621,7 +1679,7 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	}
 	percentOnly := r.Condition == "wan_loss" || r.Condition == MemoryUse || r.Condition == CPUUse
 	offline := r.Condition == "device_offline" || r.Condition == ClientOffline
-	counted := r.Condition == SpeedBelowPlan || r.Condition == RoamRate || portCondition(r.Condition)
+	counted := r.Condition == SpeedBelowPlan || r.Condition == RoamRate || portCondition(r.Condition) || r.Condition == WireGuardStale
 	if offline && e.Value != 0 && e.Value != 1 || (percentOnly || counted) && (e.Value < 0 || percentOnly && e.Value > 100) ||
 		r.Condition == TemperatureHigh && (e.Value < TemperatureMinC || e.Value > TemperatureMaxC) {
 		e.Known, e.Reason = false, "The observed value is outside the condition's valid range"
@@ -1652,7 +1710,7 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	// which devices that last saw it are reachable, and a port rule's names
 	// the ports and what each shows; that is its reason in every known state
 	// but the wait for a newer observation.
-	if (r.Condition == ClientOffline || portCondition(r.Condition)) && e.Reason != "" {
+	if (r.Condition == ClientOffline || portCondition(r.Condition) || r.Condition == WireGuardStale) && e.Reason != "" {
 		defer func() {
 			if r.State != "unknown" {
 				r.Reason = e.Reason
@@ -1673,7 +1731,7 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 		breached = e.Value == 1
 	case SpeedBelowPlan:
 		breached = e.Value < r.Threshold
-	case PortDegraded, PortGhost:
+	case PortDegraded, PortGhost, WireGuardStale:
 		breached = e.Value >= 1
 	}
 	if !breached {
@@ -1745,7 +1803,7 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	incident := Incident{ID: r.IncidentID, RuleID: r.ID, RuleName: r.Name, DeviceID: r.DeviceID,
 		DeviceName: e.DeviceName, Condition: r.Condition, Category: r.Category, Urgency: r.Urgency,
 		State: "firing", StartedAt: now, Value: &e.Value, DeliveryState: "not_configured"}
-	if portCondition(r.Condition) {
+	if portCondition(r.Condition) || r.Condition == WireGuardStale {
 		incident.Detail = clipDetail(e.Reason)
 	}
 	queueFiring(s, r, &incident, e, now)

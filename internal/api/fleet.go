@@ -572,6 +572,7 @@ func (s *Server) handleDeviceSeries(w http.ResponseWriter, r *http.Request) {
 		telemetry.KindSiteWANLatency, telemetry.KindSiteWANLoss, telemetry.KindSiteWANUp,
 		telemetry.KindPollAnswered, telemetry.KindPollRoundTrip,
 		telemetry.KindPortCarrier, telemetry.KindPortRxErrors, telemetry.KindPortTxErrors, telemetry.KindPortSpeed,
+		telemetry.KindWGPeerRx, telemetry.KindWGPeerTx,
 	}
 	out := map[string][]string{}
 	for _, k := range kinds {
@@ -641,7 +642,8 @@ func knownKind(k string) bool {
 		telemetry.KindRadioTXFailDelta, telemetry.KindRadioSignalAvg, telemetry.KindRadioClients,
 		telemetry.KindSiteWANLatency, telemetry.KindSiteWANLoss,
 		telemetry.KindSiteWANUp, telemetry.KindPollAnswered, telemetry.KindPollRoundTrip,
-		telemetry.KindPortCarrier, telemetry.KindPortRxErrors, telemetry.KindPortTxErrors, telemetry.KindPortSpeed:
+		telemetry.KindPortCarrier, telemetry.KindPortRxErrors, telemetry.KindPortTxErrors, telemetry.KindPortSpeed,
+		telemetry.KindWGPeerRx, telemetry.KindWGPeerTx:
 		return true
 	}
 	return false
@@ -819,7 +821,12 @@ func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
 		now := s.now().Unix()
 		at = &now
 	}
+	release := func() {}
+	if *req.Paused && s.HoldForPause != nil {
+		release = s.HoldForPause(id)
+	}
 	changed, err := s.Store.SetDevicePaused(r.Context(), id, at)
+	release()
 	if handleStoreErr(w, err, "device") {
 		return
 	}

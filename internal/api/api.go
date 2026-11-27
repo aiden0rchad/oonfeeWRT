@@ -154,6 +154,10 @@ type Server struct {
 	// already took (Phase 28a). Optional, and free: it reads no device.
 	// Returns ErrNoSuchDevice for an unknown id.
 	SwitchPorts func(context.Context, int64) (*SwitchPortsResult, error)
+	// WireGuardPeers reports one device's last polled WireGuard read with
+	// each peer judged against its threshold (Phase 33). Optional, and free:
+	// it reads no device. Returns ErrNoSuchDevice for an unknown id.
+	WireGuardPeers func(context.Context, int64) (*WireGuardPeersResult, error)
 	// OnAir verifies the fleet is transmitting what it claims, by making each
 	// radio scan for the others. Optional, and deliberately not on any timer:
 	// a scan takes a radio off-channel.
@@ -230,6 +234,12 @@ type Server struct {
 	// The pause calls it right after the pause commits, so taking the device
 	// out never depends on reading the row back. Optional, like Retrack.
 	Park func(deviceID int64)
+
+	// HoldForPause is taken around a pause's commit and released right
+	// after it, so a router call the daemon admits only after re-reading the
+	// pause (the live WireGuard helper check) cannot start once the pause has
+	// committed. Optional.
+	HoldForPause func(deviceID int64) (release func())
 
 	// Now is injectable for tests.
 	Now func() time.Time
@@ -584,6 +594,8 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"POST /api/v1/integrations/mqtt/test", store.RoleOwner, s.handleMQTTTest},
 		{"POST /api/v1/integrations/adguard/check", store.RoleAdmin, s.handleAdGuardCheck},
 		{"POST /api/v1/devices/{id}/wireguard/check", store.RoleAdmin, s.handleWireGuardCheck},
+		{"GET /api/v1/devices/{id}/wireguard", store.RoleViewer, s.handleWireGuardPeers},
+		{"PUT /api/v1/devices/{id}/wireguard/peer-setting", store.RoleOwner, s.handleSetWireGuardPeerSetting},
 		{"GET /api/v1/speedtests", store.RoleViewer, s.handleSpeedTests},
 		{"POST /api/v1/speedtests", store.RoleOperator, s.handleStartSpeedTest},
 		{"GET /api/v1/speedtests/{id}", store.RoleViewer, s.handleSpeedTest},

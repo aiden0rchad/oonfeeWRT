@@ -66,6 +66,9 @@ type call struct {
 	// zone's temp or type, with thermalZone naming the zone.
 	thermal     string
 	thermalZone string
+	// wireGuard marks one of the three wg reads (wireguard.go): its index
+	// plus one, so the zero value is "not a WireGuard call".
+	wireGuard int
 	// ports marks a switch-port read (switchports.go): which part of
 	// SwitchPortsRead its outcome belongs to.
 	ports string
@@ -168,6 +171,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 	if target.DSAPorts || target.SwconfigPorts {
 		calls = p.switchPortCalls(target, calls, p.takeSwitchPorts())
 	}
+	calls = p.takeWireGuard(c, &snap, calls)
 	for _, spec := range calls {
 		snap.pacedWait += spec.adaptiveWait
 		if spec.radioInventory {
@@ -259,6 +263,9 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 			if spec.thermal != "" && p.thermalFailed(&snap, spec, res.Status, cause, ubus.IsPermanent(res.Err)) {
 				continue
 			}
+			if spec.wireGuard != 0 && snap.wireGuardFailed(spec, res.Status, cause) {
+				continue
+			}
 			snap.topologyFailed(spec.topologySource, cause)
 			snap.portsFailed(spec.ports, cause, res.Err.Error())
 			d := Degradation{
@@ -317,6 +324,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 	}
 	p.settleCPU(&snap)
 	p.settleThermal(&snap)
+	p.settleWireGuard(&snap)
 	p.settleSwitchPorts(&snap)
 	if steeringDue {
 		p.readSteering(ctx, c, &snap)

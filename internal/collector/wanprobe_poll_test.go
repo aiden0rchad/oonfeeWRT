@@ -364,7 +364,7 @@ func TestWANProbeACLDenialStaysUnknownAndOnlyDegradesPoll(t *testing.T) {
 	}
 	var found int
 	for _, degradation := range snap.Degraded {
-		if degradation.Object == "file" && degradation.Method == "exec" {
+		if degradation.Object == "file" && degradation.Method == "exec" && degradation.Target == wanProbeCommand {
 			found++
 			if degradation.Cause != CausePermission || !degradation.Permanent {
 				t.Errorf("WAN ACL degradation = %+v", degradation)

@@ -1160,6 +1160,47 @@ func TestPortRuleBoundsAndCountConditions(t *testing.T) {
 	}
 }
 
+// A WireGuard stale-handshake rule has no threshold of its own (each peer's
+// is on the peer) and a hold of at least one read interval; it fires on any
+// peer past its threshold, keeps the words naming the peers, and a later
+// read with none past resolves it.
+func TestWireGuardStaleRuleBoundsAndCount(t *testing.T) {
+	wg := func(threshold float64, hold int64) Config {
+		c := ruleConfig()
+		c.Condition, c.Threshold, c.HoldSeconds = WireGuardStale, threshold, hold
+		return c
+	}
+	for _, c := range []Config{wg(1, 300), wg(0, 299)} {
+		if err := c.Validate(); err == nil {
+			t.Errorf("invalid WireGuard rule accepted: %+v", c)
+		}
+	}
+	if err := wg(0, 300).Validate(); err != nil {
+		t.Fatalf("valid WireGuard rule refused: %v", err)
+	}
+	if CategoryOf(WireGuardStale) != CategoryDevice {
+		t.Fatalf("category = %s", CategoryOf(WireGuardStale))
+	}
+	s := &PersistentState{}
+	r := &RuleRecord{Rule: Rule{Config: wg(0, 300), Category: CategoryDevice, ID: 1}}
+	r.Enabled = true
+	words := "Handshake older than its threshold, which is not proof the tunnel is down: wg0 XMP4KDi6…"
+	for now := int64(1000); now <= 1300; now += 60 {
+		observed := int64(1000)
+		if now == 1300 {
+			observed = 1300
+		}
+		evaluate(s, r, Evidence{Known: true, Value: 1, ObservedAt: observed, MaxGap: 900, MaxAge: 900, Reason: words}, now)
+	}
+	if r.State != "firing" || len(s.Incidents) != 1 || s.Incidents[0].Detail != words || r.Reason != words {
+		t.Fatalf("after the hold: %s %+v", r.State, s.Incidents)
+	}
+	evaluate(s, r, Evidence{Known: true, Value: 0, ObservedAt: 1600, MaxGap: 900, MaxAge: 900, Reason: "Every peer handshook"}, 1600)
+	if r.State != "clear" || s.Incidents[0].State != "resolved" {
+		t.Fatalf("recovery: %s %s", r.State, s.Incidents[0].State)
+	}
+}
+
 // A ghost that replaces one that aged out starts the hold again at the read
 // that first shows it, even when it could have qualified between two reads.
 func TestReplacementGhostStartsItsHoldAtItsFirstRead(t *testing.T) {

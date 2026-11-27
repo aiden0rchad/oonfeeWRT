@@ -346,7 +346,7 @@ var categoryWords = map[string]string{CategoryDevice: "Device", CategoryInternet
 var conditionWords = map[string]string{"device_offline": "Device offline", "wan_latency": "High WAN latency",
 	"wan_loss": "WAN packet loss", MemoryUse: "High memory use", CPUUse: "High CPU use", TemperatureHigh: "High temperature", RoamRate: "Frequent roaming", SpeedBelowPlan: "Speed below plan",
 	ClientOffline: "Client offline", PortFlapping: "Port flapping (observed between polls)", PortDegraded: "Degraded port link",
-	PortGhost: "Ghost device on a port"}
+	PortGhost: "Ghost device on a port", WireGuardStale: "WireGuard handshake older than threshold"}
 
 func wordOr(words map[string]string, key string) string {
 	if word, ok := words[key]; ok {
@@ -399,6 +399,11 @@ func noticeValue(incident Incident) string {
 			return "1 ghost MAC"
 		}
 		return fmt.Sprintf("%.0f ghost MACs", v)
+	case WireGuardStale:
+		if v == 1 {
+			return "1 peer past its handshake threshold (not proof the tunnel is down)"
+		}
+		return fmt.Sprintf("%.0f peers past their handshake threshold (not proof the tunnels are down)", v)
 	case SpeedBelowPlan:
 		if v >= 1000 {
 			return "1,000% or more of plan, measured from the controller host"

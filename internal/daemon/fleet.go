@@ -280,6 +280,7 @@ func (d *Daemon) purgeDeviceStateLocked(deviceID int64) {
 	d.roaming.forget(deviceID)
 	d.steering.forget(deviceID)
 	d.ports.forget(deviceID)
+	d.wireGuard.forget(deviceID)
 	d.reprobes.forget(deviceID)
 
 	d.sinkMu.Lock()
@@ -389,6 +390,7 @@ func (d *Daemon) sink() collector.Sink {
 		d.roaming.put(s)
 		d.steering.put(s)
 		d.ports.put(s)
+		d.recordWireGuard(ctx, s)
 
 		id := s.DeviceID
 		switch {

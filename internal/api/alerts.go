@@ -527,6 +527,12 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 			// than five minutes ago is stale, and a longer step between two
 			// reads restarts a hold rather than being bridged.
 			evidence.MaxGap, evidence.MaxAge = roamEvidenceMaxAge, roamEvidenceMaxAge
+		case alerts.WireGuardStale:
+			// One read every five minutes; a read too old to show is too old
+			// to judge, and a longer step between reads restarts a hold.
+			evidence.Known, evidence.Value, evidence.ObservedAt, evidence.MaxAge, evidence.Reason =
+				s.wireGuardStaleEvidence(ctx, device.ID, rule.TargetIdentity, now)
+			evidence.MaxGap = evidence.MaxAge
 		}
 		out[rule.ID] = evidence
 	}

@@ -259,6 +259,70 @@ THERMAL_DIR = "/sys/devices/virtual/thermal"
 THERMAL_ALIAS = "/sys/class/thermal"
 
 
+# WireGuard (Phase 33). OpenWrt's wireguard-tools installs wg at /usr/bin/wg
+# (phase-33/refs/SOURCES.md §2). rpcd looks the binary up BEFORE it checks the
+# ACL, so a router without wireguard-tools answers NOT_FOUND (status 4) to any
+# wg call; with it, only the shipped ACL's three exact command lines run, and
+# any other argument list is PERMISSION_DENIED (status 6), as rpcd would. The
+# output follows src_show.c's printf formats (SOURCES.md §3): `show
+# interfaces` joins the names with single spaces and a newline (nothing at
+# all for none); `show all latest-handshakes` and `show all transfer` print
+# one tab-separated line per peer and nothing for an interface without one.
+#   mode: missing (no wg, status 4; the default, as on most routers) |
+#   denied (an ACL from before Phase 33: status 6) | absent (wg, no interface)
+#   | nopeers (interfaces, no peer) | peers | stderr (one interface cannot be
+#   read: stderr line, skipped, exit 0, src_show.c:403) | exit (wg fails:
+#   exit 1) | garbage (stdout that is not wg's format)
+# peers: [{"iface", "key", "age" (seconds since the last handshake; null =
+# never), "rx_rate", "tx_rate" (bytes/s), "rx", "tx" (bytes at epoch)}].
+# Counters grow at their rate from `epoch`; reset puts them back to 0.
+WG_ALLOWED = (["show", "interfaces"], ["show", "all", "latest-handshakes"],
+              ["show", "all", "transfer"])
+WIREGUARD_DEFAULT = {"mode": "missing", "interfaces": ["wg0", "wg1"], "peers": [
+    {"iface": "wg0", "key": "XMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA=", "age": 75,
+     "rx_rate": 42000, "tx_rate": 9000, "rx": 918273645, "tx": 123456789},
+    {"iface": "wg0", "key": "RVadpX9Le/Ry16hk70eBRRyuY4P+6fsK5AxZqhzkdbc=", "age": 7200,
+     "rx_rate": 0, "tx_rate": 0, "rx": 5120, "tx": 9216},
+    {"iface": "wg0", "key": "XuwNxBmqgze/cl8Cb9qceMHLHGQu6v+dbhES83eD6UI=", "age": None,
+     "rx_rate": 0, "tx_rate": 0, "rx": 0, "tx": 0},
+    {"iface": "wg1", "key": "lGsNbjPW8ugdjpb8K1BLVXYBv//Sa+S/2M2/xl28dHA=", "age": 110,
+     "rx_rate": 1500, "tx_rate": 700, "rx": 44040192, "tx": 3145728}]}
+wireguard = copy.deepcopy(WIREGUARD_DEFAULT)
+wireguard["epoch"] = time.time()
+wireguard_calls = []   # every wg command line asked, for the cost and ACL checks
+
+
+def wg_output(params):
+    """stdout, stderr and exit code of one granted wg command line."""
+    mode = wireguard["mode"]
+    now = time.time()
+    if mode == "exit":
+        return "", "Unable to list interfaces: Protocol not supported\n" + wireguard.get("stderr_text", ""), 1
+    if mode == "garbage":
+        return "interface: wg0\n  public key: (hidden)\n", "", 0
+    ifaces = [] if mode == "absent" else list(wireguard["interfaces"])
+    peers = [] if mode in ("absent", "nopeers") else \
+        [p for p in wireguard["peers"] if p["iface"] in ifaces]
+    stderr = ""
+    if mode == "stderr" and len(ifaces) > 1 and params[1] == "all":
+        skipped = ifaces[-1]
+        stderr = f"Unable to access interface {skipped}: Operation not permitted\n" + wireguard.get("stderr_text", "")
+        peers = [p for p in peers if p["iface"] != skipped]
+    if params == ["show", "interfaces"]:
+        return (" ".join(ifaces) + "\n") if ifaces else "", "", 0
+    lines = []
+    elapsed = max(0.0, now - wireguard["epoch"])
+    for p in peers:
+        if params[2] == "latest-handshakes":
+            stamp = 0 if p.get("age") is None else int(now - p["age"])
+            lines.append(f'{p["iface"]}\t{p["key"]}\t{stamp}\n')
+        else:
+            rx = int(p.get("rx", 0) + p.get("rx_rate", 0) * elapsed)
+            tx = int(p.get("tx", 0) + p.get("tx_rate", 0) * elapsed)
+            lines.append(f'{p["iface"]}\t{p["key"]}\t{rx}\t{tx}\n')
+    return "".join(lines), stderr, 0
+
+
 THERMAL_GRANTED = re.compile(r"^/sys/devices/virtual/thermal(/thermal_zone(0|[1-9][0-9]?)/(temp|type))?$")
 
 
@@ -762,6 +826,10 @@ def reset_fixture(sid):
         procstat.update(copy.deepcopy(PROCSTAT_DEFAULT))
         thermal.clear()
         thermal.update(copy.deepcopy(THERMAL_DEFAULT))
+        wireguard.clear()
+        wireguard.update(copy.deepcopy(WIREGUARD_DEFAULT))
+        wireguard["epoch"] = time.time()
+        wireguard_calls.clear()
         distinct_bss["on"] = False
         distinct_bss["ids"].clear()
         for gate in held_calls.values():
@@ -1140,6 +1208,15 @@ def exec_cmd(rid, cmd, params):
         return ok(rid, {"code": code, "stdout": stdout, "stderr": ""})
     # rpcd resolves a command to its ABSOLUTE PATH before matching the ACL, so
     # callers legitimately pass either form. Compare on the basename.
+    if (cmd or "").rsplit("/", 1)[-1] == "wg":
+        with lock:
+            wireguard_calls.append(" ".join([cmd] + list(params)))
+            if wireguard["mode"] == "missing":
+                return err(rid, 4)
+            if wireguard["mode"] == "denied" or list(params) not in WG_ALLOWED:
+                return err(rid, 6)
+            stdout, stderr, code = wg_output(list(params))
+        return ok(rid, {"code": code, "stdout": stdout, "stderr": stderr})
     cmd = (cmd or "").rsplit("/", 1)[-1]
     if cmd == "nft":
         if nft_runtime_mode == "nonzero":
@@ -1575,6 +1652,33 @@ def handle_one(req):
                 procstat["boot_id"] = args["boot_id"]
         return ok(rid, {"mode": procstat["mode"], "cores": procstat["cores"],
                         "uptime": proc_uptime()})
+    if obj == "__test" and meth == "set_wireguard":
+        # mode as above; peers/interfaces replace the defaults; reset: the
+        # counters start again from 0 now; defaults: back to start.
+        mode = args.get("mode", wireguard["mode"])
+        if mode not in ("missing", "denied", "absent", "nopeers", "peers", "stderr", "exit", "garbage"):
+            return err(rid, 2)
+        with lock:
+            if args.get("defaults"):
+                wireguard.clear()
+                wireguard.update(copy.deepcopy(WIREGUARD_DEFAULT))
+                wireguard["epoch"] = time.time()
+                wireguard_calls.clear()
+            wireguard["mode"] = mode
+            if isinstance(args.get("interfaces"), list):
+                wireguard["interfaces"] = [str(i)[:15] for i in args["interfaces"]][:8]
+            if isinstance(args.get("peers"), list):
+                wireguard["peers"] = [dict(p) for p in args["peers"]][:64]
+            if isinstance(args.get("stderr_text"), str):
+                # extra stderr for the stderr and exit modes: a sentinel that
+                # must never reach a reason, a log or the API
+                wireguard["stderr_text"] = args["stderr_text"][:256]
+            if args.get("reset"):
+                wireguard["epoch"] = time.time()
+                for p in wireguard["peers"]:
+                    p["rx"] = p["tx"] = 0
+            calls = list(wireguard_calls)
+        return ok(rid, {"mode": wireguard["mode"], "calls": calls})
     if obj == "__test" and meth == "set_thermal":
         # mode as above; zones: [{"type", "milli"}]; defaults: back to start.
         mode = args.get("mode", thermal["mode"])
