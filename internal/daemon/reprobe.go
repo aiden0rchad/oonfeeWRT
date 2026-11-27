@@ -185,11 +185,22 @@ func (d *Daemon) reprobe(ctx context.Context, deviceID int64, auto bool) (*api.R
 	held, ok := d.steering.get(deviceID)
 	refused := ok && (held.read.Local.Cause == collector.CausePermission ||
 		held.read.Remote.Cause == collector.CausePermission)
-	if before == nil || before.State(capability.FeatSteeringRead) != grant ||
-		(grant == capability.Present && refused) {
+	steeringStale := before == nil || before.State(capability.FeatSteeringRead) != grant ||
+		(grant == capability.Present && refused)
+	// A changed thermal grant needs a fresh session for the poll to use it,
+	// but says nothing about the usteer reading, which is kept.
+	thermalChanged := before == nil || before.State(capability.FeatThermalRead) != after.State(capability.FeatThermalRead)
+	if steeringStale || thermalChanged {
 		if c := d.collectorRef(); c != nil {
 			c.RefreshAccess(deviceID)
 		}
+	}
+	// A probe that confirms the read is no longer granted withdraws the last
+	// figure now, rather than leave it showing and counting until a poll.
+	if thermalChanged && after.State(capability.FeatThermalRead) != capability.Present {
+		d.withdrawTemp(deviceID, collector.ThermalNoGrantReason)
+	}
+	if steeringStale {
 		d.steering.forget(deviceID)
 	}
 	// Port reads describe the switch the old probe found. Even a probe that

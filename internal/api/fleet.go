@@ -81,6 +81,10 @@ type deviceView struct {
 // first reading, a restart, a counter reset or a gap; unavailable when the
 // read was refused, missing or unreadable). Never a 0 standing for "none".
 //
+// Temp is that poll's temperature: the hottest valid thermal zone, or why
+// there is none (no sensor, a refused or failed read, no usable value, or
+// the zones only just listed). Never a 0 standing for "none".
+//
 // RadioClientsUntil is when RadioClients stops being current: the earliest
 // expiry of the inventory entries it rests on (Snapshot.RadioClientsUntil),
 // the same deadline a client's band carries. Zero means it rests on none.
@@ -90,6 +94,7 @@ type DeviceVitals struct {
 	Load1             *float64
 	MemPct            *float64
 	CPU               collector.CPUReading
+	Temp              collector.TempReading
 	Clients           *int
 	RadioClients      []collector.RadioClients
 	RadioClientsUntil time.Time
@@ -108,7 +113,15 @@ type deviceVitals struct {
 	CPUPct    *float64 `json:"cpu_pct,omitempty"`
 	CPUState  string   `json:"cpu_state,omitempty"`
 	CPUReason string   `json:"cpu_reason,omitempty"`
-	Clients   *int     `json:"clients"`
+	// TempC (°C) and TempSensor (the zone it came from) are present only
+	// when TempState is "measured". TempState is "measured", "waiting" or
+	// "unavailable", and TempReason says why for the last two. A poll that
+	// did not read temperature, and a controller that predates it, send none.
+	TempC      *float64 `json:"temp_c,omitempty"`
+	TempSensor string   `json:"temp_sensor,omitempty"`
+	TempState  string   `json:"temp_state,omitempty"`
+	TempReason string   `json:"temp_reason,omitempty"`
+	Clients    *int     `json:"clients"`
 	// RadioClients is null when unknown and [] for a device with no BSS.
 	RadioClients []radioClientsView `json:"radio_clients"`
 }
@@ -197,9 +210,13 @@ func (s *Server) viewDevice(d *store.Device, now time.Time) deviceView {
 		if vitals, ok := s.Fleet.Vitals(d.ID); ok {
 			v.Vitals = &deviceVitals{AsOf: vitals.At.Unix(), UptimeS: vitals.UptimeSeconds,
 				Load1: vitals.Load1, MemPct: vitals.MemPct, Clients: vitals.Clients,
-				CPUState: string(vitals.CPU.State), CPUReason: vitals.CPU.Reason}
+				CPUState: string(vitals.CPU.State), CPUReason: vitals.CPU.Reason,
+				TempState: string(vitals.Temp.State), TempReason: vitals.Temp.Reason}
 			if pct, ok := vitals.CPU.Measured(); ok {
 				v.Vitals.CPUPct = &pct
+			}
+			if c, ok := vitals.Temp.Measured(); ok {
+				v.Vitals.TempC, v.Vitals.TempSensor = &c, vitals.Temp.Sensor
 			}
 			// A split whose radio mapping expired between polls is no longer
 			// an answer: the next poll may find the interfaces moved.
@@ -542,7 +559,7 @@ func (s *Server) handleDeviceSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kinds := []telemetry.Kind{
-		telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct, telemetry.KindCPUPct,
+		telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct, telemetry.KindCPUPct, telemetry.KindTempC,
 		telemetry.KindIfaceRx, telemetry.KindIfaceTx,
 		telemetry.KindAPClients, telemetry.KindDeviceClients, telemetry.KindAPAirtime, telemetry.KindChanBusy,
 		telemetry.KindStaRSSI, telemetry.KindStaRx, telemetry.KindStaTx,
@@ -612,7 +629,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 
 func knownKind(k string) bool {
 	switch telemetry.Kind(k) {
-	case telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct, telemetry.KindCPUPct,
+	case telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct, telemetry.KindCPUPct, telemetry.KindTempC,
 		telemetry.KindIfaceRx, telemetry.KindIfaceTx,
 		telemetry.KindAPClients, telemetry.KindDeviceClients, telemetry.KindAPAirtime, telemetry.KindChanBusy,
 		telemetry.KindStaRSSI, telemetry.KindStaRx, telemetry.KindStaTx,

@@ -356,6 +356,8 @@ export function yRange(
     const span = Math.max(dMax - dMin, minSpan, Math.abs(dMax) * 0.1, Number.EPSILON)
     const low = dMin - span * 0.2
     const high = dMax + span * 0.2
+    // Readings below zero (a temperature) keep their signed range; only an all-positive or zero series snaps to zero.
+    if (dMin < 0) return [low, Math.max(high, low + minSpan)]
     return low <= high / 2 ? [0, high] : [low, high]
   }
   return widenTo(dMin, dMax, minSpan)

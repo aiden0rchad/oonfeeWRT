@@ -25,6 +25,11 @@ export interface LiveStats {
   cpu_reason?: string
   /** Each core's share, kernel order; null for a core the last reading lacked. */
   cpu_cores?: { name: string; pct: number | null }[]
+  /** °C, set only when temp_state is 'measured'; null otherwise, never 0 for none. */
+  temp_c?: number | null
+  temp_sensor?: string
+  temp_state?: '' | 'measured' | 'waiting' | 'unavailable'
+  temp_reason?: string
   poll_ms: number
   /** null when an AP's count could not be read — never zero for "unknown". */
   clients: number | null

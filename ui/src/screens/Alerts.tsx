@@ -10,7 +10,7 @@ import type { Column } from '../components/DataGrid'
 import { PageTabs } from '../components/PageTabs'
 import { PanelSection, PropertyPanel, PropList, PropRow, usePanelMode } from '../components/PropertyPanel'
 import { useUrlFilters } from '../components/gridHooks'
-import { dateTime, decimal, duration, latency, measure, NBSP, percent } from '../lib/format'
+import { dateTime, decimal, duration, latency, measure, NBSP, percent, temperature } from '../lib/format'
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { planPercent, SPEED_VANTAGE } from '../lib/speedtest'
 import { StateLine } from './InsightsState'
@@ -23,6 +23,7 @@ const CONDITIONS: Record<AlertCondition, { label: string; unit: string; remedy: 
   wan_loss: { label: 'WAN packet loss', unit: '%', remedy: 'Check the WAN cable, modem and provider status. The probe target may also limit ICMP; packet loss is not a diagnosis on its own.' },
   memory_use: { label: 'High memory use', unit: '%', remedy: 'Compare the device’s memory trend in Statistics with recent changes: added packages, large block lists and many tracked connections all use memory. A restart frees memory only until the cause returns.' },
   cpu_use: { label: 'High CPU use', unit: '%', remedy: 'Open the device on the Devices screen and look at its CPU chart on the Insights tab to see when it rose: a busy VPN, traffic shaping (SQM), a large block list reload or a package doing work in the background are common causes. Short peaks are normal; the rule only fires on a sustained average. If the device says CPU is unavailable because its access list refuses the read, open its Manage tab and use "Review or refresh controller access payload" ("Review or refresh read-only observation ACL" on a monitor-only device).' },
+  temperature_high: { label: 'High temperature', unit: '°C', remedy: 'Open the device’s Temperature chart (Devices → Insights) to see when it rose and whether it follows the CPU chart. Check airflow: not in a closed cabinet, in sun or beside another hot device, vents and any fan clear. If the temperature is unavailable because the access list refuses the read, open the device’s Manage tab and use "Review or refresh controller access payload" ("Review or refresh read-only observation ACL" on a monitor-only device).' },
   roam_rate: { label: 'Frequent roaming', unit: 'roams', remedy: 'Open Reports → Roaming to see which clients and which access-point pairs the roams are between. Clients moving back and forth between two access points usually means their cells overlap at similar strength: compare channel and transmit power in Radios. A busy corridor also roams a lot, so a count is not a diagnosis on its own.' },
   speed_below_plan: { label: 'Speed below plan', unit: '%', remedy: 'Check that the controller uses the same internet connection as your network, then compare with the provider’s line status. A test run while the network is quiet is the fairest comparison. One result is not a diagnosis.' },
   client_offline: { label: 'Client offline', unit: '', remedy: 'Check the client’s power and its Wi-Fi or cable, then open it on the Clients screen to see when and where it was last seen. A client that sleeps or leaves on purpose also goes offline; raise the sustained time if that is normal for it.' },
@@ -94,6 +95,7 @@ const threshold = (rule: Pick<AlertRule, 'condition' | 'threshold'>) =>
     : rule.condition === 'roam_rate' ? `>${NBSP}${roams(rule.threshold)}/h`
     : rule.condition === 'port_flapping' ? `>${NBSP}${decimal(rule.threshold, 0)} observed/h`
     : rule.condition === 'port_degraded' ? `Slow or >${NBSP}${count(rule.threshold, 'error', 'errors')}/h`
+    : rule.condition === 'temperature_high' ? `>${NBSP}${temperature(rule.threshold)}`
     : `>${NBSP}${measure(rule.threshold, CONDITIONS[rule.condition]?.unit ?? '')}`
 /** A whole count of roams; the controller accepts only whole thresholds and counts whole roams. */
 const roams = (n: number) => `${decimal(n, 0)}${NBSP}${n === 1 ? 'roam' : 'roams'}`
@@ -113,6 +115,7 @@ const observed = (condition: AlertCondition, value: number | null, missing: stri
   isOffline(condition) ? ''
     : value == null ? <Unknown why={missing} />
     : condition === 'wan_latency' ? latency(value) : condition === 'wan_loss' || condition === 'memory_use' || condition === 'cpu_use' ? percent(value, 1)
+    : condition === 'temperature_high' ? temperature(value)
     : condition === 'roam_rate' ? (long ? `${roams(value)} in an hour` : `${roams(value)}/h`)
     : condition === 'speed_below_plan' ? `${planPercent(value)} of plan`
     // A floor: a drop and return between two polls is not seen.
@@ -784,6 +787,10 @@ function RulePanel({
       setError('The flapping threshold must be a whole number of link changes from 2 to 11: one drop and return (2) never fires, and an hour of five-minute reads shows at most 12.')
       return
     }
+    if (!locked && draft.condition === 'temperature_high' && !(Number.isInteger(draft.threshold) && draft.threshold >= 1 && draft.threshold <= 149)) {
+      setError('The temperature threshold must be a whole number of degrees from 1 to 149 °C.')
+      return
+    }
     if (!locked && draft.condition === 'port_degraded' && !(Number.isInteger(draft.threshold) && draft.threshold >= 1 && draft.threshold <= 1_000_000_000)) {
       setError('The error threshold must be a whole number of errors in an hour from 1 to 1,000,000,000.')
       return
@@ -792,7 +799,7 @@ function RulePanel({
       setError('A port rule must be sustained for at least 5 minutes, one port read.')
       return
     }
-    if (!locked && !isOffline(draft.condition) && !port && draft.condition !== 'speed_below_plan' && draft.condition !== 'roam_rate' && (!(draft.threshold > 0) ||
+    if (!locked && !isOffline(draft.condition) && !port && draft.condition !== 'speed_below_plan' && draft.condition !== 'roam_rate' && draft.condition !== 'temperature_high' && (!(draft.threshold > 0) ||
       (shareCondition(draft.condition) && draft.threshold >= 100) || (draft.condition === 'wan_loss' && draft.threshold > 100))) {
       setError(draft.condition === 'memory_use' ? 'The memory threshold must be greater than zero and below 100%.'
         : draft.condition === 'cpu_use' ? 'The CPU threshold must be greater than zero and below 100%.'
@@ -841,6 +848,8 @@ function RulePanel({
       ? 'The device’s stored memory share, averaged over five minutes. Only the newest complete reading from the last ten minutes counts; a missing, old or invalid reading leaves the rule awaiting evidence.'
       : draft.condition === 'cpu_use'
       ? 'The device’s stored CPU share (busy over total across all cores), averaged over five minutes. The rule fires when the newest complete five-minute average stays above the threshold (greater than 0% and below 100%) for the whole sustained time; only a reading from the last ten minutes counts. A router that does not allow the /proc/stat read, or has just restarted, has no reading, so the rule awaits evidence rather than reading 0%.'
+      : draft.condition === 'temperature_high'
+      ? 'Fires when the five-minute average of the device’s hottest thermal zone stays above the threshold for the whole sustained time. With no current reading (no sensor, a refused read, a zone not yet read, or polling paused) the rule waits: it never reads 0 °C and opens or recovers no incident.'
       : roaming
         ? 'Roams to or from this access point in the last hour, counted from the retained association history. A roam is logged by the access point the client joins, so every Wi-Fi router’s log must have been read without a break for that hour, and this access point must log Wi-Fi associations (hostapd), or the rule awaits evidence. A wired router therefore never fires, and a gap, a stale read, a router removed within the hour or history removed by retention never opens or recovers an incident.'
       : draft.condition === 'port_flapping'
@@ -882,7 +891,7 @@ function RulePanel({
             ...draft,
             condition: next,
             threshold: next === 'device_offline' || next === 'port_ghost' ? 0 : next === 'wan_latency' ? 100 : toSpeed ? 80 : shareCondition(next) ? 90
-              : next === 'roam_rate' ? 30 : next === 'port_flapping' ? 4 : next === 'port_degraded' ? 100 : 5,
+              : next === 'temperature_high' ? 80 : next === 'roam_rate' ? 30 : next === 'port_flapping' ? 4 : next === 'port_degraded' ? 100 : 5,
             // A below-plan rule has no device and no hold; a device rule needs both, and a port rule a switch.
             device_id: toSpeed ? 0 : keepDevice ? draft.device_id : ((toPort ? switches : devices)[0]?.id ?? 0),
             hold_seconds: toSpeed ? 0 : toPort ? Math.max(PORT_HOLD_MIN_SECONDS, draft.hold_seconds) : draft.hold_seconds || 300,
@@ -916,6 +925,9 @@ function RulePanel({
             value={draft.threshold} onChange={(event) => setDraft({ ...draft, threshold: Number(event.target.value) })} />
         : draft.condition === 'port_degraded'
           ? <Field label="Or above (total receive and transmit errors per hour)" type="number" required min="1" max="1000000000" step="1" aria-describedby={evidenceID}
+            value={draft.threshold} onChange={(event) => setDraft({ ...draft, threshold: Number(event.target.value) })} />
+        : draft.condition === 'temperature_high'
+          ? <Field label="Above (whole °C from 1 to 149, average over five minutes; check the board maker’s limit)" type="number" required min="1" max="149" step="1" aria-describedby={evidenceID}
             value={draft.threshold} onChange={(event) => setDraft({ ...draft, threshold: Number(event.target.value) })} />
           : !isOffline(draft.condition) && draft.condition !== 'port_ghost' && <Field label={shareCondition(draft.condition) ? 'Above (% average over five minutes)' : `Above (${condition.unit})`}
             type="number" required min="0" max={draft.condition === 'wan_loss' || shareCondition(draft.condition) ? 100 : 60000} step="any"

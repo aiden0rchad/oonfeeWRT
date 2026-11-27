@@ -350,8 +350,10 @@ textarea::placeholder {
   content: '';
 }
 
-/* In a table the dash sits among values, so it is marked as something to open. */
-table .unknown-value-trigger {
+/* In a table, or among the device panel's vitals, the dash or state word sits
+ * among values, so it is marked as something to open. */
+table .unknown-value-trigger,
+.panel-vitals .unknown-value-trigger {
   text-decoration: underline dotted;
   text-underline-offset: 3px;
 }

@@ -127,6 +127,9 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 	if pct, ok := snap.CPU.Measured(); ok {
 		gauge(KindCPUPct, "", pct)
 	}
+	if c, ok := snap.Temp.Measured(); ok {
+		gauge(KindTempC, "", c)
+	}
 	observeWAN()
 
 	for name, iface := range snap.Interfaces {

@@ -154,6 +154,30 @@ export const clients: Client[] = [...namedClients, ...generatedClients].map((cli
 
 /** The demo device whose access list predates the /proc/stat grant (the Lounge access point). */
 const CPU_REFUSED = 3
+/** The demo device with no thermal zone (the core switch): its temperature is unavailable because there is no sensor. */
+const NO_SENSOR = CORE
+
+/** A device's hottest thermal zone, in °C, at `ts`. The Workshop access point has been heating up for the last three
+ *  hours and is past its 80 °C rule; the rest sit in the 40s and 50s and follow the day's traffic a little. */
+function demoTemp(ts: number, id: number): number {
+  const wave = Math.sin(ts / 3600 + id) * .5 + Math.sin(ts / 713 + id * 2) * .25
+  const rush = Math.pow(Math.max(0, Math.sin(ts / day * Math.PI * 2 - 1)), 2)
+  if (id === WORKSHOP) return 68 + rush * 3 + wave + Math.min(16, Math.max(0, (ts - (demoSeconds - 3 * 3600)) / 3600 * 6))
+  return 44 + (id % 6) * 2 + (id === 1 ? 6 : 0) + rush * 4 + wave * 1.5
+}
+
+/** The temperature vitals of each device's newest poll: measured, waiting (zones just listed after a restart), refused by
+ *  an older access list, or no sensor at all. Never 0 for none. */
+function demoTempVitals(id: number, asOf: number): Pick<DeviceVitals, 'temp_c' | 'temp_sensor' | 'temp_state' | 'temp_reason'> {
+  if (id === 2) return { temp_state: 'waiting', temp_reason: 'the router’s thermal zones were listed on this poll; the first reading follows on the next poll' }
+  if (id === CPU_REFUSED) return { temp_state: 'unavailable', temp_reason: 'the router’s access list does not let the controller read its thermal zones; refreshing controller access on this device installs the current list, which grants it' }
+  if (id === NO_SENSOR) return { temp_state: 'unavailable', temp_reason: 'the router lists no thermal zone, so it has no temperature sensor the controller can read' }
+  // As the daemon does: a paused or unanswering device's last figure is withdrawn, not shown as current.
+  if (id === GALLERY) return { temp_state: 'unavailable', temp_reason: 'the device is paused, so there is no current temperature' }
+  if (id === LAB) return { temp_state: 'unavailable', temp_reason: 'the router did not answer the last poll, so there is no current temperature' }
+  return { temp_c: Math.round(demoTemp(asOf, id)), temp_sensor: id === 1 ? 'cpu-thermal' : 'soc-thermal', temp_state: 'measured' }
+}
+
 
 /** What each device's newest successful poll measured, relative to the demo clock. The Workspace access point has no memory
  *  total, the Lounge access point could not count its stations (so it has no split by band either), the offline switch's
@@ -161,6 +185,11 @@ const CPU_REFUSED = 3
  *  Demo radio0 is 5 GHz and radio1 2.4 GHz. CPU: the Lounge access point is on an older access list that does not grant
  *  /proc/stat (unavailable), the Workspace access point has just restarted (first reading only), the rest are measured. */
 function demoVitals(id: number, functions: NonNullable<Device['functions']>): DeviceVitals {
+  const base = demoBaseVitals(id, functions)
+  return { ...base, ...demoTempVitals(id, base.as_of) }
+}
+
+function demoBaseVitals(id: number, functions: NonNullable<Device['functions']>): DeviceVitals {
   const online = clients.filter((client) => client.online && client.device_id === id)
   const on = (band: string) => online.filter((client) => client.band === band).length
   const split: RadioClientCount[] = [{ radio_key: 'radio0', band: '5g', clients: on('5g') }, { radio_key: 'radio1', band: '2g', clients: on('2g') }]
@@ -203,7 +232,7 @@ export function assertRange(from: number, to: number, unit = 1) {
 
 const metricKinds = new Set([
   'iface_rx_bps', 'iface_tx_bps', 'site_wan_latency_ms', 'site_wan_loss_pct', 'site_wan_up',
-  'sys_load1', 'sys_mem_pct', 'sys_cpu_pct', 'radio_utilization_pct', 'radio_interference_pct',
+  'sys_load1', 'sys_mem_pct', 'sys_cpu_pct', 'sys_temp_c', 'radio_utilization_pct', 'radio_interference_pct',
   'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm', 'radio_clients',
   'port_carrier', 'port_speed_mbps', 'port_rx_errors', 'port_tx_errors',
 ])
@@ -255,6 +284,7 @@ function metricValue(kind: string, ts: number, id: number, key = '') {
     case 'sys_load1': return .25 + rush * .35 + wave * .12
     case 'sys_mem_pct': return 30 + (id % 7) * 4 + rush * 7 + wave * 2
     case 'sys_cpu_pct': return Math.min(97, (6 + (id % 5) * 2 + rush * 14 + wave * 3) * (id === 1 ? 1.6 : 1))
+    case 'sys_temp_c': return demoTemp(ts, id)
     case 'radio_utilization_pct': return (14 + (id % 5) * 3 + rush * 15 + wave * 4) * busy
     case 'radio_interference_pct': return 3.5 + rush * 2 + wave
     case 'radio_retry_delta_pct': return (2.5 + rush * 3 + wave) * (id === GARDEN || id === WORKSHOP ? 1.8 : 1)
@@ -587,6 +617,8 @@ export function catalog(id: number): { series: Record<string, string[]> } {
     sys_load1: [''], sys_mem_pct: [''],
     // The Lounge access point's access list refuses /proc/stat, so it has never stored a CPU series.
     ...(id === CPU_REFUSED ? {} : { sys_cpu_pct: [''] }),
+    // The same older list refuses the thermal zones, and the core switch has none, so neither has a temperature series.
+    ...(id === CPU_REFUSED || id === NO_SENSOR ? {} : { sys_temp_c: [''] }),
     ...(id === 1 ? { site_wan_latency_ms: [''], site_wan_loss_pct: [''], site_wan_up: [''] } : {}),
     ...(radio ? Object.fromEntries(['radio_utilization_pct', 'radio_interference_pct', 'radio_rx_airtime_pct', 'radio_tx_airtime_pct', 'radio_retry_delta_pct', 'radio_tx_fail_delta_pct', 'radio_signal_avg_dbm', 'radio_clients'].map((kind) => [kind, ['radio0', 'radio1']])) : {}),
     // Per-port history: link and speed for every switch port, errors where the switch counts them (DSA).
@@ -1346,6 +1378,13 @@ export const alerts: AlertResponse = {
     { id: 11, name: 'Lounge CPU', condition: 'cpu_use', category: 'system', urgency: 'warning', device_id: CPU_REFUSED, threshold: 85, hold_seconds: 900, cooldown_seconds: 3600, enabled: true,
       state: 'unknown', since: null, value: null, observed_at: null,
       reason: 'No fresh, valid five-minute CPU reading is stored for this device (the router may not allow the read, or has just restarted); existing incidents are not resolved' },
+    // Phase 32: the Workshop access point is past its temperature limit; the Lounge's older access list refuses the read,
+    // so its rule waits rather than reading 0 °C.
+    { id: 15, name: 'Workshop temperature', condition: 'temperature_high', category: 'system', urgency: 'warning', device_id: WORKSHOP, threshold: 80, hold_seconds: 900, cooldown_seconds: 3600, enabled: true,
+      state: 'firing', since: demoSeconds - 2400, value: Math.round(demoTemp(demoSeconds - 300, WORKSHOP) * 10) / 10, observed_at: demoSeconds, reason: 'Condition remains past the threshold', open_incident_id: 9 },
+    { id: 16, name: 'Lounge temperature', condition: 'temperature_high', category: 'system', urgency: 'warning', device_id: CPU_REFUSED, threshold: 80, hold_seconds: 900, cooldown_seconds: 3600, enabled: true,
+      state: 'unknown', since: null, value: null, observed_at: null,
+      reason: 'No fresh, valid five-minute temperature reading is stored for this device (it may have no sensor, or the router may not allow the read); existing incidents are not resolved' },
     { id: 6, name: 'Lounge roaming', condition: 'roam_rate', category: 'wifi', urgency: 'warning', device_id: 3, threshold: 30, hold_seconds: 300, cooldown_seconds: 3600, enabled: true,
       state: 'clear', since: null, value: 2, observed_at: demoSeconds, reason: clearReason },
     // The port alerts (Phase 29), on the core switch: each fires now, and each had an earlier incident that recovered.
@@ -1360,6 +1399,9 @@ export const alerts: AlertResponse = {
       reason: `lan12 (link down): ${demoGhostMAC}; lan11 is left out of ghost rules` },
   ],
   incidents: [
+    { id: 9, rule_id: 15, rule_name: 'Workshop temperature', device_id: WORKSHOP, device_name: devices[WORKSHOP - 1].name, condition: 'temperature_high', category: 'system', urgency: 'warning',
+      state: 'firing', started_at: demoSeconds - 2400, resolved_at: null, value: Math.round(demoTemp(demoSeconds - 2400, WORKSHOP) * 10) / 10, delivery_state: 'not_configured', delivery_error: '',
+      channels: [{ channel: 1, state: 'sent' }] },
     { id: 2, rule_id: 7, rule_name: 'Lab switch offline', device_id: LAB, device_name: devices[LAB - 1].name, condition: 'device_offline', category: 'device', urgency: 'critical',
       state: 'firing', started_at: demoSeconds - offlineFor + 300, resolved_at: null, value: 1, delivery_state: 'not_configured', delivery_error: '',
       channels: [{ channel: 1, state: 'sent' }] },

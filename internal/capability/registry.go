@@ -122,6 +122,14 @@ const (
 	// an acknowledged controller-access refresh adds it. Unknown: the check
 	// itself failed. Absent is never recorded.
 	FeatSteeringRead Feature = "usteer-status"
+	// FeatThermalRead means the controller access grants the thermal-zone
+	// read (Phase 32): listing /sys/devices/virtual/thermal and reading a
+	// zone's temp and type,
+	// proved through session.access on the file scope. Present: granted,
+	// whether or not the board has a zone (the poll finds that).
+	// NotObservable: the access predates the grant; an acknowledged
+	// controller-access refresh adds it. Unknown: the check itself failed.
+	FeatThermalRead Feature = "temperature-read"
 	// FeatPreflightDirty gates the "unsaved changes on device" guard. Without
 	// it the apply path cannot detect a human mid-edit in LuCI.
 	FeatPreflightDirty Feature = "preflight-dirty-check"

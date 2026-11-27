@@ -66,6 +66,12 @@ package collector
 // or the kernel generating /proc/stat on a small CPU, and a real /proc/stat
 // carries a long per-interrupt "intr" line the mock does not. Re-measure with
 // the control experiment above before changing these constants.
+//
+// Phase 32 added the thermal-zone reads (thermal.go) to the same batch; they
+// are not in these figures either. On the same mock, two zone reads added
+// 326 request and 136 response bytes per poll and no measurable round-trip
+// time; a real sensor driver can block inside temp_show, which the mock
+// cannot show.
 
 // cpuPerPoll is device CPU milliseconds per poll, by device class and tier.
 // Absent means never measured on that class.
@@ -83,7 +89,8 @@ const CPUBasis = "derived from a control measurement on class-A hardware " +
 	"2026-08-14) applied to this device's actual poll rate — not sampled live, " +
 	"because the quantity is ~50x below the device's own idle CPU and could " +
 	"not be distinguished from noise; measured before polls also read " +
-	"/proc/stat for CPU use, which adds one small file read not yet re-measured"
+	"/proc/stat for CPU use and the thermal zones for temperature, small " +
+	"file reads not yet re-measured"
 
 // CPUUnmeasured is the reason given when the device's class has no measurement.
 const CPUUnmeasured = "the attributable-CPU cost of a poll has only been " +

@@ -78,7 +78,7 @@ func (d *Daemon) target(dev *store.Device) collector.Target {
 	}
 	baseline := time.Duration(baselineSeconds) * time.Second
 	functions := deviceFunctions(dev)
-	airtimeSplit, steering, dsaPorts, swconfigPorts := false, false, false, false
+	airtimeSplit, steering, dsaPorts, swconfigPorts, thermalNoGrant := false, false, false, false, false
 	if caps, err := deviceCaps(dev); err == nil {
 		airtimeSplit = caps.State(capability.FeatAirtimeSplit).Buildable()
 		// Decided, not Present: Absent also proves the grant (the router just
@@ -98,17 +98,23 @@ func (d *Daemon) target(dev *store.Device) collector.Target {
 				swconfigPorts = true
 			}
 		}
+		// Temperature is read on every management mode (all three shipped
+		// ACLs grant it). Only a probe that saw the read refused holds it
+		// back; Unknown, including caps stored before Phase 32, still asks,
+		// and a refusal then is held like any other.
+		thermalNoGrant = caps.State(capability.FeatThermalRead) == capability.NotObservable
 	}
 	return collector.Target{
 		DeviceID: id, MAC: mac, Name: name, Class: dev.Class,
-		Gateway:       functions.Routes(),
-		WiredOnly:     !functions.Wireless(),
-		AirtimeSplit:  airtimeSplit,
-		Steering:      steering,
-		DSAPorts:      dsaPorts,
-		SwconfigPorts: swconfigPorts,
-		ConnectionKey: deviceConnectionKey(dev),
-		Baseline:      baseline,
+		Gateway:        functions.Routes(),
+		WiredOnly:      !functions.Wireless(),
+		AirtimeSplit:   airtimeSplit,
+		Steering:       steering,
+		DSAPorts:       dsaPorts,
+		SwconfigPorts:  swconfigPorts,
+		ThermalNoGrant: thermalNoGrant,
+		ConnectionKey:  deviceConnectionKey(dev),
+		Baseline:       baseline,
 		Connect: func(ctx context.Context) (*ubus.Client, error) {
 			// Re-read the row each time: the address, the certificate pin and
 			// the credential can all have changed since the collector started,
@@ -413,6 +419,7 @@ func (d *Daemon) sink() collector.Sink {
 			d.withdrawRadioEvidence(id)
 			d.withdrawCPU(id, "the router did not answer the last poll, so there is no current CPU reading; "+
 				"the figure follows two answered polls later")
+			d.withdrawTemp(id, "the router did not answer the last poll, so there is no current temperature")
 			d.recordPresenceFailure(id, s.At)
 			d.publishLive(s)
 			return
@@ -757,6 +764,7 @@ func (d *Daemon) forgetLiveStations(deviceID int64) {
 		d.lastVitals[deviceID] = v
 	}
 	d.withdrawCPULocked(deviceID, "the device is paused, so there is no current CPU reading")
+	d.withdrawTempLocked(deviceID, "the device is paused, so there is no current temperature")
 	if state := d.lastPresence[deviceID]; state != nil {
 		state.markFailed(time.Now().Unix())
 	}
@@ -779,6 +787,24 @@ func (d *Daemon) withdrawCPULocked(deviceID int64, reason string) {
 		return
 	}
 	v.CPU = collector.CPUReading{State: collector.CPUSettling, Reason: reason}
+	d.lastVitals[deviceID] = v
+}
+
+// withdrawTemp replaces a measured temperature in a device's vitals with an
+// unavailable one carrying reason, so the last good poll's figure does not
+// read as current after a failed poll or a pause.
+func (d *Daemon) withdrawTemp(deviceID int64, reason string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.withdrawTempLocked(deviceID, reason)
+}
+
+func (d *Daemon) withdrawTempLocked(deviceID int64, reason string) {
+	v, ok := d.lastVitals[deviceID]
+	if !ok || v.Temp.State == collector.TempUnavailable || v.Temp.State == collector.TempNotRead {
+		return
+	}
+	v.Temp = collector.TempReading{State: collector.TempUnavailable, Reason: reason}
 	d.lastVitals[deviceID] = v
 }
 
@@ -951,7 +977,7 @@ func (d *Daemon) recordLiveVitals(s collector.Snapshot) {
 	if !s.OK() {
 		return
 	}
-	v := api.DeviceVitals{At: s.At, CPU: s.CPU}
+	v := api.DeviceVitals{At: s.At, CPU: s.CPU, Temp: s.Temp}
 	if !s.UptimeUnknown {
 		v.UptimeSeconds = &s.Uptime
 	}
@@ -1084,6 +1110,14 @@ func (d *Daemon) publishLive(s collector.Snapshot) {
 			}
 		}
 		msg["cpu_cores"] = cores
+	}
+	// Temperature: the hottest valid zone in °C, or null with the state and
+	// reason. A poll that did not read it sends no temp fields at all.
+	if s.Temp.State != collector.TempNotRead {
+		msg["temp_c"], msg["temp_state"], msg["temp_reason"] = nil, string(s.Temp.State), s.Temp.Reason
+		if c, ok := s.Temp.Measured(); ok {
+			msg["temp_c"], msg["temp_sensor"] = c, s.Temp.Sensor
+		}
 	}
 	if clientsKnown {
 		msg["clients"] = clients

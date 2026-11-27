@@ -960,7 +960,7 @@ export function DataGrid<T>({
   const to = paging ? Math.min(paging.offset + rows.length, paging.total) : 0
 
   return (
-    <div ref={root} className="dg" data-mode={narrow ? 'list' : 'table'} data-virtual={virtual || undefined}>
+    <div ref={root} className="dg" data-mode={narrow ? 'list' : 'table'} data-tight={!narrow && tight ? '' : undefined} data-virtual={virtual || undefined}>
       {hasToolbar && (
         <div ref={toolbarEl} className="dg-toolbar">
           <div className="dg-toolbar-left">

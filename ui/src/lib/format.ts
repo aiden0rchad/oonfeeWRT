@@ -163,6 +163,12 @@ export function loadAverage(value: Maybe): string {
   return decimal(value, 2)
 }
 
+/** A temperature in whole degrees Celsius: "54 °C", "−5 °C". The kernel reports millidegrees; a degree is the resolution worth reading. */
+export function temperature(celsius: Maybe): string {
+  if (!isNumber(celsius)) return UNKNOWN
+  return `${decimal(celsius, 0)}${NBSP}°C`
+}
+
 /**
  * An average that may be fractional, such as a 5-minute mean of a station
  * count: an integer as an integer, anything else with one decimal ("4.5"), and

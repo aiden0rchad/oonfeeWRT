@@ -33,6 +33,7 @@ func Probe(ctx context.Context, c *ubus.Client) (*Registry, error) {
 	probeMesh(ctx, c, r)
 	probeUplink(ctx, c, r)
 	probeSteering(ctx, c, r)
+	probeThermal(ctx, c, r)
 
 	return r, nil
 }
@@ -102,6 +103,49 @@ func probeSteering(ctx context.Context, c *ubus.Client, r *Registry) {
 		}
 	}
 	r.Set(FeatSteeringRead, Present)
+}
+
+// probeThermal records whether this session may list the thermal zones and
+// read one zone's temperature and name, asking rpcd's session.access on the
+// file scope; it reads no sysfs file. These are exactly the paths the poll
+// asks for: the zones' real directory under /sys/devices/virtual/thermal, so
+// no symlink is involved on any rpcd release and a revoked half of the grant
+// fails here. rpcd matches the concrete path against the ACL's globs with
+// fnmatch (session.c), so zone 0 stands for the granted pattern
+// (phase-32/refs/SOURCES.md).
+func probeThermal(ctx context.Context, c *ubus.Client, r *Registry) {
+	for _, check := range [][2]string{
+		{"/sys/devices/virtual/thermal", "list"},
+		// One zone of each granted pattern: one digit and two digits.
+		{"/sys/devices/virtual/thermal/thermal_zone0/temp", "read"},
+		{"/sys/devices/virtual/thermal/thermal_zone0/type", "read"},
+		{"/sys/devices/virtual/thermal/thermal_zone10/temp", "read"},
+		{"/sys/devices/virtual/thermal/thermal_zone10/type", "read"},
+	} {
+		var answer struct {
+			Access *bool `json:"access"`
+		}
+		err := c.Call(ctx, "session", "access", map[string]any{
+			"scope": "file", "object": check[0], "function": check[1],
+		}, &answer)
+		if err == nil && answer.Access == nil {
+			err = errors.New("the reply has no access boolean")
+		}
+		if err != nil {
+			r.Set(FeatThermalRead, Unknown)
+			r.Note("thermal-zone access undetermined: session.access could not be read (%v). "+
+				"The poll still tries the read; the next probe checks again", err)
+			return
+		}
+		if !*answer.Access {
+			r.Set(FeatThermalRead, NotObservable)
+			r.Note("temperature is not readable with the current controller access: it does not "+
+				"grant %s on %s. Refreshing controller access adds the read; this is not "+
+				"evidence that the router has no sensor", check[1], check[0])
+			return
+		}
+	}
+	r.Set(FeatThermalRead, Present)
 }
 
 func probeBoard(ctx context.Context, c *ubus.Client, r *Registry) error {

@@ -85,6 +85,9 @@
 
 /* Help under the Devices grid: what each 24 h trend counts. The trigger reads as a quiet link. */
 .inventory-foot { font-size: var(--text-sm); }
+/* The help explains the trend column, so it goes when the grid drops that column (priority 3, or a list). */
+.dg[data-tight] ~ .inventory-foot,
+.dg[data-mode='list'] ~ .inventory-foot { display: none; }
 .inventory-foot .details-popover-trigger { padding: 0; color: var(--accent-text); font-weight: var(--weight-medium); }
 .inventory-foot-terms { display: grid; gap: 6px; margin: 0 0 var(--space-3); }
 .inventory-foot-terms dt { color: var(--text-muted); }

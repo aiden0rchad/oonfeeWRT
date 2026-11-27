@@ -126,5 +126,16 @@ describe('yRange', () => {
     expect(low).toBeLessThan(30)
     expect(high).toBeGreaterThan(34)
     expect(yRange(2, 40, { floor: 'break' })[0]).toBe(0)
+    expect(yRange(0, 5, { floor: 'break' })[0]).toBe(0)
+  })
+
+  it('keeps a series below zero on the axis, whether it stays below or crosses zero', () => {
+    const [low, high] = yRange(-10, -5, { floor: 'break', minSpan: 2 })
+    expect(low).toBeLessThan(-10)
+    expect(high).toBeGreaterThan(-5)
+    expect(high).toBeLessThan(0)
+    const [crossLow, crossHigh] = yRange(-3, 12, { floor: 'break', minSpan: 2 })
+    expect(crossLow).toBeLessThan(-3)
+    expect(crossHigh).toBeGreaterThan(12)
   })
 })

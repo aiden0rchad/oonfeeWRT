@@ -26,7 +26,7 @@ import type { Column } from '../components/DataGrid'
 import { Trend } from '../components/Trend'
 import { WiFiQualityPanel } from '../components/WiFiQuality'
 import { TimeChart, alignChartPoints } from '../components/Chart'
-import { average, bandName, decimal, duration, loadAverage, percent, rate, rateFromBytes, axisPercent, volume, withUnit } from '../lib/format'
+import { average, bandName, decimal, duration, loadAverage, percent, rate, rateFromBytes, axisPercent, temperature, volume, withUnit } from '../lib/format'
 import { Age, Quantity } from '../components/Quantity'
 import { REFRESH_MS } from '../lib/dashboardEvidence'
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
@@ -268,6 +268,20 @@ export function Devices({
       sortBy: (d) => d.vitals?.cpu_state === 'measured' && typeof d.vitals.cpu_pct === 'number' ? d.vitals.cpu_pct : -1,
     },
     {
+      // Phase 32: the hottest valid thermal zone. No colour: what is hot depends on the chip, so a temperature
+      // alert rule (Alerts) carries the owner's own limit rather than the face guessing one. Kept, like CPU, while
+      // the table is narrow; the sparkline gives way first.
+      key: 'temp',
+      header: 'Temp',
+      kind: 'number',
+      priority: 2,
+      width: 104,
+      render: (d) => <TempCell device={d} />,
+      sortBy: (d) => d.vitals?.temp_state === 'measured' && typeof d.vitals.temp_c === 'number' ? d.vitals.temp_c : -Infinity,
+      // No figure sorts after every reading either way: a temperature can be below zero, so no sentinel value works.
+      sortLast: (d) => !(d.vitals?.temp_state === 'measured' && typeof d.vitals.temp_c === 'number'),
+    },
+    {
       key: 'load',
       header: 'Load',
       kind: 'number',
@@ -309,6 +323,8 @@ export function Devices({
     {
       key: 'trend',
       header: 'Trend, 24 h',
+      // The first to give way on a narrow table: the panel's Insights tab draws the same series at full size.
+      priority: 3,
       width: 128,
       minWidth: 120,
       render: (d) => <DeviceTrendCell device={d} trend={trendOf.get(d.id)} loaded={trends !== null} error={trendsError} />,
@@ -400,7 +416,7 @@ export function Devices({
           onOrder,
         }}
       />
-      {trendMeanings.length > 0 && (
+      {trendMeanings.length > 0 && !colPrefs.hidden.includes('trend') && (
         <div className="inventory-foot">
           <DetailsPopover triggerLabel="How are the trends counted?" title="How the 24 h trends are counted">
             <dl className="inventory-foot-terms">
@@ -493,6 +509,30 @@ function CPUCell({ device }: { device: Device }) {
   // Not read by this poll or this controller: the load average alone, as before Phase 26.
   return load ? <Stale device={device}>{load}</Stale> : vitalGap(device, 'the device reported neither CPU use nor its load average')
 }
+
+const TEMP_WORD = { waiting: 'next poll', unavailable: 'unavailable' } as const
+
+/** The temperature word for a reading with no figure, its reason behind it. Never 0. */
+function TempGap({ state, reason }: { state: 'waiting' | 'unavailable'; reason?: string }) {
+  const why = reason || (state === 'waiting'
+    ? 'the thermal zones were listed on this poll; the first reading follows on the next'
+    : 'the router gave no usable temperature')
+  return <Unknown label={TEMP_WORD[state]} why={why} />
+}
+
+/** "54 °C", titled with the zone it came from. */
+function tempFigure(celsius: number, sensor?: string) {
+  return sensor ? <span title={`Hottest thermal zone: ${sensor}`}>{temperature(celsius)}</span> : temperature(celsius)
+}
+
+/** The face's temperature cell: the hottest zone when measured, else why not. */
+function TempCell({ device }: { device: Device }) {
+  const v = device.vitals
+  if (!v) return vitalGap(device, 'the device did not report a temperature')
+  if (v.temp_state === 'measured' && typeof v.temp_c === 'number') return <Stale device={device}>{tempFigure(v.temp_c, v.temp_sensor)}</Stale>
+  if (v.temp_state === 'waiting' || v.temp_state === 'unavailable') return <Stale device={device}><TempGap state={v.temp_state} reason={v.temp_reason} /></Stale>
+  return vitalGap(device, 'this controller or poll did not read the temperature')
+}
 /** The trend series are 5-minute buckets, so asking more often returns the same data. */
 const TREND_REFRESH_MS = 5 * 60_000
 
@@ -576,7 +616,8 @@ function phoneFacts(device: Device) {
   else if (v?.cpu_state === 'settling' || v?.cpu_state === 'unavailable') {
     cpu = <><span>CPU <CPUGap state={v.cpu_state} reason={v.cpu_reason} /></span>{load && <>{sep}{load}</>}</>
   }
-  return <span className="phone-facts"><span>{count}</span>{cpu && <>{sep}{cpu}</>}{sep}<span>{functions}</span></span>
+  const temp = v?.temp_state === 'measured' && typeof v.temp_c === 'number' ? <span>{temperature(v.temp_c)}</span> : null
+  return <span className="phone-facts"><span>{count}</span>{cpu && <>{sep}{cpu}</>}{temp && <>{sep}{temp}</>}{sep}<span>{functions}</span></span>
 }
 
 const BAND_ORDER = ['2g', '5g', '6g', '']
@@ -951,7 +992,9 @@ export function DeviceDetailPanel({
   const polled = withdrawn && row?.vitals
     ? { ...row, vitals: { ...row.vitals, clients: null, radio_clients: null,
         ...(row.vitals.cpu_state === 'measured' ? { cpu_pct: null, cpu_state: 'settling' as const,
-          cpu_reason: 'the router did not answer the last poll, so there is no current CPU reading; the figure follows two answered polls later' } : {}) } }
+          cpu_reason: 'the router did not answer the last poll, so there is no current CPU reading; the figure follows two answered polls later' } : {}),
+        ...(row.vitals.temp_state === 'measured' ? { temp_c: null, temp_state: 'unavailable' as const,
+          temp_reason: 'the router did not answer the last poll, so there is no current temperature' } : {}) } }
     : row
   const face = detail ?? row
   const name = face ? face.name || face.mac : 'Device'
@@ -1408,6 +1451,25 @@ export function DeviceDetailPanel({
     </PanelSection>
     <PanelSection>
       <ChartBlock
+        title="Temperature"
+        deviceID={id}
+        kind="sys_temp_c"
+        seriesKey=""
+        format={(value) => temperature(value)}
+        floor="break"
+        minSpan={2}
+        colour="var(--accent)"
+        note="the hottest valid thermal zone of each poll, averaged per bucket"
+        emptyNote={pausedEmpty ?? (listed?.vitals?.temp_state === 'unavailable'
+          ? `Nothing recorded. The latest poll says: ${listed.vitals.temp_reason || 'the router gave no usable temperature'}.`
+          : listed?.vitals?.temp_state === 'waiting'
+            ? 'Nothing recorded yet: the thermal zones were just listed, and the first reading follows on the next poll.'
+            : 'Nothing in this window. A poll with no usable temperature adds no point.')}
+        range={range}
+      />
+    </PanelSection>
+    <PanelSection>
+      <ChartBlock
         title="Load average"
         deviceID={id}
         kind="sys_load1"
@@ -1580,6 +1642,10 @@ function PanelVitals({ stats, listed }: { stats: LiveStats | null; listed?: Devi
         <dd><PanelCPU stats={stats} listed={listed} /></dd>
       </div>
       <div>
+        <dt>Temperature</dt>
+        <dd><PanelTemp stats={stats} listed={listed} /></dd>
+      </div>
+      <div>
         <dt>Load</dt>
         <dd>{cell(stats?.load1, listed?.vitals?.load1, 'the device did not report its load average', loadAverage)}</dd>
       </div>
@@ -1626,6 +1692,21 @@ function PanelCPU({ stats, listed }: { stats: LiveStats | null; listed?: Device 
   if (v.cpu_state === 'measured' && typeof v.cpu_pct === 'number') return <Stale device={listed}>{cpuShare(v.cpu_pct)}</Stale>
   if (v.cpu_state === 'settling' || v.cpu_state === 'unavailable') return <CPUGap state={v.cpu_state} reason={v.cpu_reason} />
   return <Unknown why="CPU use is not read on this device; see the load average" />
+}
+
+/** The panel's temperature vital: the live frame first, then the list's last poll. */
+function PanelTemp({ stats, listed }: { stats: LiveStats | null; listed?: Device }) {
+  if (stats && stats.temp_state !== undefined) {
+    if (stats.temp_state === 'measured' && typeof stats.temp_c === 'number') return tempFigure(stats.temp_c, stats.temp_sensor)
+    if (stats.temp_state === 'waiting' || stats.temp_state === 'unavailable') return <TempGap state={stats.temp_state} reason={stats.temp_reason} />
+    return <Unknown why="this poll did not read the temperature" />
+  }
+  if (!listed) return <Unknown why="no live reading yet; it appears on the next poll" />
+  const v = listed.vitals
+  if (!v) return vitalGap(listed, 'the device did not report a temperature')
+  if (v.temp_state === 'measured' && typeof v.temp_c === 'number') return <Stale device={listed}>{tempFigure(v.temp_c, v.temp_sensor)}</Stale>
+  if (v.temp_state === 'waiting' || v.temp_state === 'unavailable') return <TempGap state={v.temp_state} reason={v.temp_reason} />
+  return <Unknown why="this controller did not read the temperature on its last poll" />
 }
 
 /** Older inventory rows carry one role. Preserve their historical behavior
@@ -2067,7 +2148,7 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated, 
               This default-off action restores the read-only <code>oonfeewrt-monitor</code> observation ACL in{' '}
               <code>/usr/share/rpcd/acl.d/oonfeewrt.json</code>. It can replace that one rpcd ACL file and verify
               supported observations, but grants no UCI writes, Apply access, package changes, client steering,
-              or controller configuration ownership.
+              or controller configuration ownership. It includes the read-only temperature reads listed below.
             </>
           ) : (
             <>
@@ -2075,11 +2156,20 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated, 
               <code>/usr/share/rpcd/acl.d/oonfeewrt.json</code>. It adds controller access to supported observations and
               permits later acknowledged Apply operations for controller-owned network, wireless, firewall and DHCP sections,
               plus managed 802.11k neighbour-list updates. It also grants the controller read-only access to usteer
-              status on this managed device (its two node lists, never its settings). It cannot disconnect or steer clients and
+              status on this managed device (its two node lists, never its settings), and the read-only temperature
+              reads listed below. It cannot disconnect or steer clients and
               installs no package, binary, daemon, service, or firmware. Leave it off or cancel to keep the router
               unchanged; blocked observations remain explicit gaps.
             </>
           )}
+          <div style={{ fontSize: 12, marginTop: 8, overflowWrap: 'anywhere' }}>
+            <strong style={{ color: 'var(--text-primary)' }}>Temperature reads</strong>
+            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+              <li>list <code>/sys/devices/virtual/thermal</code></li>
+              <li>read <code>temp</code> and <code>type</code> in <code>/sys/devices/virtual/thermal/thermal_zoneN/</code>, for zones 0 to 99</li>
+            </ul>
+            Read only, and nothing else under <code>/sys</code> is added.
+          </div>
           <p>
             This action also registers the ACL in <code>/etc/sysupgrade.conf</code> so firmware upgrades
             that keep settings preserve controller access. It can restore access lost after an upgrade

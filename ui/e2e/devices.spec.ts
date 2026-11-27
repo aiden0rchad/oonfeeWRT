@@ -185,11 +185,12 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
       await expect(cells('Lab switch').first()).toHaveAccessibleName('Lab switch offline')
     } else {
       // List rows: line one holds the name with the state word at its right; line two holds the facts (the client
-      // count or an unknown count, then CPU use, or its state word beside the load average, then the functions; while
-      // the device is not online, the age of the poll and the functions). Read as drawn, left to right, whichever
-      // cells or elements carry the words.
-      const expected = {
-        'Studio gateway': { one: 'Studio gateway online', two: '0 clients · CPU 23% · Gateway · Switch' },
+      // count or an unknown count, then CPU use, or its state word beside the load average, then a measured
+      // temperature, then the functions; while the device is not online, the age of the poll and the functions).
+      // Read as drawn, left to right, whichever cells or elements carry the words. The demo temperature moves with
+      // the clock, so only its form is fixed; a device without a figure shows no temperature in the row.
+      const expected: Record<string, { one: string; two: string | RegExp }> = {
+        'Studio gateway': { one: 'Studio gateway online', two: /^0 clients · CPU 23% · -?\d+\s°C · Gateway · Switch$/ },
         'Workspace access point': { one: 'Workspace access point online', two: '23 clients · CPU next poll · load 0.18 · Access point' },
         'Lounge access point': { one: 'Lounge access point online', two: '— clients · CPU unavailable · load 0.09 · Access point' },
         'Lab switch': { one: 'Lab switch offline', two: 'polled 3 h ago · Switch' },
@@ -202,7 +203,9 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
           items.slice(1).forEach((item, i) => expect(item.left, `${name} line ${line}: ${JSON.stringify(drawn)}`).toBeGreaterThanOrEqual(items[i].right - 0.5))
         }
         expect(read(1).map((item) => item.text).join(' '), JSON.stringify(drawn)).toBe(lines.one)
-        expect(read(2).map((item) => item.text).join(' '), JSON.stringify(drawn)).toBe(lines.two)
+        const two = read(2).map((item) => item.text).join(' ')
+        if (typeof lines.two === 'string') expect(two, JSON.stringify(drawn)).toBe(lines.two)
+        else expect(two, JSON.stringify(drawn)).toMatch(lines.two)
       }
     }
     // What assistive technology gets: each cell's computed accessible name (first line of its

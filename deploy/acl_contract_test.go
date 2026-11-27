@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -165,4 +166,150 @@ func TestRefreshACLAddsOnlyTheUsteerRead(t *testing.T) {
 	if strings.Contains(string(MonitorACL), "usteer") {
 		t.Fatal("monitor ACL mentions usteer; monitor-only devices are excluded")
 	}
+}
+
+// Phase 32: the temperature read. rpcd matches a file path against each
+// ACL glob with fnmatch(pattern, path, FNM_NOESCAPE) (session.c:146), with no
+// FNM_PATHNAME, so '*' and '?' cross '/'; from 25.12 it checks the
+// symlink-resolved path too (file.c, commit e37ed9d). A thermal zone is a
+// parentless class device, so its real directory is
+// /sys/devices/virtual/thermal/thermal_zoneN on every board (drivers/base
+// core.c); the collector asks for that path directly, so no symlink is
+// followed on any release and the /sys/class/thermal alias is not granted.
+// Sources: phase-32/refs/SOURCES.md. Every ACL, monitor-only included, must
+// grant exactly the zone files the collector asks for and nothing else.
+func TestThermalGrantIsExactlyTheCanonicalZoneFiles(t *testing.T) {
+	const dir = "/sys/devices/virtual/thermal"
+	want := map[string][]string{dir: {"list"}}
+	for _, idx := range []string{"[0-9]", "[1-9][0-9]"} {
+		for _, file := range []string{"temp", "type"} {
+			want[dir+"/thermal_zone"+idx+"/"+file] = []string{"read"}
+		}
+	}
+	granted := func(files map[string][]string, path, perm string) bool {
+		for pattern, perms := range files {
+			if slices.Contains(perms, perm) && rpcdMatch(pattern, path) {
+				return true
+			}
+		}
+		return false
+	}
+	for name, raw := range map[string][]byte{"adoption": ACL, "refresh": RefreshACL, "monitor": MonitorACL} {
+		var acl map[string]struct {
+			Read struct {
+				File map[string][]string `json:"file"`
+			} `json:"read"`
+		}
+		if err := json.Unmarshal(raw, &acl); err != nil {
+			t.Fatal(err)
+		}
+		// rpcd grants a login the union of its groups, so every group's file
+		// map counts (the adoption ACL also carries the probe group).
+		files, got := map[string][]string{}, map[string][]string{}
+		for _, group := range acl {
+			for pattern, perms := range group.Read.File {
+				files[pattern] = append(files[pattern], perms...)
+				if strings.Contains(pattern, "thermal") {
+					got[pattern] = append(got[pattern], perms...)
+				}
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s ACL thermal grants = %v, want %v", name, got, want)
+		}
+		if !granted(files, dir, "list") {
+			t.Errorf("%s ACL cannot list %s", name, dir)
+		}
+		for n := range 100 {
+			for _, file := range []string{"temp", "type"} {
+				path := fmt.Sprintf("%s/thermal_zone%d/%s", dir, n, file)
+				if !granted(files, path, "read") {
+					t.Errorf("%s ACL does not grant %s", name, path)
+				}
+			}
+		}
+		// Nothing else under the thermal class, through any glob in the file
+		// (a '*' elsewhere included): not the /sys/class alias, no other zone
+		// file, no zone the collector never asks for.
+		for _, path := range []string{
+			"/sys/class/thermal",
+			"/sys/class/thermal/thermal_zone0/temp",
+			"/sys/class/thermal/thermal_zone0/type",
+			"/sys/devices/virtual/thermal/thermal_zone100/temp",
+			"/sys/devices/virtual/thermal/thermal_zone01/temp",
+			"/sys/class/thermal/thermal_zone0/device/temp",
+			"/sys/class/thermal/thermal_zone0/subsystem/thermal_zone1/temp",
+			"/sys/class/thermal/thermal_zone0/hwmon0/temp1_input",
+			"/sys/class/thermal/thermal_zone0/trip_point_0_temp",
+			"/sys/class/thermal/thermal_zone0/mode",
+			"/sys/class/thermal/cooling_device0/cur_state",
+			"/sys/devices/virtual/thermal/thermal_zone0/device/temp",
+			"/sys/devices/virtual/thermal/thermal_zone0/emul_temp",
+			"/sys/devices/virtual/thermal/cooling_device0/type",
+			"/sys/devices/platform/soc/thermal/temp",
+			"/sys/class/hwmon/hwmon0/temp1_input",
+		} {
+			for _, perm := range []string{"read", "write", "list", "exec"} {
+				if granted(files, path, perm) {
+					t.Errorf("%s ACL grants %s on %s", name, perm, path)
+				}
+			}
+		}
+		if granted(files, dir+"/thermal_zone0", "list") {
+			t.Errorf("%s ACL lists more than %s", name, dir)
+		}
+		var whole map[string]map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &whole); err != nil {
+			t.Fatal(err)
+		}
+		for _, group := range whole {
+			if w, ok := group["write"]; ok && strings.Contains(string(w), "thermal") {
+				t.Errorf("%s ACL grants a thermal write", name)
+			}
+		}
+	}
+}
+
+// rpcdMatch is fnmatch(pattern, path, FNM_NOESCAPE) as musl implements it
+// (src/regex/fnmatch.c, phase-32/refs/musl): no FNM_PATHNAME, so '*' and '?'
+// match '/', and '[...]' is a bracket class with ranges and '!' or '^'.
+func rpcdMatch(pattern, path string) bool {
+	if pattern == "" {
+		return path == ""
+	}
+	switch pattern[0] {
+	case '*':
+		for i := 0; i <= len(path); i++ {
+			if rpcdMatch(pattern[1:], path[i:]) {
+				return true
+			}
+		}
+		return false
+	case '?':
+		return path != "" && rpcdMatch(pattern[1:], path[1:])
+	case '[':
+		end := strings.IndexByte(pattern[1:], ']')
+		if end < 0 {
+			return path != "" && path[0] == '[' && rpcdMatch(pattern[1:], path[1:])
+		}
+		class, rest := pattern[1:1+end], pattern[2+end:]
+		if path == "" {
+			return false
+		}
+		negate := class != "" && (class[0] == '!' || class[0] == '^')
+		if negate {
+			class = class[1:]
+		}
+		hit := false
+		for i := 0; i < len(class); i++ {
+			if i+2 < len(class) && class[i+1] == '-' {
+				hit = hit || class[i] <= path[0] && path[0] <= class[i+2]
+				i += 2
+				continue
+			}
+			hit = hit || class[i] == path[0]
+		}
+		return hit != negate && rpcdMatch(rest, path[1:])
+	}
+	return path != "" && pattern[0] == path[0] && rpcdMatch(pattern[1:], path[1:])
 }

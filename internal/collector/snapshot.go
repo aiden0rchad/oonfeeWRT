@@ -246,7 +246,11 @@ type Snapshot struct {
 	// and just after /proc/stat; the reading counts only when they agree.
 	cpuBootBefore string
 	cpuBootAfter  string
-	Interfaces    map[string]Interface
+	// Temp is this poll's device temperature, or why it has none
+	// (thermal.go); thermal is the raw evidence settleThermal reads.
+	Temp       TempReading
+	thermal    thermalPoll
+	Interfaces map[string]Interface
 
 	// NetDevsFresh records that network.device status ANSWERED on this poll.
 	//

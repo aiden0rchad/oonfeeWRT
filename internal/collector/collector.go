@@ -127,6 +127,10 @@ type Target struct {
 	// switch through swconfig (Phase 28a). They only schedule read-only reads.
 	DSAPorts      bool
 	SwconfigPorts bool
+	// ThermalNoGrant is true when the stored capability probe found the
+	// thermal-zone read refused (the access predates it). The poll then asks
+	// nothing and reports temperature unavailable until access is refreshed.
+	ThermalNoGrant bool
 	// Baseline overrides the collector-wide baseline interval for this device.
 	// Zero uses the default.
 	//
@@ -274,6 +278,7 @@ func (c *Collector) Add(t Target) {
 			p.cpuGen++
 			// A refusal by the old router says nothing about the new one.
 			p.cpuDeniedAt, p.cpuDeniedReason = time.Time{}, ""
+			p.resetThermalLocked()
 		}
 		if scheduleChanged && p.cpuPrev != nil {
 			// The next full poll moves with the new schedule; the saved
@@ -336,6 +341,7 @@ func (c *Collector) RefreshAccess(deviceID int64) bool {
 	p.netAt = time.Time{}
 	p.steeringAt = time.Time{}
 	p.cpuDeniedAt = time.Time{}
+	p.resetThermalLocked()
 	p.resetSwitchPortsLocked()
 	p.mu.Unlock()
 	return true
@@ -1295,6 +1301,19 @@ type poller struct {
 	cpuDeniedReason string
 	cpuGen          uint64
 	cpuCycleGen     uint64
+	// thermalZones and thermalTypes are the zones the last list named and
+	// the names read for them; thermalListAt stamps the last list request,
+	// thermalListed/thermalMissing what the last answered list found, and
+	// thermalBlocked why its zones are not read (a zone the grant does not
+	// cover, or more than one poll reads), empty when they are;
+	// thermalDeniedAt holds a refusal until it is due again (thermal.go).
+	thermalZones    []string
+	thermalTypes    map[string]string
+	thermalListAt   time.Time
+	thermalListed   bool
+	thermalMissing  bool
+	thermalBlocked  string
+	thermalDeniedAt time.Time
 	wanProbeAt      time.Time
 	// wanInterval is zero in production, which means the fixed one-minute
 	// contract. Tests shorten it without exposing a rate-raising option.

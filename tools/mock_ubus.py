@@ -240,6 +240,51 @@ PROCSTAT_DEFAULT = {"mode": "present", "cores": 2, "busy": [0.12, 0.31],
                     "boot_id": True}
 procstat = copy.deepcopy(PROCSTAT_DEFAULT)
 
+# Thermal zones (Phase 32), laid out as the kernel does: thermal_zoneN in its
+# real directory /sys/devices/virtual/thermal beside cooling devices (the
+# /sys/class/thermal entries are only symlinks to it), temp in millidegrees
+# Celsius and type the zone's name (phase-32/refs/SOURCES.md). The shipped ACL
+# grants only the real directory, so the /sys/class alias is refused (status
+# 6) here as rpcd would. The WRT3200ACM this mock follows has one zone; its
+# temperature wanders a degree or two around `milli`. A zone may carry "id"
+# (its kernel number; default its position).
+#   mode: present | none (the directory lists no zone) | missing (no
+#   /sys/devices/virtual/thermal, status 4) | denied (an ACL from before
+#   Phase 32: rpcd refuses list and read with status 6, and session.access
+#   answers false) | garbage (temp is not a number) | invalid (the kernel's
+#   -274000 marker) | error (the driver fails the read: NO_DATA, status 5)
+THERMAL_DEFAULT = {"mode": "present", "zones": [{"type": "cpu-thermal", "milli": 54000}]}
+thermal = copy.deepcopy(THERMAL_DEFAULT)
+THERMAL_DIR = "/sys/devices/virtual/thermal"
+THERMAL_ALIAS = "/sys/class/thermal"
+
+
+THERMAL_GRANTED = re.compile(r"^/sys/devices/virtual/thermal(/thermal_zone(0|[1-9][0-9]?)/(temp|type))?$")
+
+
+def thermal_path_granted(path):
+    # The shipped ACL's thermal entries, exactly: the directory and the zones
+    # 0-99's temp and type. The /sys/class alias and zone 100+ are refused.
+    path = str(path)
+    if path == THERMAL_ALIAS or path.startswith(THERMAL_ALIAS + "/"):
+        return False
+    if not (path == THERMAL_DIR or path.startswith(THERMAL_DIR + "/")):
+        return True
+    return thermal["mode"] != "denied" and bool(THERMAL_GRANTED.match(path))
+
+
+def thermal_zone_ids():
+    return [z.get("id", i) for i, z in enumerate(thermal["zones"])]
+
+
+def thermal_zone_text(zone_id, part):
+    index = thermal_zone_ids().index(zone_id)
+    zone = thermal["zones"][index]
+    if part == "type":
+        return zone["type"] + "\n"
+    milli = zone["milli"] + int(1500 * math.sin(time.time() / 180.0 + index)) // 100 * 100
+    return "%d\n" % milli
+
 
 def proc_uptime():
     return int(time.time() - procstat["boot"])
@@ -715,6 +760,8 @@ def reset_fixture(sid):
         usteer["mode"] = "absent"
         procstat.clear()
         procstat.update(copy.deepcopy(PROCSTAT_DEFAULT))
+        thermal.clear()
+        thermal.update(copy.deepcopy(THERMAL_DEFAULT))
         distinct_bss["on"] = False
         distinct_bss["ids"].clear()
         for gate in held_calls.values():
@@ -1354,6 +1401,13 @@ def handle_one(req):
     if obj == "session" and meth == "access":
         target = (args.get("object"), args.get("function"))
         allowed = target not in acl_gaps and (target[0], "*") not in acl_gaps
+        if args.get("scope") == "file" and not thermal_path_granted(target[0]):
+            allowed = False
+        # The thermal grants are verb-specific: list on the directory, read on
+        # the zone files.
+        if args.get("scope") == "file" and str(target[0]).startswith(THERMAL_DIR):
+            if target[1] != ("list" if target[0] == THERMAL_DIR else "read"):
+                allowed = False
         return ok(rid, {"access": allowed})
     if obj == "session" and meth == "list":
         return ok(rid, {"ubus_rpc_session": sess, "timeout": 300, "expires": 300})
@@ -1385,6 +1439,24 @@ def handle_one(req):
                 if not procstat.get("boot_id", True):
                     return err(rid, 4)
                 return ok(rid, {"data": proc_boot_id() + "\n"})
+            if not thermal_path_granted(requested_path):
+                return err(rid, 6)
+            if requested_path.startswith(THERMAL_DIR + "/thermal_zone"):
+                mode = thermal["mode"]
+                zone, _, part = requested_path[len(THERMAL_DIR + "/thermal_zone"):].partition("/")
+                if (not zone.isdigit() or str(int(zone)) != zone or part not in ("temp", "type")
+                        or mode in ("none", "missing") or int(zone) not in thermal_zone_ids()):
+                    return err(rid, 4)
+                if part == "temp" and mode == "garbage":
+                    return ok(rid, {"data": "hot\n"})
+                if part == "temp" and mode == "invalid":
+                    return ok(rid, {"data": "-274000\n"})
+                if part == "temp" and mode == "error":
+                    return err(rid, 5)
+                status = thermal["zones"][thermal_zone_ids().index(int(zone))].get("status")
+                if part == "temp" and status:
+                    return err(rid, status)
+                return ok(rid, {"data": thermal_zone_text(int(zone), part)})
             if requested_path == DNSMASQ_RUNTIME_CONFIG:
                 return ok(rid, {"data": dnsmasq_runtime_config()})
             prefix, suffix = "/sys/class/net/", "/brport/isolated"
@@ -1427,6 +1499,17 @@ def handle_one(req):
                        if n not in dirty_configs]
             entries += [{"name": n, "type": "file", "size": 44}
                         for n in sorted(dirty_configs)]
+            return ok(rid, {"entries": entries})
+        if meth == "list" and not thermal_path_granted(args.get("path")):
+            return err(rid, 6)
+        if meth == "list" and args.get("path") == THERMAL_DIR:
+            mode = thermal["mode"]
+            if mode == "missing":
+                return err(rid, 4)
+            entries = [{"name": "cooling_device0", "type": "directory"}]
+            if mode != "none":
+                entries += [{"name": "thermal_zone%d" % i, "type": "directory"}
+                            for i in thermal_zone_ids()]
             return ok(rid, {"entries": entries})
         if meth == "list":
             return err(rid, 4)
@@ -1492,6 +1575,24 @@ def handle_one(req):
                 procstat["boot_id"] = args["boot_id"]
         return ok(rid, {"mode": procstat["mode"], "cores": procstat["cores"],
                         "uptime": proc_uptime()})
+    if obj == "__test" and meth == "set_thermal":
+        # mode as above; zones: [{"type", "milli"}]; defaults: back to start.
+        mode = args.get("mode", thermal["mode"])
+        if mode not in ("present", "none", "missing", "denied", "garbage", "invalid", "error"):
+            return err(rid, 2)
+        with lock:
+            if args.get("defaults"):
+                thermal.clear()
+                thermal.update(copy.deepcopy(THERMAL_DEFAULT))
+            thermal["mode"] = mode
+            zones = args.get("zones")
+            if isinstance(zones, list) and 1 <= len(zones) <= 40:
+                thermal["zones"] = [dict({"type": str(z.get("type", "thermal"))[:19],
+                                          "milli": int(z.get("milli", 50000))},
+                                         **({"id": int(z["id"])} if "id" in z else {}),
+                                         # status: this zone's temp read fails with this ubus status.
+                                         **({"status": int(z["status"])} if z.get("status") else {})) for z in zones]
+        return ok(rid, {"mode": thermal["mode"], "zones": thermal["zones"]})
     if obj == "__test" and meth == "hold":
         held_calls[(args.get("object"), args.get("method"))] = threading.Event()
         return ok(rid, {})

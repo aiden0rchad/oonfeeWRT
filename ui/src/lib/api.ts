@@ -248,6 +248,18 @@ export interface DeviceVitals {
   cpu_state?: CPUState
   /** Why there is no figure, for 'settling' and 'unavailable'. */
   cpu_reason?: string
+  /** The hottest valid thermal zone of this poll, in °C. Set only when
+   *  `temp_state` is 'measured'; never 0 for "no sensor". */
+  temp_c?: number | null
+  /** The zone's type name (for example "cpu-thermal") the figure came from. */
+  temp_sensor?: string
+  /** 'waiting' when the zones were listed on this poll and the first reading
+   *  follows on the next; 'unavailable' for no sensor, a refused or failed
+   *  read, or no usable value. Absent when this poll or controller did not
+   *  read temperature. */
+  temp_state?: TempState
+  /** Why there is no figure, for 'waiting' and 'unavailable'. */
+  temp_reason?: string
   /** `null` when the poll could not count associated stations: unknown, never
    *  0. A device with no wireless interfaces answers a known 0. */
   clients: number | null
@@ -265,6 +277,7 @@ export interface RadioClientCount {
 }
 
 export type CPUState = 'measured' | 'settling' | 'unavailable'
+export type TempState = 'measured' | 'waiting' | 'unavailable'
 
 /** One device's 24 h series for the Devices table. A device with no suitable
  *  series has `kind: null`, no values and a `reason` to show instead. */

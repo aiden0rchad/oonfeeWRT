@@ -43,6 +43,18 @@ const MemoryUse = "memory_use"
 // in percent. Evidence follows the memory rule exactly.
 const CPUUse = "cpu_use"
 
+// TemperatureHigh compares a device's stored five-minute temperature
+// (telemetry sys_temp_c, the hottest valid thermal zone) with a threshold in
+// °C. Evidence follows the memory rule exactly; a device with no sensor, a
+// refused read or no usable value stores nothing and stays unknown.
+const (
+	TemperatureHigh = "temperature_high"
+	// TemperatureMinC and TemperatureMaxC bound both a stored reading and a
+	// threshold: the collector keeps only zone readings in this range.
+	TemperatureMinC = -40
+	TemperatureMaxC = 150
+)
+
 // RoamRate counts the roams to or from one access point in the last hour of
 // its router log (RoamRateWindow), read from the retained association
 // history, against a threshold in roams. The hour must lie wholly inside one
@@ -161,6 +173,7 @@ var conditionClasses = map[string]struct{ category, urgency string }{
 	SpeedBelowPlan:   {CategoryInternet, UrgencyWarning},
 	MemoryUse:        {CategorySystem, UrgencyWarning},
 	CPUUse:           {CategorySystem, UrgencyWarning},
+	TemperatureHigh:  {CategorySystem, UrgencyWarning},
 	RoamRate:         {CategoryWiFi, UrgencyWarning},
 	ClientOffline:    {CategoryClient, UrgencyWarning},
 	PortFlapping:     {CategoryPort, UrgencyWarning},
@@ -275,6 +288,12 @@ func (c Config) Validate() error {
 			}
 			return errors.New("memory threshold must be greater than zero and below 100 percent")
 		}
+	case TemperatureHigh:
+		// A whole degree, above zero and below the top of the valid range,
+		// which no reading can exceed.
+		if c.Threshold < 1 || c.Threshold >= TemperatureMaxC || c.Threshold != math.Trunc(c.Threshold) {
+			return fmt.Errorf("temperature threshold must be a whole number of °C from 1 to %d", TemperatureMaxC-1)
+		}
 	case SpeedBelowPlan:
 		// A whole percentage, as the measured share is (speedtest.PlanPercent
 		// rounds it down), so the threshold and the value it is compared with
@@ -301,7 +320,7 @@ func (c Config) Validate() error {
 			return errors.New("port_ghost threshold must be zero")
 		}
 	default:
-		return errors.New("condition must be device_offline, client_offline, wan_latency, wan_loss, memory_use, cpu_use, roam_rate, speed_below_plan, port_flapping, port_degraded, or port_ghost")
+		return errors.New("condition must be device_offline, client_offline, wan_latency, wan_loss, memory_use, cpu_use, temperature_high, roam_rate, speed_below_plan, port_flapping, port_degraded, or port_ghost")
 	}
 	return nil
 }
@@ -1603,7 +1622,8 @@ func evaluate(s *PersistentState, r *RuleRecord, e Evidence, now int64) {
 	percentOnly := r.Condition == "wan_loss" || r.Condition == MemoryUse || r.Condition == CPUUse
 	offline := r.Condition == "device_offline" || r.Condition == ClientOffline
 	counted := r.Condition == SpeedBelowPlan || r.Condition == RoamRate || portCondition(r.Condition)
-	if offline && e.Value != 0 && e.Value != 1 || (percentOnly || counted) && (e.Value < 0 || percentOnly && e.Value > 100) {
+	if offline && e.Value != 0 && e.Value != 1 || (percentOnly || counted) && (e.Value < 0 || percentOnly && e.Value > 100) ||
+		r.Condition == TemperatureHigh && (e.Value < TemperatureMinC || e.Value > TemperatureMaxC) {
 		e.Known, e.Reason = false, "The observed value is outside the condition's valid range"
 	}
 	gap := e.MaxGap

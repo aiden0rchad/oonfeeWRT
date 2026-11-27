@@ -12,6 +12,7 @@ import (
 
 	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
 	"github.com/aiden0rchad/oonfeewrt/internal/capability"
+	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 	"github.com/aiden0rchad/oonfeewrt/internal/speedtest"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
 	"github.com/aiden0rchad/oonfeewrt/internal/telemetry"
@@ -363,8 +364,9 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 		_, gateway = s.dashboardGatewayTopology(ctx, devices, now)
 		wan = s.dashboardWANTelemetry(ctx, gateway, now)
 	}
-	memory, memoryErr := s.shareReadings(ctx, rules, alerts.MemoryUse, telemetry.KindMemPct, now)
-	cpu, cpuErr := s.shareReadings(ctx, rules, alerts.CPUUse, telemetry.KindCPUPct, now)
+	memory, memoryErr := s.shareReadings(ctx, rules, alerts.MemoryUse, telemetry.KindMemPct, 0, 100, now)
+	cpu, cpuErr := s.shareReadings(ctx, rules, alerts.CPUUse, telemetry.KindCPUPct, 0, 100, now)
+	temp, tempErr := s.shareReadings(ctx, rules, alerts.TemperatureHigh, telemetry.KindTempC, alerts.TemperatureMinC, alerts.TemperatureMaxC, now)
 	roams, roamErr := s.roamRates(ctx, rules)
 	var speed *alerts.Evidence
 	names := s.clientNames(ctx, followed)
@@ -475,6 +477,50 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 			// Exactly the memory rule's evidence (above).
 			evidence.Known, evidence.Value, evidence.ObservedAt = true, reading.value, reading.asOf/1000
 			evidence.MaxGap, evidence.MaxAge = 300, int64(dashboardWANFreshness/time.Second)
+		case alerts.TemperatureHigh:
+			if tempErr != nil {
+				evidence.Reason = "Stored temperature readings could not be read; existing incidents are not resolved"
+				break
+			}
+			// A stored bucket can become complete after the device stopped
+			// giving a temperature, or while a newly listed zone is unread.
+			// While polling is paused, or the newest poll has no measured
+			// temperature, that bucket opens and resolves nothing.
+			if device.Paused() {
+				evidence.Reason = "Polling of this device is paused, so there is no current temperature; existing incidents are not resolved"
+				break
+			}
+			// Only a current measured poll lets a bucket count. With none since
+			// the controller started (a restart, or a first poll that failed),
+			// or none in the last ten minutes, the rule is unknown.
+			if s.Fleet == nil {
+				evidence.Reason = "Polling is not active, so there is no current temperature; existing incidents are not resolved"
+				break
+			}
+			v, ok := s.Fleet.Vitals(device.ID)
+			gap := ""
+			switch {
+			case !ok:
+				gap = "No poll since the controller started has given a temperature yet"
+			case now.Sub(v.At) > 10*time.Minute:
+				gap = "The device's last temperature is more than ten minutes old"
+			case v.Temp.State != collector.TempMeasured:
+				gap = "The newest poll has no temperature (" + v.Temp.Reason + ")"
+			}
+			if gap != "" {
+				evidence.Reason = gap + "; existing incidents are not resolved"
+				break
+			}
+			reading, ok := temp[device.ID]
+			if !ok {
+				// No sensor, a refused read, or no usable value: nothing is
+				// stored, so the rule is unknown, never resolved by a 0 °C.
+				evidence.Reason = "No fresh, valid five-minute temperature is stored for this device (it may have no sensor, or the router may not allow the read); existing incidents are not resolved"
+				break
+			}
+			// Exactly the memory rule's evidence (above).
+			evidence.Known, evidence.Value, evidence.ObservedAt = true, reading.value, reading.asOf/1000
+			evidence.MaxGap, evidence.MaxAge = 300, int64(dashboardWANFreshness/time.Second)
 		case alerts.RoamRate:
 			evidence.Reason, evidence.Known, evidence.Value, evidence.ObservedAt = roamRateEvidence(roams, roamErr, device.ID, byID)
 			// The router log is read about once a minute. A log read more
@@ -550,13 +596,14 @@ type shareReading struct {
 }
 
 // shareReadings is the newest complete five-minute bucket of a device-wide
-// percentage (sys_mem_pct for memory_use, sys_cpu_pct for cpu_use) for each
-// device a rule of that condition targets, ended at most
-// dashboardWANFreshness ago (the WAN rule). The newest bucket is chosen
-// first and only then checked: when it holds no samples or no valid share,
-// the device is absent rather than answered by an older bucket, and absence
-// leaves its rules unknown. One store query serves every rule of the condition.
-func (s *Server) shareReadings(ctx context.Context, rules []alerts.RuleRecord, condition string, kind telemetry.Kind, now time.Time) (map[int64]shareReading, error) {
+// gauge (sys_mem_pct for memory_use, sys_cpu_pct for cpu_use, sys_temp_c for
+// temperature_high) for each device a rule of that condition targets, ended
+// at most dashboardWANFreshness ago (the WAN rule). The newest bucket is
+// chosen first and only then checked: when it holds no samples or a value
+// outside [lo, hi], the device is absent rather than answered by an older
+// bucket, and absence leaves its rules unknown. One store query serves every
+// rule of the condition.
+func (s *Server) shareReadings(ctx context.Context, rules []alerts.RuleRecord, condition string, kind telemetry.Kind, lo, hi float64, now time.Time) (map[int64]shareReading, error) {
 	var ids []int64
 	for _, rule := range rules {
 		if rule.Condition == condition && !slices.Contains(ids, rule.DeviceID) {
@@ -592,7 +639,7 @@ func (s *Server) shareReadings(ctx context.Context, rules []alerts.RuleRecord, c
 		}
 	}
 	for id, row := range newest {
-		if row.Cnt <= 0 || math.IsNaN(row.Avg) || math.IsInf(row.Avg, 0) || row.Avg < 0 || row.Avg > 100 {
+		if row.Cnt <= 0 || math.IsNaN(row.Avg) || math.IsInf(row.Avg, 0) || row.Avg < lo || row.Avg > hi {
 			continue
 		}
 		out[id] = shareReading{value: row.Avg, asOf: row.TS + bucketMS}

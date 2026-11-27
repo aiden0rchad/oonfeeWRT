@@ -1,6 +1,6 @@
 import type { StatusTone } from '../components/ui'
 
-export type AlertCondition = 'device_offline' | 'wan_latency' | 'wan_loss' | 'memory_use' | 'cpu_use' | 'roam_rate' | 'speed_below_plan' | 'client_offline'
+export type AlertCondition = 'device_offline' | 'wan_latency' | 'wan_loss' | 'memory_use' | 'cpu_use' | 'temperature_high' | 'roam_rate' | 'speed_below_plan' | 'client_offline'
   | 'port_flapping' | 'port_degraded' | 'port_ghost'
 /** The conditions judged on a switch's ports (Phase 29): their device must have the switch function. */
 export const PORT_CONDITIONS: readonly AlertCondition[] = ['port_flapping', 'port_degraded', 'port_ghost']
@@ -96,13 +96,13 @@ export function urgencyRank(value: string): number {
 
 /** The urgency a new rule starts with for each condition: what a rule stored before urgency existed migrated to. */
 export const DEFAULT_URGENCY: Record<AlertCondition, AlertUrgency> = {
-  device_offline: 'critical', wan_latency: 'warning', wan_loss: 'warning', memory_use: 'warning', cpu_use: 'warning', roam_rate: 'warning', speed_below_plan: 'warning',
+  device_offline: 'critical', wan_latency: 'warning', wan_loss: 'warning', memory_use: 'warning', cpu_use: 'warning', temperature_high: 'warning', roam_rate: 'warning', speed_below_plan: 'warning',
   client_offline: 'warning', port_flapping: 'warning', port_degraded: 'warning', port_ghost: 'warning',
 }
 
 /** The category the server files each condition under; shown in a new rule's form before it is saved. */
 export const CATEGORY_OF: Record<AlertCondition, AlertCategory> = {
-  device_offline: 'device', wan_latency: 'internet', wan_loss: 'internet', memory_use: 'system', cpu_use: 'system', roam_rate: 'wifi', speed_below_plan: 'internet',
+  device_offline: 'device', wan_latency: 'internet', wan_loss: 'internet', memory_use: 'system', cpu_use: 'system', temperature_high: 'system', roam_rate: 'wifi', speed_below_plan: 'internet',
   client_offline: 'client', port_flapping: 'port', port_degraded: 'port', port_ghost: 'port',
 }
 

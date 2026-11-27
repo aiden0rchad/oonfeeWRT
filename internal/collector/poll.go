@@ -62,6 +62,10 @@ type call struct {
 	// cpuStat marks the /proc/stat read (cpustat.go). A failure is still a
 	// degradation, and it also tells the CPU reading why it is unavailable.
 	cpuStat bool
+	// thermal marks a temperature call (thermal.go): the zone list, or one
+	// zone's temp or type, with thermalZone naming the zone.
+	thermal     string
+	thermalZone string
 	// ports marks a switch-port read (switchports.go): which part of
 	// SwitchPortsRead its outcome belongs to.
 	ports string
@@ -159,6 +163,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 	} else {
 		snap.CPU = CPUReading{State: CPUUnavailable, Reason: held}
 	}
+	calls = p.takeThermal(target, &snap, calls)
 	steeringDue := target.Steering && p.takeSteering()
 	if target.DSAPorts || target.SwconfigPorts {
 		calls = p.switchPortCalls(target, calls, p.takeSwitchPorts())
@@ -211,6 +216,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 	}
 	if err != nil {
 		snap.Err = err
+		p.thermalUnanswered(&snap)
 		return snap
 	}
 	if len(results) != len(calls) {
@@ -219,6 +225,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 		// object's data under another's name.
 		snap.Err = fmt.Errorf("collector: device returned %d results for %d calls",
 			len(results), len(calls))
+		p.thermalUnanswered(&snap)
 		return snap
 	}
 	var completedWait time.Duration
@@ -249,6 +256,9 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 			if spec.cpuStat {
 				p.cpuReadFailed(&snap, res.Status, cause, ubus.IsPermanent(res.Err))
 			}
+			if spec.thermal != "" && p.thermalFailed(&snap, spec, res.Status, cause, ubus.IsPermanent(res.Err)) {
+				continue
+			}
 			snap.topologyFailed(spec.topologySource, cause)
 			snap.portsFailed(spec.ports, cause, res.Err.Error())
 			d := Degradation{
@@ -273,6 +283,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 			if spec.cpuStat {
 				snap.CPU = CPUReading{State: CPUUnavailable, Reason: cpuUnavailableReason(0, CauseDecode)}
 			}
+			snap.thermalDecodeFailed(spec)
 			snap.topologyFailed(spec.topologySource, CauseDecode)
 			snap.portsFailed(spec.ports, CauseDecode, fmt.Sprintf("decode: %v", err))
 			d := Degradation{
@@ -305,6 +316,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 		}
 	}
 	p.settleCPU(&snap)
+	p.settleThermal(&snap)
 	p.settleSwitchPorts(&snap)
 	if steeringDue {
 		p.readSteering(ctx, c, &snap)

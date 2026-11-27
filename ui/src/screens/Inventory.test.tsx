@@ -25,13 +25,15 @@ const gateway: Device = {
   id: 1, mac: '02:00:00:00:00:01', name: 'Office gateway', host: '192.0.2.1', role: 'gateway',
   functions: ['gateway', 'ap', 'switch'], adopted: true, adopted_at: 1, class: null,
   firmware: 'OpenWrt 24.10.2', last_seen: 1, poll_state: 'ready', status: 'online',
-  vitals: { as_of: Math.floor(Date.now() / 1000), uptime_s: 3_560_400, load1: 0.42, mem_pct: 38, cpu_pct: 12, cpu_state: 'measured', clients: 3 },
+  vitals: { as_of: Math.floor(Date.now() / 1000), uptime_s: 3_560_400, load1: 0.42, mem_pct: 38, cpu_pct: 12, cpu_state: 'measured',
+    temp_c: 54, temp_sensor: 'cpu-thermal', temp_state: 'measured', clients: 3 },
 }
 const accessPoint: Device = {
   ...gateway, id: 2, mac: '02:00:00:00:00:02', name: 'Studio access point', host: '192.0.2.2',
   functions: ['ap'], role: 'ap', management_mode: 'monitor_only', status: 'offline', firmware: '', last_seen: null,
   vitals: { as_of: Math.floor(Date.now() / 1000) - 3 * 3600, uptime_s: 100, load1: 1.5, mem_pct: null, clients: 0,
-    cpu_state: 'unavailable', cpu_reason: 'the router’s access list does not let the controller read /proc/stat' },
+    cpu_state: 'unavailable', cpu_reason: 'the router’s access list does not let the controller read /proc/stat',
+    temp_state: 'unavailable', temp_reason: 'the router’s access list does not let the controller read its thermal zones' },
 }
 const pendingSwitch: Device = {
   ...gateway, id: 3, mac: '02:00:00:00:00:03', name: 'Hall switch', host: '192.0.2.3',
@@ -129,6 +131,7 @@ describe('Device inventory table', () => {
     expect(online.queryByText('0.42')).toBeNull()
     expect(online.getByText('38%')).toBeTruthy() // memory
     expect(online.getByText('41 d 5 h')).toBeTruthy() // uptime
+    expect(online.getByText('54 °C')).toBeTruthy() // temperature, whole degrees (testing-library folds the no-break space)
     // The access point reported no memory and is not online: its numbers are old and say so.
     const offline = within(row('Studio access point'))
     expect(offline.getByRole('button', { name: 'Unknown: the device did not report its memory total' })).toBeTruthy()
@@ -137,12 +140,15 @@ describe('Device inventory table', () => {
     expect(offline.getByRole('button', { name: 'unavailable: the router’s access list does not let the controller read /proc/stat' })).toBeTruthy()
     expect(offline.getByText('load 1.50')).toBeTruthy()
     expect(offline.queryByText('0%')).toBeNull()
+    // A refused thermal read is the same: "unavailable" with its reason, never 0 °C.
+    expect(offline.getByRole('button', { name: 'unavailable: the router’s access list does not let the controller read its thermal zones' })).toBeTruthy()
+    expect(offline.queryByText(/0\s°C/)).toBeNull()
     // Never polled since the controller started, and an older server that sends no vitals at all.
     const never = within(row('Hall switch'))
-    expect(never.getAllByRole('button', { name: 'Unknown: this device has not been polled successfully since the controller started' })).toHaveLength(4)
+    expect(never.getAllByRole('button', { name: 'Unknown: this device has not been polled successfully since the controller started' })).toHaveLength(5)
     // Clients by band is opt-in from Columns, so the older server's row gives the reason once per default vital.
     const older = within(row('Old server device'))
-    expect(older.getAllByRole('button', { name: 'Unknown: this controller version does not report device vitals' })).toHaveLength(4)
+    expect(older.getAllByRole('button', { name: 'Unknown: this controller version does not report device vitals' })).toHaveLength(5)
     expect(never.queryByText('0')).toBeNull()
     expect(older.queryByText('0')).toBeNull()
   })

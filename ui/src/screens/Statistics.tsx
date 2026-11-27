@@ -5,7 +5,7 @@ import { Button, DetailsPopover } from '../components/ui'
 import { Age, Quantity } from '../components/Quantity'
 import { RangeControl, useRangeParam } from '../components/RangeControl'
 import type { RangeOption } from '../components/RangeControl'
-import { axisPercent, dbm, decimal, latency, loadAverage, percent, rateFromBytes, volume } from '../lib/format'
+import { axisPercent, dbm, decimal, latency, loadAverage, percent, rateFromBytes, temperature, volume } from '../lib/format'
 import { NARROW_QUERY, useMedia } from '../lib/media'
 import { api } from '../lib/api'
 import type { Dashboard, Device, Point, Series } from '../lib/api'
@@ -99,6 +99,14 @@ const presentations: Record<string, MetricPresentation> = {
     label: 'CPU in use',
     note: 'Busy over total time across all cores, from the change between two /proc/stat readings. A poll right after a restart, a counter reset or a gap adds no point.',
     ...share,
+  },
+  sys_temp_c: {
+    label: 'Temperature',
+    note: 'The hottest valid thermal zone the device reports at each poll, in degrees Celsius. A poll with no sensor, a refused read or no valid zone adds no point.',
+    format: (value) => temperature(value),
+    bounds: [-40, 150],
+    minSpan: 2,
+    floor: 'break',
   },
   sys_mem_pct: {
     label: 'Memory in use',
@@ -445,9 +453,21 @@ export function Statistics() {
             )
           })
         )}
+        {selectedDeviceID != null && catalogState?.deviceID === selectedDeviceID && !catalogError && !catalog.sys_temp_c?.includes('') && (
+          <p className="statistics-empty">{temperatureStatus(selectedDevice)}</p>
+        )}
       </section>
     </div>
   )
+}
+
+/** Why the selected device has no stored temperature series, from its last poll. Never a 0 °C. */
+function temperatureStatus(device: Device | null): string {
+  const v = device?.vitals
+  if (v?.temp_state === 'unavailable') return `Temperature: none stored. The latest poll says: ${v.temp_reason || 'the router gave no usable temperature'}.`
+  if (v?.temp_state === 'waiting') return 'Temperature: none stored yet. The thermal zones were just listed; the first reading follows on the next poll.'
+  if (v?.temp_state === 'measured') return 'Temperature: none stored yet. The first five-minute bucket appears once it closes.'
+  return 'Temperature: none stored, and the latest poll did not read one.'
 }
 
 function buildWANQueries(dashboard: Dashboard | null): SeriesQuery[] {
@@ -484,6 +504,7 @@ function buildDeviceQueries(
   const queries: SeriesQuery[] = []
   const has = (kind: string, key: string) => catalog[kind]?.includes(key) ?? false
   if (has('sys_cpu_pct', '')) queries.push({ ...query(`device:${deviceID}:cpu`, deviceID, 'sys_cpu_pct', ''), group: 'system' })
+  if (has('sys_temp_c', '')) queries.push({ ...query(`device:${deviceID}:temp`, deviceID, 'sys_temp_c', ''), group: 'system' })
   if (has('sys_load1', '')) queries.push({ ...query(`device:${deviceID}:load`, deviceID, 'sys_load1', ''), group: 'system' })
   const memoryKind = has('sys_mem_pct', '') ? 'sys_mem_pct' : has('sys_mem_used', '') ? 'sys_mem_used' : ''
   if (memoryKind) queries.push({ ...query(`device:${deviceID}:memory`, deviceID, memoryKind, ''), group: 'system' })

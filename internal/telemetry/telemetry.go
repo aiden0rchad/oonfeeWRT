@@ -40,7 +40,10 @@ const (
 	// percent. Recorded only for a poll whose reading was compared with the
 	// previous poll's (collector.CPUReading): the first reading, and the
 	// first after a restart, a counter reset or a gap, record nothing.
-	KindCPUPct    Kind = "sys_cpu_pct"
+	KindCPUPct Kind = "sys_cpu_pct"
+	// Device temperature in °C: the hottest valid thermal zone of a poll
+	// (collector.TempReading). A poll without a usable reading records nothing.
+	KindTempC     Kind = "sys_temp_c"
 	KindIfaceRx   Kind = "iface_rx_bps"   // bytes/sec, keyed by interface
 	KindIfaceTx   Kind = "iface_tx_bps"   // bytes/sec, keyed by interface
 	KindAPClients Kind = "ap_clients"     // associated stations, keyed by interface

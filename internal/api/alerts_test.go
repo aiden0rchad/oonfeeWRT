@@ -323,3 +323,59 @@ func TestAlertCPUEvidenceReadsOnlyTheCPUSeries(t *testing.T) {
 		t.Fatalf("memory rule read the CPU series: %+v", e)
 	}
 }
+
+// A stored temperature bucket is evidence only while the device still gives a
+// temperature: when the newest poll has none, or polling is paused, the rule
+// is unknown, so a bucket completed after the sensor went away can neither
+// open nor resolve an incident.
+func TestAlertTemperatureEvidenceIgnoresABucketOnceTheReadingIsGone(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	now := time.Now()
+	recent := now.Unix()
+	device := h.seedDevice("temp-fixture", true, &recent)
+	rules := []alerts.RuleRecord{{Rule: alerts.Rule{Config: alerts.Config{DeviceID: device.ID, Condition: alerts.TemperatureHigh}, ID: 1}, TargetIdentity: device.MAC}}
+	current := now.Truncate(telemetry.DefaultWindow)
+	if err := h.db.WriteRollups(ctx, []store.RollupRow{{DeviceID: device.ID, Kind: string(telemetry.KindTempC),
+		TS: current.Add(-telemetry.DefaultWindow).Unix(), Avg: 86, Min: 85, Max: 87, Cnt: 5}}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() alerts.Evidence {
+		t.Helper()
+		evidence, err := h.srv.alertEvidence(ctx, rules, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return evidence[1]
+	}
+	h.fleet.setVitals(device.ID, DeviceVitals{At: now, Temp: collector.TempReading{State: collector.TempMeasured, MilliC: 86000}})
+	if e := read(); !e.Known || e.Value != 86 {
+		t.Fatalf("measured device with a fresh bucket: %+v", e)
+	}
+	h.fleet.setVitals(device.ID, DeviceVitals{At: now, Temp: collector.TempReading{State: collector.TempUnavailable, Reason: "the sensor driver returned an error"}})
+	if e := read(); e.Known || !strings.Contains(e.Reason, "newest poll has no temperature") {
+		t.Fatalf("bucket after the reading went unavailable: %+v", e)
+	}
+	h.fleet.setVitals(device.ID, DeviceVitals{At: now, Temp: collector.TempReading{State: collector.TempWaiting, Reason: "the router's thermal zones were listed on this poll"}})
+	if e := read(); e.Known || !strings.Contains(e.Reason, "newest poll has no temperature") {
+		t.Fatalf("bucket while a relisted zone is still unread: %+v", e)
+	}
+	h.fleet.mu.Lock()
+	delete(h.fleet.vitals, device.ID) // a restarted controller: no poll yet
+	h.fleet.mu.Unlock()
+	if e := read(); e.Known || !strings.Contains(e.Reason, "since the controller started") {
+		t.Fatalf("bucket with no live poll since a restart: %+v", e)
+	}
+	h.fleet.setVitals(device.ID, DeviceVitals{At: now.Add(-11 * time.Minute), Temp: collector.TempReading{State: collector.TempMeasured, MilliC: 86000}})
+	if e := read(); e.Known || !strings.Contains(e.Reason, "more than ten minutes old") {
+		t.Fatalf("bucket with only an old measured poll: %+v", e)
+	}
+	h.fleet.setVitals(device.ID, DeviceVitals{At: now, Temp: collector.TempReading{State: collector.TempMeasured, MilliC: 86000}})
+	paused := now.Unix()
+	if _, err := h.db.SetDevicePaused(ctx, device.ID, &paused); err != nil {
+		t.Fatal(err)
+	}
+	if e := read(); e.Known || !strings.Contains(e.Reason, "paused") {
+		t.Fatalf("bucket while paused: %+v", e)
+	}
+}

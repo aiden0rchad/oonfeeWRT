@@ -486,6 +486,23 @@ current poll interval — with a control to loosen it.
 > also carries a long per-interrupt line the mock omits.
 > `internal/collector/cpucost.go` keeps the measured constants and says so.
 >
+> **Phase 32 adds the temperature read to the same batch.** Each full poll
+> reads every thermal zone's `temp` through rpcd `file.read`, and every few
+> polls lists `/sys/devices/virtual/thermal` (`file.list`) and re-reads the
+> zones' `type`. All of it rides the poll's batch: still one request per poll,
+> with the same 48 KiB split caveat as above (a board with many zones adds
+> one read per zone; above 32 zones nothing is read and the temperature is
+> unavailable). A device with no
+> thermal zone is asked only the list; a device whose access predates the
+> grant is asked nothing. On the
+> mock router (two zones, 300 polls per side, three rounds, an Apple-silicon
+> laptop, 2026-11-26, re-run after the read moved to
+> `/sys/devices/virtual/thermal`) the steady-state zone reads added 326
+> request bytes and 136 response bytes per poll, and the median round trip
+> moved by −22 to +30 µs between rounds, which is noise. That is the mock's Python cost, not a
+> router's: it says nothing about rpcd or a sensor driver that sleeps on a
+> bus read inside `temp_show`, and has not been measured on hardware.
+>
 > **Packages we installed.** Empty, and reported rather than omitted: "the
 > controller installs no packages" is the claim ARCHITECTURE §0 makes, and a
 > field that only appears once it is non-empty cannot be used to check it.
