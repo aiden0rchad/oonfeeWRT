@@ -94,6 +94,8 @@ var recoveryBounds = []recoveryBound{
 	{"uplinks", "uplinks", "", bytesOf("id", "device_id", "wlan_id", "band", "enabled"), recoveryMaxUplinks, recoveryMaxStateBytes, recoveryMaxRowBytes},
 	{"device overrides", "device_overrides", "", bytesOf("device_id", "path", "value_json"), recoveryMaxOverrides, recoveryMaxStateBytes, recoveryMaxRowBytes},
 	{"owned sections", "owned_sections", "", bytesOf("device_id", "config", "section", "rendered_hash", "rendered_hash_enc", "applied_at"), recoveryMaxOwnedSections, recoveryMaxStateBytes, recoveryMaxRowBytes},
+	// One rack per site (Phase 39): its JSON is at most 64 KiB by the table's CHECK, its geometry is checked below.
+	{"rack drawing", "rack_layouts", "", bytesOf("site_uuid", "layout_json", "revision", "changed_at", "changed_by"), 1, 65536 + recoveryMaxAdminRowBytes, 65536 + recoveryMaxAdminRowBytes},
 }
 
 // bytesOf is used only with compile-time column names above.
@@ -194,6 +196,19 @@ func (db *DB) InspectRecovery(ctx context.Context,
 	}
 	if err := validateRecoveryPolicySetMembers(ctx, tx); err != nil {
 		return counts, err
+	}
+	// A restored rack must meet the rules a save does, so the drawing never gets geometry the routes would refuse,
+	// and its one row must belong to this site: an orphan row would escape that check and a later save would add a
+	// second row.
+	var orphans int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM rack_layouts WHERE site_uuid NOT IN (SELECT uuid FROM site)`).Scan(&orphans); err != nil {
+		return counts, recoveryQueryError(ctx, "read rack drawing failed")
+	}
+	if orphans != 0 {
+		return counts, errors.New("stored rack drawing belongs to no site")
+	}
+	if _, err := rackLayoutOn(ctx, tx); err != nil {
+		return counts, errors.New("stored rack drawing failed validation")
 	}
 	if err := validateRecoveryClientObservations(ctx, tx, time.Now()); err != nil {
 		return counts, err

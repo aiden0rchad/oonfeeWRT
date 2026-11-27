@@ -364,6 +364,68 @@ A stale pin can hide a real change: if a device is moved and the routers can
 report the new place, the screen shows the dispute; if they cannot, the pin
 keeps drawing the old place. Review pins after recabling.
 
+## Draw the rack
+
+**Rack** in the topology toolbar shows the site's physical rack: the devices in
+it, by slot, and the current map's links between them. The controller cannot
+detect where a device sits, so every position and height is typed in by an
+operator, and the drawing says so: the heading line names who last saved the
+rack and when, each slot shows its span with the word "entered", and the legend
+calls a slot "position and height entered by an operator, not detected".
+**Slots as entered** under the drawing lists the same slots as text, with full
+names; selecting one opens the device's panel, as on the map. Everyone on the
+site sees the same rack, also when the map has no device left. The rack is read
+again with the map and on **Refresh**; an open form keeps what was typed.
+
+- **Links keep their confidence.** A link between two devices in the rack is
+  drawn in the cable channel to the right of the rack with the map's line
+  style: solid for measured, dashed for inferred, dotted (with an amber port
+  name) for ambiguous, dash-dot for a pin, amber for a disputed pin. The lines
+  are schematic: they show which devices are linked, not where a cable runs
+  (the note above the drawing says so). The port name sits above its line at
+  the parent device, or `?` when the link names no port; a name too long for
+  the room is shortened there and given in full in the lists. A device with more
+  links than its height can label has its port names in the lists only.
+  Opening a link, in the drawing or in **Links in the rack**, opens the same
+  link panel as the map, with its evidence; **Previous** and **Next** follow
+  the rack's lists, and closing the panel returns to the row it was opened from.
+- **Links leaving the rack** (to an adopted device outside it, or the internet)
+  are listed under the drawing, with their confidence, and not drawn. Links to
+  clients, and to an address the controller could not tie to one device, stay
+  on the map and in the table.
+- **A device that is no longer adopted** keeps its slot, hatched, with the name
+  it had when the rack was last saved (at most 64 characters) and "no longer
+  adopted", and no links: the map no longer has the device. The same holds for
+  a device the map still shows only because a pin names it. Its slot can be
+  moved or removed in the editor, but while the device is not adopted a removed
+  slot cannot be added back, and no slot can be added for it.
+- **Current map only.** The rack is drawn on the current map; **History** is
+  unavailable while it is shown.
+
+To enter or change the rack, an Operator, Admin or Owner selects **Enter a
+rack** or **Edit rack**, types the rack's name and height in U, and adds each
+device with its lowest U (U1 is the bottom) and its slot height in U. A new row
+starts with both numbers blank: nothing is filled in for you. The form refuses,
+before anything is sent, a slot that overlaps another, one that goes past the
+top of the rack or below U1, and a device in two slots; the problem is written
+under the row it is about, beside the fields it concerns, and the drawing
+outlines the slots in question in amber while the form is open; a link that
+touches such a slot, or a slot whose numbers are not yet complete or that lies
+past the top, is listed under **Links in the rack** but not drawn until the
+problem is fixed. While a problem is shown, **Save rack** is unavailable and
+**Review problems** moves to the first field with one. The
+controller applies the same rules, and refuses a rack name sent as text it would
+have to rewrite. **Save rack** changes the drawing for everyone; the form is
+locked until the controller answers. If the answer is lost (including a gateway
+timeout), the rack is read again, and the newest rack known decides what the
+form says: saved, not saved, or replaced by someone else's.
+If someone else saved the rack
+after the form was opened, nothing is saved and the form and drawing keep what
+was typed: **Cancel** shows their rack, and saving again replaces it. **Remove
+rack…** asks first. Every save and removal is an audit event
+(`topology_rack.save`, `topology_rack.remove`) naming the account and the rack
+before and after. Nothing is sent to a router.
+
 ## WireGuard tunnels
 
 On the current map, each WireGuard peer of a router whose read is current is a
@@ -483,6 +545,8 @@ each source answers a different question and must still be fresh.
 | Uplink port says `pppoe-wan` while the network says `wan` | Topology displays the proved kernel counter device and evidence retains the logical OpenWrt interface | Treat them as one mapped uplink and use `pppoe-wan` when checking runtime counters |
 | "A pin disagrees with what the routers report" | An operator pinned the node to one parent or port and a router currently reports it on another | Open the pinned link, compare the connection listed under **Routers report** with the cabling, then remove the pin or correct the cabling; the pin stays drawn as stated until then |
 | Your arrangement move "was not saved" | Someone else saved the shared layout after your map was read | Their layout is now shown; make the move again on top of it |
+| A rack slot says "no longer adopted" | The device was removed from the controller after the rack was saved | If it has left the rack, remove its slot in the editor; if it is still there, adopt it again and, while its slot is kept, the slot draws it as adopted |
+| A device in the rack has no link drawn | The map has no current link between it and another device in the rack; its links leave the rack or go to clients | Read **Links leaving the rack** and the map; the rack draws only what the map has |
 
 ## Related guides
 

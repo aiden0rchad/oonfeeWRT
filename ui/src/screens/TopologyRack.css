@@ -1,0 +1,125 @@
+/* The physical rack drawing (Phase 39). Slots are what an operator typed in: a plain box with its span and the word
+ * "entered", never a state colour. Links reuse the map's .topology-link line styles, so a confidence reads the same
+ * on both. */
+
+.rack { display: grid; gap: var(--space-3); min-width: 0; }
+.rack h2 { margin: 0; font-size: var(--text-md); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.rack h3 { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.rack p { margin: 0; }
+.rack-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+.rack-title { display: grid; gap: var(--space-1); min-width: 0; }
+.rack-size { color: var(--text-secondary); font-weight: var(--weight-regular); }
+.rack-provenance { display: flex; align-items: baseline; gap: var(--space-2); color: var(--text-secondary); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.rack-entered-mark, .rack-swatch {
+  flex: none; display: inline-block; width: 14px; height: 10px; border: 1px solid var(--border-strong); border-radius: 2px; background: var(--surface-1);
+}
+.rack-swatch[data-removed='true'] {
+  background: repeating-linear-gradient(45deg, var(--surface-1) 0 3px, var(--border-strong) 3px 4px);
+}
+.rack-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.rack-message { padding: var(--space-2) var(--space-3); border-radius: var(--radius-2); background: var(--surface-1); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.rack-message-alert { border-left: 3px solid var(--warning); }
+.rack-empty {
+  display: grid; gap: var(--space-2); max-width: 60ch; padding: var(--space-5); border: 1px dashed var(--border-strong); border-radius: var(--radius-2);
+  color: var(--text-secondary); font-size: var(--text-sm);
+}
+.rack-empty strong { color: var(--text-primary); }
+
+/* ---- drawing ---- */
+
+.rack-drawing-wrap { display: grid; gap: var(--space-3); min-width: 0; }
+.rack-draft-note, .rack-schematic-note { color: var(--text-secondary); font-size: var(--text-xs); margin: 0; }
+.rack-figure { display: grid; gap: var(--space-2); margin: 0; min-width: 0; }
+.rack-svg { display: block; max-width: 100%; height: auto; overflow: visible; }
+.rack-frame { fill: var(--surface-0); stroke: var(--border-strong); stroke-width: 1.5; }
+.rack-u-line { stroke: var(--border); stroke-width: 1; }
+.rack-u-number { fill: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.rack-slot-box { fill: var(--surface-1); stroke: var(--border-strong); stroke-width: 1; }
+.rack-slot:not([data-removed]) { cursor: pointer; }
+.rack-slot:not([data-removed]):hover .rack-slot-box { stroke: var(--accent); }
+.rack-slot-name { fill: var(--text-primary); font-size: 12px; font-weight: 500; }
+.rack-slot-span { fill: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.rack-slot[data-removed='true'] .rack-slot-box { fill: var(--surface-0); stroke-dasharray: none; }
+/* The hatch is a neutral texture at 3:1 or more; the name keeps a clear band of the slot's own fill behind it. */
+.rack-slot[data-removed='true'] .rack-slot-name, .rack-slot[data-removed='true'] .rack-slot-span {
+  paint-order: stroke; stroke: var(--surface-0); stroke-width: 5px; stroke-linejoin: round;
+}
+.rack-slot[data-removed='true'] .rack-slot-name { fill: var(--text-secondary); font-style: italic; font-weight: 400; }
+.rack-hatch-line { stroke: var(--text-muted); stroke-width: 1.5; }
+.rack-slot-hatch { pointer-events: none; }
+.rack-slot[data-problem='true'] .rack-slot-box { stroke: var(--warning); stroke-width: 2; }
+.rack-port {
+  fill: var(--text-secondary); font-size: 12px; paint-order: stroke; stroke: var(--surface-0); stroke-width: 3px; stroke-linejoin: round;
+  pointer-events: none;
+}
+.rack-link[data-confidence='ambiguous'] .rack-port { fill: var(--warning); font-weight: 600; }
+.rack-link[data-confidence='pinned'] .rack-port { font-style: italic; }
+.rack-legend { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); color: var(--text-secondary); font-size: var(--text-xs); }
+.rack-legend-item { display: inline-flex; align-items: center; gap: var(--space-2); }
+
+/* ---- lists ---- */
+
+.rack-lists { display: grid; gap: var(--space-4); min-width: 0; }
+.rack-removed-note { padding: var(--space-2) var(--space-3); border-left: 3px solid var(--border-strong); background: var(--surface-1); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.rack-link-list { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--border); }
+.rack-link-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3);
+  width: 100%; min-height: 40px; padding: var(--space-2) var(--space-2); border: 0; border-bottom: 1px solid var(--border);
+  background: transparent; color: var(--text-primary); font: inherit; font-size: var(--text-sm); text-align: left; cursor: pointer;
+}
+.rack-link-row:hover, .rack-link-row[aria-current='true'] { background: var(--accent-soft); }
+.rack-slot-item { cursor: default; }
+.rack-slot-item:hover { background: transparent; }
+.rack-slot-item[data-removed='true'] .rack-link-text { color: var(--text-secondary); font-style: italic; }
+.rack-link-text { min-width: 0; overflow-wrap: anywhere; }
+.rack-link-port { color: var(--text-secondary); font-family: var(--font-mono); font-size: var(--text-xs); }
+.rack-link-extra { color: var(--text-secondary); font-size: var(--text-xs); }
+.rack-link-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); color: var(--text-secondary); font-size: var(--text-xs); }
+
+/* ---- editor ---- */
+
+.rack-editor { display: grid; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-2); background: var(--surface-0); min-width: 0; }
+.rack-editor-fields { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.rack-field { display: grid; gap: var(--space-1); min-width: 0; color: var(--text-secondary); font-size: var(--text-xs); }
+.rack-field input, .rack-field select {
+  min-height: 36px; padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-1);
+  background: var(--surface-0); color: var(--text-primary); font: inherit; font-size: var(--text-sm);
+}
+.rack-field [aria-invalid='true'] { border-color: var(--warning); box-shadow: 0 0 0 1px var(--warning); }
+.rack-field-group { display: grid; gap: var(--space-1); min-width: 0; }
+.rack-field-group.rack-field-name { flex: 1 1 220px; max-width: 360px; }
+.rack-field-problem { flex-basis: 100%; margin: 0; color: var(--text-primary); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.rack-field-problem::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: var(--space-2); border-radius: 50%; background: var(--warning); }
+.rack-field-number { width: 112px; }
+.rack-field-number input { width: 100%; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+.rack-field-device { flex: 1 1 200px; }
+.rack-field-device select { width: 100%; }
+.rack-removed-device { display: flex; align-items: center; min-height: 36px; color: var(--text-secondary); font-size: var(--text-sm); font-style: italic; overflow-wrap: anywhere; }
+.rack-slots { display: grid; gap: var(--space-2); margin: 0; padding: 0; border: 0; min-width: 0; }
+.rack-slots legend { margin-bottom: var(--space-2); padding: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.rack-slot-rows { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.rack-slot-row {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2) var(--space-3); padding: var(--space-2);
+  border: 1px solid var(--border); border-radius: var(--radius-2);
+}
+.rack-slot-row[data-problem='true'] { border-color: var(--warning); }
+.rack-slot-remove { min-height: 36px; }
+.rack-problems { padding: var(--space-2) var(--space-3); border-left: 3px solid var(--warning); background: var(--surface-1); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.rack-problems ul { margin: var(--space-1) 0 0; padding-left: var(--space-5); }
+.rack-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.rack-editor-end { margin-left: auto; }
+.rack-confirm {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--warning); background: var(--surface-1); font-size: var(--text-sm);
+}
+
+/* Touch screens: every control the rack offers at least 44 px tall. */
+@media (pointer: coarse) {
+  .rack-field input, .rack-field select, .rack-slot-remove, .rack-link-row, .rack .topology-tool, .rack .topology-text-button { min-height: 44px; }
+}
+
+@media (forced-colors: active) {
+  .rack-frame, .rack-slot-box { stroke: CanvasText; }
+  .rack-slot[data-problem='true'] .rack-slot-box { stroke: Highlight; }
+  .rack-port { stroke: Canvas; fill: CanvasText; }
+}

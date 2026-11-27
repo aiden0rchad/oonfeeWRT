@@ -20,6 +20,8 @@ import {
   type BrowserLayout, type LinkRoute, type MapNode, type Position, type SavedPositions, type TopologyMap,
 } from './Topology.layout'
 import { TunnelList, TunnelPanel, TunnelSample, tunnelName } from './TopologyTunnels'
+import { Evidence, LineSample, confidenceWords, mediumWords, type Confidence } from './topologyEvidence'
+import { TopologyRack } from './TopologyRack'
 import './Topology.css'
 
 type Mode = 'current' | 'history'
@@ -27,7 +29,6 @@ type HistoryPreset = '1' | '24' | '168' | '744' | 'custom'
 type HistoryRange =
   | { kind: 'preset'; hours: number }
   | { kind: 'custom'; from: number; to: number }
-type Confidence = TopologyEdge['confidence']
 
 const hourMillis = 60 * 60 * 1000
 const CLIENT_LIMIT = 5000
@@ -97,9 +98,6 @@ const layoutJobWords: Record<LayoutJob['kind'], { refused: string; unconfirmed: 
   },
 }
 
-const confidenceWords: Record<Confidence, string> = {
-  measured: 'Measured', inferred: 'Inferred', ambiguous: 'Ambiguous', pinned: 'Pinned by operator',
-}
 /** What the routers currently report about a pinned child, in words that never call the pin confirmed. */
 function pinStateText(pin: TopologyPin): string {
   if (pin.state === 'contradicted') return 'A different connection'
@@ -107,9 +105,6 @@ function pinStateText(pin: TopologyPin): string {
   return pin.stale.length > 0 ? 'Nothing now; an earlier report is listed below' : 'Nothing: the pin is the only statement of where it connects'
 }
 const OPEN_ACCESS = { canWrite: true, reason: '' }
-const mediumWords: Record<TopologyEdge['medium'], string> = {
-  wired: 'Wired', wireless: 'Wireless', mesh: 'Mesh', uplink: 'Uplink', unknown: 'Unknown',
-}
 const radio = (medium: TopologyEdge['medium']) => medium === 'wireless' || medium === 'mesh'
 /** A client group's medium: what its links say, with an unreported medium named rather than guessed. */
 function groupMediumLine(edges: TopologyEdge[]) {
@@ -209,19 +204,6 @@ function lldpCapabilityDeviceCount(gaps: string[]) {
 }
 
 const plural = (count: number, one: string, many = `${one}s`) => `${decimal(count)} ${count === 1 ? one : many}`
-
-/** The drawn sample of a line style, for the legend, the table and the link panel. */
-function LineSample({ confidence }: { confidence: Confidence }) {
-  return (
-    <svg className="topology-line-sample" data-confidence={confidence} width="24" height="8" viewBox="0 0 24 8" aria-hidden="true" focusable="false">
-      <line x1="1" y1="4" x2="23" y2="4" />
-    </svg>
-  )
-}
-
-function Evidence({ confidence }: { confidence: Confidence }) {
-  return <span className="topology-evidence"><LineSample confidence={confidence} />{confidenceWords[confidence]}</span>
-}
 
 function GlobeGlyph({ size }: { size: number }) {
   return (
@@ -349,11 +331,16 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
   const [mono, setMono] = useState(() => performance.now() / 1000)
   const [focusRequest, setFocusRequest] = useState(0)
   const [tableOrder, setTableOrder] = useState<string[]>([])
+  // Bumped by Refresh: the rack is read again with the map.
+  const [rackReload, setRackReload] = useState(0)
   const [{ open, view: viewParam }, setQuery] = useUrlFilters({ open: '', view: '' })
   const narrow = useMedia(NARROW_QUERY)
   const panelMode = usePanelMode()
   const unreachableSince = useRef<UnreachableSince>(new Map()).current
-  const view: 'map' | 'table' = viewParam === 'map' || viewParam === 'table' ? viewParam : narrow ? 'table' : 'map'
+  // `?view=rack`: the physical rack (Phase 39), drawn from the current map only.
+  const view: 'map' | 'table' | 'rack' = viewParam === 'map' || viewParam === 'table' || viewParam === 'rack' ? viewParam : narrow ? 'table' : 'map'
+  // History is not drawn as a rack: however the view was reached (the Rack button, a link, Back), it shows the current map.
+  useEffect(() => { if (view === 'rack' && mode !== 'current') setMode('current') }, [view, mode])
 
   // The arrangement is the site's one shared layout (owner decision D28), one per mode. `shared` is what each mode
   // draws: the controller's layout, with this view's moves on top while they are being saved. The site is the
@@ -1063,6 +1050,14 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
       tunnelRow.focus({ preventScroll: true })
       return true
     }
+    // In the rack: back to the link's or the device's row in its lists.
+    const rackRow = linkID != null
+      ? page.querySelector<HTMLElement>(`[data-rack-link="${CSS.escape(linkID)}"]`)
+      : target ? page.querySelector<HTMLElement>(`[data-rack-node="${CSS.escape(target)}"]`) : null
+    if (rackRow) {
+      rackRow.focus({ preventScroll: true })
+      return true
+    }
     const current = mapRef.current
     const childID = linkID != null
       ? [...current.nodes.values()].find((node) => node.edges.some((edge) => String(edge.id) === linkID))?.id ?? ''
@@ -1291,8 +1286,9 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
     ? link.edges.length === 1 && link.edges[0].id === openEdge.id
     : selectedPath.has(link.child) && selectedPath.has(link.parent)
   const mapLinkOrder = useMemo(() => links.filter((link) => link.edges.length === 1 && link.key.startsWith('link:')).map((link) => String(link.edges[0].id)), [links])
-  // Previous and next follow the order on screen: the table's own, or the map's tree order.
-  const linkOrder = view === 'table' ? tableOrder : mapLinkOrder
+  const [rackLinkOrder, setRackLinkOrder] = useState<string[]>([])
+  // Previous and next follow the order on screen: the table's own, the rack's lists, or the map's tree order.
+  const linkOrder = view === 'table' ? tableOrder : view === 'rack' ? rackLinkOrder : mapLinkOrder
 
   const openLink = (link: MapLink) => {
     if (arranging) return
@@ -1524,6 +1520,26 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
           </div>
           <div className="topology-still-loading" aria-hidden="true">Still loading…</div>
         </div>
+      )
+    }
+    // The rack is reachable with an empty map: a saved rack whose last device was removed can still be seen and edited.
+    if (view === 'rack') {
+      if (mode !== 'current') return null
+      return (
+        <TopologyRack
+          nodes={data.nodes}
+          edges={intervalEdges}
+          disputed={disputedEdges}
+          nameOf={nameOf}
+          canEdit={canEdit}
+          editReason={editAccess.reason}
+          openLinkID={openLinkID}
+          reloadKey={rackReload}
+          snapshotAt={data.at}
+          onShowLink={(id) => show(`link:${id}`)}
+          onShowNode={show}
+          onLinkOrder={setRackLinkOrder}
+        />
       )
     }
     if (data.nodes.length === 0) {
@@ -2103,6 +2119,8 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
           key={open}
           id={openNode.device_id}
           listed={deviceByID.get(openNode.device_id)}
+          // From the rack the panel reads stored state only: opening a slot must not raise a poll rate (Phase 39).
+          watch={view !== 'rack'}
           onPinned={(value) => { pinned.current = value; setHeld(value) }}
           {...common}
           extra={pinSection(openNode.id)}
@@ -2215,7 +2233,9 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
       <div className="topology-toolbar" role="group" aria-label="Topology controls">
         <div className="topology-segment" role="group" aria-label="Time">
           <button type="button" aria-pressed={mode === 'current'} disabled={held} title={held ? HELD : undefined} onClick={() => setMode('current')}>Current</button>
-          <button type="button" aria-pressed={mode === 'history'} disabled={held} title={held ? HELD : undefined} onClick={() => setMode('history')}>History</button>
+          {/* The rack is drawn on the current map only: its slots are today's, as entered. */}
+          <button type="button" aria-pressed={mode === 'history'} disabled={held || view === 'rack'}
+            title={held ? HELD : view === 'rack' ? 'The rack is drawn on the current map only.' : undefined} onClick={() => setMode('history')}>History</button>
         </div>
         {mode === 'history' && (
           <select className="topology-select" aria-label="Topology history range" value={rangeChoice} disabled={held} title={held ? HELD : undefined}
@@ -2264,7 +2284,12 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
             setArranging(false)
             setQuery({ view: view === 'map' ? 'table' : 'map' })
           }}>{view === 'map' ? 'View as table' : 'View as map'}</button>
-          <button type="button" className="topology-tool" onClick={() => { void load(); void refreshLayout() }} disabled={loading}>Refresh</button>
+          <button type="button" className="topology-tool" aria-pressed={view === 'rack'} onClick={() => {
+            setArranging(false)
+            if (view !== 'rack') setMode('current')
+            setQuery({ view: view === 'rack' ? 'map' : 'rack' })
+          }}>Rack</button>
+          <button type="button" className="topology-tool" onClick={() => { void load(); void refreshLayout(); setRackReload((n) => n + 1) }} disabled={loading}>Refresh</button>
         </span>
       </div>
       {layoutAlert?.mode === mode && (

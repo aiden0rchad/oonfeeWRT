@@ -6,7 +6,7 @@ import type {
 import demoScans from './radioScans.json'
 import type { AlertResponse } from '../lib/alerts'
 import type { AdGuardConfig, AdGuardHistory, AdGuardHistoryRange, AdGuardHour, MQTTSetting } from '../lib/integrations'
-import type { ControllerUpdateStatus, TopologyEvidence, TopologyTunnel, TopologyWireGuardState, WireGuardPeer, WireGuardPeersResult } from '../lib/api'
+import type { ControllerUpdateStatus, RackLayout, TopologyEvidence, TopologyTunnel, TopologyWireGuardState, WireGuardPeer, WireGuardPeersResult } from '../lib/api'
 
 // Original synthetic fixtures. No captured controller responses or identities.
 // Locally administered MAC addresses and RFC 5737 documentation networks only.
@@ -1030,6 +1030,26 @@ export function deviceTrends(to = demoNow): DeviceTrends {
   return { from, to, bucket_ms: trendBucketMS, resolution: '5m', devices: trends }
 }
 
+/** Device links that are not measured: the Annex switch is seen through the core switch's forwarding table on two
+ *  ports at once, and the Upstairs access point's link is inferred from the Annex switch's forwarding table alone. */
+const uplinkConfidence: Record<number, [TopologyEdge['confidence'], string[]?]> = {
+  [ANNEX]: ['ambiguous', ['Core switch\'s forwarding table places the Annex switch on lan6 and on lan9, so which port it is on is not known.']],
+  [UPSTAIRS]: ['inferred'],
+}
+
+/** GET /topology/rack for the demo: a rack an operator entered, holding the gateway, the core and Annex switches, the
+ *  Upstairs access point on a shelf, and a slot for a switch that has since been removed from the controller. */
+export const demoRack: RackLayout = {
+  revision: 3, updated_at: (demoSeconds - 5 * day) * 1000, updated_by: 'owner',
+  rack: { name: 'Studio rack', height_u: 12, slots: [
+    { node_id: 'device:1', label: 'Studio gateway', position_u: 11, height_u: 1 },
+    { node_id: `device:${CORE}`, label: 'Core switch', position_u: 8, height_u: 2 },
+    { node_id: `device:${ANNEX}`, label: 'Annex switch', position_u: 6, height_u: 1 },
+    { node_id: `device:${UPSTAIRS}`, label: 'Upstairs access point', position_u: 4, height_u: 1 },
+    { node_id: 'device:13', label: 'Patch switch', position_u: 2, height_u: 1 },
+  ] },
+}
+
 /** One link over time: from `start` until `end`, or still present when `end` is null. All in Unix milliseconds. */
 interface LinkInterval { parent: string; child: string; port: string; medium: TopologyEdge['medium']; confidence: TopologyEdge['confidence']; start: number; end: number | null; ambiguities?: string[] }
 
@@ -1040,7 +1060,8 @@ const linkIntervals: LinkInterval[] = (() => {
   const endOf = (id: number) => Number.isFinite(silentFrom(id)) ? silentFrom(id) * 1000 : null
   for (const [child, [parent, port, medium]] of Object.entries(uplinkOf)) {
     const ends = [endOf(Number(child)), endOf(parent)].filter((value): value is number => value != null)
-    intervals.push({ parent: `device:${parent}`, child: `device:${child}`, port, medium, confidence: 'measured',
+    const [confidence, ambiguities] = uplinkConfidence[Number(child)] ?? ['measured']
+    intervals.push({ parent: `device:${parent}`, child: `device:${child}`, port, medium, confidence, ...(ambiguities ? { ambiguities } : {}),
       start: devices[Number(child) - 1].adopted_at! * 1000, end: ends.length ? Math.min(...ends) : null })
   }
   clients.forEach((client, index) => {

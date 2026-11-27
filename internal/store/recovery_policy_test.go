@@ -30,6 +30,42 @@ func inspectRecoveryFixture(db *DB) error {
 	return err
 }
 
+// A restored rack row must be this site's, hold geometry a save would accept
+// (a retained slot for a removed device included), and carry a revision the UI
+// can hold exactly.
+func TestInspectRecoveryChecksTheRackDrawing(t *testing.T) {
+	for name, c := range map[string]struct {
+		site, layout string
+		revision     int64
+		want         string
+	}{
+		"retained slot": {"", `{"name":"R","height_u":12,"slots":[{"node_id":"device:02:00:00:00:39:09","label":"Gone","position_u":2,"height_u":1}]}`, 3, ""},
+		"61 U":          {"", `{"name":"R","height_u":61,"slots":[]}`, 1, "rack drawing failed validation"},
+		"overlap": {"", `{"name":"R","height_u":12,"slots":[{"node_id":"device:02:00:00:00:39:01","label":"A","position_u":4,"height_u":2},` +
+			`{"node_id":"device:02:00:00:00:39:02","label":"B","position_u":5,"height_u":1}]}`, 1, "rack drawing failed validation"},
+		"unsafe revision": {"", `{"name":"R","height_u":12,"slots":[]}`, MaxRackRevision + 1, "rack drawing failed validation"},
+		"orphan row":      {"00000000-0000-4000-8000-000000000000", `{"name":"R","height_u":61,"slots":[]}`, 1, "belongs to no site"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := recoveryPolicyFixture(t)
+			site := c.site
+			if site == "" {
+				if err := db.SQL().QueryRow(`SELECT uuid FROM site`).Scan(&site); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := db.SQL().Exec(`INSERT INTO rack_layouts (site_uuid,layout_json,revision,changed_at,changed_by) VALUES (?,?,?,1,'owner')`,
+				site, c.layout, c.revision); err != nil {
+				t.Fatal(err)
+			}
+			err := inspectRecoveryFixture(db)
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Fatalf("recovery error=%v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
 func TestInspectRecoveryRejectsPolicySetMemberMissingFromClientInventory(t *testing.T) {
 	db := recoveryPolicyFixture(t)
 	if _, err := db.SQL().Exec(`INSERT INTO policy_sets (id,name) VALUES (1,'Recovered clients')`); err != nil {

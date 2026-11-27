@@ -1378,6 +1378,9 @@ GET    /api/v1/topology/layout             ?mode=current|history ← the one sha
 PUT    /api/v1/topology/layout             ← {mode,revision,positions}; 409 + current layout if revised since
 POST   /api/v1/topology/pins               ← operator-stated parent/port; audited; drawing only
 DELETE /api/v1/topology/pins/{id}          ?pinned_at=<created_at ms, as read> ← audited; 409 if re-pinned since; routers' placement drawn again
+GET    /api/v1/topology/rack               ← viewer; reads no router: the site's one rack as entered (Phase 39): `revision` (0: never saved), `rack` null or {`name`, `height_u`, `slots`: [{`node_id` device:<mac>, `label`, `position_u` (lowest U, U1 at the bottom), `height_u`}]}, `updated_at` ms, `updated_by`
+PUT    /api/v1/topology/rack               ← operator; {revision,name,height_u,slots:[{node_id,position_u,height_u}]}; no label is accepted (it is the device's name); 400 `rack_invalid` for an overlap, a slot past the top or below U1, a device twice, a bad name or height; 400 `rack_device_not_adopted` for a new slot whose device is not adopted (a stored slot whose device was removed may stay); 409 `rack_changed` + current rack if revised since; audited `topology_rack.save` with the rack before and after; no router call
+DELETE /api/v1/topology/rack               ?revision=<as read> ← operator; removes the rack (the row stays, so revisions never repeat); 409 as above; audited `topology_rack.remove`
 GET    /api/v1/radios                      ← last-known state + freshness/gaps
 GET    /api/v1/wifi-quality                ?device_id=<id> ← ap-wifi-v1 per AP and radio, with components and coverage
 POST   /api/v1/devices/:id/radios/:radio/scan

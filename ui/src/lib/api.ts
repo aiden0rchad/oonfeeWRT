@@ -841,6 +841,40 @@ export interface TopologyLayoutConflict {
   layout: TopologyLayout
 }
 
+/** One slot of the site's rack, as an operator entered it (Phase 39). `position_u` is the lowest U it takes (U1 is
+ *  the bottom of the rack). `label` is the device's name when the rack was last saved while it was adopted. */
+export interface RackSlot {
+  node_id: string
+  label: string
+  position_u: number
+  height_u: number
+}
+
+/** The rack an operator entered: nothing in it was read from a router. */
+export interface Rack {
+  name: string
+  height_u: number
+  slots: RackSlot[]
+}
+
+/** The site's one rack record. `rack` is null when none is entered; revision 0: never saved. */
+export interface RackLayout {
+  revision: number
+  rack: Rack | null
+  updated_at: number
+  updated_by: string
+}
+
+/** A slot as the editor sends it: the label is never sent, the controller takes it from the device. */
+export type RackSlotInput = Omit<RackSlot, 'label'>
+
+/** The 409 body of a rack save or removal made over a revision someone else replaced. */
+export interface RackLayoutConflict {
+  code: 'rack_changed'
+  error: string
+  layout: RackLayout
+}
+
 export type ChannelPlanState = 'in-use' | 'enabled' | 'restricted' | 'unknown'
 
 export interface RadioChannel {
@@ -3261,6 +3295,13 @@ export const api = {
   /** `pinnedAt` is the pin's created_at as read: a pin re-pinned since is not removed (ApiError 409, pin_changed). */
   removeTopologyPin: (id: number, pinnedAt: number) =>
     del<{ removed: TopologyPinRecord }>(`/topology/pins/${id}?pinned_at=${Math.trunc(pinnedAt)}`),
+  rack: () => get<RackLayout>('/topology/rack'),
+  /** Rejects with ApiError 409 and a RackLayoutConflict body when `revision` is no longer the stored one, and 400
+   *  (code rack_invalid or rack_device_not_adopted) for a rack the controller refuses. */
+  saveRack: (revision: number, name: string, height_u: number, slots: RackSlotInput[]) =>
+    put<{ layout: RackLayout; changed: boolean }>('/topology/rack', { revision, name, height_u, slots }),
+  removeRack: (revision: number) =>
+    del<{ layout: RackLayout; changed: boolean }>(`/topology/rack?revision=${Math.trunc(revision)}`),
 
   radios: () => get<RadiosResponse>('/radios'),
   wifiQuality: (deviceID: number, signal?: AbortSignal) =>

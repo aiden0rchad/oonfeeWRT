@@ -805,6 +805,7 @@ export function DeviceDetailPanel({
   canSetPortAlerts = false,
   canSetPeerThresholds = false,
   onOpenPorts,
+  watch = true,
 }: {
   id: number
   /** The device's row in the list, if there is one: its name heads the panel while the detail loads. */
@@ -834,6 +835,8 @@ export function DeviceDetailPanel({
   canSetPeerThresholds?: boolean
   /** Opens this device's ports full width; without it the Ports tab has no such link (Topology). */
   onOpenPorts?: () => void
+  /** False: read the stored detail only, never subscribe, so opening the panel cannot raise the device's poll rate (the rack). */
+  watch?: boolean
 }) {
   const [ownTab, setOwnTab] = useState<DeviceTab>('overview')
   const requestedTab = tabProp ?? ownTab
@@ -947,7 +950,8 @@ export function DeviceDetailPanel({
     // subscription, so closing this panel — or closing the tab, or losing the
     // network — releases it exactly. The renewal timer this replaced could only
     // ever approximate that.
-    const unwatch = live.watch(id)
+    // The rack view passes watch={false}: its panel reads stored state only and never focuses the device.
+    const unwatch = watch ? live.watch(id) : () => {}
     const off = live.on((msg) => {
       if (!alive) return
       if (msg.type === 'stats' && (msg as LiveStats).device_id === id) {
@@ -973,7 +977,7 @@ export function DeviceDetailPanel({
       clearInterval(refresh)
       loadGeneration.current++
     }
-  }, [id, load])
+  }, [id, load, watch])
 
   // A WebSocket frame is a timestamped observation, not a permanent lease on
   // the word "live". If the socket or controller disappears, fall back to the
@@ -1157,7 +1161,9 @@ export function DeviceDetailPanel({
         <div className="panel-vitals-note">
           {isDemo
             ? 'In the demo these are fixed sample values: no device is polled, so nothing here changes.'
-            : 'Opening this panel subscribes to this device, which raises its poll rate. Live values appear on the next poll — a few seconds.'}
+            : watch
+              ? 'Opening this panel subscribes to this device, which raises its poll rate. Live values appear on the next poll — a few seconds.'
+              : 'Opened from the rack, this panel shows the last stored poll and does not subscribe, so the device is polled at its usual rate. Open it from the map or Devices for live values.'}
         </div>
       )}
     </PanelSection>

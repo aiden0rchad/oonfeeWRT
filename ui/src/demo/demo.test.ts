@@ -56,7 +56,7 @@ describe('isolated demo', () => {
     // Pinned: a new reader has to be added here on purpose, so a writer cannot slip into the allowlist unnoticed.
     expect([...supported].sort()).toEqual(['account', 'accountSessions', 'adguard', 'adguardHistory', 'alerts', 'backups', 'clientObservability',
       'clientReport', 'clients', 'dashboard', 'device', 'deviceSeries', 'deviceTrends', 'devices', 'diagnostics', 'eventDetail', 'events', 'firmware',
-      'lastNeighbours', 'meshHealth', 'mqtt', 'policies', 'radios', 'restoreSuppression', 'restores', 'roamReport', 'roamingStatus', 'routerReport',
+      'lastNeighbours', 'meshHealth', 'mqtt', 'policies', 'rack', 'radios', 'restoreSuppression', 'restores', 'roamReport', 'roamingStatus', 'routerReport',
       'scanPlan', 'session', 'setupState', 'signalMatrix', 'site', 'speedTests', 'stats', 'steeringStatus', 'switchPorts', 'topology', 'topologyHistory', 'topologyLayout',
       'updates', 'wifiQuality', 'wireGuardPeers', 'wlan'])
     const denied = methods.filter((name) => !supported.has(name))

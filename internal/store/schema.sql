@@ -534,6 +534,19 @@ CREATE TABLE IF NOT EXISTS wireguard_peer_setting (
  PRIMARY KEY (device_id, interface, public_key)
 );
 
+-- The site's physical rack drawing (migration v43, Phase 39, D40): the rack
+-- name, its height in U and each placed device's slot and height, as an
+-- operator entered them; none of it is read from a router. NULL layout_json
+-- is "no rack entered" (a removal keeps the row, so revisions never repeat).
+-- Controller-side only; never sent to a router. Keep in step with schema_v43.go.
+CREATE TABLE IF NOT EXISTS rack_layouts (
+ site_uuid TEXT NOT NULL PRIMARY KEY,
+ layout_json TEXT CHECK (layout_json IS NULL OR (json_valid(layout_json) AND length(layout_json)<=65536)),
+ revision INTEGER NOT NULL CHECK (revision>=1),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
+) WITHOUT ROWID;
+
 -- ===== explicit RF scans =====
 -- radio_key is the UCI wifi-device section (radio0, radio1, ...), never a
 -- runtime phy/interface. Scans are operator-triggered; no schedule lives here.

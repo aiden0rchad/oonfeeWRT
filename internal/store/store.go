@@ -28,7 +28,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the migration level this build expects.
-const schemaVersion = 42
+const schemaVersion = 43
 
 // secretSchemaVersion is the one-time plaintext-to-ciphertext migration. Keep
 // it explicit: a future schema bump must never re-run it against already
@@ -77,6 +77,8 @@ var migrations = map[int][]string{
 	41: stickyClientSettingMigration,
 	// The owner's per-peer WireGuard stale-handshake thresholds (Phase 33).
 	42: wireGuardPeerSettingMigration,
+	// The site's physical rack drawing as an operator entered it (D40, Phase 39).
+	43: rackLayoutMigration,
 	2: {
 		// The address a client was last seen at, as observed. Distinct from
 		// fixed_ip, which is a reservation an operator asked for — conflating
