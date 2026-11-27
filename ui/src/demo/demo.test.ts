@@ -19,6 +19,16 @@ afterEach(() => {
 })
 
 describe('isolated demo', () => {
+  it('works out its proposed cabling by the controller\'s rules: the faulty cable is listed with no move, and no link but a measured one is judged', async () => {
+    const { proposals } = await api.rackWithProposals()
+    expect(proposals).not.toHaveProperty('proposals')
+    expect(proposals.left_out.map((item) => [item.child_id, item.port, item.why])).toEqual([['device:12', 'lan8', 'site_vlans']])
+    expect(proposals.left_out[0].reasons.join(' ')).toMatch(/half duplex.*firing/)
+    expect(proposals.not_considered.map((item) => [item.child_id, item.why]).sort()).toEqual([['device:10', 'inferred'], ['device:11', 'ambiguous']])
+    expect(proposals.checked).toBe(2)
+    expect(proposals.valid_until).toBeGreaterThan(proposals.at)
+  })
+
   it('supplies populated read-only workspaces without network calls or shared mutable responses', async () => {
     expect(isDemo).toBe(true)
     expect(await api.setupState()).toEqual({ needs_setup: false })
@@ -56,7 +66,7 @@ describe('isolated demo', () => {
     // Pinned: a new reader has to be added here on purpose, so a writer cannot slip into the allowlist unnoticed.
     expect([...supported].sort()).toEqual(['account', 'accountSessions', 'adguard', 'adguardHistory', 'alerts', 'backups', 'clientObservability',
       'clientReport', 'clients', 'dashboard', 'device', 'deviceSeries', 'deviceTrends', 'devices', 'diagnostics', 'eventDetail', 'events', 'firmware',
-      'lastNeighbours', 'meshHealth', 'mqtt', 'policies', 'rack', 'radios', 'restoreSuppression', 'restores', 'roamReport', 'roamingStatus', 'routerReport',
+      'lastNeighbours', 'meshHealth', 'mqtt', 'policies', 'rack', 'rackWithProposals', 'radios', 'restoreSuppression', 'restores', 'roamReport', 'roamingStatus', 'routerReport',
       'scanPlan', 'session', 'setupState', 'signalMatrix', 'site', 'speedTests', 'stats', 'steeringStatus', 'switchPorts', 'topology', 'topologyHistory', 'topologyLayout',
       'updates', 'wifiQuality', 'wireGuardPeers', 'wlan'])
     const denied = methods.filter((name) => !supported.has(name))

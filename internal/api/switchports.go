@@ -192,6 +192,13 @@ type SwitchPortsResult struct {
 	PortAlertRules []PortAlertRule `json:"port_alert_rules"`
 	AlertsReason   string          `json:"alerts_reason,omitempty"`
 	GhostReason    string          `json:"ghost_reason,omitempty"`
+	// VLANsRead says the port list behind Ports is current, so BridgeVLANs is
+	// a reading; BridgeVLANs names each bridge that read showed a VLAN device
+	// on (such as br-lan.10). The controller reads nothing else about VLANs
+	// per port, so a bridge here may hand two ports different VLANs. Not sent:
+	// the proposed cabling (Phase 40) reads them.
+	VLANsRead   bool            `json:"-"`
+	BridgeVLANs map[string]bool `json:"-"`
 }
 
 // ErrNoSuchDevice is what a SwitchPorts hook returns for an unknown device.

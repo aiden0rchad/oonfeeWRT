@@ -426,6 +426,46 @@ rack…** asks first. Every save and removal is an audit event
 (`topology_rack.save`, `topology_rack.remove`) naming the account and the rack
 before and after. Nothing is sent to a router.
 
+### Proposed cabling
+
+**Proposed cabling** above the rack drawing is off each time the rack is
+opened, for every account; the choice is not remembered. While it is off the
+controller works nothing out and the screen shows nothing of it. Turned on, the
+rack is read again with the check, shown for the saved rack only (not while the
+form is open). It is worked out again whenever the map is read again and when
+its oldest reading stops being current (counted from when the check was asked
+for). If the map then draws a link between racked devices differently from
+what was checked, or a link the check never saw, nothing is shown until the
+cables are checked again. If the map is being read at that moment, the check
+waits a second and asks again, up to four times.
+
+It is advice, never an observation, and it is text only: it sits in a dashed
+box marked "Advice, not observed" below the drawing (first on a phone), and
+nothing is added to the drawing. It lists each **measured** cable between two
+devices in the rack whose parent port shows a fault at its last read (half
+duplex, a speed below the expected one, or a firing flapping rule), under
+**Measured cables with a port fault**, with the faults. A check the reading
+could not make (no duplex or speed, no expected speed, port rules unread) is
+listed under **Checks the last reading could not make**; such a cable is not
+called clean.
+
+A cable is judged only when the parent's latest LLDP read, within the last 31
+minutes, saw it on that port; no other link that LLDP read or a measured link
+names that port; and the parent's last complete, current DSA port read lists
+the port. Every other link between racked devices is listed under **Links not
+judged** with why: inferred, ambiguous or pinned links are never used.
+
+No move to another port is ever proposed, and no port is called free. A move
+is safe only when both ports carry the same VLANs, and stock OpenWrt does not
+show that to the controller: VLAN filtering set inside a bridge leaves no trace
+in what it reads. So each faulty cable says why no move is proposed (the site's
+networks use VLANs; the parent's device list shows a VLAN device on the bridge,
+or is not current; or neither, but the ports' VLANs still cannot be read).
+Stock interfaces also cannot prove a port is free: a cable to a switched-off
+device reads the same as an empty socket. Check the switch's VLAN settings and
+look at the port before moving a cable. Nothing is saved, audited or sent to a
+router.
+
 ## WireGuard tunnels
 
 On the current map, each WireGuard peer of a router whose read is current is a

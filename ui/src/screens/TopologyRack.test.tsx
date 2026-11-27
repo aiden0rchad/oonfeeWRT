@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { RackLayout, TopologyEdge, TopologySnapshot } from '../lib/api'
+import type { CablingProposals, RackLayout, TopologyEdge, TopologySnapshot } from '../lib/api'
 
 const api = {
   topology: vi.fn(),
   topologyHistory: vi.fn(),
   topologyLayout: vi.fn(),
   rack: vi.fn(),
+  rackWithProposals: vi.fn(),
   saveRack: vi.fn(),
   removeRack: vi.fn(),
   clients: vi.fn(),
@@ -265,5 +266,154 @@ describe('Rack drawing', () => {
     fireEvent.keyDown(dialog, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(() => expect(document.activeElement?.getAttribute('data-rack-link')).toBe(row.getAttribute('data-rack-link')))
+  })
+})
+
+describe('Proposed cabling', () => {
+  const view = (over: Partial<CablingProposals>): CablingProposals => ({
+    at, valid_until: at + 300_000, left_out: [], not_considered: [], checked: 0, checked_edges: [], incomplete: [], ...over,
+  })
+  const fault = { edge_id: 2, child_id: 'device:2', parent_id: 'device:1', port: 'lan1', reasons: ['lan1 negotiated half duplex at the last read.'], why: 'vlans_unread' as const }
+  // A check that saw every link in the stored rack: measured edge 2 judged, ambiguous edge 3 not.
+  const judged = { checked: 1, checked_edges: [2], not_considered: [
+    { edge_id: 3, child_id: 'device:3', parent_id: 'device:2', port: 'lan6', confidence: 'ambiguous', why: 'ambiguous' as const }] }
+
+  it('is off when the rack opens: nothing is asked for or shown until it is turned on, and turning it off removes it all', async () => {
+    api.rack.mockResolvedValue(stored)
+    api.rackWithProposals.mockResolvedValue({ ...stored, proposals: view({ left_out: [fault], checked: 1, checked_edges: [2], not_considered: [
+      { edge_id: 3, child_id: 'device:3', parent_id: 'device:2', port: 'lan6', confidence: 'ambiguous', why: 'ambiguous' }] }) })
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    const toggle = screen.getByRole('button', { name: 'Proposed cabling' })
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect(api.rackWithProposals).not.toHaveBeenCalled()
+    expect(document.querySelector('.rack-proposals')).toBeNull()
+
+    fireEvent.click(toggle)
+    const section = await screen.findByRole('region', { name: /Proposed cabling/ })
+    await within(section).findByText('lan1 negotiated half duplex at the last read.')
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    // Advice is text only: nothing is added to the drawing, and the measured link keeps its own style.
+    expect(document.querySelector('.rack-svg .rack-proposal, .rack-svg [data-proposal]')).toBeNull()
+    expect(document.querySelector('.rack-link[data-edges="2"]')!.getAttribute('data-confidence')).toBe('measured')
+    expect(within(section).getByText(/No move is proposed: Gateway shows no sign of VLANs/)).toBeTruthy()
+    expect(within(section).getByText(/No move to another port is ever proposed/)).toBeTruthy()
+    expect(within(section).getByText('Ambiguous: never judged')).toBeTruthy()
+
+    fireEvent.click(toggle)
+    await waitFor(() => expect(document.querySelector('.rack-proposals')).toBeNull())
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('withholds the whole view while the map differs from what was checked', async () => {
+    api.rack.mockResolvedValue(stored)
+    // Edge 3 is ambiguous on the current map: a fault worked out for it from an older reading is not shown, and
+    // neither is anything else from that check.
+    api.rackWithProposals.mockResolvedValue({ ...stored, proposals: view({ checked: 2, checked_edges: [2, 3], left_out: [
+      { ...fault, edge_id: 3, child_id: 'device:3', parent_id: 'device:2', port: 'lan6' }] }) })
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Proposed cabling' }))
+    await screen.findByText(/The map has changed since the last check/)
+    expect(screen.getByText('Rechecking: the map has changed since the last check.')).toBeTruthy()
+    expect(screen.queryByText('lan1 negotiated half duplex at the last read.')).toBeNull()
+  })
+
+  it('does not call a rack clean when the map shows a measured link the check never saw', async () => {
+    api.rack.mockResolvedValue(stored)
+    // The check saw only the inferred and ambiguous links; the map now also draws measured edge 2 between racked devices.
+    api.rackWithProposals.mockResolvedValue({ ...stored, proposals: view({ valid_until: at, not_considered: [
+      { edge_id: 3, child_id: 'device:3', parent_id: 'device:2', port: 'lan6', confidence: 'ambiguous', why: 'ambiguous' }] }) })
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Proposed cabling' }))
+    await screen.findByText(/The map has changed since the last check/)
+    expect(screen.queryByText(/No measured cables to check|Nothing to check/)).toBeNull()
+  })
+
+  it('says which checks a reading could not make instead of calling the cable clean', async () => {
+    api.rack.mockResolvedValue(stored)
+    api.rackWithProposals.mockResolvedValue({ ...stored, proposals: view({ checked: 1, checked_edges: [2], not_considered: [
+      { edge_id: 3, child_id: 'device:3', parent_id: 'device:2', port: 'lan6', confidence: 'ambiguous', why: 'ambiguous' }],
+    incomplete: [{ edge_id: 2, child_id: 'device:2', parent_id: 'device:1', port: 'lan1', missing: ['duplex', 'port rules'] }] }) })
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Proposed cabling' }))
+    expect(await screen.findAllByText(/No port fault in the checks that could be made/)).toHaveLength(2)
+    expect(screen.getByText(/Not read: duplex, port rules/)).toBeTruthy()
+    expect(screen.queryByText(/^No port fault: /)).toBeNull()
+  })
+
+  it('shows only the answer to the newest read after the toggle is turned off and on again', async () => {
+    api.rack.mockResolvedValue(stored)
+    const answers: Array<(value: unknown) => void> = []
+    api.rackWithProposals.mockImplementation(() => new Promise((resolve) => { answers.push(resolve) }))
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    const toggle = screen.getByRole('button', { name: 'Proposed cabling' })
+    fireEvent.click(toggle)
+    fireEvent.click(toggle)
+    fireEvent.click(toggle)
+    await waitFor(() => expect(answers).toHaveLength(2))
+    answers[1]({ ...stored, proposals: view({ ...judged, left_out: [fault] }) })
+    await screen.findByText('lan1 negotiated half duplex at the last read.')
+    // The first activation's slow answer arrives last and must not replace the newer one.
+    answers[0]({ ...stored, proposals: view({ ...judged, left_out: [{ ...fault, reasons: ['older reading'] }] }) })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByText('older reading')).toBeNull()
+    expect(screen.getByText('lan1 negotiated half duplex at the last read.')).toBeTruthy()
+  })
+
+  it('says so when every link in the rack is inferred or ambiguous, and does not read again on its own', async () => {
+    api.rack.mockResolvedValue(stored)
+    api.topology.mockResolvedValue({ ...snapshot, edges: snapshot.edges.map((e) => e.id === 2 ? { ...e, confidence: 'inferred' as const } : e) })
+    api.rackWithProposals.mockResolvedValue({ ...stored, proposals: view({ valid_until: at, not_considered: [
+      { edge_id: 2, child_id: 'device:2', parent_id: 'device:1', port: 'lan1', confidence: 'inferred', why: 'inferred' },
+      { edge_id: 3, child_id: 'device:3', parent_id: 'device:2', port: 'lan6', confidence: 'ambiguous', why: 'ambiguous' },
+      { edge_id: 4, child_id: 'device:4', parent_id: 'device:3', port: 'eth0.1', confidence: 'inferred', why: 'inferred' }] }) })
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Proposed cabling' }))
+    expect(await screen.findAllByText(/No measured cables to check/)).toHaveLength(2)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(api.rackWithProposals).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows nothing worked out for an older revision of the rack', async () => {
+    api.rack.mockResolvedValue(stored)
+    api.rackWithProposals.mockResolvedValueOnce({ ...stored, revision: 1, proposals: view({ ...judged, left_out: [fault] }) })
+      .mockReturnValue(new Promise(() => {}))
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Proposed cabling' }))
+    await waitFor(() => expect(api.rackWithProposals).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText('lan1 negotiated half duplex at the last read.')).toBeNull()
+  })
+
+  it('waits and asks again when the map read holds the controller lock', async () => {
+    api.rack.mockResolvedValue(stored)
+    api.rackWithProposals.mockRejectedValueOnce(new ApiError(503, 'busy', { code: 'topology_busy' }))
+      .mockResolvedValue({ ...stored, proposals: view({ ...judged, left_out: [fault] }) })
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Proposed cabling' }))
+    await screen.findByText('lan1 negotiated half duplex at the last read.', undefined, { timeout: 3000 })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('drops a failure that arrives after the toggle is turned off', async () => {
+    api.rack.mockResolvedValue(stored)
+    let fail: (err: unknown) => void = () => {}
+    api.rackWithProposals.mockImplementation(() => new Promise((_, reject) => { fail = reject }))
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    const toggle = screen.getByRole('button', { name: 'Proposed cabling' })
+    fireEvent.click(toggle)
+    await waitFor(() => expect(api.rackWithProposals).toHaveBeenCalledTimes(1))
+    fireEvent.click(toggle)
+    fail(new ApiError(500, 'late failure'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByText(/late failure/)).toBeNull()
+    expect(document.querySelector('.rack-proposals')).toBeNull()
   })
 })

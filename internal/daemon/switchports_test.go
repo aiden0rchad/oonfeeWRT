@@ -103,6 +103,35 @@ func TestDSAPortLinkComesFromTheNewestReadAndNeverOutlivesAFailure(t *testing.T)
 	}
 }
 
+// The proposed cabling (Phase 40) moves a cable only inside a bridge with no VLAN device on it, so a VLAN device on
+// the bridge or on one of its ports marks the bridge, and a failed or stale port list is not a reading at all.
+func TestBridgeVLANsComeOnlyFromACurrentDeviceList(t *testing.T) {
+	now := time.Unix(100_000, 0)
+	var m portsStore
+	m.put(collector.Snapshot{DeviceID: 1, At: now.Add(-time.Minute), SwitchPorts: &collector.SwitchPortsRead{
+		NetDevsPart: collector.PortsPart{Asked: true, Answered: true},
+		NetDevs: []collector.PortNetDev{
+			{Name: "lan1", DevType: "dsa", Master: "br-lan"}, {Name: "lan2", DevType: "dsa", Master: "br-guest"},
+			{Name: "lan3", DevType: "dsa", Master: "br-iot"}, {Name: "br-lan", DevType: "bridge"},
+			{Name: "br-guest.20", DevType: "vlan"}, {Name: "lan3.30", DevType: "vlan"}, {Name: "eth0.2", DevType: "vlan"},
+		},
+	}})
+	h, _ := m.get(1)
+	read, got := bridgeVLANs(h, now)
+	if !read || got["br-lan"] || !got["br-guest"] || !got["br-iot"] {
+		t.Fatalf("read=%v bridges=%v", read, got)
+	}
+	if read, _ := bridgeVLANs(h, now.Add(portsStaleAfter)); read {
+		t.Fatal("a stale device list counted as a reading")
+	}
+	m.put(collector.Snapshot{DeviceID: 1, At: now, SwitchPorts: &collector.SwitchPortsRead{
+		NetDevsPart: collector.PortsPart{Asked: true, Cause: collector.CausePermission, Err: "denied"}}})
+	h, _ = m.get(1)
+	if read, _ := bridgeVLANs(h, now); read {
+		t.Fatal("a failed device list counted as a reading")
+	}
+}
+
 // A port the bridge blocks usually has no learned MAC, so no topology edge carries its spanning-tree state; the
 // state comes from the bridge read itself, and an old read stops being shown.
 func TestDSAPortSpanningTreeStateComesFromTheBridgeReadNotFromEdges(t *testing.T) {

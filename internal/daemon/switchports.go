@@ -286,6 +286,7 @@ func (d *Daemon) SwitchPortsReport(ctx context.Context, deviceID int64) (*api.Sw
 	var newest time.Time
 	if out.Kind == capability.SwitchPortsDSA {
 		out.Ports, newest = dsaPorts(h, now)
+		out.VLANsRead, out.BridgeVLANs = bridgeVLANs(h, now)
 	} else {
 		out.Ports, newest = swconfigPorts(h, now)
 	}
@@ -400,6 +401,38 @@ func dsaPorts(h heldPorts, now time.Time) ([]api.SwitchPort, time.Time) {
 		out = append(out, p)
 	}
 	return out, newest
+}
+
+// bridgeVLANs names each bridge the last getNetworkDevices read showed an
+// 802.1q device on: a "vlan" device whose master is the bridge, or whose
+// parent (the name before the last dot) is the bridge or one of its ports.
+// read is false when that read is missing, stale or failed since. VLAN
+// filtering inside the bridge makes no device, so it is not seen here.
+func bridgeVLANs(h heldPorts, now time.Time) (read bool, bridges map[string]bool) {
+	if h.netdevsOKAt.IsZero() || h.netdevsAt.After(h.netdevsOKAt) || now.Sub(h.netdevsOKAt) > portsStaleAfter {
+		return false, nil
+	}
+	master := map[string]string{}
+	for _, nd := range h.netdevs {
+		master[nd.Name] = nd.Master
+	}
+	bridges = map[string]bool{}
+	for _, nd := range h.netdevs {
+		if nd.DevType != "vlan" {
+			continue
+		}
+		if nd.Master != "" {
+			bridges[nd.Master] = true
+		}
+		if dot := strings.LastIndexByte(nd.Name, '.'); dot > 0 {
+			parent := nd.Name[:dot]
+			bridges[parent] = true
+			if m := master[parent]; m != "" {
+				bridges[m] = true
+			}
+		}
+	}
+	return true, bridges
 }
 
 // freshFor is how long a state read at okAt stays within portsStaleAfter, as

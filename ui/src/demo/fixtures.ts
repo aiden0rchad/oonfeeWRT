@@ -6,7 +6,7 @@ import type {
 import demoScans from './radioScans.json'
 import type { AlertResponse } from '../lib/alerts'
 import type { AdGuardConfig, AdGuardHistory, AdGuardHistoryRange, AdGuardHour, MQTTSetting } from '../lib/integrations'
-import type { ControllerUpdateStatus, RackLayout, TopologyEvidence, TopologyTunnel, TopologyWireGuardState, WireGuardPeer, WireGuardPeersResult } from '../lib/api'
+import type { CablingNotConsidered, CablingProposals, ControllerUpdateStatus, RackLayout, TopologyEvidence, TopologyTunnel, TopologyWireGuardState, WireGuardPeer, WireGuardPeersResult } from '../lib/api'
 
 // Original synthetic fixtures. No captured controller responses or identities.
 // Locally administered MAC addresses and RFC 5737 documentation networks only.
@@ -730,7 +730,9 @@ export function switchPortsReport(id: number): SwitchPortsResult {
       const tx = recorded ? series('iface_tx_bps', id, name, demoSeconds - day, demoSeconds).points : []
       const txAt = new Map(tx.map((point) => [point.ts, point.avg]))
       const last = (points: typeof rx) => points.length && points.at(-1)!.ts >= demoSeconds - 900 ? points.at(-1)!.avg : null
+      // fresh_for_seconds: as the controller gives it, the staleness limit less the read's age (900 - 140).
       return { key: name, name, interface: name, link: demoPortLink(id, name), wan: name === 'wan', ...(name === 'wan' ? {} : { bridge: 'br-lan' }),
+        fresh_for_seconds: 760,
         ...demoPortSpeed(id, name),
         ...(id === 1 && name === 'wan' ? { upstream: true } : {}),
         rx_bytes: 4_000_000_000 + name.length * 91_234_567, tx_bytes: 1_200_000_000 + name.length * 31_234_567,
@@ -1038,7 +1040,7 @@ const uplinkConfidence: Record<number, [TopologyEdge['confidence'], string[]?]> 
 }
 
 /** GET /topology/rack for the demo: a rack an operator entered, holding the gateway, the core and Annex switches, the
- *  Upstairs access point on a shelf, and a slot for a switch that has since been removed from the controller. */
+ *  Upstairs and Reception access points on shelves, and a slot for a switch that has since been removed from the controller. */
 export const demoRack: RackLayout = {
   revision: 3, updated_at: (demoSeconds - 5 * day) * 1000, updated_by: 'owner',
   rack: { name: 'Studio rack', height_u: 12, slots: [
@@ -1046,8 +1048,80 @@ export const demoRack: RackLayout = {
     { node_id: `device:${CORE}`, label: 'Core switch', position_u: 8, height_u: 2 },
     { node_id: `device:${ANNEX}`, label: 'Annex switch', position_u: 6, height_u: 1 },
     { node_id: `device:${UPSTAIRS}`, label: 'Upstairs access point', position_u: 4, height_u: 1 },
+    { node_id: `device:${RECEPTION}`, label: 'Reception access point', position_u: 3, height_u: 1 },
     { node_id: 'device:13', label: 'Patch switch', position_u: 2, height_u: 1 },
   ] },
+}
+
+/**
+ * GET /topology/rack?proposals=1 for the demo: the controller's proposed-cabling rules (internal/api/cabling.go) run
+ * over the demo's own map, rack, port reads and site. The Reception access point's cable on the core switch's lan8
+ * has faults and, as on a controller, no move is proposed (here because the site has a VLAN network); the Annex
+ * switch's link is ambiguous and the Upstairs access point's is inferred, so neither is judged. The demo holds no
+ * LLDP source reads, so its measured links stand for ones the parent's latest LLDP read confirmed.
+ */
+export function demoCabling(): CablingProposals {
+  const at = demoNow
+  const out: CablingProposals = { at, valid_until: at, left_out: [], not_considered: [], checked: 0, checked_edges: [], incomplete: [] }
+  const map = topology()
+  const racked = new Set((demoRack.rack?.slots ?? []).map((slot) => slot.node_id).filter((id) => map.nodes.some((node) => node.id === id && node.kind === 'device')))
+  const deviceOf = (node: string) => Number(/^device:(\d+)$/.exec(node)?.[1]) || null
+  const siteVLANs = site.networks.some((n) => n.enabled && n.vlan > 1)
+  const seenSince = at - 31 * 60_000
+  const cable = (e: TopologyEdge): CablingNotConsidered['why'] | '' =>
+    e.confidence !== 'measured' ? e.confidence as CablingNotConsidered['why']
+      : e.ambiguities.length > 0 ? 'ambiguous'
+        : e.medium !== 'wired' ? 'not_wired'
+          : deviceOf(e.parent_id) == null || !e.parent_port ? 'no_port' : ''
+  const edges = [...map.edges].sort((a, b) => Number(a.id) - Number(b.id))
+  // Every measured peer on a parent port, in the rack or not.
+  const peers = new Map<string, Set<string>>()
+  for (const e of edges) {
+    if (cable(e) !== '' || (e.last_seen ?? 0) < seenSince) continue
+    const key = `${e.parent_id} ${e.parent_port}`
+    peers.set(key, (peers.get(key) ?? new Set()).add(e.child_id))
+  }
+  let valid = 0
+  for (const e of edges) {
+    if (!racked.has(e.child_id) || !racked.has(e.parent_id)) continue
+    const skip = (why: CablingNotConsidered['why']) => out.not_considered.push({ edge_id: Number(e.id), child_id: e.child_id, parent_id: e.parent_id,
+      ...(e.parent_port ? { port: e.parent_port } : {}), confidence: e.confidence, why })
+    const why = cable(e)
+    if (why) { skip(why); continue }
+    if ((peers.get(`${e.parent_id} ${e.parent_port}`)?.size ?? 0) > 1) { skip('shared_port'); continue }
+    if ((e.last_seen ?? 0) < seenSince) { skip('not_recent'); continue }
+    const res = switchPortsReport(deviceOf(e.parent_id)!)
+    const cur = res.kind === 'dsa' && !res.paused && res.state === 'ok' ? res.ports.find((p) => p.interface === e.parent_port) : undefined
+    if (!cur || (cur.fresh_for_seconds ?? 0) <= 0 || cur.link === 'unknown') { skip('ports_unread'); continue }
+    out.checked++
+    out.checked_edges.push(Number(e.id))
+    const missing = [
+      ...(cur.link === 'up' && cur.duplex == null ? ['duplex'] : []),
+      ...(cur.link === 'up' ? cur.speed_mbps == null ? ['speed'] : cur.expected_speed_mbps == null ? ['expected speed'] : [] : []),
+      ...(res.alerts_reason ? ['port rules'] : []),
+    ]
+    if (missing.length > 0) out.incomplete.push({ edge_id: Number(e.id), child_id: e.child_id, parent_id: e.parent_id, port: e.parent_port!, missing })
+    const until = at + cur.fresh_for_seconds! * 1000
+    if (valid === 0 || until < valid) valid = until
+    const reasons: string[] = []
+    if (cur.link === 'up' && cur.duplex === 'half') reasons.push(`${cur.interface} negotiated half duplex at the last read.`)
+    if (cur.link === 'up' && cur.speed_mbps != null && cur.expected_speed_mbps != null && cur.speed_mbps < cur.expected_speed_mbps) {
+      reasons.push(`${cur.interface} negotiated ${mbpsWords(cur.speed_mbps)} at the last read; expected ${mbpsWords(cur.expected_speed_mbps)} (${cur.expected_speed_source === 'owner' ? 'the owner\u2019s setting' : 'the highest in the last 7 days'}).`)
+    }
+    for (const f of cur.faults ?? []) {
+      if (f.condition === 'port_flapping' && f.rule_state === 'firing') reasons.push(`Port rule "${f.rule_name}" is firing: ${f.text.replace(/\.$/, '')}.`)
+    }
+    if (reasons.length === 0) continue
+    // The demo's port reads are current and list no VLAN device, so only the site's networks can say VLANs are in use.
+    out.left_out.push({ edge_id: Number(e.id), child_id: e.child_id, parent_id: e.parent_id, port: e.parent_port!, reasons,
+      why: siteVLANs ? 'site_vlans' : 'vlans_unread' })
+  }
+  if (valid > 0) out.valid_until = valid
+  return out
+}
+
+function mbpsWords(mbps: number) {
+  return mbps >= 1000 && mbps % 100 === 0 ? `${String(mbps / 1000).replace(/\.0$/, '')} Gb/s` : `${mbps} Mb/s`
 }
 
 /** One link over time: from `start` until `end`, or still present when `end` is null. All in Unix milliseconds. */

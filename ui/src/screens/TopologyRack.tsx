@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { api, ApiError } from '../lib/api'
-import type { Rack, RackLayout, RackLayoutConflict, TopologyEdge, TopologyNode } from '../lib/api'
+import type { CablingProposals, Rack, RackLayout, RackLayoutConflict, TopologyEdge, TopologyNode } from '../lib/api'
 import { Button } from '../components/ui'
 import { dateTimeMs, decimal } from '../lib/format'
 import {
@@ -34,6 +34,8 @@ const LANE_GAP = 16
 const RIGHT_PAD = 12
 const DEFAULT_WIDTH = 640
 const RACK_BODY_MAX = 560
+/** Below this width the rack lists come first and the drawing is drawn at this width, scrolling, when asked for. */
+const PHONE_WIDTH = 480
 
 const plural = (count: number, one: string, many = `${one}s`) => `${decimal(count)} ${count === 1 ? one : many}`
 
@@ -91,17 +93,93 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
   const nameInput = useRef<HTMLInputElement>(null)
   const editButton = useRef<HTMLButtonElement>(null)
   const id = useId()
+  // Proposed cabling (Phase 40, D40): off each time the rack is opened, for every account; the choice is not stored.
+  // Off, nothing is asked for or shown. The view is kept with the rack revision it was worked out for and the time
+  // its oldest reading stops being current, counted from when it was asked for (so time on the wire counts against it).
+  const [proposalsOn, setProposalsOn] = useState(false)
+  // Every rack read (the plain one, the one with the check, and the read-back after a lost write) gets a number and
+  // aborts the one before; a toggle moves the number on too. Only the newest read may change anything, so a slow
+  // answer never replaces a newer one or lands after the toggle is off.
+  const rackRead = useRef<{ n: number; abort: AbortController | null }>({ n: 0, abort: null })
+  const nextRead = useCallback(() => {
+    rackRead.current.abort?.abort()
+    const abort = new AbortController()
+    const ticket = ++rackRead.current.n
+    rackRead.current.abort = abort
+    return { signal: abort.signal, current: () => ticket === rackRead.current.n }
+  }, [])
+  const cablingChecked = useRef(false)
+  const [cabling, setCabling] = useState<{ revision: number; view: CablingProposals; expiresAt: number | null } | null>(null)
+  const [cablingError, setCablingError] = useState('')
   const load = useCallback(async () => {
+    const { signal, current } = nextRead()
+    // The map and the check take the same controller lock: when they meet, the check waits a moment and asks again.
+    const withRetry = async <T,>(read: () => Promise<T>): Promise<T> => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await read()
+        } catch (err) {
+          const busy = err instanceof ApiError && err.status === 503 && (err.body as { code?: unknown } | undefined)?.code === 'topology_busy'
+          if (!busy || attempt >= 4 || !current()) throw err
+          await new Promise((resolve) => setTimeout(resolve, 1000))
+          if (!current()) throw err
+        }
+      }
+    }
     try {
-      setLayout(await api.rack())
+      if (proposalsOn) {
+        const asked = Date.now()
+        const { proposals, ...rest } = await withRetry(() => api.rackWithProposals(signal))
+        if (!current()) return
+        setLayout(rest)
+        cablingChecked.current = true
+        // No cable checked means no reading to go stale: the map's own re-read is then the only refresh. A checked
+        // view always has time left when worked out; one with none, or one that ran out on the way, is withheld at once.
+        const life = proposals.valid_until - proposals.at
+        setCabling({ revision: rest.revision, view: proposals,
+          expiresAt: proposals.checked === 0 && life <= 0 ? null : asked + Math.max(0, life) })
+        setCablingError('')
+      } else {
+        const next = await api.rack(signal)
+        if (!current()) return
+        setLayout(next)
+      }
       setReadError('')
     } catch (err) {
-      setReadError(err instanceof Error ? err.message : 'the controller did not answer')
+      if (!current()) return
+      const text = err instanceof Error ? err.message : 'the controller did not answer'
+      // A failed check is the check's error, said in its own section; the rack shown is the last one read.
+      if (proposalsOn) {
+        setCabling(null)
+        setCablingError(text)
+      } else setReadError(text)
     }
-  }, [setLayout])
-  // Read again on Refresh and whenever the map is read again (its own cadence), so an open rack does not go stale; an
-  // open draft is kept.
+  }, [setLayout, proposalsOn, nextRead])
+  // Read again on Refresh and whenever the map is read again (its own cadence), so an open rack does not go stale and
+  // the cables are checked again on the new readings; an open draft is kept. Turning proposals on reads the rack
+  // with them.
   useEffect(() => { void load() }, [load, reloadKey, snapshotAt])
+  useEffect(() => () => rackRead.current.abort?.abort(), [])
+  const toggleProposals = () => {
+    rackRead.current.n++
+    rackRead.current.abort?.abort()
+    cablingChecked.current = false
+    setProposalsOn(!proposalsOn)
+    setCabling(null)
+    setCablingError('')
+  }
+  // A save moves the rack to a new revision: a view worked out for the old one is not shown, so read it again.
+  useEffect(() => {
+    if (proposalsOn && !draft && layout && cabling && cabling.revision !== layout.revision) void load()
+  }, [proposalsOn, draft, layout, cabling, load])
+  // Past the moment its oldest reading stops being current, the view is withheld and read again.
+  useEffect(() => {
+    if (!cabling || cabling.expiresAt == null) return
+    const timer = setTimeout(() => { setCabling(null); void load() }, Math.max(0, cabling.expiresAt - Date.now()))
+    return () => clearTimeout(timer)
+  }, [cabling, load])
+  // Phones get the lists first and the drawing on request (it keeps 12 px text and scrolls sideways).
+  const [drawingAsked, setDrawingAsked] = useState(false)
 
   useLayoutEffect(() => {
     const element = wrap.current
@@ -203,7 +281,12 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
   // later revision is not overruled by this older read. `landed` says whether a rack is the one this write leaves.
   const unanswered = async (what: string, landed: (now: RackLayout) => boolean, done: string) => {
     let read = true
-    try { setLayout(await api.rack()) } catch { read = false }
+    // The read-back takes a read number like any other, so an older Refresh cannot land after it.
+    const { signal, current } = nextRead()
+    try {
+      const next = await api.rack(signal)
+      if (current()) { setLayout(next); setReadError('') } else read = false
+    } catch { read = false }
     const now = newest.current
     if (!now || now.revision === base) {
       setMessage({ tone: 'alert', text: read
@@ -314,6 +397,18 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
   const entered = layout.rack && layout.updated_by
     ? `Last saved by ${layout.updated_by}, ${dateTimeMs(layout.updated_at)}.`
     : ''
+  // The view is shown only for the stored rack it was worked out for, never over a draft, and only its rows whose
+  // link the map still draws as the same measured cable: same ends, same port. Others are withheld until re-read.
+  const proposalView = proposalsOn && !draft && layout.rack && picture && cabling && cabling.revision === layout.revision &&
+    (cabling.expiresAt == null || cabling.expiresAt > Date.now())
+    ? currentCabling(cabling.view, edges, picture.inside.map(({ edge }) => edge)) : null
+  const phone = width < PHONE_WIDTH
+  const proposalStatus = !proposalsOn || cablingError ? ''
+    : !proposalView ? (cablingChecked.current ? 'Rechecking against the latest readings…' : 'Checking the measured cables…')
+      : proposalView.changed > 0 ? 'Rechecking: the map has changed since the last check.'
+        : proposalView.view.left_out.length > 0
+          ? `${plural(proposalView.view.left_out.length, 'measured cable')} with a port fault. No move is proposed: which VLANs each port carries cannot be read.`
+          : cablingEmpty(proposalView.view)
   return (
     <section ref={section} className="rack" aria-labelledby={`${id}-title`}>
       <header className="rack-head">
@@ -328,8 +423,27 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
         </div>
         {!draft && (
           <div className="rack-actions">
+            {layout.rack && (
+              <button type="button" className="topology-tool rack-proposal-toggle" aria-pressed={proposalsOn} onClick={toggleProposals}
+                aria-describedby={`${id}-proposal-hint`}>
+                <span className="rack-proposal-toggle-box" aria-hidden="true" />Proposed cabling
+              </button>
+            )}
             <button ref={editButton} type="button" className="topology-tool" disabled={!canEdit} onClick={startEditing}
               aria-describedby={canEdit ? undefined : `${id}-access`}>{layout.rack ? 'Edit rack' : 'Enter a rack'}</button>
+            {layout.rack && (
+              <span id={`${id}-proposal-hint`} className="topology-note rack-proposal-hint">
+                {proposalsOn
+                  ? <>
+                    <span className="rack-proposal-caveat">
+                      Advice, not observations. No move to another port is proposed and no port is called free: which VLANs
+                      each port carries cannot be read, and an empty-looking socket can hold a cable to a switched-off device.
+                    </span>
+                    <span role="status" aria-live="polite">{proposalStatus}</span>
+                  </>
+                  : 'Off: nothing is worked out or shown. It is off again each time the rack is opened.'}
+              </span>
+            )}
             {!canEdit && <span id={`${id}-access`} className="topology-note">{editReason}</span>}
           </div>
         )}
@@ -387,9 +501,30 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
               {shown.outside > 0 && ` ${shown.outside === 1 ? 'One slot goes' : `${decimal(shown.outside)} slots go`} past the top of the rack and is not drawn.`}
             </p>
           )}
-          <RackDrawing rack={shown.rack} picture={picture} width={width} nameOf={nameOf} problems={shown.draft ? problemSlotNodes(draft!, problemSlots) : new Set()}
-            disputed={disputed} openLinkID={openLinkID} onShowLink={onShowLink} onShowNode={onShowNode} />
-          <RackLists picture={picture} nameOf={nameOf} openLinkID={openLinkID} onShowLink={onShowLink} onShowNode={onShowNode} draft={shown.draft} />
+          {phone && !shown.draft && (
+            <>
+              {proposalsOn && <CablingSection view={proposalView?.view ?? null} changed={proposalView?.changed ?? 0} error={cablingError} nameOf={nameOf} />}
+              <RackLists picture={picture} nameOf={nameOf} openLinkID={openLinkID} onShowLink={onShowLink} onShowNode={onShowNode} draft={shown.draft} />
+              <div>
+                <button type="button" className="topology-tool" aria-expanded={drawingAsked} onClick={() => setDrawingAsked(!drawingAsked)}>
+                  {drawingAsked ? 'Hide the drawing' : 'Show the drawing'}
+                </button>
+              </div>
+            </>
+          )}
+          {(!phone || shown.draft || drawingAsked) && (
+            <RackDrawing rack={shown.rack} picture={picture} width={phone ? PHONE_WIDTH : width} nameOf={nameOf}
+              problems={shown.draft ? problemSlotNodes(draft!, problemSlots) : new Set()}
+              disputed={disputed} openLinkID={openLinkID} onShowLink={onShowLink} onShowNode={onShowNode} scrolls={phone} />
+          )}
+          {(!phone || shown.draft) && (
+            <>
+              {proposalsOn && !shown.draft && (
+                <CablingSection view={proposalView?.view ?? null} changed={proposalView?.changed ?? 0} error={cablingError} nameOf={nameOf} />
+              )}
+              <RackLists picture={picture} nameOf={nameOf} openLinkID={openLinkID} onShowLink={onShowLink} onShowNode={onShowNode} draft={shown.draft} />
+            </>
+          )}
         </div>
       )}
       {draft && !shown && <p className="topology-note">The drawing appears once the rack height is a whole number from 1 to {RACK_HEIGHT_MAX}.</p>}
@@ -401,7 +536,7 @@ function problemSlotNodes(draft: RackDraft, indexes: ReadonlySet<number>) {
   return new Set([...indexes].map((index) => draft.slots[index]?.node_id).filter(Boolean))
 }
 
-function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLinkID, onShowLink, onShowNode }: {
+function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLinkID, onShowLink, onShowNode, scrolls }: {
   rack: Rack
   picture: RackPicture
   width: number
@@ -411,6 +546,8 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
   openLinkID: string | null
   onShowLink: (id: string) => void
   onShowNode: (id: string) => void
+  /** On a phone only the SVG scrolls sideways, in its own frame; the note and legend wrap at the screen's width. */
+  scrolls: boolean
 }) {
   // In a draft, a link that touches a slot with a problem is listed only: its slot may be drawn squeezed beside
   // another, and a line from it could run through its neighbour.
@@ -480,19 +617,12 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
   const portText = (port: string | undefined, room: number) => port ? cut(port, room, PORT_CHAR_W) : '?'
   const shortened = drawn.filter(({ edge, lane }) => !unlabelled.has(edge.parent_id) && edge.parent_port &&
     portText(edge.parent_port, bodyRight + labelZone + lane * LANE_GAP - (box(edge.parent_id).x + box(edge.parent_id).w) - 8) !== edge.parent_port).length
+  // On a phone the lists come before the drawing, so nothing here says "below".
+  const lists = scrolls ? 'the link list' : 'the list below'
   const summary = `${rack.name}, ${rack.height_u} U, as entered: ${picture.slots.map(({ slot, node }) =>
     `${node ? nameOf(slot.node_id) : `${slot.label} (no longer adopted)`} at ${rackSpan(slot.position_u, slot.height_u)}`).join('; ') || 'no devices'}. ` +
-    `${plural(picture.inside.length, 'link')} between devices in the rack, listed below.`
-  return (
-    <figure className="rack-figure">
-      {drawn.length > 0 && (
-        <p className="rack-schematic-note">
-          Lines are schematic: they show which devices are linked, not where a cable runs. A port name sits above its
-          line at the parent device; ? when the link names no port.
-          {unlabelled.size > 0 && ' A device with more links than its height can label has its port names in the list below only.'}
-          {shortened > 0 && ` ${shortened === 1 ? 'One port name is' : `${decimal(shortened)} port names are`} shortened to fit; the list below has them in full.`}
-        </p>
-      )}
+    `${plural(picture.inside.length, 'link')} between devices in the rack, listed ${scrolls ? 'in the link list' : 'below'}.`
+  const svg = (
       <svg className="rack-svg" width={total} height={height + 2} viewBox={`0 -1 ${total} ${height + 2}`} role="img" aria-label={summary}>
         <defs>
           <pattern id="rack-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -551,6 +681,25 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
           )
         })}
       </svg>
+  )
+  return (
+    <figure className="rack-figure">
+      {drawn.length > 0 && (
+        <p className="rack-schematic-note">
+          Lines are schematic: they show which devices are linked, not where a cable runs. A port name sits above its
+          line at the parent device; ? when the link names no port.
+          {unlabelled.size > 0 && ` A device with more links than its height can label has its port names in ${lists} only.`}
+          {shortened > 0 && ` ${shortened === 1 ? 'One port name is' : `${decimal(shortened)} port names are`} shortened to fit; ${lists} has them in full.`}
+        </p>
+      )}
+      {scrolls
+        ? (
+          <>
+            <p className="topology-note rack-scroll-hint" aria-hidden="true">Swipe or scroll sideways to see the whole drawing.</p>
+            <div className="rack-drawing-scroll" tabIndex={0} role="region" aria-label="Rack drawing, scrolls sideways">{svg}</div>
+          </>
+        )
+        : svg}
       <figcaption className="rack-legend">
         <span className="rack-legend-item"><span className="rack-swatch" aria-hidden="true" />Slot: position and height entered by an operator, not detected</span>
         {picture.removed.length > 0 && <span className="rack-legend-item"><span className="rack-swatch" data-removed="true" aria-hidden="true" />Device no longer adopted</span>}
@@ -560,7 +709,7 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
         {heldBack > 0 && (
           <span className="rack-legend-item">
             {heldBack === 1 ? 'One link is' : `${decimal(heldBack)} links are`} not drawn while a slot it touches has a problem
-            or no place yet; its port and confidence are in the list below.
+            or no place yet; its port and confidence are in {lists}.
           </span>
         )}
       </figcaption>
@@ -605,6 +754,157 @@ function linkWords(edge: TopologyEdge, nameOf: (id: string) => string) {
     <span className="rack-link-port">{edge.parent_port ? edge.parent_port : 'port not reported'}</span></>
 }
 
+const notConsideredWords: Record<CablingProposals['not_considered'][number]['why'], (parent: string) => string> = {
+  inferred: () => 'Inferred: only measured cables are judged',
+  ambiguous: () => 'Ambiguous: never judged',
+  pinned: () => 'Pinned by an operator: a statement, not a measurement',
+  not_wired: () => 'Not a cable',
+  no_port: () => 'The link names no port',
+  shared_port: () => 'Another measured link names the same port, so neither can be a direct cable',
+  not_recent: () => 'Not seen in the last 31 minutes: the reading behind it may have failed since',
+  lldp_unconfirmed: (parent) => `${parent}\u2019s latest LLDP read failed, is more than 31 minutes old, or did not see this link on this port`,
+  ports_unread: (parent) => `${parent} has no complete, fresh port read that lists this port`,
+}
+
+const leftOutWords: Record<CablingProposals['left_out'][number]['why'], (parent: string, child: string) => string> = {
+  site_vlans: () => 'No move is proposed: this site\u2019s networks use VLANs, and which VLANs each port carries cannot be read.',
+  device_vlans: (parent) => `No move is proposed: ${parent}\u2019s last port read shows a VLAN device on this bridge, or no current device list to tell, and which VLANs each port carries cannot be read.`,
+  vlans_unread: (parent, child) => `No move is proposed: ${parent} shows no sign of VLANs, but VLANs set inside a bridge leave no trace the controller can read, so another port could put ${child} on another network.`,
+}
+
+/** The rows of a view whose link the map still draws as the same link (same ends, same port; a judged cable also
+ *  still measured), and how many links differ: a row whose link changed or went, and a link between racked devices
+ *  the view never saw. Any difference means the view is withheld as a whole until the cables are checked again. */
+function currentCabling(view: CablingProposals, edges: TopologyEdge[], inside: TopologyEdge[]): { view: CablingProposals; changed: number } {
+  const byID = new Map(edges.map((edge) => [String(edge.id), edge]))
+  const measured = (edge: TopologyEdge) => edge.confidence === 'measured' && edge.ambiguities.length === 0
+  const same = (item: { edge_id: number; child_id: string; parent_id: string; port?: string }, judged: boolean) => {
+    const edge = byID.get(String(item.edge_id))
+    return !!edge && edge.child_id === item.child_id && edge.parent_id === item.parent_id && (edge.parent_port ?? '') === (item.port ?? '') &&
+      (!judged || measured(edge))
+  }
+  const seen = new Set([...view.checked_edges, ...view.not_considered.map((item) => item.edge_id)].map(String))
+  const changed = view.left_out.filter((item) => !same(item, true)).length +
+    view.not_considered.filter((item) => !same(item, false)).length +
+    view.checked_edges.filter((id) => { const edge = byID.get(String(id)); return !edge || !measured(edge) }).length +
+    inside.filter((edge) => !seen.has(String(edge.id))).length
+  return changed === 0 ? { view, changed } : { view: { ...view, left_out: [], not_considered: [], incomplete: [] }, changed }
+}
+
+/** Why a view lists no faulty cable, in words: the status beside the toggle and the section both say it. */
+function cablingEmpty(v: CablingProposals) {
+  if (v.checked > 0 && v.incomplete.length > 0) {
+    return `No port fault in the checks that could be made: ${plural(v.incomplete.length, 'cable')} had a reading that lacked some of them (listed below the faults).`
+  }
+  if (v.checked > 0) return `No port fault: ${v.checked === 1 ? 'the one measured cable checked shows' : `the ${decimal(v.checked)} measured cables checked show`} none at the last read.`
+  if (v.not_considered.length === 0) return 'Nothing to check: the map has no link between two devices in this rack.'
+  if (v.not_considered.every((item) => item.why === 'inferred' || item.why === 'ambiguous' || item.why === 'pinned')) {
+    return 'No measured cables to check: every link in this rack is inferred, ambiguous or pinned, and only measured cables are judged.'
+  }
+  return 'Nothing to check: no measured cable in this rack has a confirmed link and a port read that can be judged.'
+}
+
+/**
+ * The proposed cabling as text (Phase 40): every measured cable with a port fault and why no move is proposed, and
+ * the links that are not judged. The short caveat is beside the toggle and the full basis here.
+ */
+function CablingSection({ view, changed, error, nameOf }: {
+  view: CablingProposals | null
+  changed: number
+  error: string
+  nameOf: (id: string) => string
+}) {
+  // The disclosure stays mounted while the toggle is on, so a recheck neither closes it nor takes focus from it.
+  return (
+    <section className="rack-proposals" aria-labelledby="rack-proposals-title">
+      <h3 id="rack-proposals-title">
+        Proposed cabling <span className="rack-proposal-badge">Advice, not observed</span>
+      </h3>
+      <details className="rack-proposal-basis">
+        <summary>How cables are checked</summary>
+        <p>
+          Only a measured cable between two devices in this rack is judged: one the parent&apos;s latest LLDP read, within
+          the last 31 minutes, saw on that port; the only link that read or a measured link names on that port; and on a
+          port the parent&apos;s last complete, current port read lists. Inferred, ambiguous and pinned links are never used.
+          A fault is half duplex, a speed below the expected one (the owner&apos;s setting, else the highest in the last 7
+          days) or a firing flapping rule, at that read; a check the reading could not make is listed, not passed.
+        </p>
+        <p>
+          <strong>No move to another port is ever proposed.</strong> A move is safe only if both ports carry the same
+          VLANs, and stock OpenWrt does not show that to the controller: VLANs set inside a bridge leave no trace in
+          what it reads, and a port can be alone in its own VLAN. For the same reason no port is called free, and
+          stock interfaces cannot prove one is: a cable to a switched-off device reads the same as an empty socket.
+        </p>
+        <p>Check the switch&apos;s VLAN settings and look at the port before moving a cable. Nothing here is saved or sent to a router.</p>
+      </details>
+      {error
+        ? <p role="alert" className="rack-message rack-message-alert">The cables could not be checked ({error}). Nothing is shown.</p>
+        : !view
+          ? <p className="topology-note">Checking the measured cables…</p>
+          : changed > 0
+            ? (
+              <p className="topology-note">
+                The map has changed since the last check ({plural(changed, 'link')} differ), so nothing is shown until the
+                cables are checked again.
+              </p>
+            )
+            : (
+              <>
+                {view.left_out.length > 0
+                  ? (
+                    <>
+                      <h4 className="rack-proposal-subhead">Measured cables with a port fault <span className="topology-count">{decimal(view.left_out.length)}</span></h4>
+                      <ul role="list" className="rack-link-list">
+                        {view.left_out.map((item) => (
+                          <li key={item.edge_id} className="rack-proposal-row">
+                            <div className="rack-proposal-text">
+                              <p>{nameOf(item.child_id)} to {nameOf(item.parent_id)} <span className="rack-link-port">{item.port}</span></p>
+                              <ul role="list" className="rack-proposal-reasons">{item.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+                              <p className="rack-link-extra">{leftOutWords[item.why](nameOf(item.parent_id), nameOf(item.child_id))}</p>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )
+                  : <p className="topology-note rack-proposal-empty">{cablingEmpty(view)}</p>}
+                {view.incomplete.length > 0 && (
+                  <>
+                    <h4 className="rack-proposal-subhead">Checks the last reading could not make <span className="topology-count">{decimal(view.incomplete.length)}</span></h4>
+                    <ul role="list" className="rack-link-list">
+                      {view.incomplete.map((item) => (
+                        <li key={item.edge_id} className="rack-proposal-row">
+                          <div className="rack-proposal-text">
+                            <p>{nameOf(item.child_id)} to {nameOf(item.parent_id)} <span className="rack-link-port">{item.port}</span></p>
+                            <p className="rack-link-extra">Not read: {item.missing.join(', ')}. No fault is claimed or ruled out for these.</p>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+                {view.not_considered.length > 0 && (
+                  <>
+                    <h4 className="rack-proposal-subhead">Links not judged <span className="topology-count">{decimal(view.not_considered.length)}</span></h4>
+                    <ul role="list" className="rack-link-list">
+                      {view.not_considered.map((item) => (
+                        <li key={item.edge_id} className="rack-proposal-row">
+                          <div className="rack-proposal-text">
+                            <p>{nameOf(item.child_id)} to {nameOf(item.parent_id)}{' '}
+                              <span className="rack-link-port">{item.port || 'port not reported'}</span></p>
+                            <p className="rack-link-extra">{notConsideredWords[item.why](nameOf(item.parent_id))}</p>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </>
+            )}
+    </section>
+  )
+}
+
 function RackLists({ picture, nameOf, openLinkID, onShowLink, onShowNode, draft }: {
   picture: RackPicture
   nameOf: (id: string) => string
@@ -634,7 +934,7 @@ function RackLists({ picture, nameOf, openLinkID, onShowLink, onShowNode, draft 
       <section aria-labelledby="rack-slots-title">
         <h3 id="rack-slots-title">{draft ? 'Slots as typed' : 'Slots as entered'} <span className="topology-count">{decimal(picture.slots.length)}</span></h3>
         {picture.slots.length > 0 ? (
-          <ul className="rack-link-list">
+          <ul role="list" className="rack-link-list">
             {picture.slots.map(({ slot, node }) => {
               const text = (
                 <>
@@ -657,7 +957,7 @@ function RackLists({ picture, nameOf, openLinkID, onShowLink, onShowNode, draft 
       <section aria-labelledby="rack-inside-title">
         <h3 id="rack-inside-title">Links in the rack <span className="topology-count">{decimal(picture.inside.length + picture.unplaced.length)}</span></h3>
         {picture.inside.length + picture.unplaced.length > 0
-          ? <ul className="rack-link-list">
+          ? <ul role="list" className="rack-link-list">
               {picture.inside.map(({ edge }) => row(edge))}
               {picture.unplaced.map((edge) => row(edge, 'Not drawn: a device in this link has no place in the rack yet'))}
             </ul>
@@ -667,7 +967,7 @@ function RackLists({ picture, nameOf, openLinkID, onShowLink, onShowNode, draft 
         <section aria-labelledby="rack-leaving-title">
           <h3 id="rack-leaving-title">Links leaving the rack <span className="topology-count">{decimal(picture.leaving.length)}</span></h3>
           <p className="topology-note">Not drawn: one end is a device outside the rack, or the internet.</p>
-          <ul className="rack-link-list">{picture.leaving.map(({ edge, outside }) => row(edge, `${nameOf(outside)} is outside the rack`))}</ul>
+          <ul role="list" className="rack-link-list">{picture.leaving.map(({ edge, outside }) => row(edge, `${nameOf(outside)} is outside the rack`))}</ul>
         </section>
       )}
       <p className="topology-note">Links to clients are on the map and in the table, not here.</p>

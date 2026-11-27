@@ -875,6 +875,47 @@ export interface RackLayoutConflict {
   layout: RackLayout
 }
 
+/** A measured cable in the rack with a port fault. No move is ever proposed, because which VLANs each port carries
+ *  cannot be read: the site's networks use VLANs, the parent's last device list shows a VLAN device on the bridge (or
+ *  could not tell), or neither, and the ports' VLANs are still unread. */
+export interface CablingLeftOut {
+  edge_id: number
+  child_id: string
+  parent_id: string
+  port: string
+  reasons: string[]
+  why: 'site_vlans' | 'device_vlans' | 'vlans_unread'
+}
+
+/** A link between two racked devices that is not judged. */
+export interface CablingNotConsidered {
+  edge_id: number
+  child_id: string
+  parent_id: string
+  port?: string
+  confidence: string
+  why: 'inferred' | 'ambiguous' | 'pinned' | 'not_wired' | 'no_port' | 'shared_port' | 'not_recent' | 'lldp_unconfirmed' | 'ports_unread'
+}
+
+/** Proposed cabling (Phase 40, off by default), worked out by the controller only when the rack is read with
+ *  proposals, from measured links between racked devices and the held port reads. */
+export interface CablingProposals {
+  /** Unix milliseconds. */
+  at: number
+  /** When the oldest reading behind it stops being current, Unix milliseconds; equal to `at` when no cable was checked. */
+  valid_until: number
+  left_out: CablingLeftOut[]
+  not_considered: CablingNotConsidered[]
+  /** Measured cables in the rack whose parent port was read and judged. */
+  checked: number
+  /** The link ids of those cables, faulty or not. */
+  checked_edges: number[]
+  /** Judged cables whose reading lacked some checks ("duplex", "speed", "expected speed", "port rules"). */
+  incomplete: Array<{ edge_id: number; child_id: string; parent_id: string; port: string; missing: string[] }>
+}
+
+export type RackLayoutWithProposals = RackLayout & { proposals: CablingProposals }
+
 export type ChannelPlanState = 'in-use' | 'enabled' | 'restricted' | 'unknown'
 
 export interface RadioChannel {
@@ -3295,7 +3336,9 @@ export const api = {
   /** `pinnedAt` is the pin's created_at as read: a pin re-pinned since is not removed (ApiError 409, pin_changed). */
   removeTopologyPin: (id: number, pinnedAt: number) =>
     del<{ removed: TopologyPinRecord }>(`/topology/pins/${id}?pinned_at=${Math.trunc(pinnedAt)}`),
-  rack: () => get<RackLayout>('/topology/rack'),
+  rack: (signal?: AbortSignal) => get<RackLayout>('/topology/rack', { signal }),
+  /** The rack with the proposed cabling, worked out on this request only. */
+  rackWithProposals: (signal?: AbortSignal) => get<RackLayoutWithProposals>('/topology/rack?proposals=1', { signal }),
   /** Rejects with ApiError 409 and a RackLayoutConflict body when `revision` is no longer the stored one, and 400
    *  (code rack_invalid or rack_device_not_adopted) for a rack the controller refuses. */
   saveRack: (revision: number, name: string, height_u: number, slots: RackSlotInput[]) =>

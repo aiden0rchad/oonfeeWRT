@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -29,14 +30,40 @@ type rackSlotRequest struct {
 }
 
 // handleRack returns the site's one rack record (Phase 39): the same for every
-// account. It reads only the controller's database.
+// account. It reads only the controller's database. With ?proposals=1 it adds
+// "proposals", the proposed cabling (Phase 40), worked out only when asked:
+// the measured cables in the rack with a port fault and why no move is
+// proposed, never stored and never sent to a router.
 func (s *Server) handleRack(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	values, asked := query["proposals"]
+	if err != nil || asked && (len(values) != 1 || values[0] != "1") {
+		writeErr(w, http.StatusBadRequest, "proposals must be 1, or left out")
+		return
+	}
 	layout, err := s.Store.RackLayout(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not read the rack")
 		return
 	}
-	writeJSON(w, http.StatusOK, layout)
+	if !asked {
+		writeJSON(w, http.StatusOK, layout)
+		return
+	}
+	// It reads the whole current topology, so it waits its turn like a topology read.
+	if !s.beginTopologyRead(w) {
+		return
+	}
+	defer s.topologyMu.Unlock()
+	proposals, err := s.rackCabling(r.Context(), layout.Rack)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not work out the proposed cabling")
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		store.RackLayout
+		Proposals cablingView `json:"proposals"`
+	}{layout, proposals})
 }
 
 // handleSaveRack replaces the site's rack with what an operator entered, after
