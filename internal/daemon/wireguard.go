@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -12,10 +14,12 @@ import (
 	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
 	"github.com/aiden0rchad/oonfeewrt/internal/api"
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
+	"github.com/aiden0rchad/oonfeewrt/internal/model"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
+	"github.com/aiden0rchad/oonfeewrt/internal/topology"
 )
 
-// WireGuard peers (Phase 33), read-only. The polls carry the three wg reads
+// WireGuard peers (Phase 33), read-only. The polls carry the wg reads
 // every collector.WireGuardInterval (collector/wireguard.go); this keeps the
 // last read of each device in RAM, reports it judged against the owner's
 // per-peer thresholds, and writes a handshake event when a thresholded
@@ -52,11 +56,30 @@ type heldWireGuard struct {
 type wireGuardStore struct {
 	mu   sync.Mutex
 	byID map[int64]*heldWireGuard
+	// seen is what the tunnel map matches endpoints and allowed IPs
+	// against, per router, kept from every successful poll whether or not
+	// it carried a WireGuard read, and aged when the map is built.
+	seen map[int64]*heldAddresses
 	// ruleGen counts saved changes to a device's WireGuard rules. A read
 	// judged under one generation writes no event once it has moved: a rule
 	// disabled and re-enabled, edited or deleted between two reads starts
 	// from what the next read shows, never from the old baseline.
 	ruleGen map[int64]uint64
+}
+
+// heldAddresses is a router's interface addresses (netifd) and neighbour
+// table (ip neigh), each with when it was last read completely.
+type heldAddresses struct {
+	mac        string
+	networks   []collector.Network
+	networksAt time.Time
+	// neighbors by family; a family whose last read failed is dropped, so
+	// an old table never stands in for a refused one.
+	neighbors   map[int][]topology.Neighbor
+	neighborsAt map[int]time.Time
+	// names are host names by MAC from host hints and leases: they name a
+	// neighbour-table match, never make one.
+	names map[string]string
 }
 
 // ruleChanged moves the device's rule generation and drops its baseline.
@@ -101,11 +124,70 @@ func (m *wireGuardStore) put(s collector.Snapshot) {
 		// With no read yet this still counts: a first attempt that fails is
 		// "unavailable", not "not read yet".
 		h.pollFailedAt, h.failure = s.At, s.Outcome()
+		// A failed poll leaves the neighbour table unconfirmed: a later
+		// poll without the topology step must not reuse it.
+		if a := m.seen[s.DeviceID]; a != nil {
+			clear(a.neighbors)
+			clear(a.neighborsAt)
+		}
 		return
 	}
 	if s.WireGuard != nil {
 		h.read, h.at = s.WireGuard, s.At
 	}
+	m.putAddresses(s)
+}
+
+// putAddresses keeps a successful poll's addresses, neighbour table and
+// host names; m.mu is held.
+func (m *wireGuardStore) putAddresses(s collector.Snapshot) {
+	a := m.seen[s.DeviceID]
+	if a == nil || !strings.EqualFold(a.mac, s.MAC) {
+		if m.seen == nil {
+			m.seen = map[int64]*heldAddresses{}
+		}
+		a = &heldAddresses{mac: s.MAC, neighbors: map[int][]topology.Neighbor{}, neighborsAt: map[int]time.Time{}, names: map[string]string{}}
+		m.seen[s.DeviceID] = a
+	}
+	if s.NetworksAt.After(a.networksAt) {
+		a.networks, a.networksAt = s.Networks, s.NetworksAt
+	}
+	if s.Topology.Cycle {
+		for _, family := range []int{4, 6} {
+			if neighborsRead(s.Topology.Sources, topology.SourceNeighbors(family)) {
+				a.neighbors[family], a.neighborsAt[family] = s.Topology.Neighbors[family], s.At
+			} else {
+				delete(a.neighbors, family)
+				delete(a.neighborsAt, family)
+			}
+		}
+	}
+	for _, host := range s.Hosts {
+		if host.Name != "" {
+			a.names[strings.ToLower(host.MAC)] = host.Name
+		}
+	}
+}
+
+func neighborsRead(sources []model.TopologySourceObservation, source string) bool {
+	for _, o := range sources {
+		if o.Source == source {
+			return o.State == model.TopologySourceObserved || o.State == model.TopologySourceEmpty
+		}
+	}
+	return false
+}
+
+func (m *wireGuardStore) addresses(id int64) (heldAddresses, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a := m.seen[id]
+	if a == nil {
+		return heldAddresses{}, false
+	}
+	out := *a
+	out.neighbors, out.neighborsAt, out.names = maps.Clone(a.neighbors), maps.Clone(a.neighborsAt), maps.Clone(a.names)
+	return out, true
 }
 
 func (m *wireGuardStore) get(id int64) (heldWireGuard, bool) {
@@ -122,6 +204,7 @@ func (m *wireGuardStore) forget(id int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.byID, id)
+	delete(m.seen, id)
 }
 
 // transitions records each judged peer's stale state and returns the peers
@@ -284,6 +367,31 @@ func (d *Daemon) WireGuardPeersReport(ctx context.Context, deviceID int64) (*api
 	if out.RuleActive, err = d.wireGuardRuleActive(ctx, dev.ID, dev.MAC); err != nil {
 		return nil, err
 	}
+	h, current := d.currentWireGuard(dev)
+	out.State, out.Reason, out.ReadAt = current.state, current.reason, current.readAt
+	if !current.usable {
+		return out, nil
+	}
+	out.FreshForSeconds = int((wireGuardStaleAfter - time.Since(h.at)) / time.Second)
+	settings, err := d.Store.WireGuardPeerSettings(ctx, dev.ID)
+	if err != nil {
+		return nil, err
+	}
+	out.Interfaces = api.WireGuardPeerViews(h.read, *out.ReadAt, settings)
+	return out, nil
+}
+
+// wireGuardCurrent is what the held read says about a device now.
+type wireGuardCurrent struct {
+	state, reason string
+	readAt        *int64
+	// usable: the read is current and not unavailable.
+	usable bool
+}
+
+// currentWireGuard judges the held read of dev, the same way for the peers
+// view and the tunnel map.
+func (d *Daemon) currentWireGuard(dev *store.Device) (heldWireGuard, wireGuardCurrent) {
 	interval := fmt.Sprintf("%d minutes", int(collector.WireGuardInterval/time.Minute))
 	h, held := d.wireGuard.get(dev.ID)
 	// What is held was read from the router this row names, or it is not
@@ -292,43 +400,133 @@ func (d *Daemon) WireGuardPeersReport(ctx context.Context, deviceID int64) (*api
 	held = held && strings.EqualFold(h.mac, dev.MAC)
 	switch {
 	case !dev.Adopted():
-		out.State, out.Reason = "not_read", "This device is not adopted, so the controller does not read it."
-		return out, nil
+		return h, wireGuardCurrent{state: "not_read", reason: "This device is not adopted, so the controller does not read it."}
 	case dev.Paused():
-		out.State, out.Reason = "not_read", "Polling of this device is paused, so WireGuard is not read."
-		return out, nil
+		return h, wireGuardCurrent{state: "not_read", reason: "Polling of this device is paused, so WireGuard is not read."}
 	case !held:
-		out.State, out.Reason = "not_read", "The controller has not read WireGuard on this router since it started. "+
-			"It reads it every "+interval+" with a poll."
-		return out, nil
+		return h, wireGuardCurrent{state: "not_read", reason: "The controller has not read WireGuard on this router since it started. " +
+			"It reads it every " + interval + " with a poll."}
 	case h.read == nil:
 		// Only failed polls so far.
-		out.State, out.Reason = "unavailable", wireGuardPollFailure(h.failure, "there is no WireGuard read yet")+
-			" It tries again every "+interval+"."
-		return out, nil
+		return h, wireGuardCurrent{state: "unavailable", reason: wireGuardPollFailure(h.failure, "there is no WireGuard read yet") +
+			" It tries again every " + interval + "."}
 	}
 	at := h.at.Unix()
-	out.ReadAt = &at
+	out := wireGuardCurrent{readAt: &at}
 	switch {
 	case h.pollFailedAt.After(h.at):
-		out.State, out.Reason = "unavailable", wireGuardPollFailure(h.failure, "the last WireGuard read is not current")
-		return out, nil
+		out.state, out.reason = "unavailable", wireGuardPollFailure(h.failure, "the last WireGuard read is not current")
 	case time.Since(h.at) > wireGuardStaleAfter:
-		out.State, out.Reason = "unavailable", fmt.Sprintf("The last WireGuard read is more than %d minutes old.",
+		out.state, out.reason = "unavailable", fmt.Sprintf("The last WireGuard read is more than %d minutes old.",
 			int(wireGuardStaleAfter/time.Minute))
-		return out, nil
+	default:
+		out.state, out.reason = string(h.read.State), sentence(h.read.Reason)
+		out.usable = h.read.State != collector.WireGuardUnavailable
 	}
-	out.State, out.Reason = string(h.read.State), sentence(h.read.Reason)
-	if h.read.State == collector.WireGuardUnavailable {
-		return out, nil
-	}
-	out.FreshForSeconds = int((wireGuardStaleAfter - time.Since(h.at)) / time.Second)
-	settings, err := d.Store.WireGuardPeerSettings(ctx, dev.ID)
+	return h, out
+}
+
+// WireGuardTunnelsReport is the tunnel map's input: every adopted router's
+// held WireGuard read, routes and interface addresses, and whether each is
+// current. It contacts no router.
+func (d *Daemon) WireGuardTunnelsReport(ctx context.Context) (*api.WireGuardTunnels, error) {
+	devices, err := d.Store.Devices(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out.Interfaces = api.WireGuardPeerViews(h.read, at, settings)
+	out := &api.WireGuardTunnels{}
+	for _, dev := range devices {
+		if !dev.Adopted() {
+			continue
+		}
+		node := topology.DeviceNodeFor(dev.MAC)
+		if node == "" {
+			continue
+		}
+		h, current := d.currentWireGuard(dev)
+		state := api.WireGuardTunnelState{DeviceID: dev.ID, State: current.state, Reason: current.reason, ReadAt: current.readAt}
+		device := topology.TunnelDevice{DeviceID: dev.ID, Node: node, Name: dev.Name}
+		if device.Name == "" {
+			device.Name = dev.MAC
+		}
+		if host, err := netip.ParseAddr(dev.Host); err == nil {
+			device.Host = host.Unmap()
+		}
+		// Addresses and the neighbour table are aged now, not against the
+		// WireGuard read: a renumbering seen by a later poll replaces them,
+		// and a refresh that keeps failing lets them expire.
+		now := time.Now()
+		seen, haveSeen := d.wireGuard.addresses(dev.ID)
+		// A paused router's fresh addresses are kept: it is not read, so they can only veto a match, never make one.
+		haveSeen = haveSeen && strings.EqualFold(seen.mac, dev.MAC) && dev.Adopted()
+		if haveSeen && !seen.networksAt.IsZero() && now.Sub(seen.networksAt) <= collector.TunnelAddressesStaleAfter {
+			for _, n := range seen.networks {
+				if prefix, err := netip.ParsePrefix(n.CIDR); err == nil {
+					device.Addresses = append(device.Addresses, topology.TunnelAddress{
+						Interface: n.Name, Device: n.Device, Prefix: prefix, Upstream: n.Upstream})
+				}
+			}
+		}
+		if current.usable {
+			if h.read.Routes.Reason != "" {
+				state.RoutesReason = sentence(h.read.Routes.Reason)
+			} else {
+				device.Read, device.ReadAt, device.ClockOffset = true, h.at.Unix(), h.read.RouterClockOffset
+				if haveSeen {
+					device.Neighbors = tunnelNeighbors(seen, now)
+				}
+				for _, iface := range h.read.Interfaces {
+					device.Interfaces = append(device.Interfaces, iface.Name)
+					for _, peer := range iface.Peers {
+						route := h.read.Routes.Peers[collector.WireGuardPeerID{Interface: iface.Name, PublicKey: peer.PublicKey}]
+						tp := topology.TunnelPeer{Interface: iface.Name, PublicKey: peer.PublicKey,
+							Endpoint: route.Endpoint, EndpointUnreadable: route.EndpointUnreadable, AllowedIPs: route.AllowedIPs}
+						if peer.LastHandshake != nil {
+							tp.LatestHandshake = *peer.LastHandshake / 1000 // ParseWireGuard gives milliseconds
+						}
+						device.Peers = append(device.Peers, tp)
+					}
+				}
+			}
+		}
+		out.Devices = append(out.Devices, device)
+		out.States = append(out.States, state)
+	}
 	return out, nil
+}
+
+// tunnelNeighbors is a router's recently confirmed neighbour entries: from a
+// complete read no older than the address window, REACHABLE only (the
+// kernel confirmed the address within its reachable time). DELAY and PROBE
+// are confirmations still pending; STALE may be hours old; PERMANENT and
+// NOARP entries are configuration (static ARP, /etc/ethers), not an observation.
+func tunnelNeighbors(seen heldAddresses, now time.Time) []topology.TunnelClient {
+	var out []topology.TunnelClient
+	for _, family := range []int{4, 6} {
+		at, ok := seen.neighborsAt[family]
+		if !ok || now.Sub(at) > collector.TunnelAddressesStaleAfter {
+			continue
+		}
+		for _, n := range seen.neighbors[family] {
+			// topology.ParseNeighbors keeps the state lower-case; the evidence shows it as ip prints it.
+			state := strings.ToUpper(n.State)
+			if state != "REACHABLE" {
+				continue
+			}
+			node := topology.ClientNodeFor(n.MAC)
+			addr, err := netip.ParseAddr(n.Address)
+			if node == "" || err != nil {
+				continue
+			}
+			name := seen.names[strings.ToLower(n.MAC)]
+			if name == "" {
+				name = strings.TrimPrefix(node, "client:")
+			}
+			out = append(out, topology.TunnelClient{Node: node, Name: name, Address: addr.WithZone("").Unmap(),
+				Device: n.Interface, Family: family, State: state})
+		}
+	}
+	return out
 }
 
 // sentence capitalises a collector reason and ends it with a full stop.

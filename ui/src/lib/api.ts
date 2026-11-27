@@ -755,6 +755,43 @@ export interface TopologySnapshot {
   gaps: string[]
   /** Operator pins, on the current map only. Each pinned child is drawn by its pin's edge alone. */
   pins?: TopologyPin[]
+  /** Current map only: one per WireGuard peer of a router whose read is current. Never part of the tree, never
+   *  placement evidence: a peer relationship is configuration and runtime state, not a measured connection. */
+  tunnels?: TopologyTunnel[]
+  /** Current map only: each adopted router's WireGuard state, so a router whose tunnels cannot be drawn says why. */
+  wireguard?: TopologyWireGuardState[]
+}
+
+/** A WireGuard peer of one router (Phase 34). child_id is a device or client node when the far end was resolved by
+ *  evidence, else `tunnel:…`, a leaf no other part of the map names. */
+export interface TopologyTunnel {
+  id: string
+  child_id: string
+  child_name: string
+  parent_id: string
+  parent_device_id?: number
+  /** The router's WireGuard interface. */
+  parent_port: string
+  medium: 'tunnel'
+  /** 'inferred' for a resolved far end, 'ambiguous' for an unresolved leaf; never 'measured'. */
+  confidence: 'inferred' | 'ambiguous'
+  resolved: boolean
+  /** Why an unresolved far end is unresolved. */
+  reason?: string
+  /** Unix milliseconds of the WireGuard read. */
+  last_seen: number
+  evidence: TopologyEvidence[]
+  ambiguities: string[]
+}
+
+export interface TopologyWireGuardState {
+  device_id: number
+  /** As the device's WireGuard tab: peers | no_peers | absent | unavailable | not_read. */
+  state: string
+  reason?: string
+  /** Why the endpoints and allowed IPs are missing from an otherwise current read; its peers are then not drawn. */
+  routes_reason?: string
+  read_at?: number
 }
 
 /** 'agrees': the routers currently report the same parent (and port where both name one). 'contradicted': at least

@@ -164,6 +164,8 @@
 
 /* ---- the controls on the canvas ---- */
 
+/* The legend and the zoom controls sit over the canvas's foot; below 720 px the foot stands under it. */
+.topology-foot { display: contents; }
 .topology-legend {
   position: absolute; bottom: var(--space-3); left: var(--space-3); z-index: 1; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4);
   max-width: calc(100% - 140px); padding: var(--space-1) var(--space-2); border-radius: var(--radius-2); background: var(--surface-0);
@@ -175,6 +177,61 @@
 .topology-line-sample[data-confidence='inferred'] line { stroke-dasharray: 4 4; }
 .topology-line-sample[data-confidence='ambiguous'] line { stroke-dasharray: 1 4; stroke-linecap: round; }
 .topology-line-sample[data-confidence='pinned'] line { stroke-dasharray: 10 3 2 3; }
+/* A WireGuard tunnel (Phase 34) is neither a cable nor a placement: long dashes and rounded corners, in the tree's
+ * neutral grey (no state colour: a peer is configuration, not health). An unresolved peer is dotted: there is no
+ * far end to draw to, only a leaf. */
+.topology-tunnel-sample { flex: none; }
+.topology-tunnel-sample line { stroke: var(--text-secondary); stroke-width: 1.5; stroke-dasharray: 7 3; }
+.topology-tunnel-sample[data-resolved='false'] line { stroke-dasharray: 1 3; stroke-linecap: round; }
+.topology-tunnel-line { fill: none; stroke: var(--text-secondary); stroke-width: 1.5; stroke-dasharray: 7 3; stroke-linejoin: round; }
+.topology-tunnel[data-resolved='false'] .topology-tunnel-line { stroke-dasharray: 1 3; stroke-linecap: round; }
+.topology-tunnel[data-highlighted='true'] .topology-tunnel-line, .topology-tunnel:hover .topology-tunnel-line { stroke: var(--text-primary); stroke-width: 2.5; }
+/* Placed by its left edge, on the route. */
+.topology-tunnel-label { transform: translate(0, -50%); }
+.topology-tunnel-label[data-align='end'] { transform: translate(-100%, -50%); }
+.topology-tunnel-label[data-resolved='false'] { border: 1px dashed var(--border-strong); border-radius: var(--radius-1); }
+.topology-tunnel-label[data-highlighted='true'] { font-weight: var(--weight-semibold); color: var(--text-primary); }
+/* On a touch screen a tunnel's hit stroke is 44 px on screen at any zoom (--zoom is set on the drawing). */
+@media (pointer: coarse) {
+  .topology-tunnel .topology-link-hit { stroke-width: calc(44px / var(--zoom, 1)); }
+}
+.topology-tunnel-verdict { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
+
+.topology-tunnels {
+  flex: none; display: grid; gap: var(--space-2); max-height: 40vh; overflow: auto; padding: var(--space-3);
+  border: 1px solid var(--border); border-radius: var(--radius-2); background: var(--surface-0);
+}
+.topology-tunnels-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); }
+.topology-tunnels-head h2 { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.topology-tunnel-routers, .topology-tunnel-rows { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.topology-tunnel-routers > li { display: grid; grid-template-columns: minmax(96px, 160px) minmax(0, 1fr); gap: var(--space-1) var(--space-3); align-items: start; }
+.topology-tunnel-router { padding: 4px 0; font-size: var(--text-xs); font-weight: var(--weight-medium); overflow-wrap: anywhere; }
+.topology-tunnel-row {
+  display: grid; grid-template-columns: auto 24px minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); width: 100%;
+  min-height: 28px; padding: 2px var(--space-2); border: 1px solid transparent; border-radius: var(--radius-1);
+  background: none; color: var(--text-primary); font: inherit; font-size: var(--text-xs); text-align: left; cursor: pointer;
+}
+.topology-tunnel-row:hover { border-color: var(--border-strong); }
+.topology-tunnel-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.topology-tunnel-row[data-selected='true'] { border-color: var(--accent); }
+.topology-tunnel-port { color: var(--text-secondary); font-family: var(--font-mono); }
+.topology-tunnel-end { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* An unresolved far end is a leaf in a dashed box: there is nothing behind it on the map. */
+.topology-tunnel-end[data-resolved='false'] {
+  justify-self: start; padding: 0 var(--space-1); border: 1px dashed var(--border-strong); border-radius: var(--radius-1);
+  color: var(--text-secondary);
+}
+.topology-tunnel-meta { color: var(--text-muted); font-family: var(--font-mono); white-space: nowrap; }
+.topology-tunnel-blocked { margin: 0; padding: 4px 0; color: var(--text-secondary); font-size: var(--text-xs); }
+.topology-tunnel-blocked strong { color: var(--text-primary); font-weight: var(--weight-medium); }
+.topology-tunnel-reason { margin: var(--space-2) 0 0; padding-left: var(--space-2); border-left: 3px solid var(--border-strong); font-size: var(--text-xs); }
+@media (max-width: 719.98px) {
+  .topology-tunnel-routers > li { grid-template-columns: minmax(0, 1fr); }
+  .topology-tunnels { max-height: none; }
+  /* The peer key goes under the far end rather than into it. */
+  .topology-tunnel-row { grid-template-columns: auto 24px minmax(0, 1fr); }
+  .topology-tunnel-meta { grid-column: 3; }
+}
 
 .topology-zoom { position: absolute; right: var(--space-3); bottom: var(--space-3); z-index: 1; display: flex; gap: var(--space-1); }
 .topology-icon-button {
@@ -249,13 +306,19 @@
 @media (pointer: coarse) {
   .topology-icon-button { width: 44px; height: 44px; }
   .topology-tool, .topology-select, .topology-coverage, .topology-check, .topology-segment button, .topology-unplaced-handle { min-height: 44px; }
-  .topology-pin-list .topology-text-button, .topology-panel-list .topology-text-button, .topology-pin-port { min-height: 44px; }
+  .topology-pin-list .topology-text-button, .topology-panel-list .topology-text-button, .topology-pin-port, .topology-tunnel-row { min-height: 44px; }
 }
 
 @media (max-width: 719.98px) {
-  .topology-legend { bottom: calc(var(--space-3) + 40px); max-width: calc(100% - 2 * var(--space-3)); }
-  /* Here the legend sits above the zoom controls and may wrap to two lines. */
-  .topology-world { padding-bottom: 104px; }
+  /* Here the legend wraps to as many as four lines, so the foot stands below the canvas instead of over it and never
+   * covers a node: the zoom controls on their own row, the legend below them on its own. The foot takes its own
+   * height, so the drawing keeps at least 320 px above it. */
+  .topology-stage { flex-direction: column; flex: none; }
+  .topology-viewport { flex: 1 0 320px; }
+  .topology-foot { order: 2; flex: none; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); }
+  .topology-foot .topology-legend { position: static; order: 2; min-width: 0; max-width: none; padding: 0; }
+  .topology-foot .topology-zoom { position: static; align-self: flex-end; }
+  .topology-world { padding-bottom: var(--space-3); }
   .topology-skeleton-tree { grid-template-columns: 184px; }
   /* Too narrow for a column: closed, the handle floats over the canvas's top; open, the list stands above the canvas,
    * which gives up the height, so nothing of the drawing is under it. */
@@ -270,7 +333,8 @@
 }
 
 @media (forced-colors: active) {
-  .topology-link-line, .topology-line-sample line { stroke: CanvasText; }
+  .topology-link-line, .topology-line-sample line, .topology-tunnel-line, .topology-tunnel-sample line { stroke: CanvasText; }
+  .topology-tunnel[data-highlighted='true'] .topology-tunnel-line { stroke: Highlight; }
   .topology-link[data-highlighted='true'] .topology-link-line { stroke: Highlight; }
   .topology-node { border-color: CanvasText; }
   .topology-node[data-selected='true'] { border-color: Highlight; }

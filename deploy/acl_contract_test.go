@@ -399,21 +399,25 @@ func TestRPCDMatchFollowsMuslFnmatch(t *testing.T) {
 	}
 }
 
-// Phase 33: the WireGuard read. rpcd's file.exec (file.c 24.10 :815-846,
-// 25.12+ :1055-1086) first allows any argument list when the bare executable
-// path is granted, and otherwise joins the path and each argument with single
-// spaces and matches that line with the same fnmatch as file paths
-// (session.c:146), where '*' crosses spaces. So only exact, wildcard-free
-// lines are safe. OpenWrt's wireguard-tools installs wg at /usr/bin/wg on
-// 23.05 to main (Makefile lines 55-57). `interfaces`, `latest-handshakes` and
-// `transfer` print interface names, public keys, timestamps and byte counts
-// only; `dump`, `showconf`, `private-key`, `preshared-keys` and the bare
-// `show` can print private or preshared keys (src_show.c). Sources:
-// phase-33/refs/SOURCES.md. Every controller ACL grants exactly these three
+// Phases 33 and 34: the WireGuard reads. rpcd's file.exec (file.c 24.10
+// :815-846, 25.12+ :1055-1086) first allows any argument list when the bare
+// executable path is granted, and otherwise joins the path and each argument
+// with single spaces and matches that line with the same fnmatch as file
+// paths (session.c:146), where '*' crosses spaces. So only exact,
+// wildcard-free lines are safe. OpenWrt's wireguard-tools installs wg at
+// /usr/bin/wg on 23.05 to main (Makefile lines 55-57). `interfaces`,
+// `latest-handshakes`, `transfer`, `endpoints` and `allowed-ips` print
+// interface names, public keys, timestamps, byte counts, endpoint addresses
+// and allowed-IP prefixes only; `dump`, `showconf`, `private-key`,
+// `preshared-keys` and the bare `show` can print private or preshared keys
+// (src_show.c). Sources: phase-33/refs/SOURCES.md and
+// phase-34/refs/SOURCES.md. Every controller ACL grants exactly these five
 // lines and no other wg command line through any pattern; the separately
 // installed helper's ACL grants no exec at all.
-func TestWireGuardGrantIsExactlyTheThreePublicShowCommands(t *testing.T) {
+func TestWireGuardGrantIsExactlyTheFivePublicShowCommands(t *testing.T) {
 	want := []string{
+		"/usr/bin/wg show all allowed-ips",
+		"/usr/bin/wg show all endpoints",
 		"/usr/bin/wg show all latest-handshakes",
 		"/usr/bin/wg show all transfer",
 		"/usr/bin/wg show interfaces",
@@ -499,14 +503,14 @@ func TestWireGuardGrantIsExactlyTheThreePublicShowCommands(t *testing.T) {
 	}
 }
 
-// Every controller ACL is exactly the reviewed one before Phase 33 (commit
-// c673f1e, kept under testdata/acl-c673f1e) plus the three wg lines, as exec
-// in the controller group's read section: per group and access level, every
-// ubus, uci and file entry and its permissions. A grant moved to another
-// group or level, widened, or added for anything else fails here, however
-// the matcher above reads its pattern.
-func TestACLsAreTheReviewedBaselinePlusTheThreeWireGuardLines(t *testing.T) {
-	wg := []string{"/usr/bin/wg show interfaces", "/usr/bin/wg show all latest-handshakes", "/usr/bin/wg show all transfer"}
+// Every controller ACL is exactly the reviewed one of Phase 33 (commit
+// e85aa84, kept under testdata/acl-e85aa84) plus Phase 34's two wg lines, as
+// exec in the controller group's read section: per group and access level,
+// every ubus, uci and file entry and its permissions. A grant moved to
+// another group or level, widened, removed, or added for anything else fails
+// here, however the matcher above reads its pattern.
+func TestACLsAreTheReviewedBaselinePlusTheTwoTunnelLines(t *testing.T) {
+	wg := []string{"/usr/bin/wg show all endpoints", "/usr/bin/wg show all allowed-ips"}
 	for _, tc := range []struct {
 		file, group string
 		raw         []byte
@@ -515,7 +519,7 @@ func TestACLsAreTheReviewedBaselinePlusTheThreeWireGuardLines(t *testing.T) {
 		{"oonfeewrt-refresh.json", "oonfeewrt", RefreshACL},
 		{"oonfeewrt-monitor.json", "oonfeewrt-monitor", MonitorACL},
 	} {
-		baseRaw, err := os.ReadFile("testdata/acl-c673f1e/" + tc.file)
+		baseRaw, err := os.ReadFile("testdata/acl-e85aa84/" + tc.file)
 		if err != nil {
 			t.Fatal(err)
 		}

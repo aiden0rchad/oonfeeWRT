@@ -1332,8 +1332,10 @@ type poller struct {
 	// fourteen would record every client as "unknown".
 	networks []Network
 	netAt    time.Time
-	focus    int
-	quiesce  int
+	// networksAt is when networks were last read successfully.
+	networksAt time.Time
+	focus      int
+	quiesce    int
 
 	// fails counts consecutive failed polls, driving exponential backoff.
 	fails int
@@ -1630,13 +1632,14 @@ func (p *poller) tick(ctx context.Context) {
 	// ASKED — p.needNetworks() at build time — not by the list being non-empty.
 	p.mu.Lock()
 	if snap.askedNetworks {
-		p.networks = snap.Networks
+		p.networks, p.networksAt = snap.Networks, snap.At
 	} else {
 		// Carry the last known set onto this snapshot so the sink can scope the
 		// hosts it just collected. netAt is stamped where the call is BUILT, so
 		// a device that refuses the call does not re-ask on every poll.
 		snap.Networks = p.networks
 	}
+	snap.NetworksAt = p.networksAt
 	p.mu.Unlock()
 	p.succeed(snap)
 	p.emit(ctx, snap)

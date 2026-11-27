@@ -2184,10 +2184,13 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated, 
               <li><code>/usr/bin/wg show interfaces</code></li>
               <li><code>/usr/bin/wg show all latest-handshakes</code></li>
               <li><code>/usr/bin/wg show all transfer</code></li>
+              <li><code>/usr/bin/wg show all endpoints</code></li>
+              <li><code>/usr/bin/wg show all allowed-ips</code></li>
             </ul>
-            Exactly these three command lines, and no other <code>wg</code> command: they print interface names,
-            peer public keys, handshake times and byte counts, never a private or preshared key. Nothing is installed:
-            a router without the <code>wireguard-tools</code> package reports WireGuard as unavailable.
+            Exactly these five command lines, and no other <code>wg</code> command: they print interface names,
+            peer public keys, handshake times, byte counts, each peer&rsquo;s endpoint address and the address ranges
+            it routes, never a private or preshared key. Nothing is installed: a router without
+            the <code>wireguard-tools</code> package reports WireGuard as unavailable.
           </div>
           <p>
             This action also registers the ACL in <code>/etc/sysupgrade.conf</code> so firmware upgrades

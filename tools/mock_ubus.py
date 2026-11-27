@@ -259,34 +259,54 @@ THERMAL_DIR = "/sys/devices/virtual/thermal"
 THERMAL_ALIAS = "/sys/class/thermal"
 
 
-# WireGuard (Phase 33). OpenWrt's wireguard-tools installs wg at /usr/bin/wg
-# (phase-33/refs/SOURCES.md §2). rpcd looks the binary up BEFORE it checks the
-# ACL, so a router without wireguard-tools answers NOT_FOUND (status 4) to any
-# wg call; with it, only the shipped ACL's three exact command lines run, and
-# any other argument list is PERMISSION_DENIED (status 6), as rpcd would. The
-# output follows src_show.c's printf formats (SOURCES.md §3): `show
-# interfaces` joins the names with single spaces and a newline (nothing at
-# all for none); `show all latest-handshakes` and `show all transfer` print
-# one tab-separated line per peer and nothing for an interface without one.
+# WireGuard (Phases 33 and 34). OpenWrt's wireguard-tools installs wg at
+# /usr/bin/wg (phase-33/refs/SOURCES.md §2). rpcd looks the binary up BEFORE it
+# checks the ACL, so a router without wireguard-tools answers NOT_FOUND
+# (status 4) to any wg call; with it, only the shipped ACL's five exact command
+# lines run, and any other argument list is PERMISSION_DENIED (status 6), as
+# rpcd would. The output follows src_show.c's printf formats (phase-33 SOURCES.md
+# §3, phase-34 SOURCES.md §1): `show interfaces` joins the names with single
+# spaces and a newline (nothing at all for none); `show all latest-handshakes`,
+# `transfer`, `endpoints` and `allowed-ips` print one tab-separated line per
+# peer and nothing for an interface without one. An endpoint is
+# `addr:port`, `[v6addr]:port` or `(none)`; allowed IPs are `addr/cidr`
+# joined by single spaces, or `(none)`. version "2021" prints endpoints as
+# v1.0.20210914 (OpenWrt 23.05) does: the interface name once per interface,
+# before its peers.
 #   mode: missing (no wg, status 4; the default, as on most routers) |
-#   denied (an ACL from before Phase 33: status 6) | absent (wg, no interface)
-#   | nopeers (interfaces, no peer) | peers | stderr (one interface cannot be
-#   read: stderr line, skipped, exit 0, src_show.c:403) | exit (wg fails:
-#   exit 1) | garbage (stdout that is not wg's format)
+#   denied (an ACL from before Phase 33: status 6) | phase33 (the Phase 33
+#   ACL: the three peer reads run, endpoints and allowed-ips are status 6) |
+#   absent (wg, no interface) | nopeers (interfaces, no peer) | peers | stderr
+#   (one interface cannot be read: stderr line, skipped, exit 0,
+#   src_show.c:403) | exit (wg fails: exit 1) | garbage (stdout that is not
+#   wg's format)
 # peers: [{"iface", "key", "age" (seconds since the last handshake; null =
-# never), "rx_rate", "tx_rate" (bytes/s), "rx", "tx" (bytes at epoch)}].
+# never), "rx_rate", "tx_rate" (bytes/s), "rx", "tx" (bytes at epoch),
+# "endpoint" (null = none), "allowed" (list of prefixes)}].
+# addresses: {iface: "10.0.0.1/24"}: each WireGuard interface's netifd
+# interface (proto wireguard, l3_device = the interface name, as netifd's
+# wireguard proto creates it: phase-34/refs/SOURCES.md §2). wan: the WAN
+# address network.interface dump reports.
 # Counters grow at their rate from `epoch`; reset puts them back to 0.
 WG_ALLOWED = (["show", "interfaces"], ["show", "all", "latest-handshakes"],
+              ["show", "all", "transfer"], ["show", "all", "endpoints"],
+              ["show", "all", "allowed-ips"])
+WG_PHASE33 = (["show", "interfaces"], ["show", "all", "latest-handshakes"],
               ["show", "all", "transfer"])
-WIREGUARD_DEFAULT = {"mode": "missing", "interfaces": ["wg0", "wg1"], "peers": [
+WIREGUARD_DEFAULT = {"mode": "missing", "interfaces": ["wg0", "wg1"], "version": "2026",
+                     "addresses": {"wg0": "10.66.0.1/24", "wg1": "10.77.0.1/24"},
+                     "wan": "203.0.113.7", "peers": [
     {"iface": "wg0", "key": "XMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA=", "age": 75,
-     "rx_rate": 42000, "tx_rate": 9000, "rx": 918273645, "tx": 123456789},
+     "rx_rate": 42000, "tx_rate": 9000, "rx": 918273645, "tx": 123456789,
+     "endpoint": "198.51.100.23:51820", "allowed": ["10.66.0.2/32", "192.168.20.0/24"]},
     {"iface": "wg0", "key": "RVadpX9Le/Ry16hk70eBRRyuY4P+6fsK5AxZqhzkdbc=", "age": 7200,
-     "rx_rate": 0, "tx_rate": 0, "rx": 5120, "tx": 9216},
+     "rx_rate": 0, "tx_rate": 0, "rx": 5120, "tx": 9216,
+     "endpoint": "[2001:db8::17]:43122", "allowed": ["10.66.0.3/32", "fd00:66::3/128"]},
     {"iface": "wg0", "key": "XuwNxBmqgze/cl8Cb9qceMHLHGQu6v+dbhES83eD6UI=", "age": None,
-     "rx_rate": 0, "tx_rate": 0, "rx": 0, "tx": 0},
+     "rx_rate": 0, "tx_rate": 0, "rx": 0, "tx": 0, "endpoint": None, "allowed": []},
     {"iface": "wg1", "key": "lGsNbjPW8ugdjpb8K1BLVXYBv//Sa+S/2M2/xl28dHA=", "age": 110,
-     "rx_rate": 1500, "tx_rate": 700, "rx": 44040192, "tx": 3145728}]}
+     "rx_rate": 1500, "tx_rate": 700, "rx": 44040192, "tx": 3145728,
+     "endpoint": "192.0.2.44:51821", "allowed": ["0.0.0.0/0", "::/0"]}]}
 wireguard = copy.deepcopy(WIREGUARD_DEFAULT)
 wireguard["epoch"] = time.time()
 wireguard_calls = []   # every wg command line asked, for the cost and ACL checks
@@ -312,14 +332,30 @@ def wg_output(params):
         return (" ".join(ifaces) + "\n") if ifaces else "", "", 0
     lines = []
     elapsed = max(0.0, now - wireguard["epoch"])
+    printed = set()
     for p in peers:
+        prefix = f'{p["iface"]}\t'
+        if params[2] == "endpoints" and wireguard.get("version") == "2021":
+            # v1.0.20210914 src_show.c:315-317: the name before the loop
+            prefix = "" if p["iface"] in printed else prefix
+            printed.add(p["iface"])
         if params[2] == "latest-handshakes":
             stamp = 0 if p.get("age") is None else int(now - p["age"])
-            lines.append(f'{p["iface"]}\t{p["key"]}\t{stamp}\n')
+            lines.append(f'{prefix}{p["key"]}\t{stamp}\n')
+        elif params[2] == "endpoints":
+            lines.append(f'{prefix}{p["key"]}\t{p.get("endpoint") or "(none)"}\n')
+        elif params[2] == "allowed-ips":
+            allowed = " ".join(p.get("allowed") or []) or "(none)"
+            lines.append(f'{prefix}{p["key"]}\t{allowed}\n')
         else:
             rx = int(p.get("rx", 0) + p.get("rx_rate", 0) * elapsed)
             tx = int(p.get("tx", 0) + p.get("tx_rate", 0) * elapsed)
-            lines.append(f'{p["iface"]}\t{p["key"]}\t{rx}\t{tx}\n')
+            lines.append(f'{prefix}{p["key"]}\t{rx}\t{tx}\n')
+    if params[2] == "endpoints" and wireguard.get("version") == "2021":
+        # an interface without a peer still printed its name and a tab
+        for name in ifaces:
+            if name not in printed and not (mode == "stderr" and stderr and name == ifaces[-1]):
+                lines.append(f"{name}\t")
     return "".join(lines), stderr, 0
 
 
@@ -1213,7 +1249,8 @@ def exec_cmd(rid, cmd, params):
             wireguard_calls.append(" ".join([cmd] + list(params)))
             if wireguard["mode"] == "missing":
                 return err(rid, 4)
-            if wireguard["mode"] == "denied" or list(params) not in WG_ALLOWED:
+            if wireguard["mode"] == "denied" or list(params) not in WG_ALLOWED or \
+                    (wireguard["mode"] == "phase33" and list(params) not in WG_PHASE33):
                 return err(rid, 6)
             stdout, stderr, code = wg_output(list(params))
         return ok(rid, {"code": code, "stdout": stdout, "stderr": stderr})
@@ -1266,6 +1303,12 @@ def exec_cmd(rid, cmd, params):
     if cmd == "ip" and params == ["-4", "route", "show", "table", "all"]:
         return out(0, "default via 203.0.113.1 dev wan proto static\n"
                       "192.168.1.0/24 dev br-lan scope link\n")
+    if cmd == "ip" and params in (["-4", "neigh", "show"], ["-6", "neigh", "show"]) and "neigh" in wireguard:
+        # Phase 34: `ip neigh show` rows set through set_wireguard's "neigh"
+        # (["192.0.2.130 dev br-lan lladdr aa:bb:cc:11:22:33 REACHABLE"]);
+        # without it the call falls through unanswered, as before.
+        v4 = params[0] == "-4"
+        return out(0, "".join(row + "\n" for row in wireguard["neigh"] if (":" not in row.split()[0]) == v4))
     if cmd == "nlbw":
         return out(0, '{"columns":["mac","conns","rx_bytes","rx_pkts",'
                       '"tx_bytes","tx_pkts"],"data":['
@@ -1656,7 +1699,7 @@ def handle_one(req):
         # mode as above; peers/interfaces replace the defaults; reset: the
         # counters start again from 0 now; defaults: back to start.
         mode = args.get("mode", wireguard["mode"])
-        if mode not in ("missing", "denied", "absent", "nopeers", "peers", "stderr", "exit", "garbage"):
+        if mode not in ("missing", "denied", "phase33", "absent", "nopeers", "peers", "stderr", "exit", "garbage"):
             return err(rid, 2)
         with lock:
             if args.get("defaults"):
@@ -1669,6 +1712,14 @@ def handle_one(req):
                 wireguard["interfaces"] = [str(i)[:15] for i in args["interfaces"]][:8]
             if isinstance(args.get("peers"), list):
                 wireguard["peers"] = [dict(p) for p in args["peers"]][:64]
+            if isinstance(args.get("addresses"), dict):
+                wireguard["addresses"] = {str(k)[:15]: str(v) for k, v in args["addresses"].items()}
+            if isinstance(args.get("wan"), str):
+                wireguard["wan"] = args["wan"]
+            if args.get("version") in ("2021", "2026"):
+                wireguard["version"] = args["version"]
+            if isinstance(args.get("neigh"), list):
+                wireguard["neigh"] = [str(r) for r in args["neigh"]][:64]
             if isinstance(args.get("stderr_text"), str):
                 # extra stderr for the stderr and exit modes: a sentinel that
                 # must never reach a reason, a log or the API
@@ -1935,11 +1986,23 @@ def handle_one(req):
 
     if obj == "network.interface" and meth == "dump":
         interfaces = runtime_interfaces()
+        with lock:
+            wan = wireguard.get("wan", "203.0.113.7")
+            wg_ifaces = [] if wireguard["mode"] in ("missing", "absent") else list(wireguard["interfaces"])
+            wg_addresses = dict(wireguard.get("addresses", {}))
         for row in interfaces:
             if row["interface"] == "wan":
-                row["ipv4-address"] = [{"address": "203.0.113.7", "mask": 24}]
+                row["ipv4-address"] = [{"address": wan, "mask": 24}]
                 row["route"] = [{"target": "0.0.0.0", "mask": 0,
                                  "nexthop": "203.0.113.1"}]
+        for name in wg_ifaces:
+            address = wg_addresses.get(name)
+            if not address or ":" in address:
+                continue
+            ip, _, mask = address.partition("/")
+            interfaces.append({"interface": name, "up": True, "proto": "wireguard",
+                               "device": name, "l3_device": name,
+                               "ipv4-address": [{"address": ip, "mask": int(mask or 32)}]})
         return ok(rid, {"interface": interfaces})
     if obj == "network.device" and meth == "status":
         if switch_ports["mode"] == "dsa":

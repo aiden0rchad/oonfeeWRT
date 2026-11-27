@@ -158,6 +158,10 @@ type Server struct {
 	// each peer judged against its threshold (Phase 33). Optional, and free:
 	// it reads no device. Returns ErrNoSuchDevice for an unknown id.
 	WireGuardPeers func(context.Context, int64) (*WireGuardPeersResult, error)
+	// WireGuardTunnels gives the held WireGuard reads, routes and interface
+	// addresses of every adopted router, for the tunnel map (Phase 34).
+	// Optional, and free: it reads no device.
+	WireGuardTunnels func(context.Context) (*WireGuardTunnels, error)
 	// OnAir verifies the fleet is transmitting what it claims, by making each
 	// radio scan for the others. Optional, and deliberately not on any timer:
 	// a scan takes a radio off-channel.

@@ -95,6 +95,12 @@ type topologyResponse struct {
 	// Pins is present on the current map only: history and ?at= show what
 	// routers reported, never an operator's statement.
 	Pins []topologyPinView `json:"pins,omitempty"`
+	// Tunnels and WireGuard are present on the current map only, and only
+	// when polling is active: a WireGuard peer of each router whose read is
+	// current, and each adopted router's WireGuard state. Tunnels are not
+	// edges of the tree and not placement evidence.
+	Tunnels   []topologyTunnelView   `json:"tunnels,omitempty"`
+	WireGuard []WireGuardTunnelState `json:"wireguard,omitempty"`
 }
 
 func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
@@ -295,12 +301,19 @@ func (s *Server) writeTopology(w http.ResponseWriter, r *http.Request, at, cover
 		gaps = append(gaps, "topology history is truncated by retention or the 10000-interval response limit")
 	}
 	gaps = uniqueTopologyStrings(gaps)
+	var tunnels []topologyTunnelView
+	var wireGuard []WireGuardTunnelState
 	if includeLive {
 		s.addTopologyPortSpeeds(r.Context(), views)
+		tunnels, wireGuard, err = s.topologyTunnels(r.Context(), at, nodes)
+		if handleStoreErr(w, err, "topology tunnels") {
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, topologyResponse{
 		At: at, Complete: len(gaps) == 0, Truncated: truncated,
 		Nodes: nodes, Edges: views, LastKnown: lastKnownViews, Gaps: gaps, Pins: pinViews,
+		Tunnels: tunnels, WireGuard: wireGuard,
 	})
 }
 

@@ -53,6 +53,7 @@ func (d *Daemon) routes() (http.Handler, error) {
 	d.api.SteeringStatus = d.SteeringStatusReport
 	d.api.SwitchPorts = d.SwitchPortsReport
 	d.api.WireGuardPeers = d.WireGuardPeersReport
+	d.api.WireGuardTunnels = d.WireGuardTunnelsReport
 	d.api.OnAir = d.OnAirReport
 	d.api.RadioScan = d
 	d.api.DiagnosticsDir = filepath.Join(d.Config.DataDir, "diagnostics")

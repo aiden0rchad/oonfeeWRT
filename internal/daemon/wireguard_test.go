@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,7 +16,9 @@ import (
 	"github.com/aiden0rchad/oonfeewrt/internal/capability"
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 	"github.com/aiden0rchad/oonfeewrt/internal/integrations"
+	"github.com/aiden0rchad/oonfeewrt/internal/model"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
+	"github.com/aiden0rchad/oonfeewrt/internal/topology"
 )
 
 const wgTestKey = "XMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA="
@@ -23,8 +26,9 @@ const wgTestKey = "XMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA="
 func wgSnapshot(dev *store.Device, at time.Time, handshakeAgo time.Duration) collector.Snapshot {
 	stamp := at.Add(-handshakeAgo).Unix() * 1000
 	rx, tx := int64(1000), int64(2000)
+	sameClock := int64(0)
 	return collector.Snapshot{DeviceID: dev.ID, MAC: dev.MAC, At: at, WireGuard: &collector.WireGuardRead{
-		State: collector.WireGuardPeers,
+		State: collector.WireGuardPeers, RouterClockOffset: &sameClock,
 		Interfaces: []integrations.WireGuardInterface{{Name: "wg0", Peers: []integrations.WireGuardPeer{{
 			PublicKey: wgTestKey, LastHandshake: &stamp, HandshakeState: "observed", RXBytes: &rx, TXBytes: &tx}}}},
 	}}
@@ -248,6 +252,187 @@ func TestWireGuardReportAndHandshakeEventsFollowTheRule(t *testing.T) {
 	d.wireGuard.forget(dev.ID)
 	if got := report(); got != "not_read" {
 		t.Fatalf("after an access refresh: %s", got)
+	}
+}
+
+// The tunnel map's input is the held reads only: two routers whose reads
+// point at each other resolve, addresses follow the newest netifd read
+// whether or not it carried WireGuard and expire on their own, a router
+// whose last poll failed offers its addresses but no peers, and one on the
+// Phase 33 ACL says why its peers are not drawn. Reading it calls no router
+// (the daemon runs no collector).
+func TestWireGuardTunnelsReportFromHeldReads(t *testing.T) {
+	ctx := context.Background()
+	d := openDaemon(t)
+	if d.collectorRef() != nil {
+		t.Fatal("test daemon unexpectedly runs a collector")
+	}
+	a := seedAP(t, d, "02:00:00:00:34:01", "office", "192.0.2.41", capability.Present)
+	b := seedAP(t, d, "02:00:00:00:34:02", "branch", "192.0.2.42", capability.Present)
+	keyA, keyB := wgTestKey, "RVadpX9Le/Ry16hk70eBRRyuY4P+6fsK5AxZqhzkdbc="
+	snap := func(dev *store.Device, wan, wg, peerKey, peerEndpoint, peerWG string) collector.Snapshot {
+		s := wgSnapshot(dev, time.Now().Add(-time.Minute), time.Minute)
+		s.WireGuard.Interfaces[0].Peers[0].PublicKey = peerKey
+		s.Networks = []collector.Network{{Name: "wan", CIDR: wan, Upstream: true, Device: "eth1"}, {Name: "wg0", CIDR: wg, Device: "wg0"}}
+		s.NetworksAt = s.At
+		s.WireGuard.Routes = collector.WireGuardRoutes{Peers: map[collector.WireGuardPeerID]collector.WireGuardRoute{
+			{Interface: "wg0", PublicKey: peerKey}: {Endpoint: netip.MustParseAddrPort(peerEndpoint),
+				AllowedIPs: []netip.Prefix{netip.MustParsePrefix(peerWG)}},
+		}}
+		return s
+	}
+	links := func() []topology.TunnelLink {
+		t.Helper()
+		held, err := d.WireGuardTunnelsReport(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return topology.InferTunnels(topology.TunnelInput{At: time.Now().Unix(), Devices: held.Devices})
+	}
+	resolvedFrom := func(id int64) bool {
+		for _, link := range links() {
+			if *link.Edge.ParentDeviceID == id {
+				return link.Resolved
+			}
+		}
+		return false
+	}
+	aSnap := snap(a, "198.51.100.10/24", "10.66.0.1/24", keyB, "198.51.100.20:51820", "10.66.0.2/32")
+	d.recordWireGuard(ctx, aSnap)
+	bSnap := snap(b, "198.51.100.20/24", "10.66.0.2/24", keyA, "198.51.100.10:51820", "10.66.0.1/32")
+	d.recordWireGuard(ctx, bSnap)
+	held, err := d.WireGuardTunnelsReport(ctx)
+	if err != nil || len(held.Devices) != 2 {
+		t.Fatalf("report = %+v, %v", held, err)
+	}
+	if !resolvedFrom(a.ID) || !resolvedFrom(b.ID) {
+		t.Fatalf("links = %+v, want both directions resolved", links())
+	}
+	// The handshake reaches the map in the router's unix seconds, as the
+	// peers view gives it (ParseWireGuard holds milliseconds).
+	if hs := held.Devices[0].Peers[0].LatestHandshake; hs < time.Now().Add(-time.Hour).Unix() || hs > time.Now().Unix() {
+		t.Errorf("latest handshake = %d, want unix seconds near now", hs)
+	}
+
+	// A is renumbered and a later poll without a WireGuard read sees it:
+	// the map uses the new WAN address at once, so B's peer of A (endpoint
+	// at the old one) no longer resolves.
+	renumbered := collector.Snapshot{DeviceID: a.ID, MAC: a.MAC, At: time.Now(),
+		Networks:   []collector.Network{{Name: "wan", CIDR: "198.51.100.99/24", Upstream: true, Device: "eth1"}, {Name: "wg0", CIDR: "10.66.0.1/24", Device: "wg0"}},
+		NetworksAt: time.Now()}
+	d.recordWireGuard(ctx, renumbered)
+	if resolvedFrom(b.ID) {
+		t.Errorf("B's peer resolved against A's old address: %+v", links())
+	}
+	d.recordWireGuard(ctx, aSnap)
+	if resolvedFrom(b.ID) {
+		t.Errorf("an older netifd read carried with a WireGuard read replaced a newer one: %+v", links())
+	}
+
+	// A's netifd refresh has failed for longer than the address window:
+	// its addresses expire, so B's peer of A has nothing to match.
+	d.wireGuard.forget(a.ID)
+	old := aSnap
+	old.NetworksAt = time.Now().Add(-collector.TunnelAddressesStaleAfter - time.Minute)
+	d.recordWireGuard(ctx, old)
+	if resolvedFrom(b.ID) {
+		t.Errorf("B's peer resolved against A's expired addresses: %+v", links())
+	}
+	d.wireGuard.forget(a.ID)
+	aSnap.At, aSnap.NetworksAt = time.Now(), time.Now()
+	d.recordWireGuard(ctx, aSnap)
+	if !resolvedFrom(b.ID) {
+		t.Fatalf("after a fresh read of A: %+v", links())
+	}
+
+	// B's next poll fails: its read is no longer current, so it draws no
+	// tunnel and gives no allowed-IP or reverse clue; A's peer becomes an
+	// unresolved leaf.
+	d.recordWireGuard(ctx, collector.Snapshot{DeviceID: b.ID, MAC: b.MAC, At: time.Now(), Err: errors.New("timeout")})
+	if l := links(); len(l) != 1 || l[0].Resolved || !strings.Contains(l[0].Reason, "whose WireGuard read is not current") {
+		t.Fatalf("after B's failed poll: %+v", l)
+	}
+
+	// B on the Phase 33 ACL: peers current, routes refused.
+	bSnap.At = time.Now()
+	bSnap.WireGuard.Routes = collector.WireGuardRoutes{Reason: collector.WireGuardRoutesAccessReason, Cause: collector.CausePermission}
+	d.recordWireGuard(ctx, bSnap)
+	held, _ = d.WireGuardTunnelsReport(ctx)
+	for i, state := range held.States {
+		if state.DeviceID == b.ID && (state.State != "peers" || !strings.Contains(state.RoutesReason, "refreshing controller access") || held.Devices[i].Read) {
+			t.Errorf("B on the Phase 33 ACL = %+v / %+v", state, held.Devices[i])
+		}
+	}
+}
+
+// A client far end comes only from the router's recently confirmed
+// neighbour entries: static (PERMANENT) and possibly old (STALE) entries,
+// and the host list, never reach the map; a neighbour read that fails drops
+// the table rather than keeping the old one; and the table expires.
+func TestWireGuardTunnelNeighborsAreRecentObservations(t *testing.T) {
+	ctx := context.Background()
+	d := openDaemon(t)
+	gw := seedAP(t, d, "02:00:00:00:34:11", "gateway", "192.0.2.51", capability.Present)
+	s := wgSnapshot(gw, time.Now(), time.Minute)
+	s.Networks = []collector.Network{{Name: "lan", CIDR: "192.168.1.1/24", Device: "br-lan"}}
+	s.NetworksAt = s.At
+	s.Hosts = []collector.Host{{MAC: "aa:bb:cc:00:00:44", Name: "NAS", IPv4: []string{"192.168.1.50"}},
+		{MAC: "aa:bb:cc:00:00:55", Name: "Printer", IPv4: []string{"192.168.1.60"}}}
+	observed := func(state model.TopologySourceState) []model.TopologySourceObservation {
+		return []model.TopologySourceObservation{{Source: topology.SourceNeighbors(4), State: state}}
+	}
+	// The table as the collector holds it: parsed from `ip neigh show` by the real parser (states lower-case).
+	parsed, err := topology.ParseNeighbors(4, []byte("192.168.1.50 dev br-lan lladdr aa:bb:cc:00:00:44 ref 1 used 0/0/0 probes 1 REACHABLE\n"+
+		"192.168.1.80 dev br-lan lladdr aa:bb:cc:00:00:77 ref 1 used 0/0/0 probes 1 DELAY\n"+
+		"192.168.1.60 dev br-lan lladdr aa:bb:cc:00:00:55 PERMANENT\n"+
+		"192.168.1.70 dev br-lan lladdr aa:bb:cc:00:00:66 ref 0 used 4000/4000/4000 probes 0 STALE\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Topology = collector.TopologySnapshot{Cycle: true, Sources: observed(model.TopologySourceObserved),
+		Neighbors: map[int][]topology.Neighbor{4: parsed}}
+	neighbors := func() []topology.TunnelClient {
+		t.Helper()
+		held, err := d.WireGuardTunnelsReport(ctx)
+		if err != nil || len(held.Devices) != 1 {
+			t.Fatalf("report = %+v, %v", held, err)
+		}
+		return held.Devices[0].Neighbors
+	}
+	d.recordWireGuard(ctx, s)
+	if got := neighbors(); len(got) != 1 || got[0].Name != "NAS" || got[0].Device != "br-lan" || got[0].Address != netip.MustParseAddr("192.168.1.50") {
+		t.Errorf("neighbors = %+v, want only the reachable NAS", got)
+	}
+
+	// The next topology cycle's neighbour read is refused.
+	failed := s
+	failed.At = time.Now()
+	failed.Topology = collector.TopologySnapshot{Cycle: true, Sources: observed(model.TopologySourceError)}
+	d.recordWireGuard(ctx, failed)
+	if got := neighbors(); len(got) != 0 {
+		t.Errorf("neighbors after a failed read = %+v, want none", got)
+	}
+
+	// The whole poll fails, then a poll without the topology step answers: the old table is not used again.
+	d.recordWireGuard(ctx, s)
+	d.recordWireGuard(ctx, collector.Snapshot{DeviceID: gw.ID, MAC: gw.MAC, At: time.Now(), Err: errors.New("timeout")})
+	wgOnly := s
+	wgOnly.At, wgOnly.Topology = time.Now(), collector.TopologySnapshot{}
+	d.recordWireGuard(ctx, wgOnly)
+	if got := neighbors(); len(got) != 0 {
+		t.Errorf("neighbors after a failed poll and a poll without the topology step = %+v, want none", got)
+	}
+
+	// A table older than the address window is not used.
+	d.wireGuard.forget(gw.ID)
+	old := s
+	old.At = time.Now().Add(-collector.TunnelAddressesStaleAfter - time.Minute)
+	d.recordWireGuard(ctx, old)
+	fresh := s
+	fresh.At, fresh.Topology = time.Now(), collector.TopologySnapshot{}
+	d.recordWireGuard(ctx, fresh)
+	if got := neighbors(); len(got) != 0 {
+		t.Errorf("neighbors from an expired table = %+v, want none", got)
 	}
 }
 

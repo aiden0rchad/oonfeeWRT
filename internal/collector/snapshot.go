@@ -212,6 +212,9 @@ type Snapshot struct {
 	// carried forward on every poll in between — the hosts they classify arrive
 	// every poll, so a snapshot without them could not scope its own clients.
 	Networks []Network
+	// NetworksAt is when Networks were last read successfully: this poll's
+	// time when it read them, else the carried set's. Zero when never read.
+	NetworksAt time.Time
 	// askedNetworks records whether THIS poll requested them, which is what
 	// decides freshness. A device with no IPv4 address returns an empty list
 	// legitimately, so len(Networks) cannot tell "asked, and there are none"
@@ -612,6 +615,10 @@ type Network struct {
 	Name     string `json:"name"`     // netifd's logical name: "lan", "wan"
 	CIDR     string `json:"cidr"`     // "192.168.1.1/24"
 	Upstream bool   `json:"upstream"` // carries the 0.0.0.0/0 route
+	// Device is the netdev carrying the address (netifd's l3_device, else
+	// device): for a WireGuard interface, the name `wg show interfaces`
+	// lists. Kept for the tunnel map, never serialised.
+	Device string `json:"-"`
 }
 
 // Scope reports which side of the router an address is on.

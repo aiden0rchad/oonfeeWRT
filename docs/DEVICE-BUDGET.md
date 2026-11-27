@@ -521,6 +521,21 @@ current poll interval — with a control to loosen it.
 > netlink dumps of a busy interface, or a router with many peers, and has not
 > been measured on hardware.
 >
+> **Phase 34 adds two reads to that step:** `/usr/bin/wg show all endpoints`
+> and `/usr/bin/wg show all allowed-ips`, between `transfer` and the second
+> interface list, under the same rules (every 5 minutes, last in the batch,
+> left out rather than a second request). Phase 33's reads keep priority: a
+> batch with room for them but not for the two new lines sends them without
+> the two, and the tunnels say why they are not drawn. Six process spawns per
+> interval instead of four; none on a router without `wg`. Measured the same
+> way (mock router, two interfaces, four peers, 300 polls per side, three
+> rounds, 2026-11-26): a poll carrying all six reads sends 1,289 more request
+> bytes and receives 1,810 more response bytes than one without any
+> WireGuard read, so the two reads add 334 and 736 bytes over Phase 33's
+> figures; the median round trip was 156 to 201 µs longer than a poll
+> without any WireGuard read (the two new reads alone were not timed apart).
+> Again the mock's Python, not a router, and not measured on hardware.
+>
 > **Packages we installed.** Empty, and reported rather than omitted: "the
 > controller installs no packages" is the claim ARCHITECTURE §0 makes, and a
 > field that only appears once it is non-empty cannot be used to check it.

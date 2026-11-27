@@ -1,6 +1,6 @@
 {
-	"oonfeewrt-monitor": {
-		"description": "oonfeeWRT monitor-only controller — read device state without granting UCI, package, service, or runtime-neighbour writes. Two rpcd path rules govern the file map below: rpcd authorises the requested path and then its symlink-resolved target, and '*' crosses '/'. Prefer ubus objects over file grants wherever both expose the same evidence.",
+	"oonfeewrt": {
+		"description": "oonfeeWRT controller — read device state, write controller-owned UCI sections during an acknowledged Apply, and update managed 802.11k neighbour lists at runtime. Two rpcd path rules govern the file map below, both verified on hardware: rpcd authorises the requested path and then re-authorises its symlink-resolved target, so both /var and /sys/class requests and their canonical /tmp and /sys/devices targets are required; and '*' crosses '/', so a pattern like /sys/devices/* grants an entire subtree. Prefer ubus objects over file grants wherever the data exists in both. Client steering and disconnection methods are not granted; the client retains the roam decision.",
 
 		"read": {
 			"ubus": {
@@ -56,8 +56,44 @@
 				"/usr/bin/apk list --installed": [ "exec" ],
 				"/bin/opkg list-installed": [ "exec" ],
 				"/bin/df -k /overlay": [ "exec" ],
+				"/usr/bin/wg show interfaces": [ "exec" ],
+				"/usr/bin/wg show all latest-handshakes": [ "exec" ],
+				"/usr/bin/wg show all transfer": [ "exec" ],
 				"/usr/sbin/nlbw -c json -g *": [ "exec" ]
 			}
+		},
+
+		"write": {
+			"ubus": {
+				"uci": [ "add", "set", "delete", "revert", "commit", "apply", "confirm" ],
+				"hostapd.*": [ "rrm_nr_set" ],
+				"file": [ "exec" ]
+			},
+			"uci": [ "network", "wireless", "firewall", "dhcp" ]
+		}
+	},
+
+	"oonfeewrt-probe": {
+		"description": "tools/probe.py ONLY — capability discovery + scratch config. Never ship this group to a production device.",
+
+		"read": {
+			"ubus": {
+				"uci": [ "configs", "get", "changes" ],
+				"file": [ "read", "stat", "list", "exec" ]
+			},
+			"uci": [ "oonfeewrt_probe", "oonfeewrt_probe2" ],
+			"file": {
+				"/bin/true": [ "exec" ],
+				"/usr/bin/which *": [ "exec" ],
+				"/usr/bin/env true": [ "exec" ]
+			}
+		},
+
+		"write": {
+			"ubus": {
+				"uci": [ "add", "set", "delete", "revert", "commit", "apply", "confirm", "rollback" ]
+			},
+			"uci": [ "oonfeewrt_probe", "oonfeewrt_probe2" ]
 		}
 	}
 }

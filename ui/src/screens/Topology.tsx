@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { api, ApiError } from '../lib/api'
 import type { Client, Device, TopologyEdge, TopologyLayout, TopologyLayoutConflict, TopologyNode, TopologyPin, TopologySnapshot } from '../lib/api'
 import { Banner, Button, Notice, Unknown } from '../components/ui'
@@ -15,10 +15,11 @@ import { OpenPanelContext, focusPageHeading } from '../lib/pageHeading'
 import { DeviceDetailPanel, deviceFunctions, deviceGlyph, functionNames } from './Devices'
 import type { UnreachableSince } from './Devices'
 import {
-  MAP_MARGIN, NODE_H, NODE_W, buildTopologyMap, constrainTopologyPosition, pathToRoot, readBrowserLayout,
+  LEVEL_GAP, MAP_MARGIN, NODE_H, NODE_W, buildTopologyMap, constrainTopologyPosition, pathToRoot, readBrowserLayout,
   removeBrowserLayout, topologyLayoutProblem, topologyLinkRoute, weakestConfidence,
   type BrowserLayout, type LinkRoute, type MapNode, type Position, type SavedPositions, type TopologyMap,
 } from './Topology.layout'
+import { TunnelList, TunnelPanel, TunnelSample, tunnelName } from './TopologyTunnels'
 import './Topology.css'
 
 type Mode = 'current' | 'history'
@@ -977,7 +978,7 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
     const world = viewport.querySelector<HTMLElement>('.topology-world')
     const style = world ? getComputedStyle(world) : null
     const pad = style ? parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) : 0
-    return Math.min(1, (viewport.clientWidth - 16) / layout.width, (viewport.clientHeight - 16 - pad) / layout.height)
+    return Math.min(1, (viewport.clientWidth - 16) / drawnWidth, (viewport.clientHeight - 16 - pad) / drawnHeight)
   }
   const fit = () => setZoom(Math.max(ZOOM_MIN, Math.round(fitScale() * 100) / 100))
 
@@ -1022,6 +1023,10 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
   const openPinID = open.startsWith('pin:') && open.length > 4 ? open.slice(4) : null
   const openPinNode = openPinID != null && mode === 'current' ? nodeByID.get(openPinID) : undefined
   const openNode = openLinkID == null && openPinID == null && open ? nodeByID.get(open) : undefined
+  // `tunnel:<id>`: a WireGuard peer of one router (Phase 34), on the current map only.
+  const tunnels = useMemo(() => (mode === 'current' ? data?.tunnels ?? [] : []), [data, mode])
+  const openTunnelID = open.startsWith('tunnel:') && open.length > 7 ? open.slice(7) : null
+  const openTunnel = openTunnelID == null ? undefined : tunnels.find((tunnel) => tunnel.id === openTunnelID)
   const shown = useRef(open)
   if (open) shown.current = open
   // While the device panel removes a device or runs a router action, it keeps its subject (as on Devices).
@@ -1034,6 +1039,13 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
     setFocusRequest((n) => n + 1)
   }, [setQuery])
   const close = useCallback(() => setQuery({ open: '' }), [setQuery])
+  // The peers of the map mark that opened the tunnel panel (a mark can stand for several); null from the list.
+  const [tunnelMark, setTunnelMark] = useState<string[] | null>(null)
+  const openTunnelMark = (ids: string[]) => {
+    if (arranging) return
+    setTunnelMark(ids.length > 1 ? ids : null)
+    show(`tunnel:${ids[0]}`)
+  }
   const selectedMapID = openEdge ? map.shownAs.get(openEdge.child_id) : (openNode ?? openPinNode) ? map.shownAs.get((openNode ?? openPinNode)!.id) : undefined
   const selectedPath = useMemo(() => new Set(selectedMapID && !openEdge ? pathToRoot(map, selectedMapID) : []), [map, selectedMapID, openEdge])
 
@@ -1043,6 +1055,14 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
     if (!page) return false
     const target = shown.current
     const linkID = target.startsWith('link:') ? target.slice(5) : null
+    // A tunnel's panel returns to the row of the list that opens it.
+    const tunnelRow = target.startsWith('tunnel:')
+      ? Array.from(page.querySelectorAll<HTMLElement>('[data-tunnel-row]')).find((el) => el.dataset.tunnelRow === target.slice(7))
+      : undefined
+    if (tunnelRow) {
+      tunnelRow.focus({ preventScroll: true })
+      return true
+    }
     const current = mapRef.current
     const childID = linkID != null
       ? [...current.nodes.values()].find((node) => node.edges.some((edge) => String(edge.id) === linkID))?.id ?? ''
@@ -1075,13 +1095,13 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
   // A refresh that no longer holds the open link or node closes its panel and says where
   // focus went, rather than leaving the panel gone, focus on <body> and the link in the URL.
   useEffect(() => {
-    if (!open || !data || loading || held || openEdge || openNode || openPinNode) return
+    if (!open || !data || loading || held || openEdge || openNode || openPinNode || openTunnel) return
     // A recorded client off the map is being looked up: it closes only if the controller holds no such client.
     if (recordedID && (recorded?.id !== recordedID || recorded.failed)) return
     const hadFocus = document.activeElement === document.body || Boolean(document.activeElement?.closest('.property-panel'))
     setQuery({ open: '' })
     if (hadFocus) requestAnimationFrame(() => { focusSubject() })
-  }, [open, data, loading, held, openEdge, openNode, openPinNode, recordedID, recorded, setQuery, focusSubject])
+  }, [open, data, loading, held, openEdge, openNode, openPinNode, openTunnel, recordedID, recorded, setQuery, focusSubject])
 
   // ---- what is drawn ----
 
@@ -1128,6 +1148,145 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
     }
     return result
   }, [disputedEdges, layout, map, nodeByID, signalOf, visible])
+  // A resolved tunnel whose two ends are each drawn as themselves is a dashed route between them, apart from the
+  // tree's links: it is a WireGuard peer, not a placement, so it never joins the tree. A client folded into a group
+  // is not the group, and an end not on the map has no place to draw to: those tunnels are rows of the list below.
+  // The two directions of one tunnel (each router's peer of the other) are one route. A route leaves each end
+  // through the gap above its row, so it never crosses a node: ends on one row are joined across that gap; ends on
+  // two rows meet on a vertical lane right of every node between them. Its label sits on the route. A router's
+  // unresolved peers are one dotted stub ending in a leaf marked "unresolved": there is no far end to draw to.
+  const tunnelDrawing = useMemo(() => {
+    const drawnAsItself = (id: string) => (map.shownAs.get(id) === id ? layout.positions.get(id) : undefined)
+    const pairs = new Map<string, { ids: string[]; ports: string[]; from: Position; to: Position }>()
+    const stubs = new Map<string, { ids: string[]; ports: string[]; at: Position }>()
+    for (const tunnel of tunnels) {
+      const from = drawnAsItself(tunnel.parent_id)
+      if (!from) continue
+      if (!tunnel.resolved) {
+        const stub = stubs.get(tunnel.parent_id) ?? { ids: [], ports: [], at: from }
+        stub.ids.push(tunnel.id)
+        if (!stub.ports.includes(tunnel.parent_port)) stub.ports.push(tunnel.parent_port)
+        stubs.set(tunnel.parent_id, stub)
+        continue
+      }
+      const to = tunnel.child_id === tunnel.parent_id ? undefined : drawnAsItself(tunnel.child_id)
+      if (!to) continue
+      const key = [tunnel.parent_id, tunnel.child_id].sort().join(' ')
+      const pair = pairs.get(key) ?? { ids: [], ports: [], from, to }
+      pair.ids.push(tunnel.id)
+      if (!pair.ports.includes(tunnel.parent_port)) pair.ports.push(tunnel.parent_port)
+      pairs.set(key, pair)
+    }
+    type Box = { left: number; right: number; top: number; bottom: number }
+    const nodeBoxes: Box[] = []
+    for (const id of map.order) {
+      const at = layout.positions.get(id)
+      if (at) nodeBoxes.push({ left: at.x - NODE_W / 2, right: at.x + NODE_W / 2, top: at.y - NODE_H / 2, bottom: at.y + NODE_H / 2 })
+    }
+    // Each tree label is a box around its centre; a tunnel label's box starts at its point and runs right.
+    const boxes: Box[] = links.filter((link) => link.port || link.wireless || link.signal || link.confidence !== 'measured')
+      .map((link) => ({ left: link.route.label.x - 60, right: link.route.label.x + 60, top: link.route.label.y - 9, bottom: link.route.label.y + 9 }))
+    boxes.push(...nodeBoxes)
+    const clear = (x: number, y: number, w: number) => !boxes.some((box) => x < box.right && x + w > box.left && y - 9 < box.bottom && y + 9 > box.top)
+    const labelWidth = (text: string) => 8 + 7 * text.length
+    // A route leaves a node from its top edge, off the centre where the tree's own link arrives, and runs in the
+    // lane just above the row: below the tree's labels (centred about 30 px above a row), above the node. Routes
+    // through one gap take the next lane up, three at most.
+    const gapLanes = new Map<number, number>()
+    const gapAbove = (top: number) => {
+      const lane = gapLanes.get(top) ?? 0
+      gapLanes.set(top, lane + 1)
+      return top - 10 - (lane % 3) * 6
+    }
+    // A lane, and the node edge it leaves from: above the node unless that lane (and a label on it) would leave the
+    // top of the canvas, as on the first row; then below it.
+    const laneFor = (at: Position) => {
+      const top = at.y - NODE_H / 2
+      if (top - 10 - 12 >= 0) return { edge: top, y: gapAbove(top) }
+      const bottom = at.y + NODE_H / 2
+      return { edge: bottom, y: -gapAbove(-bottom) }
+    }
+    const exitX = (at: Position) => at.x + NODE_W / 2 - 24
+    const R = 8
+    // An orthogonal route with rounded corners, through the given points.
+    const route = (points: Position[]) => points.map((p, i) => {
+      if (i === 0) return `M ${p.x} ${p.y}`
+      if (i === points.length - 1) return `L ${p.x} ${p.y}`
+      const prev = points[i - 1], next = points[i + 1]
+      const r = Math.min(R, Math.hypot(p.x - prev.x, p.y - prev.y) / 2, Math.hypot(next.x - p.x, next.y - p.y) / 2)
+      const a = { x: p.x - Math.sign(p.x - prev.x) * r, y: p.y - Math.sign(p.y - prev.y) * r }
+      const b = { x: p.x + Math.sign(next.x - p.x) * r, y: p.y + Math.sign(next.y - p.y) * r }
+      return `L ${a.x} ${a.y} Q ${p.x} ${p.y}, ${b.x} ${b.y}`
+    }).join(' ')
+    const arcs: { id: string; ids: string[]; path: string; label: Position; ports: string }[] = []
+    const verticalLanes = new Map<number, number>()
+    let width = layout.width
+    let height = layout.height
+    for (const pair of pairs.values()) {
+      const ports = pair.ports.join(' · ')
+      const labelW = labelWidth(`${ports} tunnel`)
+      const from = laneFor(pair.from), to = laneFor(pair.to)
+      const fromX = exitX(pair.from), toX = exitX(pair.to)
+      let points: Position[]
+      let label: Position
+      if (Math.abs(pair.from.y - pair.to.y) < NODE_H) {
+        const y = from.edge < pair.from.y ? Math.min(from.y, to.y) : Math.max(from.y, to.y)
+        points = [{ x: fromX, y: from.edge }, { x: fromX, y }, { x: toX, y }, { x: toX, y: to.edge }]
+        // Above the run across the gap, centred, moved along it until it covers nothing.
+        const left = Math.min(fromX, toX), span = Math.abs(toX - fromX)
+        const starts = Array.from({ length: 9 }, (_, i) => left + span / 2 - labelW / 2 + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 24)
+        label = { x: starts.find((x) => x >= left && x + labelW <= left + span && clear(x, y, labelW)) ?? left + span / 2 - labelW / 2, y }
+      } else {
+        const top = Math.min(pair.from.y, pair.to.y) - NODE_H / 2, bottom = Math.max(pair.from.y, pair.to.y) + NODE_H / 2
+        // Right of every node and every tree label between the two rows, so the lane crosses neither.
+        const beside = boxes.filter((box) => box.bottom > top - LEVEL_GAP && box.top < bottom).map((box) => box.right)
+        const right = Math.max(pair.from.x, pair.to.x, ...beside)
+        const lane = verticalLanes.get(right) ?? 0
+        verticalLanes.set(right, lane + 1)
+        const x = right + 24 + lane * 20
+        const yFrom = from.y, yTo = to.y
+        points = [{ x: fromX, y: from.edge }, { x: fromX, y: yFrom }, { x, y: yFrom }, { x, y: yTo }, { x: toX, y: yTo }, { x: toX, y: to.edge }]
+        // On the vertical lane, right of the line, from its middle outwards.
+        const mid = (yFrom + yTo) / 2, half = Math.abs(yTo - yFrom) / 2 - 10
+        const ys = Array.from({ length: 13 }, (_, i) => mid + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 20).filter((y) => Math.abs(y - mid) <= half)
+        label = { x: x + 4, y: ys.find((y) => clear(x + 4, y, labelW)) ?? mid }
+      }
+      boxes.push({ left: label.x, right: label.x + labelW, top: label.y - 9, bottom: label.y + 9 })
+      width = Math.max(width, label.x + labelW + 8, ...points.map((p) => p.x + 8))
+      height = Math.max(height, label.y + 14, ...points.map((p) => p.y + 8))
+      arcs.push({ id: pair.ids[0], ids: pair.ids, label, ports, path: route(points) })
+    }
+    const leaves: { id: string; ids: string[]; path: string; label: Position; alignEnd: boolean; text: string }[] = []
+    for (const stub of stubs.values()) {
+      const text = `${stub.ports.join(' · ')} · ${decimal(stub.ids.length)} unresolved`
+      const labelW = labelWidth(text) + 8
+      // From the router's top edge near a corner, up into the lane above it, then out to the leaf; left of the
+      // router where that is clear, else right, else the same below it.
+      const top = stub.at.y - NODE_H / 2, bottom = stub.at.y + NODE_H / 2
+      const laneAbove = gapAbove(top), laneBelow = bottom + 10
+      const tries = [
+        { x0: stub.at.x - NODE_W / 2 + 24, edge: top, y: laneAbove, dir: -1 },
+        { x0: stub.at.x + NODE_W / 2 - 40, edge: top, y: laneAbove - 6, dir: 1 },
+        { x0: stub.at.x - NODE_W / 2 + 24, edge: bottom, y: laneBelow, dir: -1 },
+        { x0: stub.at.x + NODE_W / 2 - 40, edge: bottom, y: laneBelow, dir: 1 },
+      ].map((t) => ({ ...t, lx: t.dir < 0 ? t.x0 - 32 - labelW : t.x0 + 32 }))
+      const side = tries.find((t) => t.lx >= 4 && t.y - 12 >= 0 && clear(t.lx, t.y, labelW))
+        ?? tries.find((t) => t.lx >= 4 && t.y - 12 >= 0) ?? tries[3]
+      const label = { x: side.lx, y: side.y }
+      boxes.push({ left: label.x, right: label.x + labelW, top: label.y - 9, bottom: label.y + 9 })
+      width = Math.max(width, label.x + labelW + 8)
+      height = Math.max(height, label.y + 14)
+      // The label is placed by the end it shares with the stub, so its real width never parts the two.
+      const end = side.dir < 0 ? label.x + labelW : label.x
+      leaves.push({ id: stub.ids[0], ids: stub.ids, label: { x: end, y: side.y }, alignEnd: side.dir < 0, text,
+        path: route([{ x: side.x0, y: side.edge }, { x: side.x0, y: side.y }, { x: end, y: side.y }]) })
+    }
+    return { arcs, leaves, width, height }
+  }, [layout, links, map, tunnels])
+  const tunnelArcs = tunnelDrawing.arcs
+  const tunnelLeaves = tunnelDrawing.leaves
+  const drawnWidth = tunnelDrawing.width
+  const drawnHeight = tunnelDrawing.height
   const highlighted = (link: MapLink) => openEdge
     ? link.edges.length === 1 && link.edges[0].id === openEdge.id
     : selectedPath.has(link.child) && selectedPath.has(link.parent)
@@ -1469,9 +1628,9 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
             </div>
           ) : (
             <div className="topology-world">
-            <div className="topology-sizer" style={{ width: layout.width * zoom, height: layout.height * zoom }}>
-              <div className="topology-plane" style={{ width: layout.width, height: layout.height, transform: `scale(${zoom})` }}>
-                <svg className="topology-links" width={layout.width} height={layout.height} aria-hidden="true" focusable="false">
+            <div className="topology-sizer" style={{ width: drawnWidth * zoom, height: drawnHeight * zoom }}>
+              <div className="topology-plane" style={{ width: drawnWidth, height: drawnHeight, transform: `scale(${zoom})` }}>
+                <svg className="topology-links" width={drawnWidth} height={drawnHeight} aria-hidden="true" focusable="false" style={{ '--zoom': zoom } as CSSProperties}>
                   {links.map((link) => (
                     <g key={link.key} className="topology-link" data-confidence={link.confidence} data-disputed={link.disputed || undefined} data-highlighted={highlighted(link) || undefined}
                       data-edges={link.edges.map((edge) => edge.id).join(' ')}>
@@ -1479,8 +1638,33 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
                       <path className="topology-link-line" d={link.route.path} />
                     </g>
                   ))}
+                  {tunnelArcs.map((arc) => (
+                    <g key={arc.id} className="topology-tunnel" data-highlighted={(openTunnelID != null && arc.ids.includes(openTunnelID)) || undefined}>
+                      <path className="topology-link-hit" d={arc.path} onClick={() => openTunnelMark(arc.ids)} />
+                      <path className="topology-tunnel-line" d={arc.path} />
+                    </g>
+                  ))}
+                  {tunnelLeaves.map((leaf) => (
+                    <g key={leaf.id} className="topology-tunnel" data-resolved="false" data-highlighted={(openTunnelID != null && leaf.ids.includes(openTunnelID)) || undefined}>
+                      <path className="topology-link-hit" d={leaf.path} onClick={() => openTunnelMark(leaf.ids)} />
+                      <path className="topology-tunnel-line" d={leaf.path} />
+                    </g>
+                  ))}
                 </svg>
                 <div className="topology-labels" aria-hidden="true">
+                  {tunnelArcs.map((arc) => (
+                    <div key={arc.id} className="topology-link-label topology-tunnel-label" data-highlighted={(openTunnelID != null && arc.ids.includes(openTunnelID)) || undefined}
+                      style={{ left: arc.label.x, top: arc.label.y }} onClick={() => openTunnelMark(arc.ids)}>
+                      <span>{arc.ports}</span><span className="topology-label-inferred">tunnel</span>
+                    </div>
+                  ))}
+                  {tunnelLeaves.map((leaf) => (
+                    <div key={leaf.id} className="topology-link-label topology-tunnel-label" data-resolved="false" data-highlighted={(openTunnelID != null && leaf.ids.includes(openTunnelID)) || undefined}
+                      data-align={leaf.alignEnd ? 'end' : undefined}
+                      style={{ left: leaf.label.x, top: leaf.label.y }} onClick={() => openTunnelMark(leaf.ids)}>
+                      {leaf.text}
+                    </div>
+                  ))}
                   {links.map((link) => (link.port || link.wireless || link.signal || link.confidence !== 'measured') && (
                     <div key={link.key} className="topology-link-label" data-highlighted={highlighted(link) || undefined}
                       style={{ left: link.route.label.x, top: link.route.label.y }} onClick={() => openLink(link)}>
@@ -1615,9 +1799,12 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
           </div>
         )}
 
+        <div className="topology-foot">
         <div className="topology-legend" role="group" aria-label="Link evidence">
           {(['measured', 'inferred', 'ambiguous', 'pinned'] as const).map((confidence) => <Evidence key={confidence} confidence={confidence} />)}
           <span className="topology-evidence"><DeviceGlyph kind="wireless" size={12} />Wireless</span>
+          {tunnels.some((tunnel) => tunnel.resolved) && <span className="topology-evidence"><TunnelSample />WireGuard tunnel, inferred</span>}
+          {tunnels.some((tunnel) => !tunnel.resolved) && <span className="topology-evidence"><TunnelSample resolved={false} />Tunnel peer, far end unresolved</span>}
         </div>
         {map.order.length > 0 && (
           <div className="topology-zoom" role="group" aria-label="Zoom">
@@ -1634,6 +1821,7 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
             </button>
           </div>
         )}
+        </div>
       </div>
     )
   }
@@ -1647,7 +1835,8 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
   }, [nodeByID, subjectOf])
   const linkName = (edge: TopologyEdge) => `${nameOf(edge.child_id)} to ${nameOf(edge.parent_id)}`
   const panelEdges = intervalEdges
-  const selfNamed = openEdge ? linkName(openEdge) : openNode && openNode.device_id == null ? subjectOf(openNode).name : ''
+  const selfNamed = openEdge ? linkName(openEdge) : openTunnel ? tunnelName(openTunnel, nameOf)
+    : openNode && openNode.device_id == null ? subjectOf(openNode).name : ''
   useEffect(() => {
     if (!selfNamed) return
     reportOpen({ name: selfNamed, close })
@@ -1833,6 +2022,41 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
         </PropertyPanel>
       )
     }
+    if (openTunnel) {
+      // Opened from a map mark standing for several peers (a router's unresolved peers, or both directions of one
+      // tunnel): steps through that mark's peers only. Opened from the list: through the list's order.
+      const mark = tunnelMark && tunnelMark.includes(openTunnel.id) ? tunnelMark : null
+      const list = mark ? tunnels.filter((tunnel) => mark.includes(tunnel.id)) : tunnels
+      const at = list.indexOf(openTunnel)
+      // A resolved tunnel the map does not draw: say why, and offer what would show it.
+      let mapNote: ReactNode
+      if (openTunnel.resolved && view === 'map') {
+        const hidden = [openTunnel.parent_id, openTunnel.child_id].find((id) => map.shownAs.get(id) !== id || !layout.positions.has(id))
+        const group = hidden ? map.nodes.get(map.shownAs.get(hidden) ?? '') : undefined
+        if (hidden && group?.kind === 'clients') {
+          mapNote = <>Not drawn on the map: {nameOf(hidden)} is inside a collapsed client group.{' '}
+            <button type="button" className="topology-text-button" onClick={() => toggleGroup(group)}>Expand client group</button></>
+        } else if (hidden) {
+          mapNote = `Not drawn on the map: ${hidden === openTunnel.child_id && openTunnel.child_name ? openTunnel.child_name : nameOf(hidden)} is not placed on it.`
+        }
+      }
+      return (
+        <TunnelPanel
+          {...common}
+          tunnel={openTunnel}
+          nameOf={nameOf}
+          onShow={(id) => (nodeByID.has(id) ? () => show(id) : undefined)}
+          now={now}
+          markPosition={mark ? `${decimal(at + 1)} of ${decimal(list.length)} peers on this mark` : undefined}
+          mapNote={mapNote}
+          stepper={{
+            noun: mark ? 'peer on this mark' : 'tunnel',
+            onPrevious: at > 0 ? () => show(`tunnel:${list[at - 1].id}`) : undefined,
+            onNext: at < list.length - 1 ? () => show(`tunnel:${list[at + 1].id}`) : undefined,
+          }}
+        />
+      )
+    }
     if (openPinNode) {
       const subject = subjectOf(openPinNode, 20)
       return (
@@ -1974,6 +2198,18 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
     setArranging((value) => !value)
   }
 
+  // The tunnels sit under the map, but above the table: below 720 px the table is the default view and runs to every
+  // link of the site, so after it the tunnels would be out of reach.
+  const tunnelList = mode === 'current' && data ? (
+    <TunnelList
+      tunnels={tunnels}
+      states={data.wireguard ?? []}
+      nameOf={nameOf}
+      deviceNode={(id) => data.nodes.find((node) => node.device_id === id)?.id}
+      openID={openTunnelID}
+      onOpen={(id) => { setTunnelMark(null); show(`tunnel:${id}`) }}
+    />
+  ) : null
   return (
     <div ref={pageRef} className="topology-screen" data-layout={view}>
       <div className="topology-toolbar" role="group" aria-label="Topology controls">
@@ -2189,7 +2425,9 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
         </div>
       )}
 
+      {view === 'table' && tunnelList}
       {stage()}
+      {view === 'map' && tunnelList}
       {panel()}
     </div>
   )

@@ -6,7 +6,7 @@ import type {
 import demoScans from './radioScans.json'
 import type { AlertResponse } from '../lib/alerts'
 import type { AdGuardConfig, AdGuardHistory, AdGuardHistoryRange, AdGuardHour, MQTTSetting } from '../lib/integrations'
-import type { ControllerUpdateStatus, WireGuardPeer, WireGuardPeersResult } from '../lib/api'
+import type { ControllerUpdateStatus, TopologyEvidence, TopologyTunnel, TopologyWireGuardState, WireGuardPeer, WireGuardPeersResult } from '../lib/api'
 
 // Original synthetic fixtures. No captured controller responses or identities.
 // Locally administered MAC addresses and RFC 5737 documentation networks only.
@@ -233,11 +233,13 @@ export function assertRange(from: number, to: number, unit = 1) {
 /** A fixed, made-up WireGuard public key: 32 bytes in standard base64. No real key is used. */
 function demoWGKey(n: number) { return btoa(String.fromCharCode(...Array.from({ length: 32 }, (_, i) => (n * 53 + i * 29 + 7) & 255))) }
 /** The gateway's WireGuard peers (Phase 33): one in use with a threshold, one past its threshold since its traffic stopped,
- *  and one idle with none, which is never judged. `quietFor` is how long ago its counters last moved. */
+ *  one idle with none, which is never judged, and (Phase 34) a LAN client in use. `quietFor` is how long ago its
+ *  counters last moved. */
 const demoWGPeers = [
   { key: demoWGKey(1), handshakeAge: 70, quietFor: 0, threshold: 15 as number | null, rx: 1_843_000_000, tx: 421_000_000, scale: 1 },
   { key: demoWGKey(2), handshakeAge: 2 * 3600 + 600, quietFor: 2 * 3600 + 600, threshold: 15 as number | null, rx: 9_210_000_000, tx: 3_090_000_000, scale: 2.4 },
   { key: demoWGKey(3), handshakeAge: 9 * 3600, quietFor: 9 * 3600, threshold: null as number | null, rx: 120_400_000, tx: 30_900_000, scale: .15 },
+  { key: demoWGKey(4), handshakeAge: 40, quietFor: 0, threshold: null as number | null, rx: 52_000_000, tx: 9_400_000, scale: .1 },
 ]
 const demoWGSeriesKey = (key: string) => `wg0 ${key}`
 /** A peer's rate is from its counters between two reads: zero once they stop moving, never a gap. */
@@ -1104,7 +1106,8 @@ export function topology(from = demoNow - day * 1000, to = demoNow, history = fa
   }
   return { at: to, complete: true, truncated: false, gaps: [], nodes,
     edges: present.map((link) => ({ ...edge(link), last_seen: to, ...portSpeedOf(link) })),
-    last_known_edges: [...lastKnown.values()].map(edge) }
+    last_known_edges: [...lastKnown.values()].map(edge),
+    ...(to === demoNow ? demoTunnels() : {}) }
 }
 
 /** The current map's parent_port_speed: the ports view's reading of a DSA parent's port, as the controller adds it. */
@@ -1714,13 +1717,80 @@ export function wireGuardReport(id: number): WireGuardPeersResult {
       }
     }) }] }
     case CORE: return { ...read, state: 'no_peers', interfaces: [{ name: 'wg0', peers: [] }] }
+    // The far end of the gateway's first peer (Phase 34): one peer, pointing back at the gateway, never judged.
+    case UPSTAIRS: return { ...read, state: 'peers', interfaces: [{ name: 'wg0', peers: [{
+      public_key: demoWGGatewayKey, handshake_state: 'observed', last_handshake: demoSeconds - 70, handshake_age_s: 70,
+      rx_bytes: 421_000_000, tx_bytes: 1_843_000_000, series_key: demoWGSeriesKey(demoWGGatewayKey), stale_after_min: null,
+      setting_revision: 0, setting_changed_at: null, judgement: 'off',
+      judgement_reason: 'No stale threshold is set, so this peer is never judged: a peer with no traffic does not handshake, and an old handshake can mean the tunnel is simply idle',
+    }] }] }
     // The controller's own sentences for each case (internal/daemon/wireguard.go, internal/collector/wireguard.go).
     case CPU_REFUSED: return { ...base, state: 'unavailable', read_at: null,
-      reason: 'The router’s access list does not let the controller run the three wg reads; refreshing controller access on this device installs the current list, which grants exactly them.' }
+      reason: 'The router’s access list does not let the controller run the wg reads; refreshing controller access on this device installs the current list, which grants exactly them.' }
     case ANNEX: return { ...base, state: 'unavailable', read_at: null,
       reason: 'The router has no /usr/bin/wg (OpenWrt package wireguard-tools), so WireGuard cannot be read.' }
     case LAB: return { ...base, state: 'unavailable', read_at: demoSeconds - offlineFor, reason: 'The router did not answer the last poll, so the last WireGuard read is not current.' }
     case GALLERY: return { ...base, state: 'not_read', read_at: null, reason: 'Polling of this device is paused, so WireGuard is not read.' }
     default: return { ...read, state: 'absent' }
   }
+}
+
+/** The gateway's own public key, as the Upstairs access point's peer names it. */
+const demoWGGatewayKey = demoWGKey(9)
+
+/** The current map's tunnels (Phase 34), as the controller would infer them from the reads above: the gateway's
+ *  first peer is the Upstairs access point (endpoint, allowed IP, a peer pointing back and fresh handshakes on both
+ *  sides all agree), its second is a client its neighbour table confirms at its LAN endpoint, its third's public
+ *  endpoint names nothing known and stays unresolved. */
+function demoTunnels(): { tunnels: TopologyTunnel[]; wireguard: TopologyWireGuardState[] } {
+  const at = demoSeconds * 1000
+  const client = clients.find((item) => item.online && wiredPort.has(item.mac)) ?? clients[0]
+  const peer = (device: number, key: string, endpoint: string, allowed: string[], handshake: number): TopologyEvidence => ({
+    kind: 'wireguard_peer', source: 'wg.show', device_id: device,
+    detail: { interface: 'wg0', public_key: key, endpoint, allowed_ips: allowed, latest_handshake: handshake },
+  })
+  const clue = (device: number, kind: string, summary: string, source = 'wg.show'): TopologyEvidence => ({ kind, source, device_id: device, detail: { summary } })
+  const gw = devices[0].name, up = devices[UPSTAIRS - 1].name
+  const ref = (device: number, key: string) => `${device}:wg0:${key.replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')}`
+  const base = { parent_port: 'wg0', medium: 'tunnel' as const, last_seen: at, ambiguities: [] as string[] }
+  const [first, second, third, fourth] = demoWGPeers
+  const tunnels: TopologyTunnel[] = [
+    { ...base, id: `wg:${ref(1, first.key)}`, parent_id: 'device:1', parent_device_id: 1, child_id: `device:${UPSTAIRS}`, child_name: up,
+      confidence: 'inferred', resolved: true, evidence: [
+        peer(1, first.key, '203.0.113.40:51820', ['10.44.0.2/32', '192.168.20.0/24'], demoSeconds - first.handshakeAge),
+        clue(1, 'tunnel_endpoint_address', `${gw}'s WireGuard read gives the peer the endpoint 203.0.113.40, which is ${up}'s address on wan.`),
+        clue(1, 'tunnel_allowed_ip', `${gw}'s WireGuard read gives the peer the allowed IP 10.44.0.2/32, and netifd on ${up} reports that address on its WireGuard interface wg0.`),
+        clue(UPSTAIRS, 'tunnel_reverse_peer', `${up}'s WireGuard read has a peer on wg0 whose allowed IP 10.44.0.1/32 is ${gw}'s wg0 address and whose endpoint 198.51.100.7 is ${gw}'s address on wan. Both peers completed a handshake within 5 minutes of their reads, and each is the only peer of its router at the other's addresses; these reciprocal matches support pairing the two peers, which the reads cannot prove by key.`),
+      ] },
+    { ...base, id: `wg:${ref(1, fourth.key)}`, parent_id: 'device:1', parent_device_id: 1, child_id: `client:${client.mac}`, child_name: client.name,
+      confidence: 'inferred', resolved: true, evidence: [
+        peer(1, fourth.key, `${client.ipv4}:41222`, ['10.44.0.3/32'], demoSeconds - fourth.handshakeAge),
+        clue(1, 'tunnel_client_address', `The peer's endpoint ${client.ipv4} is in ${gw}'s own subnet 192.0.2.0/24 (lan), the peer completed a handshake within 5 minutes of the read, and ${gw}'s neighbour table, read recently, has exactly one confirmed entry there: ${client.name} (REACHABLE) on br-lan.`,
+          'ip-4-neigh'),
+      ] },
+    { ...base, id: `wg:${ref(1, second.key)}`, parent_id: 'device:1', parent_device_id: 1, child_id: `tunnel:${ref(1, second.key)}`, child_name: 'Unresolved peer',
+      confidence: 'ambiguous', resolved: false,
+      reason: `the endpoint 192.0.2.211 is in ${gw}'s subnet 192.0.2.0/24, but no recent, confirmed entry of ${gw}'s neighbour table on br-lan gives it a MAC address`,
+      ambiguities: [`the far end of this tunnel is unresolved: the endpoint 192.0.2.211 is in ${gw}'s subnet 192.0.2.0/24, but no recent, confirmed entry of ${gw}'s neighbour table on br-lan gives it a MAC address`],
+      evidence: [peer(1, second.key, '192.0.2.211:51820', ['10.44.0.4/32'], demoSeconds - second.handshakeAge)] },
+    { ...base, id: `wg:${ref(1, third.key)}`, parent_id: 'device:1', parent_device_id: 1, child_id: `tunnel:${ref(1, third.key)}`, child_name: 'Unresolved peer',
+      confidence: 'ambiguous', resolved: false,
+      reason: "no match in the available router and LAN records for this peer's endpoint or tunnel address",
+      ambiguities: ["the far end of this tunnel is unresolved: no match in the available router and LAN records for this peer's endpoint or tunnel address"],
+      evidence: [peer(1, third.key, '203.0.113.77:51820', ['10.44.0.9/32'], demoSeconds - third.handshakeAge)] },
+    { ...base, id: `wg:${ref(UPSTAIRS, demoWGGatewayKey)}`, parent_id: `device:${UPSTAIRS}`, parent_device_id: UPSTAIRS, child_id: 'device:1', child_name: gw,
+      confidence: 'inferred', resolved: true, evidence: [
+        peer(UPSTAIRS, demoWGGatewayKey, '198.51.100.7:51820', ['10.44.0.1/32'], demoSeconds - 70),
+        clue(UPSTAIRS, 'tunnel_endpoint_address', `${up}'s WireGuard read gives the peer the endpoint 198.51.100.7, which is ${gw}'s address on wan.`),
+        clue(UPSTAIRS, 'tunnel_allowed_ip', `${up}'s WireGuard read gives the peer the allowed IP 10.44.0.1/32, and netifd on ${gw} reports that address on its WireGuard interface wg0.`),
+        clue(1, 'tunnel_reverse_peer', `${gw}'s WireGuard read has a peer on wg0 whose allowed IP 10.44.0.2/32 is ${up}'s wg0 address and whose endpoint 203.0.113.40 is ${up}'s address on wan. Both peers completed a handshake within 5 minutes of their reads, and each is the only peer of its router at the other's addresses; these reciprocal matches support pairing the two peers, which the reads cannot prove by key.`),
+      ] },
+  ]
+  // Each router's state is its WireGuard tab's, so the map and the tab never disagree.
+  const wireguard = devices.map((device): TopologyWireGuardState => {
+    const report = wireGuardReport(device.id)
+    return { device_id: device.id, state: report.state, ...(report.reason ? { reason: report.reason } : {}),
+      ...(report.read_at != null ? { read_at: report.read_at } : {}) }
+  })
+  return { tunnels, wireguard }
 }

@@ -364,6 +364,64 @@ A stale pin can hide a real change: if a device is moved and the routers can
 report the new place, the screen shows the dispute; if they cannot, the pin
 keeps drawing the old place. Review pins after recabling.
 
+## WireGuard tunnels
+
+On the current map, each WireGuard peer of a router whose read is current is a
+tunnel, listed under **WireGuard tunnels** below the map or table. The reads are
+the router's own WireGuard state (`/usr/bin/wg show all endpoints` and
+`/usr/bin/wg show all allowed-ips`, beside the Phase 33 peer reads, about every
+5 minutes, through stock rpcd); opening the map reads no router.
+
+A tunnel is configuration and runtime state, not a measured connection. It is
+never part of the tree, never moves a node, never counts as placement
+evidence, and a handshake is not proof that it carries traffic. It is drawn as
+a neutral grey long-dashed route beside the tree, labelled with the router's
+WireGuard interface, and only between two ends that are both on the map. A
+router's unresolved peers are one dotted stub ending in a leaf.
+
+The controller names the far end only by evidence it can show, and every clue
+is listed in the tunnel's panel:
+
+- **Another adopted router**, only when all of these agree: the peer's endpoint
+  is that router's address (an address netifd reported in the last 25 minutes,
+  or the address the controller polls it at); a host-length allowed IP of the
+  peer is the address of that router's own WireGuard interface; that router has
+  exactly one peer on that interface whose allowed IP is this router's tunnel
+  address and whose endpoint is this router's address, and no other router
+  holds that endpoint; both peers completed a handshake within 5 minutes of
+  their reads, judged on each router's own clock (a router whose clock could
+  not be compared in the same poll never counts as recent); and each is the
+  only peer of its router at the other's addresses. These reciprocal matches
+  support pairing the two peers, but they are not proof of who holds the keys:
+  the reads print no interface's own public key. A laptop behind the far router
+  using its tunnel address does not satisfy them; two such hosts whose
+  configurations mirror each other exactly would.
+- **A client**, when the endpoint is in exactly one of the router's own LAN
+  subnets, the peer completed a handshake within 5 minutes of the read, and the
+  router's own neighbour table, read completely in the last 25 minutes, has
+  exactly one REACHABLE entry at that address on that subnet's interface (not
+  DELAY or PROBE, which are still being confirmed, nor STALE). Static entries
+  (`/etc/ethers`, permanent ARP), host hints and DHCP leases only give the
+  client its name; they never make the match. A failed poll drops the table. A
+  neighbour entry names the LAN host the endpoint belongs to at that moment; an
+  address handed to another host in between, or a relay on the LAN, would be
+  named instead.
+
+Some clues veto a match however many others agree: an endpoint two routers
+hold, an endpoint of a router that runs no WireGuard (a host behind it), a
+link-local endpoint, the router's own address, or a tunnel address that a
+router whose read is not current (a paused one included) also holds.
+
+Such a tunnel has confidence **inferred**. Anything else stays a leaf marked
+**Unresolved**, with the reason. No tunnel is drawn to an end the evidence
+does not name.
+
+A router whose WireGuard cannot be read is listed with why (no `wg` installed,
+an access list that does not grant the reads, a failed or old read). A router
+on the access list from before the two reads were added still shows its peers
+in its WireGuard tab, but its tunnels are not drawn until the acknowledged ACL
+refresh adds them. Tunnels are not shown in historical mode.
+
 ## Historical topology
 
 Historical mode answers **what links did the controller have evidence for at a

@@ -66,7 +66,7 @@ type call struct {
 	// zone's temp or type, with thermalZone naming the zone.
 	thermal     string
 	thermalZone string
-	// wireGuard marks one of the three wg reads (wireguard.go): its index
+	// wireGuard marks one of the wg reads (wireguard.go): its index
 	// plus one, so the zero value is "not a WireGuard call".
 	wireGuard int
 	// ports marks a switch-port read (switchports.go): which part of
@@ -1328,10 +1328,14 @@ func (s *Snapshot) finalizeNetworks() error {
 
 	networks := []Network{}
 	for _, candidate := range s.networkCandidates {
+		device := candidate.l3Device
+		if device == "" {
+			device = candidate.device
+		}
 		for _, address := range candidate.addresses {
 			networks = append(networks, Network{Name: candidate.name,
 				CIDR:     fmt.Sprintf("%s/%d", address.address, address.mask),
-				Upstream: candidate.name == logical && logical != ""})
+				Upstream: candidate.name == logical && logical != "", Device: device})
 		}
 	}
 	uplinks := []topology.Uplink{}

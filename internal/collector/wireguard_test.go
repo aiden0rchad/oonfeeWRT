@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -55,11 +57,13 @@ func wgFixture(t *testing.T, name string) string {
 	return string(b)
 }
 
-// decodeReads decodes the first three answers, with the interface list
-// answered the same again last (no interface came or went).
+// decodeReads decodes the first three answers, with empty endpoints and
+// allowed-ips answers and the interface list answered the same again last
+// (no interface came or went).
 func decodeReads(t *testing.T, outs [3]json.RawMessage) *WireGuardRead {
 	t.Helper()
-	return decodeAll(t, [wgReads]json.RawMessage{outs[0], outs[1], outs[2], outs[0]})
+	empty := execEnvelope("", "", 0)
+	return decodeAll(t, [wgReads]json.RawMessage{outs[0], outs[1], outs[2], empty, empty, outs[0]})
 }
 
 func decodeAll(t *testing.T, outs [wgReads]json.RawMessage) *WireGuardRead {
@@ -100,6 +104,101 @@ func TestWireGuardFixturesDecodeToPeersWithNeverKeptApart(t *testing.T) {
 	}
 }
 
+// The endpoints and allowed-ips fixtures give each peer its route, in both
+// releases' formats; a failed or inconsistent route read leaves the peers
+// read standing and says why the routes are missing.
+func TestWireGuardRoutesFromBothReleasesAndTheirFailures(t *testing.T) {
+	ifaces := execEnvelope(wgFixture(t, "interfaces.txt"), "", 0)
+	handshakes := execEnvelope(wgFixture(t, "latest-handshakes.txt"), "", 0)
+	transfer := execEnvelope(wgFixture(t, "transfer.txt"), "", 0)
+	allowed := execEnvelope(wgFixture(t, "allowed-ips.txt"), "", 0)
+	read := func(endpoints, allowed json.RawMessage) *WireGuardRead {
+		return decodeAll(t, [wgReads]json.RawMessage{ifaces, handshakes, transfer, endpoints, allowed, ifaces})
+	}
+	peer := func(iface, key string) WireGuardPeerID { return WireGuardPeerID{Interface: iface, PublicKey: key} }
+	for _, name := range []string{"endpoints.txt", "endpoints-v1.0.20210914.txt"} {
+		r := read(execEnvelope(wgFixture(t, name), "", 0), allowed)
+		if r.State != WireGuardPeers || r.Routes.Reason != "" || len(r.Routes.Peers) != 4 {
+			t.Fatalf("%s: read = %+v", name, r)
+		}
+		first := r.Routes.Peers[peer("wg0", "XMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA=")]
+		if first.Endpoint != netip.MustParseAddrPort("198.51.100.23:51820") ||
+			!slices.Equal(first.AllowedIPs, []netip.Prefix{netip.MustParsePrefix("10.66.0.2/32"), netip.MustParsePrefix("192.168.20.0/24")}) {
+			t.Errorf("%s: first peer = %+v", name, first)
+		}
+		if v6 := r.Routes.Peers[peer("wg0", "RVadpX9Le/Ry16hk70eBRRyuY4P+6fsK5AxZqhzkdbc=")]; v6.Endpoint != netip.MustParseAddrPort("[2001:db8::17]:43122") {
+			t.Errorf("%s: IPv6 endpoint = %+v", name, v6)
+		}
+		if none := r.Routes.Peers[peer("wg0", "XuwNxBmqgze/cl8Cb9qceMHLHGQu6v+dbhES83eD6UI=")]; none.Endpoint.IsValid() || none.EndpointUnreadable || len(none.AllowedIPs) != 0 {
+			t.Errorf("%s: (none) peer = %+v", name, none)
+		}
+	}
+	endpoints := execEnvelope(wgFixture(t, "endpoints.txt"), "", 0)
+	oneLess := execEnvelope(strings.Join(strings.SplitAfter(wgFixture(t, "endpoints.txt"), "\n")[1:], ""), "", 0)
+	for name, tc := range map[string]struct {
+		endpoints, allowed json.RawMessage
+		reason             string
+	}{
+		"refused":    {json.RawMessage(`null`), allowed, ""},
+		"peer gone":  {oneLess, allowed, wireGuardRoutesChurnReason},
+		"not wg":     {execEnvelope("wg0\tnot-a-key\t1.2.3.4:5\n", "", 0), allowed, wireGuardRoutesParseReason},
+		"bad prefix": {endpoints, execEnvelope(strings.Replace(wgFixture(t, "allowed-ips.txt"), "10.66.0.2/32", "10.66.0.2/33", 1), "", 0), wireGuardRoutesParseReason},
+		"stderr":     {endpoints, execEnvelope("", wgFixture(t, "stderr-unable.txt"), 0), "could not read"},
+		"exit":       {execEnvelope("", "", 1), allowed, "exited 1"},
+	} {
+		var r *WireGuardRead
+		if name == "refused" {
+			var s Snapshot
+			s.wireGuard.asked = true
+			for i, raw := range []json.RawMessage{ifaces, handshakes, transfer, nil, allowed, ifaces} {
+				if raw != nil {
+					_ = decodeWireGuard(i)(raw, &s)
+				}
+			}
+			s.wireGuardFailed(wireGuardCall(wgEndpoints), ubus.StatusPermissionDenied, CausePermission)
+			r = parseWireGuardReads(1, &s.wireGuard)
+			tc.reason = WireGuardRoutesAccessReason
+		} else {
+			r = read(tc.endpoints, tc.allowed)
+		}
+		if r.State != WireGuardPeers || len(r.Routes.Peers) != 0 || !strings.Contains(r.Routes.Reason, tc.reason) {
+			t.Errorf("%s: read = %+v, want the peers with no routes because %q", name, r, tc.reason)
+		}
+	}
+}
+
+// Line boundaries hold: v1.0.20210914's endpoints with interfaces that
+// have no peer (a bare `iface\t` running into the next line, or ending the
+// answer), the same key on two interfaces, and a missing value, which
+// must never take the next line's interface name as its value.
+func TestWireGuardPerPeerKeepsLines(t *testing.T) {
+	const k1, k2 = "XMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA=", "RVadpX9Le/Ry16hk70eBRRyuY4P+6fsK5AxZqhzkdbc="
+	names := map[string]bool{"wg0": true, "wg1": true, "wg2": true, "wg3": true}
+	got, err := wireGuardPerPeer("wg0\twg1\t"+k1+"\t198.51.100.23:51820\n"+k2+"\t(none)\nwg2\t"+k1+"\t192.0.2.1:1\nwg3\t", names, true)
+	want := map[WireGuardPeerID]string{
+		{"wg1", k1}: "198.51.100.23:51820", {"wg1", k2}: "(none)", {"wg2", k1}: "192.0.2.1:1",
+	}
+	if err != nil || !maps.Equal(got, want) {
+		t.Errorf("legacy endpoints = %v, %v; want %v", got, err, want)
+	}
+	for name, tc := range map[string]struct {
+		out    string
+		legacy bool
+	}{
+		"missing value":           {"wg0\t" + k1 + "\t\nwg1\t" + k2 + "\t10.0.0.1/32\n", false},
+		"value on the next line":  {"wg0\t" + k1 + "\nwg1\t" + k2 + "\t10.0.0.1/32\n", true},
+		"no interface (strict)":   {k1 + "\t10.0.0.1/32\n", false},
+		"two names (strict)":      {"wg0\twg1\t" + k1 + "\t10.0.0.1/32\n", false},
+		"bare interface (strict)": {"wg0\t", false},
+		"bare interface mid-way":  {"wg0\t\nwg1\t" + k2 + "\t192.0.2.1:1\n", true},
+		"listed twice":            {"wg0\t" + k1 + "\t10.0.0.1/32\nwg0\t" + k1 + "\t10.0.0.2/32\n", false},
+	} {
+		if got, err := wireGuardPerPeer(tc.out, names, tc.legacy); err == nil {
+			t.Errorf("%s: %v, want an error", name, got)
+		}
+	}
+}
+
 // No interface, an interface without a peer, and a read that failed are
 // three different states; an empty stdout beside a stderr line (an
 // interface wg skipped) or a non-zero exit is never "no peers".
@@ -120,7 +219,7 @@ func TestWireGuardAbsentNoPeersAndUnavailableAreDistinct(t *testing.T) {
 	// An interface removed while the reads ran: listed first, so its empty
 	// handshake and transfer reads would look like "no peers", and gone from
 	// the list read last. Unavailable, never no_peers.
-	if r := decodeAll(t, [wgReads]json.RawMessage{execEnvelope("wg0\n", "", 0), empty, empty, empty}); r.State != WireGuardUnavailable || r.Reason != wireGuardChurnReason {
+	if r := decodeAll(t, [wgReads]json.RawMessage{execEnvelope("wg0\n", "", 0), empty, empty, empty, empty, empty}); r.State != WireGuardUnavailable || r.Reason != wireGuardChurnReason {
 		t.Errorf("interface gone mid-read = %+v, want unavailable", r)
 	}
 	for name, outs := range map[string][3]json.RawMessage{
@@ -168,10 +267,15 @@ func TestWireGuardReadRidesTheBatchOnTheSlowInterval(t *testing.T) {
 		"/usr/bin/wg show interfaces",
 		"/usr/bin/wg show all latest-handshakes",
 		"/usr/bin/wg show all transfer",
+		"/usr/bin/wg show all endpoints",
+		"/usr/bin/wg show all allowed-ips",
 		"/usr/bin/wg show interfaces",
 	}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("command lines = %q, want exactly %q", calls, want)
+	}
+	if len(first.WireGuard.Routes.Peers) != 4 || first.WireGuard.Routes.Reason != "" {
+		t.Fatalf("routes = %+v, want the four peers' endpoints and allowed IPs", first.WireGuard.Routes)
 	}
 	*now = now.Add(WireGuardInterval - time.Second)
 	if s := poll(); s.WireGuard != nil || s.wireGuard.asked {
@@ -203,7 +307,31 @@ func TestWireGuardReadsLeftOutOfANearlyFullBatch(t *testing.T) {
 	*now = now.Add(WireGuardInterval)
 	snap = Snapshot{}
 	if got := p.takeWireGuard(client, &snap, pad(1000)); len(got) != 1+wgReads+2 {
-		t.Fatalf("roomy batch: %d calls, want the pad plus the four reads between two boot ID reads", len(got))
+		t.Fatalf("roomy batch: %d calls, want the pad plus the six reads between two boot ID reads", len(got))
+	}
+
+	// The boundary: a batch where the Phase 33 reads fit and the two route
+	// reads would not. The peers are read; only the routes are left out.
+	found := false
+	for n := 48<<10 - 1600; n < 48<<10 && !found; n += 4 {
+		*now = now.Add(WireGuardInterval)
+		snap = Snapshot{}
+		got := p.takeWireGuard(client, &snap, pad(n))
+		if len(got) != 1+wgReads {
+			continue
+		}
+		found = true
+		for _, spec := range got {
+			if spec.wireGuard != 0 && routeRead(spec.wireGuard-1) {
+				t.Errorf("route read %d sent in a batch it does not fit", spec.wireGuard-1)
+			}
+		}
+		if snap.wireGuard.reason != "" || snap.wireGuard.routeReason != wireGuardRoutesBatchFullReason {
+			t.Errorf("boundary = %+v, want the peers read and only the routes left out", snap.wireGuard)
+		}
+	}
+	if !found {
+		t.Fatal("no batch size fits the Phase 33 reads without the route reads")
 	}
 }
 
@@ -253,5 +381,27 @@ func TestWireGuardMissingOrDeniedIsUnavailableWithItsReason(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A router still on the Phase 33 ACL: the peers read stands, the two tunnel
+// reads are refused, the routes say a refresh adds them, and the refusal is
+// a degradation the refresh notice already covers.
+func TestWireGuardPhase33ACLKeepsPeersAndExplainsRoutes(t *testing.T) {
+	setWireGuard(t, map[string]any{"defaults": true, "mode": "phase33"})
+	_, _, poll := wireGuardPoller(t)
+	s := poll()
+	if s.WireGuard == nil || s.WireGuard.State != WireGuardPeers || len(s.WireGuard.Interfaces) != 2 {
+		t.Fatalf("read = %+v, want the peers", s.WireGuard)
+	}
+	if s.WireGuard.Routes.Reason != WireGuardRoutesAccessReason || s.WireGuard.Routes.Cause != CausePermission || len(s.WireGuard.Routes.Peers) != 0 {
+		t.Fatalf("routes = %+v, want the access reason", s.WireGuard.Routes)
+	}
+	degraded := false
+	for _, d := range s.Degraded {
+		degraded = degraded || d.Object == "file" && d.Method == "exec" && strings.Contains(d.Target, "wg")
+	}
+	if !degraded {
+		t.Errorf("degraded = %+v, want the refused reads counted", s.Degraded)
 	}
 }
