@@ -279,8 +279,8 @@ func (d *Daemon) purgeDeviceStateLocked(deviceID int64) {
 	d.meshes.forget(deviceID)
 	d.roaming.forget(deviceID)
 	d.steering.forget(deviceID)
-	d.ports.forget(deviceID)
-	d.wireGuard.forget(deviceID)
+	d.ports.remove(deviceID)
+	d.wireGuard.remove(deviceID)
 	d.reprobes.forget(deviceID)
 
 	d.sinkMu.Lock()

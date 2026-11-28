@@ -941,7 +941,7 @@ describe('Topology tunnels', () => {
     ] })
     const { unmount } = render(<Topology />)
     let list = await screen.findByRole('region', { name: 'WireGuard tunnels' })
-    expect(list.textContent).toContain('Tunnels could not be read on any router')
+    expect(list.textContent).toContain('No router has a current WireGuard reading')
     expect(list.textContent).not.toMatch(/0 peers/)
     unmount()
 
@@ -953,18 +953,22 @@ describe('Topology tunnels', () => {
     ] })
     const second = render(<Topology />)
     list = await screen.findByRole('region', { name: 'WireGuard tunnels' })
-    expect(list.textContent).toContain('tunnels could not be read on 1 router, so their peers are missing; peers were read on 1 router but are left off the map')
-    expect(list.textContent).not.toContain('Tunnels could not be read on any router')
+    expect(list.textContent).toContain('No tunnel can be shown: peers were read on 1 router but are left off the map, because their endpoints and allowed IPs could not be read; 1 router has no current WireGuard read')
+    expect(list.textContent).not.toContain('No router has a current WireGuard reading')
     second.unmount()
 
-    // One router read and empty, one failed: no "0 peers", and the section stays for a read still pending.
+    // One router read and empty, one with peers but no routes, one paused: each counted apart, no "0 peers", and no
+    // claim that no router has peers.
     api.topology.mockResolvedValue({ ...current, tunnels: [], wireguard: [
       { device_id: 1, state: 'no_peers', read_at: 1 },
-      { device_id: 2, state: 'not_read' },
+      { device_id: 2, state: 'peers', read_at: 1, routes_reason: 'The router refused the endpoint reads.' },
+      { device_id: 3, state: 'not_read', reason: 'Polling of this device is paused, so WireGuard is not read.' },
     ] })
     render(<Topology />)
     list = await screen.findByRole('region', { name: 'WireGuard tunnels' })
-    expect(list.textContent).toContain('No peers found on the routers that could be read; tunnels could not be read on 1 router')
-    expect(list.textContent).not.toMatch(/0 peers/)
+    expect(list.textContent).toContain('No tunnel can be shown: 1 router has no peers; peers were read on 1 router but are left off the map')
+    expect(list.textContent).toContain('1 router is not read (paused, not adopted, or not read since the controller started)')
+    expect(list.textContent).toContain('Polling of this device is paused, so WireGuard is not read')
+    expect(list.textContent).not.toMatch(/0 peers|No peers found|no current WireGuard read/)
   })
 })

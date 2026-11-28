@@ -540,9 +540,11 @@ current poll interval — with a control to loosen it.
 > under the same rules and after Phase 34's two (a batch without room for it
 > sends the others, and the tunnels say the keys were not read). Seven process
 > spawns per interval instead of six; none on a router without `wg`. Its
-> output is one line per interface with a private key (interface, tab, 44
-> characters of key), so a few dozen bytes per interface. The cable check's
-> VLAN membership adds no read: it comes from the `network.device status`
+> output is one line per WireGuard interface: the interface name, a tab, then
+> that interface's **public** key (44 characters of base64) or `(none)` when
+> the interface has no private key set; so a few dozen bytes per interface.
+> No private or preshared key is printed or granted.
+> The cable check's VLAN membership adds no read: it comes from the `network.device status`
 > the poll already makes. Not measured on the mock or on hardware.
 >
 > **Packages we installed.** Empty, and reported rather than omitted: "the

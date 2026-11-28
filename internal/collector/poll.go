@@ -914,8 +914,19 @@ var netifdVLANPort = regexp.MustCompile(`^([^:\s]+)(?::(t?)(\*?))?$`)
 func decodeNetifdBridge(members, attrs, vlans json.RawMessage) *NetifdBridge {
 	b := &NetifdBridge{}
 	if members != nil {
+		// Every entry a distinct kernel interface name, as netifd prints its
+		// member list; one entry not in that form leaves no member known.
 		var names []*string
-		if json.Unmarshal(members, &names) != nil || names == nil || slices.Contains(names, nil) {
+		malformed := json.Unmarshal(members, &names) != nil || names == nil
+		seen := map[string]bool{}
+		for _, name := range names {
+			if name == nil || !validKernelName(*name) || seen[*name] {
+				malformed = true
+				break
+			}
+			seen[*name] = true
+		}
+		if malformed {
 			b.MembersMalformed = true
 		} else {
 			b.Members = make([]string, 0, len(names))

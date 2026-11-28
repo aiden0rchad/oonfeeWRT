@@ -1535,7 +1535,7 @@ export function Topology({ onReviewCapabilities, userKey, devices = [], onOpenCl
           editReason={editAccess.reason}
           openLinkID={openLinkID}
           reloadKey={rackReload}
-          snapshotAt={data.at}
+          snapshot={data}
           onShowLink={(id) => show(`link:${id}`)}
           onShowNode={show}
           onLinkOrder={setRackLinkOrder}

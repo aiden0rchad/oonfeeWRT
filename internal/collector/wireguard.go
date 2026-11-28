@@ -469,13 +469,17 @@ func parseWireGuardReads(deviceID int64, w *wireGuardPoll) *WireGuardRead {
 		Interfaces: w.out[wgInterfaces], Handshakes: w.out[wgHandshakes], Transfers: w.out[wgTransfer],
 	})
 	if parsed.State == "unavailable" {
-		return &WireGuardRead{State: WireGuardUnavailable, Reason: wireGuardParseReason, Cause: CauseDecode}
+		// The own-key read is checked against the interface lists on its own,
+		// so it stands even when the peer reads do not: its keys still veto a
+		// match by the same key on another router.
+		return &WireGuardRead{State: WireGuardUnavailable, Reason: wireGuardParseReason, Cause: CauseDecode, Keys: parseWireGuardKeys(w)}
 	}
 	if parsed.State == "partial" {
 		// The three commands are separate reads, not one snapshot: a peer
 		// added or removed between them is in one list and not the other.
-		// Such a read is not evidence for any peer, so none of it is used.
-		return &WireGuardRead{State: WireGuardUnavailable, Cause: CauseDevice, Reason: wireGuardChurnReason}
+		// Such a read is not evidence for any peer, so none of it is used,
+		// except the own keys (see above).
+		return &WireGuardRead{State: WireGuardUnavailable, Cause: CauseDevice, Reason: wireGuardChurnReason, Keys: parseWireGuardKeys(w)}
 	}
 	out := &WireGuardRead{State: WireGuardAbsent, Interfaces: parsed.Interfaces}
 	if len(parsed.Interfaces) > 0 {

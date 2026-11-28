@@ -712,4 +712,12 @@ var (
 )
 
 // validPortName bounds a Linux interface name (IFNAMSIZ 16 with the NUL).
+// It also accepts getifaddrs' alias labels ("eth0:1"), which some reads print.
 func validPortName(name string) bool { return portNameRunes.MatchString(name) }
+
+// validKernelName is validPortName less what the kernel's dev_valid_name
+// refuses: a colon, "." and "..". Bridge members are kernel interfaces, so
+// an alias label among them is not netifd's form.
+func validKernelName(name string) bool {
+	return validPortName(name) && !strings.Contains(name, ":") && name != "." && name != ".."
+}

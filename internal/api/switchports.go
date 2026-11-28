@@ -248,26 +248,36 @@ type SwitchPortsResult struct {
 	PortAlertRules []PortAlertRule `json:"port_alert_rules"`
 	AlertsReason   string          `json:"alerts_reason,omitempty"`
 	GhostReason    string          `json:"ghost_reason,omitempty"`
-	// FDBCovered names each bridge whose last topology cycle read its whole
-	// forwarding table and could name the port of every address in it (its
-	// showmacs and showstp both answered); FDBOccupied is, by bridge, each
-	// port that same read placed a learned address on; FDBCoveredAt is that
-	// cycle, Unix milliseconds. Not sent: the cable check reads them.
-	FDBCovered   map[string]bool            `json:"-"`
+	// FDBCovered gives, for each bridge whose last topology cycle read its
+	// whole forwarding table and could name the port of every address in it
+	// (its showmacs and showstp both answered, with no conflicting port
+	// map), the ports that cycle's showstp named: only those were covered.
+	// FDBOccupied is, by bridge, each port that same read placed a learned
+	// address on; FDBCoveredAt is that cycle, Unix milliseconds. Not sent:
+	// the cable check reads them.
+	FDBCovered   map[string]map[string]bool `json:"-"`
 	FDBOccupied  map[string]map[string]bool `json:"-"`
 	FDBCoveredAt int64                      `json:"-"`
 	// FDBUnmapped says that cycle's read held a learned address on a port
 	// number some bridge could not name, so it may be on any port. Not sent.
 	FDBUnmapped bool `json:"-"`
+	// FDBCleanSince is when the current unbroken run of topology cycles began
+	// in which every bridge's forwarding table was read with every address on
+	// a named port, Unix milliseconds; zero when the last cycle broke it or
+	// none is held. Not sent.
+	FDBCleanSince int64 `json:"-"`
 	// HeldGen identifies the holding this report was built from: the polls
 	// kept so far. Not sent.
 	HeldGen uint64 `json:"-"`
 	// LLDPSeen is, by local port, each remote MAC the last topology cycle's
-	// successful LLDP read reported; LLDPAt is that cycle, Unix
-	// milliseconds (zero when the last cycle's LLDP read did not succeed).
-	// Not sent: the cable check reads them.
-	LLDPSeen map[string]map[string]bool `json:"-"`
-	LLDPAt   int64                      `json:"-"`
+	// successful LLDP read reported, and LLDPNeighbors how many distinct
+	// neighbours (chassis and remote port) it reported there: one chassis
+	// seen through two of its ports is two neighbours. LLDPAt is that cycle,
+	// Unix milliseconds (zero when the last cycle's LLDP read did not
+	// succeed). Not sent: the cable check reads them.
+	LLDPSeen      map[string]map[string]bool `json:"-"`
+	LLDPNeighbors map[string]int             `json:"-"`
+	LLDPAt        int64                      `json:"-"`
 }
 
 // ErrNoSuchDevice is what a SwitchPorts hook returns for an unknown device.

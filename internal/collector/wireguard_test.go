@@ -397,6 +397,14 @@ func TestWireGuardOwnKeysReadApartFromThePeers(t *testing.T) {
 		r.Keys.Reason != WireGuardKeysAccessReason || r.Keys.Cause != CausePermission {
 		t.Errorf("refused key read = %+v, want the routes standing and the keys' access reason", r)
 	}
+	// A peer added between the handshake and transfer reads: no peer is used, but the own keys, checked against the
+	// interface lists that agree, still stand to veto a match by the same key.
+	churn := decodeAll(t, [wgReads]json.RawMessage{ifaces, execEnvelope("wg0\tXMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA=\t0\n", "", 0),
+		empty, empty, empty, execEnvelope("wg0\t"+k0+"\nwg1\t"+k1+"\n", "", 0), ifaces})
+	if churn.State != WireGuardUnavailable || churn.Reason != wireGuardChurnReason || len(churn.Interfaces) != 0 ||
+		!maps.Equal(churn.Keys.ByInterface, map[string]string{"wg0": k0, "wg1": k1}) {
+		t.Errorf("peer churn = %+v, want unavailable with both own keys kept", churn)
+	}
 }
 
 // A router without wg answers NOT_FOUND before rpcd checks the ACL: that is

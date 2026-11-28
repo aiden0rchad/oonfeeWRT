@@ -188,15 +188,66 @@ func TestPortVLANsComeFromTheCurrentNetifdStatusOfTheBridge(t *testing.T) {
 		t.Errorf("gen %d reused after forget", again)
 	}
 
-	// A learned address the read could not place: showstp failed, or named the port number twice.
+	// A carrier seen before a reset still counts after it, until 24 hours pass, for the same router only; a removed
+	// router keeps nothing.
+	var carriers portsStore
+	read := func(at time.Time, mac string, carrier bool) map[string]time.Time {
+		nd := []collector.PortNetDev{{Name: "lan2", DevType: "dsa", Master: "br-lan", AdminUp: &up, Carrier: &carrier}}
+		carriers.put(collector.Snapshot{DeviceID: 1, MAC: mac, At: at,
+			SwitchPorts: &collector.SwitchPortsRead{NetDevsPart: collector.PortsPart{Asked: true, Answered: true}, NetDevs: nd}})
+		held, _ := carriers.get(1)
+		return held.carrierAt
+	}
+	read(now, "02:00:00:00:00:aa", true)
+	carriers.forget(1)
+	if got := read(now.Add(time.Minute), "02:00:00:00:00:AA", false); !got["lan2"].Equal(now) {
+		t.Errorf("carrier after a reset = %v", got)
+	}
+	if got := read(now.Add(25*time.Hour), "02:00:00:00:00:aa", false); !got["lan2"].IsZero() {
+		t.Errorf("carrier a day old = %v", got)
+	}
+	read(now, "02:00:00:00:00:aa", true)
+	if got := read(now.Add(time.Minute), "02:00:00:00:00:bb", false); !got["lan2"].IsZero() {
+		t.Errorf("another router's carrier = %v", got)
+	}
+	read(now, "02:00:00:00:00:bb", true)
+	carriers.remove(1)
+	if got := read(now.Add(time.Minute), "02:00:00:00:00:bb", false); !got["lan2"].IsZero() {
+		t.Errorf("carrier after removal = %v", got)
+	}
+	// After a reset, a failed poll, then one carrying netifd's carrier with no port read due, then a LuCI down read:
+	// the netifd positive still counts, though no port read was held when it came.
+	carriers.forget(1)
+	carriers.put(collector.Snapshot{DeviceID: 1, MAC: "02:00:00:00:00:bb", At: now.Add(time.Minute), Err: errors.New("timeout")})
+	carriers.put(collector.Snapshot{DeviceID: 1, MAC: "02:00:00:00:00:bb", At: now.Add(2 * time.Minute), NetDevsFresh: true,
+		Interfaces: map[string]collector.Interface{"lan2": {Carrier: true, CarrierKnown: true}}})
+	if got := read(now.Add(3*time.Minute), "02:00:00:00:00:bb", false); !got["lan2"].Equal(now.Add(2 * time.Minute)) {
+		t.Errorf("netifd carrier after a reset and a failed poll = %v", got)
+	}
+
+	// A learned address the read could not place: showstp failed, or named the port number twice. A conflicting map
+	// is never coverage, even with no learned address at all.
 	entry := []topology.FDBEntry{{Port: 3, MAC: "02:00:00:00:00:03"}}
-	for name, b := range map[string]topology.BridgeObservation{
-		"no showstp": {Bridge: "br-lan", FDBRead: true, Entries: entry},
-		"named twice": {Bridge: "br-lan", FDBRead: true, Entries: entry, STP: &topology.STPState{Bridge: "br-lan",
-			Ports: []topology.STPPort{{Name: "lan3", Port: 3}, {Name: "lan4", Port: 3}}}},
+	twice := &topology.STPState{Bridge: "br-lan", Ports: []topology.STPPort{{Name: "lan3", Port: 3}, {Name: "lan4", Port: 3}}}
+	for name, tc := range map[string]struct {
+		b        topology.BridgeObservation
+		unmapped bool
+	}{
+		"no showstp":        {topology.BridgeObservation{Bridge: "br-lan", FDBRead: true, Entries: entry}, true},
+		"named twice":       {topology.BridgeObservation{Bridge: "br-lan", FDBRead: true, Entries: entry, STP: twice}, true},
+		"named twice empty": {topology.BridgeObservation{Bridge: "br-lan", FDBRead: true, STP: twice}, false},
+		// A learned address on a port number only one port has: placed, so not unmapped, though the bridge is not covered.
+		"named twice elsewhere": {topology.BridgeObservation{Bridge: "br-lan", FDBRead: true, STP: &topology.STPState{Bridge: "br-lan",
+			Ports: append(slices.Clone(twice.Ports), topology.STPPort{Name: "lan5", Port: 5})},
+			Entries: []topology.FDBEntry{{Port: 5, MAC: "02:00:00:00:00:05"}}}, false},
+		"two numbers": {topology.BridgeObservation{Bridge: "br-lan", FDBRead: true, STP: &topology.STPState{Bridge: "br-lan",
+			Ports: []topology.STPPort{{Name: "lan3", Port: 3}, {Name: "lan3", Port: 4}}}}, false},
+		// BusyBox showmacs prints only the low byte of a port number: 257 reads as 1.
+		"ports 1 and 257": {topology.BridgeObservation{Bridge: "br-lan", FDBRead: true, Entries: []topology.FDBEntry{{Port: 1, MAC: "02:00:00:00:00:01"}},
+			STP: &topology.STPState{Bridge: "br-lan", Ports: []topology.STPPort{{Name: "lan1", Port: 1}, {Name: "lan9", Port: 257}}}}, true},
 	} {
-		covered, _, unmapped := fdbCoverage([]topology.BridgeObservation{b})
-		if !unmapped || covered["br-lan"] {
+		covered, _, unmapped := fdbCoverage([]topology.BridgeObservation{tc.b})
+		if unmapped != tc.unmapped || covered["br-lan"] != nil {
 			t.Errorf("%s: covered %v unmapped %v", name, covered, unmapped)
 		}
 	}
@@ -218,6 +269,12 @@ func TestPortVLANsComeFromTheCurrentNetifdStatusOfTheBridge(t *testing.T) {
 	if v := got["lan3"]; !v.Known || v.PVID != 1 || api.SameVLANs(got["lan1"], v) {
 		t.Fatalf("lan3 = %+v", v)
 	}
+	// netifd keeps an explicit vlan_filtering=0 beside bridge-vlan entries: neither filtered nor plainly unfiltered.
+	explicitOff := *filtered
+	explicitOff.VLANFiltering = false
+	if v := vlans(poll(now, &explicitOff, false), now)["lan1"]; v.Known || !strings.Contains(v.Reason, "filtering off") {
+		t.Fatalf("filtering off with VLAN entries = %+v", v)
+	}
 	filtered.VLANs[0].Ports[2].PVID = false
 	if v := vlans(poll(now, filtered, false), now)["lan3"]; v.Known || !strings.Contains(v.Reason, "more than one VLAN") {
 		t.Fatalf("lan3 with two untagged VLANs and no PVID = %+v", v)
@@ -234,12 +291,13 @@ func TestPortVLANsComeFromTheCurrentNetifdStatusOfTheBridge(t *testing.T) {
 		t.Fatalf("port not up = %+v", v)
 	}
 
-	// IFF_UP only where the current list says so; the FDB covers a bridge only with every learned address named.
+	// IFF_UP only where the current list says so; the FDB covers a bridge only with every learned address named,
+	// and only the ports its showstp named.
 	ports, _ := dsaPorts(h, now)
 	if !ports[1].AdminUp || ports[2].AdminUp {
 		t.Fatalf("admin = %v %v", ports[1].AdminUp, ports[2].AdminUp)
 	}
-	if !maps.Equal(h.fdbCovered, map[string]bool{"br-lan": true, "br-guest": false}) || !h.fdbOccupied["br-lan"]["lan1"] ||
+	if len(h.fdbCovered) != 1 || !maps.Equal(h.fdbCovered["br-lan"], map[string]bool{"lan1": true}) || !h.fdbOccupied["br-lan"]["lan1"] ||
 		len(h.fdbOccupied["br-lan"]) != 1 {
 		t.Fatalf("coverage = %v, occupied = %v", h.fdbCovered, h.fdbOccupied)
 	}
@@ -565,5 +623,43 @@ func TestHeldLLDPSampleIsTheLastCyclesSuccessfulRead(t *testing.T) {
 	}
 	if h = cycle(t0.Add(2*time.Minute), model.TopologySourceEmpty); h.lldp == nil || len(h.lldp) != 0 {
 		t.Fatalf("a read that saw no one: %v", h.lldp)
+	}
+}
+
+// The cable check trusts the day's link history only inside an unbroken run of topology cycles that read every
+// bridge's forwarding table with every address placed: an address the inference could not place (showstp failed
+// beside a working showmacs) never reaches that history, and the next clean read must not hide it.
+func TestHeldFDBCleanRunStartsAgainAfterAnUnplacedAddress(t *testing.T) {
+	var m portsStore
+	stp := &topology.STPState{Bridge: "br-lan", Ports: []topology.STPPort{{Name: "lan1", Port: 1}, {Name: "lan13", Port: 258}}}
+	cycle := func(at time.Time, b topology.BridgeObservation) time.Time {
+		m.put(collector.Snapshot{DeviceID: 1, At: at, SwitchPorts: &collector.SwitchPortsRead{},
+			Topology: collector.TopologySnapshot{Cycle: true, Bridges: []topology.BridgeObservation{b}}})
+		h, _ := m.get(1)
+		return h.fdbCleanSince
+	}
+	t0 := time.Unix(600_000, 0)
+	clean := topology.BridgeObservation{Bridge: "br-lan", FDBRead: true, STP: stp}
+	if got := cycle(t0, clean); !got.Equal(t0) {
+		t.Fatalf("first clean read: run since %v", got)
+	}
+	if got := cycle(t0.Add(5*time.Minute), clean); !got.Equal(t0) {
+		t.Fatalf("second clean read moved the run to %v", got)
+	}
+	// showmacs answered with an address on lan13 (printed as 2), showstp did not.
+	if got := cycle(t0.Add(10*time.Minute), topology.BridgeObservation{Bridge: "br-lan", FDBRead: true,
+		Entries: []topology.FDBEntry{{Port: 2, MAC: "02:00:00:00:00:13"}}}); !got.IsZero() {
+		t.Fatalf("unplaced address left the run at %v", got)
+	}
+	if got := cycle(t0.Add(15*time.Minute), clean); !got.Equal(t0.Add(15 * time.Minute)) {
+		t.Fatalf("clean read after it: run since %v, want it to start again", got)
+	}
+	// A gap between cycles longer than a reading stays current: what happened in it was not read.
+	later := t0.Add(15*time.Minute + stpStaleAfter + time.Second)
+	if got := cycle(later, clean); !got.Equal(later) {
+		t.Fatalf("clean read after a gap: run since %v", got)
+	}
+	if got := cycle(later.Add(time.Minute), topology.BridgeObservation{Bridge: "br-lan", STP: stp}); !got.IsZero() {
+		t.Fatalf("failed showmacs left the run at %v", got)
 	}
 }

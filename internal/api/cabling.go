@@ -290,9 +290,10 @@ func proposeCabling(in cablingInput) cablingView {
 			skip("lldp_unconfirmed")
 			continue
 		}
-		// The same LLDP read named another neighbour on this port: whatever
-		// the map made of it, two peers there cannot both be this cable.
-		if len(res.LLDPSeen[e.ParentPort]) > 1 {
+		// The same LLDP read named another neighbour on this port (another
+		// chassis, or another port of the same one): whatever the map made of
+		// it, two peers there cannot both be this cable.
+		if len(res.LLDPSeen[e.ParentPort]) > 1 || res.LLDPNeighbors[e.ParentPort] > 1 {
 			skip("shared_port")
 			continue
 		}
@@ -362,6 +363,9 @@ func proposeCabling(in cablingInput) cablingView {
 			case p.Link != "down" || !p.AdminUp || !p.LinkFromLuCI || !p.LastDown || p.LastDownUntil <= in.At || p.ReadAt == 0:
 				// Admin state unknown or not from the same sample as the link state, or the newest bucket does not
 				// agree or is no longer fresh: not free.
+			case !res.FDBCovered[cur.Bridge][p.Interface]:
+				// The last forwarding-table read of the bridge did not name the port (it joined since): not known
+				// to be empty.
 			case !SameVLANs(cur.VLANs, p.VLANs):
 				vlansDiffer = true
 			case taken[e.ParentNode][p.Interface]:
@@ -436,6 +440,12 @@ func cablingUsage(in cablingInput) (used map[string]map[string]bool, unnamed map
 	}
 	for parent, ports := range in.History {
 		for port := range ports {
+			if port == "" {
+				// A wired link in the last 24 hours on a port the forwarding
+				// table could not name: it may have been on any port.
+				unnamed[parent] = true
+				continue
+			}
 			use(parent, port)
 		}
 	}
@@ -458,9 +468,17 @@ func usageUnknown(in cablingInput, res *SwitchPortsResult, cur *SwitchPort, pare
 	case res.AlertsReason != "":
 		return "The port rules could not be judged (" + res.AlertsReason + "), so a port's faults are not known."
 	case unnamed[parent] || res.FDBUnmapped:
-		return "The forwarding table holds an address on a port it could not name, which may be any port."
-	case cur.Bridge == "" || !res.FDBCovered[cur.Bridge] || res.FDBCoveredAt+in.MaxAge <= in.At:
+		return "The forwarding table holds, or held in the last 24 hours, an address on a port it could not name, which may be any port."
+	case res.FDBCleanSince == 0 || res.FDBCleanSince > in.At-maxTopologyLastKnownAge.Milliseconds():
+		// An address the forwarding table could not place is never written to
+		// the link history, so that history covers the day only when every
+		// read in it placed every address.
+		return "The forwarding table has not been read, with every address on a named port, for the whole of the last 24 " +
+			"hours (since the controller started, a read failed or an address could not be placed), so a port used in that time may not be on record."
+	case cur.Bridge == "" || res.FDBCovered[cur.Bridge] == nil || res.FDBCoveredAt+in.MaxAge <= in.At:
 		return "The last forwarding-table read did not cover the whole bridge " + cmp.Or(cur.Bridge, "(none)") + "."
+	case !res.FDBCovered[cur.Bridge][cur.Interface]:
+		return "The last forwarding-table read of " + cur.Bridge + " did not include " + cur.Interface + "."
 	}
 	return ""
 }
@@ -495,11 +513,15 @@ func emptyPort(p SwitchPort, in cablingInput, pid int64) bool {
 }
 
 // portUnread names the fault checks a port's last reading could not make:
-// "duplex", "speed" or "expected speed" on a port that is up, and "port
-// rules" when the alert state could not be read.
+// "duplex", "speed" or "expected speed" on a port that is up, speed and
+// duplex on one that is not (a recent LLDP read can still place a cable on
+// a port a newer read finds down or disabled, and no fault there is then
+// known), and "port rules" when the alert state could not be read.
 func portUnread(p SwitchPort, res *SwitchPortsResult) []string {
 	var out []string
-	if p.Link == "up" {
+	if p.Link != "up" {
+		out = append(out, "speed and duplex (the port read "+p.Link+")")
+	} else {
 		if p.Duplex == nil {
 			out = append(out, "duplex")
 		}

@@ -1164,6 +1164,10 @@ func TestTopologyPortsUsedBetweenCountsAParentsOwnUplinkPort(t *testing.T) {
 		// The switch's own uplink, closed inside the window: stored under the Internet node, port on the switch.
 		{ChildNode: sw, ParentNode: "synthetic:internet", ParentPort: "lan5", Medium: "uplink", Confidence: "measured", ValidFrom: 100, ValidTo: ptr(250), LastSeen: 249},
 		{ChildNode: "device:02:00:00:00:00:31", ParentNode: sw, ParentPort: "lan2", Medium: "wired", Confidence: "measured", ValidFrom: 220, LastSeen: 260},
+		// A wired link that named no port, closed inside the window, counts as "" (it may have been on any port);
+		// an unnamed wireless one does not.
+		{ChildNode: "client:02:00:00:00:00:41", ParentNode: sw, Medium: "wired", Confidence: "ambiguous", ValidFrom: 210, ValidTo: ptr(230), LastSeen: 229},
+		{ChildNode: "client:02:00:00:00:00:42", ParentNode: sw, Medium: "wireless", Confidence: "measured", ValidFrom: 210, LastSeen: 260},
 		// Another router's uplink, and one of the switch's that ended before the window: neither counts.
 		{ChildNode: other, ParentNode: "synthetic:internet", ParentPort: "wan", Medium: "uplink", Confidence: "measured", ValidFrom: 100, LastSeen: 260},
 		{ChildNode: sw, ParentNode: "synthetic:internet", ParentPort: "lan9", Medium: "uplink", Confidence: "measured", ValidFrom: 100, ValidTo: ptr(150), LastSeen: 149},
@@ -1177,7 +1181,7 @@ func TestTopologyPortsUsedBetweenCountsAParentsOwnUplinkPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(used) != 1 || len(used[sw]) != 2 || !used[sw]["lan5"] || !used[sw]["lan2"] {
+	if len(used) != 1 || len(used[sw]) != 3 || !used[sw]["lan5"] || !used[sw]["lan2"] || !used[sw][""] {
 		t.Fatalf("used = %v", used)
 	}
 }

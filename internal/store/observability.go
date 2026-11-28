@@ -510,10 +510,13 @@ func (db *DB) TopologyPortsUsedBetween(ctx context.Context, parentNodes []string
 		args = append(args, node)
 	}
 	args = append(args, to, from)
+	// The parents' own side also gives "" for a wired link that named no
+	// port (the forwarding table could not place its address): such a link
+	// may have been on any port, so the cable check withholds moves there.
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT parent_node, parent_port FROM topology_edges
+SELECT parent_node, COALESCE(parent_port, '') FROM topology_edges
  WHERE parent_node IN `+in+`
- AND parent_port IS NOT NULL AND parent_port <> ''
+ AND (parent_port <> '' OR medium <> 'wireless')
  AND valid_from < ? AND (valid_to IS NULL OR valid_to > ?)
 UNION
 SELECT child_node, parent_port FROM topology_edges

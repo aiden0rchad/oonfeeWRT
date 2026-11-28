@@ -87,6 +87,35 @@ type LLDPLink struct {
 	DeviceID  int64
 	Port      string
 	RemoteMAC string
+	// RemotePorts are the distinct remote port IDs this chassis was seen
+	// through on Port, as lldpd reported them, and UnnamedPorts how many of
+	// its records on Port gave no readable remote port ID (each may be a
+	// further port, so each counts as one). Links stay one per local port
+	// and chassis; two records of one chassis are still two neighbours.
+	RemotePorts  []string
+	UnnamedPorts int
+}
+
+// fdbPort is the whole port number of a `brctl showmacs` entry. BusyBox
+// prints only the low byte (the kernel's __fdb_entry.port_no, not port_hi)
+// while showstp prints the whole number, so the entry is on the one port
+// showstp names with that low byte; false when none or several share it.
+// Without showstp the number stands as printed (and no port is named).
+func fdbPort(stp *STPState, printed int) (int, bool) {
+	if stp == nil {
+		return printed, true
+	}
+	found, matched := 0, false
+	for _, p := range stp.Ports {
+		if p.Port&0xff != printed&0xff || matched && p.Port == found {
+			continue
+		}
+		if matched {
+			return 0, false
+		}
+		found, matched = p.Port, true
+	}
+	return found, matched
 }
 
 // Uplink proves an active default-route attachment. Device role alone never
@@ -293,7 +322,15 @@ func Infer(input InferenceInput) (InferenceResult, error) {
 			if child == parent {
 				continue
 			}
-			port := portNames[entry.Port]
+			// BusyBox showmacs prints only the low byte of a port number while
+			// showstp prints all of it: the entry is on the one named port with
+			// that low byte, or on no port the read can name.
+			full, placed := fdbPort(observation.STP, entry.Port)
+			port := ""
+			if placed {
+				port = portNames[full]
+				entry.Port = full
+			}
 			medium := "unknown"
 			attachment := ""
 			if port != "" && observation.PortMedia[entry.Port] != "" {

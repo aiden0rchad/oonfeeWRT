@@ -66,32 +66,34 @@ export function TunnelList({ tunnels, states, nameOf, deviceNode, openID, onOpen
   for (const tunnel of tunnels) byRouter.set(tunnel.parent_id, [...(byRouter.get(tunnel.parent_id) ?? []), tunnel])
   const blocked = states.filter((state) => state.state === 'unavailable' || state.routes_reason || state.keys_reason)
   const quiet = states.filter((state) => state.state === 'absent' || state.state === 'no_peers' || state.state === 'not_read')
-  // A router whose peer read found none has no peers to miss, whatever its route read said. One whose peers were
-  // read but not their endpoints and allowed IPs has peers the map leaves out; one whose peer read failed, peers
-  // nobody saw.
-  const failed = states.filter((state) => state.state === 'unavailable' || state.state === 'not_read').length
+  // Four kinds of router, each counted apart: one whose peer read found none (no peers to miss, whatever its route
+  // read said); one whose peers were read but not their endpoints and allowed IPs (peers the map leaves out); one
+  // whose read failed (peers nobody saw); and one not read yet, paused or not adopted (not known either way).
+  const empty = states.filter((state) => state.state === 'absent' || state.state === 'no_peers').length
+  const failed = states.filter((state) => state.state === 'unavailable').length
+  const pending = states.filter((state) => state.state === 'not_read').length
   const routeless = states.filter((state) => state.routes_reason && state.state === 'peers').length
-  const unchecked = failed + routeless
+  const unchecked = failed + pending + routeless
   // Shown whenever some router's tunnels or own keys are missing, a read still pending included: the gap is said,
   // never hidden.
   if (tunnels.length === 0 && unchecked === 0 && blocked.length === 0) return null
   const resolved = tunnels.filter((tunnel) => tunnel.resolved).length
   const routers = (count: number) => `${decimal(count)} ${count === 1 ? 'router' : 'routers'}`
   const missing = [
-    ...(failed > 0 ? [`tunnels could not be read on ${routers(failed)}, so their peers are missing`] : []),
     ...(routeless > 0 ? [`peers were read on ${routers(routeless)} but are left off the map, because their endpoints and allowed IPs could not be read`] : []),
+    ...(failed > 0 ? [`${routers(failed)} ${failed === 1 ? 'has' : 'have'} no current WireGuard read (a failed or expired read), so ${failed === 1 ? 'its' : 'their'} peers are missing`] : []),
+    ...(pending > 0 ? [`${routers(pending)} ${pending === 1 ? 'is' : 'are'} not read (paused, not adopted, or not read since the controller started), so ${pending === 1 ? 'its' : 'their'} peers are not known`] : []),
   ].join('; ')
+  const none = [...(empty > 0 ? [`${routers(empty)} ${empty === 1 ? 'has' : 'have'} no peers`] : []), ...(missing ? [missing] : [])].join('; ')
   return (
     <section className="topology-tunnels" aria-labelledby="topology-tunnels-title">
       <div className="topology-tunnels-head">
         <h2 id="topology-tunnels-title">WireGuard tunnels</h2>
         <span className="topology-note">
           {tunnels.length === 0 && failed === states.length
-            ? 'Tunnels could not be read on any router, so no tunnel can be shown.'
-            : tunnels.length === 0 && unchecked === states.length
-              ? `No tunnel can be shown: ${missing}.`
-              : tunnels.length === 0
-                ? `No peers found on the routers that could be read${unchecked > 0 ? `; ${missing}` : ''}.`
+            ? 'No router has a current WireGuard reading, so no tunnel can be shown. Each router below says why.'
+            : tunnels.length === 0
+              ? `No tunnel can be shown: ${none}.`
               : <>
                 {decimal(tunnels.length)} {tunnels.length === 1 ? 'peer' : 'peers'}, {decimal(resolved)} named as an adopted router by its key
                 {unchecked > 0 ? `; ${missing}` : ''}.
@@ -151,7 +153,9 @@ export function TunnelList({ tunnels, states, nameOf, deviceNode, openID, onOpen
         <p className="topology-note">
           {quiet.map((state) => {
             const node = deviceNode(state.device_id)
-            return `${node ? nameOf(node) : `Device ${state.device_id}`}: ${(stateWords[state.state] ?? state.state).toLowerCase()}`
+            // A router not read says why (paused, not adopted, not read yet) in the controller's own words.
+            return `${node ? nameOf(node) : `Device ${state.device_id}`}: ${state.state === 'not_read' && state.reason
+              ? state.reason.replace(/\.$/, '') : (stateWords[state.state] ?? state.state).toLowerCase()}`
           }).join('; ')}.
         </p>
       )}

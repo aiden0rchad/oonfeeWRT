@@ -306,9 +306,13 @@ describe('Check cables', () => {
     expect(toggle.getAttribute('aria-pressed')).toBe('false')
   })
 
+  // Room for the move's ends without a taller U: the Gateway at 2 U, the Core switch at 3 U.
+  const roomy: RackLayout = { ...stored, rack: { ...stored.rack!, slots: stored.rack!.slots.map((slot) =>
+    slot.node_id === 'device:1' ? { ...slot, height_u: 2 } : slot.node_id === 'device:2' ? { ...slot, height_u: 3 } : slot) } }
+
   it('draws a suggested move apart from the observed link, never in its style, and drops it with the check', async () => {
-    api.rack.mockResolvedValue(stored)
-    api.rackWithProposals.mockResolvedValue({ ...stored, proposals: view({ ...judged, moves: [move] }) })
+    api.rack.mockResolvedValue(roomy)
+    api.rackWithProposals.mockResolvedValue({ ...roomy, proposals: view({ ...judged, moves: [move] }) })
     render(<Topology />)
     await screen.findByRole('heading', { name: /Rack: Studio rack/ })
     const toggle = screen.getByRole('button', { name: 'Check cables' })
@@ -326,6 +330,64 @@ describe('Check cables', () => {
     await waitFor(() => expect(document.querySelector('[data-proposal]')).toBeNull())
   })
 
+  it('lists a move whose halo would run alongside an observed line, rather than erase a stretch of it', async () => {
+    // The Core switch at 1 U with twelve link ends cannot label them, so they sit a few pixels apart: the move's end
+    // there would lie beside the observed cable to the Gateway, and its halo would wipe that cable's leg.
+    const extra = Array.from({ length: 10 }, (_, index) => edge(20 + index, 'device:2', 'device:3', `lan1${index}`, 'measured'))
+    api.topology.mockResolvedValue({ ...snapshot, edges: [...snapshot.edges, ...extra] })
+    api.rack.mockResolvedValue({ ...stored, rack: { ...stored.rack!, slots: stored.rack!.slots.map((slot) =>
+      slot.node_id === 'device:2' ? { ...slot, height_u: 1 } : slot) } })
+    api.rackWithProposals.mockResolvedValue({ ...stored, proposals: view({ ...judged, moves: [move],
+      checked: 11, checked_edges: [2, ...extra.map((item) => Number(item.id))] }) })
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Check cables' }))
+    await screen.findByText(/One suggested move is not drawn here/)
+    expect(document.querySelector('.rack-svg [data-proposal]')).toBeNull()
+    expect(document.querySelector('.rack-link[data-edges="2"]')).toBeTruthy()
+  })
+
+  it('lists a move that would need a taller U, so the observed drawing keeps its size through a recheck', async () => {
+    // The 1 U Gateway holds one labelled end in a 28 px U; the move's second end there would need 41 px.
+    api.rack.mockResolvedValue(stored)
+    api.rackWithProposals.mockResolvedValue({ ...stored, proposals: view({ ...judged, moves: [move] }) })
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    const before = document.querySelector('.rack-svg')!.getAttribute('height')
+    fireEvent.click(screen.getByRole('button', { name: 'Check cables' }))
+    await screen.findByText(/One suggested move is not drawn here/)
+    expect(document.querySelector('.rack-svg [data-proposal]')).toBeNull()
+    expect(document.querySelector('.rack-svg')!.getAttribute('height')).toBe(before)
+  })
+
+  it('withholds a clean verdict on a cable whose port the map shows shared with a second peer', async () => {
+    // The accepted map already draws a second measured peer on the Gateway's lan1, outside the rack; the check read
+    // one. Its "No port fault" is not shown beside that map.
+    api.topology.mockResolvedValue({ ...snapshot, edges: [...snapshot.edges, edge(40, 'device:1', 'device:4', 'lan1', 'measured')] })
+    api.rack.mockResolvedValue(stored)
+    api.rackWithProposals.mockResolvedValue({ ...stored, proposals: view(judged) })
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Check cables' }))
+    await screen.findByText(/The map has changed since the last check \(1 link differ/)
+    expect(screen.queryByText(/^No port fault: /)).toBeNull()
+  })
+
+  it('withholds a cached verdict once a new map arrives, until the check asked with it answers', async () => {
+    api.rack.mockResolvedValue(stored)
+    api.rackWithProposals.mockResolvedValue({ ...stored, proposals: view(judged) })
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Check cables' }))
+    expect(await screen.findAllByText(/^No port fault: /)).not.toHaveLength(0)
+    // A new snapshot whose only change is a second measured peer on the judged port, outside the rack.
+    api.topology.mockResolvedValue({ ...snapshot, at: at + 60_000, edges: [...snapshot.edges, edge(40, 'device:1', 'device:4', 'lan1', 'measured')] })
+    api.rackWithProposals.mockReturnValue(new Promise(() => {}))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await screen.findByText('Rechecking against the latest readings…')
+    expect(screen.queryByText(/^No port fault: /)).toBeNull()
+  })
+
   it('withholds a move once the map no longer draws its cable as measured', async () => {
     api.rack.mockResolvedValue(stored)
     api.topology.mockResolvedValue({ ...snapshot, edges: snapshot.edges.map((e) => e.id === 2 ? { ...e, confidence: 'inferred' as const } : e) })
@@ -337,11 +399,17 @@ describe('Check cables', () => {
     expect(document.querySelector('[data-proposal]')).toBeNull()
   })
 
-  it('withholds a move once any current link uses its destination port, an Internet uplink by its child included', async () => {
+  it('withholds a move once the map gains a link the controller would refuse it for', async () => {
     const base = snapshot.edges[0]
+    const wired = { ...base, confidence: 'measured' as const, medium: 'wired' as const, ambiguities: [] }
     for (const extra of [
+      // A current link on the destination port, an Internet uplink by its child included.
       { ...base, id: 90, child_id: 'device:99', parent_id: move.parent_id, parent_port: move.to_port },
       { ...base, id: 91, child_id: move.parent_id, parent_id: 'synthetic:internet', parent_port: move.to_port, medium: 'uplink' as const },
+      // A wired link on the parent on a port the map could not name: it may be the destination.
+      { ...wired, id: 92, child_id: 'device:98', parent_id: move.parent_id, parent_port: undefined },
+      // A second measured peer on the faulty cable's port: that cable may not be direct.
+      { ...wired, id: 93, child_id: 'device:97', parent_id: move.parent_id, parent_port: move.from_port },
     ]) {
       api.rack.mockResolvedValue(stored)
       api.topology.mockResolvedValue({ ...snapshot, edges: [...snapshot.edges, extra] })
@@ -353,6 +421,70 @@ describe('Check cables', () => {
       expect(document.querySelector('[data-proposal]')).toBeNull()
       unmount()
     }
+  })
+
+  it('keeps a move beside links the controller does not count against it', async () => {
+    const base = snapshot.edges[0]
+    const wired = { ...base, confidence: 'measured' as const, medium: 'wired' as const, ambiguities: [] }
+    for (const extra of [
+      // A pin that names no port: an operator's statement, not an observed link on an unnamed port.
+      { ...wired, id: 94, child_id: 'device:96', parent_id: move.parent_id, parent_port: undefined, confidence: 'pinned' as const },
+      // A measured peer on the faulty port last seen before the check's 31-minute cutoff.
+      { ...wired, id: 95, child_id: 'device:95', parent_id: move.parent_id, parent_port: move.from_port, last_seen: at - 32 * 60_000 },
+      // An inferred peer there whose LLDP evidence came from another router's read.
+      { ...base, id: 96, child_id: 'device:94', parent_id: move.parent_id, parent_port: move.from_port, medium: 'wired' as const,
+        confidence: 'inferred' as const, evidence: [{ kind: 'lldp_neighbor', source: 'lldp', device_id: 3, detail: {} }] },
+    ]) {
+      api.rack.mockResolvedValue(stored)
+      api.topology.mockResolvedValue({ ...snapshot, edges: [...snapshot.edges, { ...extra, parent_device_id: 1 }] })
+      api.rackWithProposals.mockResolvedValue({ ...stored, proposals: view({ ...judged, moves: [move] }) })
+      const { unmount } = render(<Topology />)
+      await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+      fireEvent.click(screen.getByRole('button', { name: 'Check cables' }))
+      await waitFor(() => expect(document.querySelector('[data-proposal]'), String(extra.id)).not.toBeNull())
+      unmount()
+    }
+  })
+
+  it('withholds a verdict when a new map arrives with the same time, until the check asked with it answers', async () => {
+    api.rack.mockResolvedValue(stored)
+    api.rackWithProposals.mockResolvedValue({ ...stored, proposals: view(judged) })
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Check cables' }))
+    expect(await screen.findAllByText(/^No port fault: /)).not.toHaveLength(0)
+    api.topology.mockResolvedValue({ ...snapshot })
+    api.rackWithProposals.mockReturnValue(new Promise(() => {}))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await screen.findByText('Rechecking against the latest readings…')
+    expect(screen.queryByText(/^No port fault: /)).toBeNull()
+  })
+
+  it('keeps a move\u2019s disclosure open and its focus across a recheck that returns the same move', async () => {
+    api.rack.mockResolvedValue(stored)
+    const answers: Array<(value: unknown) => void> = []
+    api.rackWithProposals.mockResolvedValueOnce({ ...stored, proposals: view({ ...judged, moves: [move] }) })
+      .mockImplementation(() => new Promise((resolve) => { answers.push(resolve) }))
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Check cables' }))
+    const summary = await screen.findByText('Why lan4 reads as free')
+    const details = summary.closest('details')!
+    details.open = true
+    fireEvent(details, new Event('toggle'))
+    summary.focus()
+    api.topology.mockResolvedValue({ ...snapshot })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await screen.findByText('Rechecking against the latest readings…')
+    // The move is withheld: focus goes to the check's heading, not the page.
+    await waitFor(() => expect(document.activeElement?.id).toBe('rack-proposals-title'))
+    // Refresh reads again for the new map and for the button; only the newest read counts.
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    answers[answers.length - 1]({ ...stored, proposals: view({ ...judged, moves: [move] }) })
+    const back = await screen.findByText('Why lan4 reads as free')
+    await waitFor(() => expect(document.activeElement).toBe(back))
+    expect(back.closest('details')!.open).toBe(true)
   })
 
   it('withholds the whole view while the map differs from what was checked', async () => {
@@ -389,7 +521,7 @@ describe('Check cables', () => {
     render(<Topology />)
     await screen.findByRole('heading', { name: /Rack: Studio rack/ })
     fireEvent.click(screen.getByRole('button', { name: 'Check cables' }))
-    expect(await screen.findAllByText(/No port fault in the checks that could be made/)).toHaveLength(2)
+    expect(await screen.findAllByText(/No port fault found in the checks that ran/)).toHaveLength(2)
     expect(screen.getByText(/Not read: duplex, port rules/)).toBeTruthy()
     expect(screen.queryByText(/^No port fault: /)).toBeNull()
   })

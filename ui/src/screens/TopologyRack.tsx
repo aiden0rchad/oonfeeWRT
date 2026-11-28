@@ -32,7 +32,14 @@ const PORT_CHAR_W = 7
 const GUTTER = 36
 const LABEL_ZONE = 56
 const LANE_GAP = 16
+/** The cable check's window (internal/api/cabling.go MaxAge): a reading at or before the check's time less this is
+ *  not current. */
+const CABLE_MAX_AGE_MS = 31 * 60_000
+/** Evidence source of the parent's own LLDP read (internal/topology SourceLLDP). */
+const LLDP_SOURCE = 'lldp'
 const RIGHT_PAD = 12
+/** The least distance between a suggested move's run and a parallel line: its 6 px halo plus the widest line stroke. */
+const HALO_CLEAR = 5
 const DEFAULT_WIDTH = 640
 const RACK_BODY_MAX = 560
 /** Below this width the rack lists come first and the drawing, fitted to the screen, follows when asked for. */
@@ -52,7 +59,7 @@ function cut(text: string, room: number, charWidth = CHAR_W) {
   return text.length > chars ? `${text.slice(0, chars - 1)}\u2026` : text
 }
 
-export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReason, openLinkID, reloadKey, snapshotAt, onShowLink, onShowNode, onLinkOrder }: {
+export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReason, openLinkID, reloadKey, snapshot, onShowLink, onShowNode, onLinkOrder }: {
   nodes: TopologyNode[]
   /** The current map's links: a pinned child has only its pin's link. */
   edges: TopologyEdge[]
@@ -64,8 +71,9 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
   openLinkID: string | null
   /** Changes when the screen's Refresh is pressed: the rack is read again. */
   reloadKey: number
-  /** The map snapshot's time: a new snapshot reads the rack again too. */
-  snapshotAt: number
+  /** The map response the screen accepted: a new one reads the rack again too. Compared by identity, so a new response
+   *  with the same time is still a new map. */
+  snapshot: object
   onShowLink: (id: string) => void
   onShowNode: (id: string) => void
   /** The rack's links in the order its lists show them, for the link panel's Previous and Next. */
@@ -112,7 +120,12 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
     return { signal: abort.signal, current: () => ticket === rackRead.current.n }
   }, [])
   const cablingChecked = useRef(false)
-  const [cabling, setCabling] = useState<{ revision: number; view: CablingProposals; expiresAt: number | null } | null>(null)
+  // The map response each check was asked under: a view is shown only beside the response it was asked with, so a
+  // new map withholds it until the check asked with that map answers, whatever the new map changed.
+  const mapAt = useRef(snapshot)
+  // A layout effect runs before the effect that reads again on a new snapshot, so that read is asked under it.
+  useLayoutEffect(() => { mapAt.current = snapshot }, [snapshot])
+  const [cabling, setCabling] = useState<{ revision: number; view: CablingProposals; expiresAt: number | null; mapAt: object } | null>(null)
   const [cablingError, setCablingError] = useState('')
   const load = useCallback(async () => {
     const { signal, current } = nextRead()
@@ -132,6 +145,7 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
     try {
       if (proposalsOn) {
         const asked = Date.now()
+        const askedMap = mapAt.current
         const { proposals, ...rest } = await withRetry(() => api.rackWithProposals(signal))
         if (!current()) return
         setLayout(rest)
@@ -139,7 +153,7 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
         // No cable checked means no reading to go stale: the map's own re-read is then the only refresh. A checked
         // view always has time left when worked out; one with none, or one that ran out on the way, is withheld at once.
         const life = proposals.valid_until - proposals.at
-        setCabling({ revision: rest.revision, view: proposals,
+        setCabling({ revision: rest.revision, view: proposals, mapAt: askedMap,
           expiresAt: proposals.checked === 0 && life <= 0 ? null : asked + Math.max(0, life) })
         setCablingError('')
       } else {
@@ -161,7 +175,7 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
   // Read again on Refresh and whenever the map is read again (its own cadence), so an open rack does not go stale and
   // the cables are checked again on the new readings; an open draft is kept. Turning proposals on reads the rack
   // with them.
-  useEffect(() => { void load() }, [load, reloadKey, snapshotAt])
+  useEffect(() => { void load() }, [load, reloadKey, snapshot])
   useEffect(() => () => rackRead.current.abort?.abort(), [])
   const toggleProposals = () => {
     rackRead.current.n++
@@ -170,7 +184,13 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
     setProposalsOn(!proposalsOn)
     setCabling(null)
     setCablingError('')
+    setOpenFree(new Set())
+    focusedMove.current = null
   }
+  // Each move's "Why ... reads as free" disclosure state and the one holding focus, kept here rather than in the
+  // section: crossing the phone width moves the section in the tree, and the remounted one opens and focuses the same.
+  const [openFree, setOpenFree] = useState<ReadonlySet<string>>(() => new Set())
+  const focusedMove = useRef<string | null>(null)
   // A save moves the rack to a new revision: a view worked out for the old one is not shown, so read it again.
   useEffect(() => {
     if (proposalsOn && !draft && layout && cabling && cabling.revision !== layout.revision) void load()
@@ -403,7 +423,7 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
   // The view is shown only for the stored rack it was worked out for, never over a draft, and only its rows whose
   // link the map still draws as the same measured cable: same ends, same port. Others are withheld until re-read.
   const proposalView = proposalsOn && !draft && layout.rack && picture && cabling && cabling.revision === layout.revision &&
-    (cabling.expiresAt == null || cabling.expiresAt > Date.now())
+    cabling.mapAt === snapshot && (cabling.expiresAt == null || cabling.expiresAt > Date.now())
     ? currentCabling(cabling.view, edges, picture.inside.map(({ edge }) => edge)) : null
   const drawnMoves = proposalView && picture ? proposalView.view.moves : []
   const phone = width < PHONE_WIDTH
@@ -513,7 +533,8 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
           )}
           {phone && !shown.draft && (
             <>
-              {proposalsOn && <CablingSection view={proposalView?.view ?? null} changed={proposalView?.changed ?? 0} error={cablingError} nameOf={nameOf} />}
+              {proposalsOn && <CablingSection view={proposalView?.view ?? null} changed={proposalView?.changed ?? 0} error={cablingError} nameOf={nameOf}
+                openFree={openFree} setOpenFree={setOpenFree} focusedMove={focusedMove} />}
               <RackLists picture={picture} nameOf={nameOf} openLinkID={openLinkID} onShowLink={onShowLink} onShowNode={onShowNode} draft={shown.draft} />
               <div>
                 <button type="button" className="topology-tool" aria-expanded={drawingAsked} onClick={() => setDrawingAsked(!drawingAsked)}>
@@ -531,7 +552,8 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
           {(!phone || shown.draft) && (
             <>
               {proposalsOn && !shown.draft && (
-                <CablingSection view={proposalView?.view ?? null} changed={proposalView?.changed ?? 0} error={cablingError} nameOf={nameOf} />
+                <CablingSection view={proposalView?.view ?? null} changed={proposalView?.changed ?? 0} error={cablingError} nameOf={nameOf}
+                  openFree={openFree} setOpenFree={setOpenFree} focusedMove={focusedMove} />
               )}
               <RackLists picture={picture} nameOf={nameOf} openLinkID={openLinkID} onShowLink={onShowLink} onShowNode={onShowNode} draft={shown.draft} />
             </>
@@ -579,6 +601,15 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
   }
   const columnOf = slotColumns(picture.slots.map(({ slot }) => slot))
   const portText = (port: string | undefined, room: number) => port ? cut(port, room, PORT_CHAR_W) : '?'
+  // A slot's name as drawn in a box w wide, cut to leave room for its span tag.
+  const slotText = ({ slot, node }: RackPicture['slots'][number], w: number) => {
+    const room = w - 8
+    const span = rackSpan(slot.position_u, slot.height_u)
+    const tag = room > 220 ? `${span} · entered` : span
+    const name = node ? nameOf(slot.node_id) : `${slot.label || slot.node_id} · no longer adopted`
+    const state = node && node.online === false ? ' · offline' : ''
+    return { name, state, span, tag, text: cut(name + state, room - tag.length * CHAR_W - 12) }
+  }
   const moveText = (move: CablingMove) => `suggested: ${move.to_port}`
   // The drawing for a set of moves. A move gets a lane of its own outside every observed lane, packed among the moves
   // the same way, so it never shares or crosses into an observed link's lane, and ends of its own on each device, so
@@ -594,11 +625,13 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
       return { move, lane: observedLanes + lane }
     })
     const lanes = observedLanes + moveLanes.length
+    // From the first lane to the last: no gap is left after the last cable.
+    const spread = lanes > 0 ? (lanes - 1) * LANE_GAP : 0
     // Room beside the rack for the longest parent port in full, as far as the width allows with a readable rack body.
     const longest = Math.max(drawn.reduce((most, { edge }) => Math.max(most, (edge.parent_port || '?').length), 0),
       ...placedMoves.map(({ move }) => moveText(move).length))
-    const labelZone = Math.max(LABEL_ZONE, Math.min(Math.ceil(longest * PORT_CHAR_W) + 12, width - GUTTER - 140 - lanes * LANE_GAP - RIGHT_PAD))
-    const channel = lanes > 0 ? labelZone + lanes * LANE_GAP + RIGHT_PAD : RIGHT_PAD
+    const labelZone = Math.max(LABEL_ZONE, Math.min(Math.ceil(longest * PORT_CHAR_W) + 12, width - GUTTER - 140 - spread - RIGHT_PAD))
+    const channel = lanes > 0 ? labelZone + spread + RIGHT_PAD : RIGHT_PAD
     // As wide as a rack reads on screen: wider rows put the cable channel far from the names it joins.
     const body = Math.max(140, Math.min(RACK_BODY_MAX, width - GUTTER - channel))
     const bodyRight = GUTTER + body
@@ -646,26 +679,48 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
       const start = y0 + (room - block(list.length)) / 2 + LABEL_TOP
       list.forEach((end, index) => ends.set(end.key, start + index * END_GAP))
     }
-    const shortened = drawn.filter(({ edge, lane }) => !unlabelled.has(edge.parent_id) && edge.parent_port &&
-      portText(edge.parent_port, bodyRight + labelZone + lane * LANE_GAP - (box(edge.parent_id).x + box(edge.parent_id).w) - 8) !== edge.parent_port).length
+    const laneX = (lane: number) => bodyRight + labelZone + lane * LANE_GAP
+    const rightOf = (id: string) => { const b = box(id); return b.x + b.w }
+    const portRoom = (parent: string, lane: number) => laneX(lane) - rightOf(parent) - 8
+    // The text each observed port name and each device name is drawn with: moves are drawn only when none changes.
+    const portTexts = drawn.map(({ edge, lane }) => unlabelled.has(edge.parent_id) ? null : portText(edge.parent_port, portRoom(edge.parent_id, lane)))
+    const slotTexts = picture.slots.map((item) => slotText(item, box(item.slot.node_id).w).text)
+    const shortened = drawn.filter(({ edge }, index) => edge.parent_port && portTexts[index] !== null && portTexts[index] !== edge.parent_port).length
     // A move is drawn only with its "suggested: port" label in full, never as an unlabelled dashed line that could be
     // read as an observed one.
-    const labelled = placedMoves.filter(({ move, lane }) => {
-      if (unlabelled.has(move.parent_id)) return false
-      const b = box(move.parent_id)
-      return portText(moveText(move), bodyRight + labelZone + lane * LANE_GAP - (b.x + b.w) - 8) === moveText(move)
-    })
-    return { labelled, labelZone, body, bodyRight, total: GUTTER + body + channel, unit, height: rack.height_u * unit, top, box, ends, unlabelled, shortened }
+    const labelled = placedMoves.filter(({ move, lane }) =>
+      !unlabelled.has(move.parent_id) && portText(moveText(move), portRoom(move.parent_id, lane)) === moveText(move))
+    // The three straight runs of a line: out of the child, along its lane, into the parent.
+    const runs = (key: string, child: string, parent: string, lane: number) => {
+      const [yc, yp, x] = [ends.get(`${key}:${child}`)!, ends.get(`${key}:${parent}`)!, laneX(lane)]
+      return [{ across: true, at: yc, from: rightOf(child), to: x }, { across: false, at: x, from: yc, to: yp }, { across: true, at: yp, from: rightOf(parent), to: x }]
+    }
+    type Run = ReturnType<typeof runs>[number]
+    // A move's halo opens a gap where it crosses a line, but must never run alongside one closer than HALO_CLEAR,
+    // where it would erase a stretch of that line (two ends squeezed together on a device too small to label them).
+    const alongside = (a: Run, b: Run) => a.across === b.across && Math.abs(a.at - b.at) < HALO_CLEAR &&
+      Math.min(Math.max(a.from, a.to), Math.max(b.from, b.to)) - Math.max(Math.min(a.from, a.to), Math.min(b.from, b.to)) > 0
+    const others = drawn.flatMap(({ edge, lane }) => runs(String(edge.id), edge.child_id, edge.parent_id, lane))
+    const moveRuns = labelled.map(({ move, lane }) => runs(move.id, move.child_id, move.parent_id, lane))
+    const clear = moveRuns.every((mine, index) => mine.every((run) =>
+      [...others, ...moveRuns.filter((_, other) => other !== index).flat()].every((line) => !alongside(run, line))))
+    return { labelled, clear, portTexts, slotTexts, labelZone, body, bodyRight, total: GUTTER + body + channel, unit, height: rack.height_u * unit, top, box, ends, unlabelled, shortened }
   }
   // Observed links are laid out first. Moves are drawn only when every move whose measured link is drawn fits with its
-  // label in full at no cost to an observed port name; otherwise none is drawn and all are listed with the cable check,
-  // so advice never shortens or hides what was observed. On a phone moves are listed only: the drawing may scroll,
-  // and a label off screen would leave a line that reads as an observed one.
+  // label in full, clear of every observed line, at no cost to any observed port name's or device name's text;
+  // otherwise none is drawn and all are listed with the cable check, so advice never shortens or hides what was
+  // observed. On a phone moves are listed only: the drawing may scroll, and a label off screen would leave a line that
+  // reads as an observed one.
   const candidates = (scrolls ? [] : moves).filter((move) => drawn.some(({ edge }) => String(edge.id) === String(move.edge_id)))
   const observed = plan([])
   const withMoves = candidates.length > 0 ? plan(candidates) : observed
-  const fits = withMoves.labelled.length === candidates.length && withMoves.shortened <= observed.shortened &&
-    [...withMoves.unlabelled].every((device) => observed.unlabelled.has(device))
+  // Moves never widen the drawing past the frame, where it would be scaled down and every observed label with it, and
+  // never make a U taller: the observed drawing keeps its size whether or not advice is drawn, so a recheck that
+  // withholds the moves for a moment does not make it jump. A move that needs more room is listed only.
+  const fits = withMoves.labelled.length === candidates.length && withMoves.clear && withMoves.total <= Math.max(width, observed.total) &&
+    withMoves.unit === observed.unit &&
+    withMoves.portTexts.every((text, index) => text === observed.portTexts[index]) &&
+    withMoves.slotTexts.every((text, index) => text === observed.slotTexts[index])
   const { labelled: labelledMoves, labelZone, body, bodyRight, total, unit, height, top, box, ends, unlabelled, shortened } = fits ? withMoves : observed
   const listOnly = moves.length - labelledMoves.length
   const counts: Partial<Record<Confidence, number>> = {}
@@ -694,23 +749,19 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
             </g>
           )
         })}
-        {picture.slots.map(({ slot, node }) => {
+        {picture.slots.map((item) => {
+          const { slot, node } = item
           const y = top(slot.position_u, slot.height_u)
           const h = slot.height_u * unit
           const { x, w } = box(slot.node_id)
-          const room = w - 8
-          const span = rackSpan(slot.position_u, slot.height_u)
-          const tag = room > 220 ? `${span} · entered` : span
-          const name = node ? nameOf(slot.node_id) : `${slot.label || slot.node_id} · no longer adopted`
-          const state = node && node.online === false ? ' · offline' : ''
-          const nameRoom = room - tag.length * CHAR_W - 12
+          const { name, state, span, tag, text } = slotText(item, w)
           return (
             <g key={slot.node_id} className="rack-slot" data-removed={node ? undefined : 'true'} data-problem={problems.has(slot.node_id) || undefined}
               onClick={node && !listActs ? () => onShowNode(slot.node_id) : undefined}>
               <title>{`${name}${state}, ${span}: position and height entered by an operator`}</title>
               <rect className="rack-slot-box" x={x} y={y + 2} width={w} height={h - 4} rx={3} />
               {!node && <rect className="rack-slot-hatch" x={x} y={y + 2} width={w} height={h - 4} rx={3} fill="url(#rack-hatch)" />}
-              <text className="rack-slot-name" x={x + 8} y={y + h / 2} dominantBaseline="central">{cut(name + state, nameRoom)}</text>
+              <text className="rack-slot-name" x={x + 8} y={y + h / 2} dominantBaseline="central">{text}</text>
               <text className="rack-slot-span" x={x + w - 8} y={y + h / 2} textAnchor="end" dominantBaseline="central">{tag}</text>
             </g>
           )
@@ -872,33 +923,50 @@ function ProposalSample() {
 
 /** The rows of a view whose link the map still draws as the same link (same ends, same port; a judged cable also
  *  still measured), and how many links differ: a row whose link changed or went, a link between racked devices
- *  the view never saw, and a move whose destination port any current link now uses (an Internet uplink counts for
- *  the device at its child end, whose own port it names). Any difference means the view is withheld as a whole until
- *  the cables are checked again. */
+ *  the view never saw, a judged cable whose port the map now gives a second peer by Go's rule (a measured wired link
+ *  or one with LLDP evidence from that parent, seen after the check's 31-minute cutoff), and a move whose destination
+ *  port any current link or pin now names (an Internet uplink counts for the device at its child end, whose own port
+ *  it names) or whose parent now has an observed wired link on a port the map could not name (which may be any port;
+ *  a pin that names no port is an operator's statement, not an observation, and vetoes nothing). Any difference means
+ *  the view is withheld as a whole until the cables are checked again; these are the controller's own vetoes
+ *  (internal/api/cabling.go), applied to the cached view so it never outlives them. */
 function currentCabling(view: CablingProposals, edges: TopologyEdge[], inside: TopologyEdge[]): { view: CablingProposals; changed: number } {
   const byID = new Map(edges.map((edge) => [String(edge.id), edge]))
+  const since = view.at - CABLE_MAX_AGE_MS
   const measured = (edge: TopologyEdge) => edge.confidence === 'measured' && edge.ambiguities.length === 0
+  const lldp = (edge: TopologyEdge) => edge.parent_device_id != null &&
+    edge.evidence.some((e) => e.kind === 'lldp_neighbor' && e.source === LLDP_SOURCE && e.device_id === edge.parent_device_id)
   const same = (item: { edge_id: number; child_id: string; parent_id: string; port?: string }, judged: boolean) => {
     const edge = byID.get(String(item.edge_id))
     return !!edge && edge.child_id === item.child_id && edge.parent_id === item.parent_id && (edge.parent_port ?? '') === (item.port ?? '') &&
       (!judged || measured(edge))
   }
+  const shared = (item: { child_id: string; parent_id: string; port?: string }) => edges.some((edge) =>
+    edge.parent_id === item.parent_id && !!item.port && edge.parent_port === item.port && edge.child_id !== item.child_id &&
+    (edge.last_seen ?? 0) > since && (measured(edge) && edge.medium === 'wired' || lldp(edge)))
   const seen = new Set([...view.checked_edges, ...view.not_considered.map((item) => item.edge_id)].map(String))
   const changed = view.moves.filter((item) => !same({ ...item, port: item.from_port }, true)).length +
     view.left_out.filter((item) => !same(item, true)).length +
     view.not_considered.filter((item) => !same(item, false)).length +
     view.checked_edges.filter((id) => { const edge = byID.get(String(id)); return !edge || !measured(edge) }).length +
     inside.filter((edge) => !seen.has(String(edge.id))).length +
+    // Every judged cable, not only the faulty ones: a clean verdict on a port the map shows shared is withheld too
+    // (moves and listed faults are among the judged cables).
+    view.checked_edges.filter((id) => {
+      const edge = byID.get(String(id))
+      return !!edge && shared({ child_id: edge.child_id, parent_id: edge.parent_id, port: edge.parent_port })
+    }).length +
     view.moves.filter((item) => edges.some((edge) => edge.parent_id === 'synthetic:internet'
       ? edge.child_id === item.parent_id && edge.parent_port === item.to_port
-      : edge.parent_id === item.parent_id && edge.parent_port === item.to_port)).length
+      : edge.parent_id === item.parent_id && (edge.parent_port === item.to_port ||
+        !edge.parent_port && edge.medium !== 'wireless' && edge.confidence !== 'pinned'))).length
   return changed === 0 ? { view, changed } : { view: { ...view, moves: [], left_out: [], not_considered: [], incomplete: [] }, changed }
 }
 
 /** Why a view lists no faulty cable, in words: the status beside the toggle and the section both say it. */
 function cablingEmpty(v: CablingProposals) {
   if (v.checked > 0 && v.incomplete.length > 0) {
-    return `No port fault in the checks that could be made: ${plural(v.incomplete.length, 'cable')} had a reading that lacked some of them (listed below the faults).`
+    return `No port fault found in the checks that ran. Some checks were unavailable for ${plural(v.incomplete.length, 'cable')} (listed below).`
   }
   if (v.checked > 0) return `No port fault: ${v.checked === 1 ? 'the one measured cable checked shows' : `the ${decimal(v.checked)} measured cables checked show`} none at the last read.`
   if (v.not_considered.length === 0) return 'Nothing to check: the map has no link between two devices in this rack.'
@@ -912,17 +980,38 @@ function cablingEmpty(v: CablingProposals) {
  * The cable check as text (Phases 40 and 41): every suggested move, every measured cable with a port fault and why no
  * move is suggested, and the links that are not judged. The short caveat is beside the toggle and the full basis here.
  */
-function CablingSection({ view, changed, error, nameOf }: {
+function CablingSection({ view, changed, error, nameOf, openFree, setOpenFree, focusedMove }: {
   view: CablingProposals | null
   changed: number
   error: string
   nameOf: (id: string) => string
+  openFree: ReadonlySet<string>
+  setOpenFree: (update: (prior: ReadonlySet<string>) => ReadonlySet<string>) => void
+  focusedMove: RefObject<string | null>
 }) {
-  // The disclosure stays mounted while the toggle is on, so a recheck neither closes it nor takes focus from it.
   const faulty = view ? view.moves.length + view.left_out.length : 0
+  // A recheck withholds the rows, so each move's "Why ... reads as free" disclosure is kept open by move (its cable
+  // and destination) and reopens when the same move returns. Focus on one that the recheck (or a remount across the
+  // phone width) removes goes to the section heading, and back to that disclosure when the same move returns, unless
+  // focus has moved on since. The state lives in TopologyRack.
+  const heading = useRef<HTMLHeadingElement>(null)
+  const own = useRef<HTMLElement>(null)
+  const moveKey = (move: CablingMove) => `${move.id} ${move.to_port}`
+  useLayoutEffect(() => {
+    const key = focusedMove.current
+    if (key == null) return
+    const active = document.activeElement
+    const lost = active == null || active === document.body
+    if (!lost && active !== heading.current) return
+    const summary = [...(own.current?.querySelectorAll<HTMLElement>('[data-free-summary]') ?? [])]
+      .find((el) => el.dataset.freeSummary === key)
+    if (summary) summary.focus()
+    else if (lost) heading.current?.focus()
+  })
   return (
-    <section className="rack-proposals" aria-labelledby="rack-proposals-title">
-      <h3 id="rack-proposals-title">
+    <section ref={own} className="rack-proposals" aria-labelledby="rack-proposals-title">
+      <h3 id="rack-proposals-title" ref={heading} tabIndex={-1}
+        onBlur={(event) => { focusedMove.current = (event.relatedTarget as HTMLElement | null)?.dataset?.freeSummary ?? null }}>
         {CHECK_LABEL} <span className="rack-proposal-badge">Advice, not observed</span>
       </h3>
       <details className="rack-proposal-basis">
@@ -982,8 +1071,28 @@ function CablingSection({ view, changed, error, nameOf }: {
                             <p className="rack-link-extra">
                               Both ports are configured with {vlansWords(move.vlans)} (configured, not observed).
                             </p>
-                            <details className="rack-proposal-free">
-                              <summary>Why {move.to_port} reads as free</summary>
+                            <details className="rack-proposal-free" open={openFree.has(moveKey(move))}
+                              onToggle={(event) => {
+                                const open = event.currentTarget.open
+                                setOpenFree((prior) => {
+                                  if (prior.has(moveKey(move)) === open) return prior
+                                  const next = new Set(prior)
+                                  if (open) next.add(moveKey(move))
+                                  else next.delete(moveKey(move))
+                                  return next
+                                })
+                              }}>
+                              <summary data-free-summary={moveKey(move)}
+                                onFocus={() => { focusedMove.current = moveKey(move) }}
+                                onBlur={(event) => {
+                                  // Focus moved elsewhere, or a click left it on the page while this stays: forget it.
+                                  // Only a disclosure the recheck removed keeps it.
+                                  const el = event.currentTarget
+                                  if (event.relatedTarget) focusedMove.current = null
+                                  else requestAnimationFrame(() => { if (el.isConnected) focusedMove.current = null })
+                                }}>
+                                Why {move.to_port} reads as free
+                              </summary>
                               <p>
                                 At {move.to_port_read_at > 0 ? `its port read of ${dateTimeMs(move.to_port_read_at * 1000)}` : 'the last port read'}{' '}
                                 {move.to_port} was switched on with no link, and the newest five-minute link record agrees. No link

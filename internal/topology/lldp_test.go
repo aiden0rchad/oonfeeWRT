@@ -22,7 +22,7 @@ func TestDecodeLLDPJSONSingletonAndCanonicalMAC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []LLDPLink{{DeviceID: 7, Port: "lan4", RemoteMAC: "aa:bb:cc:dd:ee:01"}}
+	want := []LLDPLink{{DeviceID: 7, Port: "lan4", RemoteMAC: "aa:bb:cc:dd:ee:01", RemotePorts: []string{"local:42"}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("links = %#v, want %#v", got, want)
 	}
@@ -41,10 +41,11 @@ func TestDecodeLLDPJSONArrayVariantsAreStableAndDeduplicated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Neither lan3 record names a remote port, so each may be a further port of the chassis: two neighbours.
 	want := []LLDPLink{
-		{DeviceID: 9, Port: "lan1", RemoteMAC: "02:00:00:00:00:01"},
-		{DeviceID: 9, Port: "lan1", RemoteMAC: "02:00:00:00:00:02"},
-		{DeviceID: 9, Port: "lan3", RemoteMAC: "02:00:00:00:00:03"},
+		{DeviceID: 9, Port: "lan1", RemoteMAC: "02:00:00:00:00:01", UnnamedPorts: 1},
+		{DeviceID: 9, Port: "lan1", RemoteMAC: "02:00:00:00:00:02", UnnamedPorts: 1},
+		{DeviceID: 9, Port: "lan3", RemoteMAC: "02:00:00:00:00:03", UnnamedPorts: 2},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("links = %#v, want %#v", got, want)
@@ -61,9 +62,46 @@ func TestDecodeLLDPJSONRegularArrayVariant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []LLDPLink{{DeviceID: 4, Port: "lan2", RemoteMAC: "02:00:00:00:00:12"}}
+	want := []LLDPLink{{DeviceID: 4, Port: "lan2", RemoteMAC: "02:00:00:00:00:12", RemotePorts: []string{"ifname:ethernet1"}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("links = %#v, want %#v", got, want)
+	}
+}
+
+// One chassis seen through two of its ports on one local port stays one link (for the map), but with both remote
+// ports, so the cable check counts two neighbours there; a repeat of the same remote port adds nothing, and a record
+// with no readable remote port adds one, since it may be a third port.
+func TestDecodeLLDPJSONKeepsEachRemotePortOfAChassis(t *testing.T) {
+	raw := []byte(`{"lldp":{"interface":[
+  {"lan3":{"via":"LLDP","chassis":{"sw":{"id":{"type":"mac","value":"02:00:00:00:00:03"}}},"port":{"id":{"type":"ifname","value":"p1"}}}},
+  {"lan3":{"via":"LLDP","chassis":{"sw":{"id":{"type":"mac","value":"02:00:00:00:00:03"}}},"port":{"id":{"type":"ifname","value":"p2"}}}},
+  {"lan3":{"via":"LLDP","chassis":{"sw":{"id":{"type":"mac","value":"02:00:00:00:00:03"}}},"port":{"id":{"type":"ifname","value":"p1"}}}},
+  {"lan3":{"via":"LLDP","chassis":{"sw":{"id":{"type":"mac","value":"02:00:00:00:00:03"}}}}}
+]}}`)
+	got, err := DecodeLLDPJSON(9, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []LLDPLink{{DeviceID: 9, Port: "lan3", RemoteMAC: "02:00:00:00:00:03", RemotePorts: []string{"ifname:p1", "ifname:p2"}, UnnamedPorts: 1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("links = %#v, want %#v", got, want)
+	}
+}
+
+// BusyBox showmacs prints a port number's low byte; showstp the whole number. An entry is placed on the one named
+// port with that low byte, never on a different port that happens to have the printed number.
+func TestFDBPortPlacesBusyBoxLowByteOnlyWhenUnique(t *testing.T) {
+	stp := &STPState{Ports: []STPPort{{Name: "lan1", Port: 1}, {Name: "lan13", Port: 258}}}
+	for printed, want := range map[int]int{1: 1, 2: 258, 3: -1} {
+		got, ok := fdbPort(stp, printed)
+		if want < 0 && ok || want >= 0 && (!ok || got != want) {
+			t.Errorf("printed %d: got %d %v, want %d", printed, got, ok, want)
+		}
+	}
+	// Ports 1 and 257 print alike: neither can be named.
+	stp.Ports = append(stp.Ports, STPPort{Name: "lan9", Port: 257})
+	if _, ok := fdbPort(stp, 1); ok {
+		t.Error("ports 1 and 257 told apart")
 	}
 }
 

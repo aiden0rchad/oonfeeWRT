@@ -1107,7 +1107,10 @@ export function demoCabling({ extraLinks = [], ports = switchPortsReport, map = 
   // Every measured peer on a parent port, in the rack or not.
   const peers = new Map<string, Set<string>>()
   for (const e of edges) {
-    if (cable(e) !== '' || (e.last_seen ?? 0) < seenSince) continue
+    // Go's rule: a measured cable, or any peer with LLDP evidence from this parent's own LLDP read whatever its
+    // confidence, seen after the cutoff.
+    const lldpHere = e.evidence.some((x) => x.kind === 'lldp_neighbor' && x.source === 'lldp' && x.device_id != null && x.device_id === deviceOf(e.parent_id))
+    if (!e.parent_port || (e.last_seen ?? 0) <= seenSince || (cable(e) !== '' && !lldpHere)) continue
     const key = `${e.parent_id} ${e.parent_port}`
     peers.set(key, (peers.get(key) ?? new Set()).add(e.child_id))
   }
@@ -1119,14 +1122,14 @@ export function demoCabling({ extraLinks = [], ports = switchPortsReport, map = 
     const why = cable(e)
     if (why) { skip(why); continue }
     if ((peers.get(`${e.parent_id} ${e.parent_port}`)?.size ?? 0) > 1) { skip('shared_port'); continue }
-    if ((e.last_seen ?? 0) < seenSince) { skip('not_recent'); continue }
+    if ((e.last_seen ?? 0) <= seenSince) { skip('not_recent'); continue }
     const res = ports(deviceOf(e.parent_id)!)
     const cur = res.kind === 'dsa' && !res.paused && res.state === 'ok' ? res.ports.find((p) => p.interface === e.parent_port) : undefined
     if (!cur || (cur.fresh_for_seconds ?? 0) <= 0 || cur.link === 'unknown') { skip('ports_unread'); continue }
     out.checked++
     out.checked_edges.push(Number(e.id))
     const missing = [
-      ...(cur.link === 'up' && cur.duplex == null ? ['duplex'] : []),
+      ...(cur.link !== 'up' ? [`speed and duplex (the port read ${cur.link})`] : cur.duplex == null ? ['duplex'] : []),
       ...(cur.link === 'up' ? cur.speed_mbps == null ? ['speed'] : cur.expected_speed_mbps == null ? ['expected speed'] : [] : []),
       ...(res.alerts_reason ? ['port rules'] : []),
     ]
@@ -1150,13 +1153,30 @@ export function demoCabling({ extraLinks = [], ports = switchPortsReport, map = 
       leave('vlans_unknown', `${cv.bridge} filters VLANs, and netifd\u2019s status of such a bridge does not show VLANs set on a port\u2019s own device or added while it runs, so two ports cannot be shown to match.`)
       continue
     }
+    // The controller's usage vetoes (cabling.go usageUnknown): unread port rules, or a wired link on this parent on a
+    // port the map could not name, which may be any port.
+    if (res.alerts_reason) {
+      leave('usage_unknown', `The port rules could not be judged (${res.alerts_reason}), so a port\u2019s faults are not known.`)
+      continue
+    }
+    // As Go's history read (TopologyPortsUsedBetween), a link in the last 24 hours that named no port counts too,
+    // ended or not; a wireless one never names a switch port.
+    const unnamedInDay = [...linkIntervals, ...extraLinks].some((l) => l.parent === e.parent_id && !l.port && l.medium !== 'wireless' &&
+      l.start < at && (l.end == null || l.end > dayAgo))
+    if (unnamedInDay || map.edges.some((x) => x.parent_id === e.parent_id && !x.parent_port && x.medium !== 'wireless' && x.confidence !== 'pinned')) {
+      leave('usage_unknown', 'The forwarding table holds, or held in the last 24 hours, an address on a port it could not name, which may be any port.')
+      continue
+    }
     const free = res.ports.filter((p) => p.interface && p.interface !== cur.interface && !used.has(`${e.parent_id} ${p.interface}`) && (p.fresh_for_seconds ?? 0) > 0 &&
-      !p.wan && !p.upstream && (p.connected_to ?? []).length === 0 && p.transitions === 0 && (p.faults ?? []).length === 0 && !p.alert_setting?.expect_empty)
+      !p.wan && !p.upstream && !p.connected_reason && (p.connected_to ?? []).length === 0 && p.transitions === 0 && (p.faults ?? []).length === 0 && !p.alert_setting?.expect_empty)
     const fits = (p: SwitchPortsResult['ports'][number]) => p.link === 'down' && p.bridge === cur.bridge && sameVLANs(cv, demoPortVLANs(deviceOf(e.parent_id)!, p.interface!))
     const match = free.find((p) => fits(p) && !taken.has(`${e.parent_id} ${p.interface}`))
     const lent = free.find((p) => fits(p) && taken.has(`${e.parent_id} ${p.interface}`))
     if (match) {
       taken.set(`${e.parent_id} ${match.interface}`, e.parent_port!)
+      // Go's expiry: the move lasts no longer than the destination's own port reading.
+      const destUntil = at + (match.fresh_for_seconds ?? 0) * 1000
+      if (destUntil < valid) valid = destUntil
       out.moves.push({ id: `move:${e.id}`, edge_id: Number(e.id), child_id: e.child_id, parent_id: e.parent_id, parent_device_id: deviceOf(e.parent_id)!,
         from_port: e.parent_port!, to_port: match.interface!, reasons, vlans: cv, port_read_at: res.read_at ?? null, to_port_read_at: res.read_at ?? 0 })
     } else if (lent) {

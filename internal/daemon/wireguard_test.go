@@ -585,3 +585,47 @@ func TestWireGuardLiveCheckAndPauseAreOrdered(t *testing.T) {
 		t.Fatalf("after the pause: %+v, %v, %d new router calls", res, err, calls.Load()-before)
 	}
 }
+
+// The tunnel report reads the roster with the WireGuard store held, so a read published meanwhile waits for the copy;
+// and a router whose row is gone but whose own keys are still held (its purge follows the commit) fails the report
+// rather than leave the other holder of its key named alone.
+func TestWireGuardTunnelsReportSeesEveryKeyHolder(t *testing.T) {
+	ctx := context.Background()
+	d := openDaemon(t)
+	a := seedAP(t, d, "02:00:00:00:41:01", "office", "192.0.2.51", capability.Present)
+	c := seedAP(t, d, "02:00:00:00:41:03", "cabin", "192.0.2.53", capability.Present)
+	withKey := func(dev *store.Device) collector.Snapshot {
+		s := wgSnapshot(dev, time.Now(), time.Minute)
+		s.WireGuard.Keys = collector.WireGuardOwnKeys{ByInterface: map[string]string{"wg0": "RVadpX9Le/Ry16hk70eBRRyuY4P+6fsK5AxZqhzkdbc="}}
+		return s
+	}
+	d.recordWireGuard(ctx, withKey(a))
+
+	// A publication that starts while the roster is read lands only after the copy.
+	published := make(chan struct{})
+	fleet, err := d.wireGuard.fleetWith(func() error {
+		go func() { d.wireGuard.put(withKey(c)); close(published) }()
+		select {
+		case <-published:
+			t.Error("a read was published while the roster was read")
+		case <-time.After(20 * time.Millisecond):
+		}
+		return nil
+	})
+	<-published
+	if err != nil || len(fleet.byID) != 1 {
+		t.Fatalf("copy = %+v, %v; want only the read published before it", fleet.byID, err)
+	}
+
+	// C's row is deleted and its held keys not yet purged: the report does not resolve without them.
+	if _, err := d.Store.SQL().ExecContext(ctx, `DELETE FROM devices WHERE id=?`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.WireGuardTunnelsReport(ctx); err == nil || !strings.Contains(err.Error(), "removed router") {
+		t.Fatalf("report with C's keys held and C gone = %v, want an error", err)
+	}
+	d.wireGuard.remove(c.ID)
+	if held, err := d.WireGuardTunnelsReport(ctx); err != nil || len(held.Devices) != 1 {
+		t.Fatalf("report after the purge = %+v, %v", held, err)
+	}
+}

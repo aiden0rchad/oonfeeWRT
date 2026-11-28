@@ -72,33 +72,44 @@ type heldPorts struct {
 	stp   map[string]string
 	stpAt time.Time
 
-	// fdbCovered names each bridge whose `brctl showmacs` and `brctl
-	// showstp` both answered on the last topology cycle (fdbAt), with every
-	// learned address on a port number showstp names. A bridge new since the
-	// cycle's bridge list was taken was not asked, so it is not here.
-	// fdbOccupied is, by bridge, each port that same read placed a learned
-	// address on: taken from the read itself, so a check never sees the
-	// coverage of a cycle whose edges are not stored yet without its
-	// occupancy.
-	fdbCovered  map[string]bool
+	// fdbCovered gives, for each bridge whose `brctl showmacs` and `brctl
+	// showstp` both answered on the last topology cycle (fdbAt) with every
+	// learned address on a port number showstp names, the port names that
+	// showstp named: a port that joined the bridge since was not covered. A
+	// bridge new since the cycle's bridge list was taken was not asked, so
+	// it is not here. fdbOccupied is, by bridge, each port that same read
+	// placed a learned address on: taken from the read itself, so a check
+	// never sees the coverage of a cycle whose edges are not stored yet
+	// without its occupancy.
+	fdbCovered  map[string]map[string]bool
 	fdbOccupied map[string]map[string]bool
 	// fdbUnmapped says that same read held a learned address on a port
 	// number some bridge's showstp did not name: it may be on any port.
 	fdbUnmapped bool
 	fdbAt       time.Time
+	// fdbCleanSince is when the current unbroken run of topology cycles
+	// began in which every bridge's forwarding table was read and covered
+	// (showstp named every learned address's port), each no further than
+	// stpStaleAfter from the last; zero when the last cycle broke it. An
+	// address the inference could not place is never written to the link
+	// history, so the cable check trusts that history only for a day inside
+	// such a run. Memory only: a restart starts a new run.
+	fdbCleanSince time.Time
 
 	// lldp is, by local port, each remote MAC the last topology cycle's LLDP
 	// read reported (lldpAt is that cycle), set only when that read
 	// succeeded. A link keeps the LLDP evidence of an older read while the
 	// forwarding table still sees its address, so the cable check asks this
 	// sample, not the link, whether LLDP saw the peer there at its last read.
-	lldp   map[string]map[string]bool
-	lldpAt time.Time
+	lldp map[string]map[string]bool
+	// lldpNeighbors is, by local port, how many distinct neighbours that read
+	// reported (a chassis seen through two remote ports counts twice).
+	lldpNeighbors map[string]int
+	lldpAt        time.Time
 
 	// runningAt is, per interface, the last network.device status that
 	// reported carrier: it retires an older "switched off" flag. carrierAt
-	// is the last read of either kind (that status, or getNetworkDevices)
-	// that reported carrier, for the cable check's "no carrier lately".
+	// is a copy, made by get, of the store's carriers for the device.
 	runningAt map[string]time.Time
 	carrierAt map[string]time.Time
 
@@ -113,6 +124,9 @@ type portsStore struct {
 	mu      sync.Mutex
 	byID    map[int64]*heldPorts
 	lastGen uint64 // the last gen given out
+	// carriers is kept apart from byID so forget leaves it; remove, for a
+	// device that is gone, drops it.
+	carriers map[int64]*heldCarriers
 }
 
 // put keeps a poll's port reads. A device gets an entry with its first port
@@ -147,6 +161,18 @@ func (m *portsStore) put(s collector.Snapshot) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Carrier is recorded for every successful poll, before and apart from
+	// the port reads: a poll after a reset whose port reads are not due
+	// still carries netifd's carrier, and losing it could let a later down
+	// read call a recently used port free.
+	m.carriersFor(s)
+	if s.NetDevsFresh {
+		for name, st := range s.Interfaces {
+			if st.CarrierKnown && st.Carrier {
+				m.sawCarrier(s, name)
+			}
+		}
+	}
 	h := m.byID[s.DeviceID]
 	if h == nil {
 		if s.SwitchPorts == nil {
@@ -171,7 +197,6 @@ func (m *portsStore) put(s collector.Snapshot) {
 					h.runningAt = map[string]time.Time{}
 				}
 				h.runningAt[name] = s.At
-				h.sawCarrier(name, s.At)
 			}
 		}
 	} else {
@@ -190,9 +215,20 @@ func (m *portsStore) put(s collector.Snapshot) {
 			}
 		}
 		h.stp, h.stpAt = stp, s.At
-		h.fdbCovered, h.fdbOccupied, h.fdbUnmapped = fdbCoverage(s.Topology.Bridges)
+		covered, occupied, unmapped := fdbCoverage(s.Topology.Bridges)
+		clean := !unmapped
+		for _, b := range s.Topology.Bridges {
+			clean = clean && b.FDBRead && covered[b.Bridge] != nil
+		}
+		switch {
+		case !clean:
+			h.fdbCleanSince = time.Time{}
+		case h.fdbCleanSince.IsZero() || h.fdbAt.IsZero() || s.At.Sub(h.fdbAt) > stpStaleAfter:
+			h.fdbCleanSince = s.At
+		}
+		h.fdbCovered, h.fdbOccupied, h.fdbUnmapped = covered, occupied, unmapped
 		h.fdbAt = s.At
-		h.lldp, h.lldpAt = lldpSample(s.Topology), time.Time{}
+		h.lldp, h.lldpNeighbors, h.lldpAt = lldpSample(s.Topology), lldpNeighbors(s.Topology), time.Time{}
 		if h.lldp != nil {
 			h.lldpAt = s.At
 		}
@@ -207,7 +243,7 @@ func (m *portsStore) put(s collector.Snapshot) {
 			h.netdevs, h.netdevsOKAt = r.NetDevs, s.At
 			for _, nd := range r.NetDevs {
 				if nd.Carrier != nil && *nd.Carrier {
-					h.sawCarrier(nd.Name, s.At)
+					m.sawCarrier(s, nd.Name)
 				}
 			}
 		}
@@ -247,46 +283,64 @@ func (m *portsStore) put(s collector.Snapshot) {
 	}
 }
 
-// fdbCoverage names the bridges whose forwarding table was read whole and
-// every learned (non-local) address placed on a named port, and, by bridge,
-// the named ports holding a learned address; unmapped says some bridge's
-// read held a learned address on a port number it could not name: one its
-// showstp did not name, one it named twice, or any at all when showmacs
-// answered and showstp did not.
-func fdbCoverage(bridges []topology.BridgeObservation) (map[string]bool, map[string]map[string]bool, bool) {
-	covered, occupied, unmapped := map[string]bool{}, map[string]map[string]bool{}, false
+// fdbCoverage gives, for each bridge whose forwarding table was read whole
+// with every learned (non-local) address placed on a named port, the port
+// names that read's showstp named (a port not among them was not covered,
+// whatever a later port read says of it); by bridge, the named ports holding
+// a learned address; and unmapped, when some bridge's read held a learned
+// address on a port number it could not name: one its showstp did not name,
+// one two of its ports share, or any at all when showmacs answered and
+// showstp did not.
+//
+// BusyBox `brctl showmacs` prints only the low byte of a port number (the
+// kernel's __fdb_entry.port_no; port_hi is not printed), while showstp
+// prints the whole number, so a learned address is placed by the low byte:
+// ports 1 and 257 cannot be told apart, and a bridge with two such ports is
+// never covered. Nor is one whose showstp gave a port two numbers. Either
+// way it is never covered even with no learned address, but only an address
+// that could be on more than one port is unmapped.
+func fdbCoverage(bridges []topology.BridgeObservation) (map[string]map[string]bool, map[string]map[string]bool, bool) {
+	covered, occupied, unmapped := map[string]map[string]bool{}, map[string]map[string]bool{}, false
 	for _, b := range bridges {
 		if !b.FDBRead {
 			continue
 		}
-		named, twice := map[int]string{}, map[int]bool{}
+		named, numbers, shared, conflict := map[int]string{}, map[string]int{}, map[int]bool{}, false
 		if b.STP != nil {
 			for _, port := range b.STP.Ports {
 				if port.Name == "" {
 					continue
 				}
-				if prior, ok := named[port.Port]; ok && prior != port.Name {
-					twice[port.Port] = true
+				low := port.Port & 0xff
+				if prior, ok := named[low]; ok && prior != port.Name {
+					shared[low], conflict = true, true
 				}
-				named[port.Port] = port.Name
+				if prior, ok := numbers[port.Name]; ok && prior != port.Port {
+					conflict = true
+				}
+				named[low], numbers[port.Name] = port.Name, port.Port
 			}
 		}
-		whole, held := true, map[string]bool{}
+		whole, held := b.STP != nil && !conflict, map[string]bool{}
 		for _, e := range b.Entries {
 			if e.Local {
 				continue
 			}
-			if name, ok := named[e.Port]; ok && !twice[e.Port] {
+			if name, ok := named[e.Port&0xff]; ok && !shared[e.Port&0xff] {
 				held[name] = true
 			} else {
 				whole = false
+				unmapped = true
 			}
 		}
-		unmapped = unmapped || !whole
-		if b.STP == nil {
-			continue // not covered: without showstp no port of this bridge can be told empty
+		if !whole {
+			continue // not covered: no port of this bridge can be told empty
 		}
-		covered[b.Bridge], occupied[b.Bridge] = whole, held
+		ports := make(map[string]bool, len(numbers))
+		for name := range numbers {
+			ports[name] = true
+		}
+		covered[b.Bridge], occupied[b.Bridge] = ports, held
 	}
 	return covered, occupied, unmapped
 }
@@ -317,13 +371,56 @@ func lldpSample(t collector.TopologySnapshot) map[string]map[string]bool {
 	return seen
 }
 
-// sawCarrier records that a read at at reported carrier on name.
-func (h *heldPorts) sawCarrier(name string, at time.Time) {
-	if h.carrierAt == nil {
-		h.carrierAt = map[string]time.Time{}
+// lldpNeighbors counts, by local port, the distinct neighbours a cycle's LLDP
+// read reported: each remote port of a chassis is one, and so is each of its
+// records whose remote port could not be read (it cannot be told apart from
+// the others). Read beside lldpSample, which settles whether the read
+// succeeded.
+func lldpNeighbors(t collector.TopologySnapshot) map[string]int {
+	out := map[string]int{}
+	for _, l := range t.LLDP {
+		out[l.Port] += max(1, len(l.RemotePorts)+l.UnnamedPorts)
 	}
-	h.carrierAt[name] = at
+	return out
 }
+
+// sawCarrier records that the device's read at at reported carrier on name.
+// Called with m.mu held.
+func (m *portsStore) sawCarrier(s collector.Snapshot, name string) {
+	m.carriers[s.DeviceID].at[name] = s.At
+}
+
+// heldCarriers is, per interface, the last read of either kind (network.device
+// status or getNetworkDevices) that reported carrier, for the cable check's
+// "no carrier lately", with the MAC of the device that read it.
+type heldCarriers struct {
+	mac string
+	at  map[string]time.Time
+}
+
+// carriersFor readies the device's carriers for a poll: kept across forget
+// (an ACL refresh or a reprobe), so a reset never erases a positive that
+// telemetry may not hold yet; started afresh for another MAC; and pruned of
+// any older than the cable check looks back. Called with m.mu held.
+func (m *portsStore) carriersFor(s collector.Snapshot) {
+	c := m.carriers[s.DeviceID]
+	if c == nil || !strings.EqualFold(c.mac, s.MAC) {
+		if m.carriers == nil {
+			m.carriers = map[int64]*heldCarriers{}
+		}
+		c = &heldCarriers{mac: s.MAC, at: map[string]time.Time{}}
+		m.carriers[s.DeviceID] = c
+	}
+	for name, at := range c.at {
+		if s.At.Sub(at) > carrierLookBack {
+			delete(c.at, name)
+		}
+	}
+}
+
+// carrierLookBack is how far back the cable check asks whether a port had
+// carrier (cabling.go: the last 24 hours).
+const carrierLookBack = 24 * time.Hour
 
 // snapshot copies a device's held reads so the report is built unlocked.
 // put replaces status, stp, board and the slices whole, so sharing those is
@@ -337,7 +434,9 @@ func (m *portsStore) get(deviceID int64) (heldPorts, bool) {
 	}
 	out := *h
 	out.runningAt = maps.Clone(h.runningAt)
-	out.carrierAt = maps.Clone(h.carrierAt)
+	if c := m.carriers[deviceID]; c != nil {
+		out.carrierAt = maps.Clone(c.at)
+	}
 	out.switches = make(map[string]*heldSwitch, len(h.switches))
 	for k, v := range h.switches {
 		c := *v
@@ -346,10 +445,20 @@ func (m *portsStore) get(deviceID int64) (heldPorts, bool) {
 	return out, true
 }
 
+// forget drops a device's held reads (an ACL refresh, a reprobe): what was
+// read under the old access says nothing about the new. Its carriers stay.
 func (m *portsStore) forget(deviceID int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.byID, deviceID)
+}
+
+// remove drops everything held for a device that is no longer adopted.
+func (m *portsStore) remove(deviceID int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.byID, deviceID)
+	delete(m.carriers, deviceID)
 }
 
 // SwitchPortsReport is one device's ports. Reads nothing from any device.
@@ -420,9 +529,12 @@ func (d *Daemon) SwitchPortsReport(ctx context.Context, deviceID int64) (*api.Sw
 		if !h.fdbAt.IsZero() && now.Sub(h.fdbAt) <= stpStaleAfter && !h.pollFailed() {
 			out.FDBCovered, out.FDBOccupied, out.FDBCoveredAt = h.fdbCovered, h.fdbOccupied, h.fdbAt.UnixMilli()
 			out.FDBUnmapped = h.fdbUnmapped
+			if !h.fdbCleanSince.IsZero() {
+				out.FDBCleanSince = h.fdbCleanSince.UnixMilli()
+			}
 		}
 		if !h.lldpAt.IsZero() && !h.pollFailed() {
-			out.LLDPSeen, out.LLDPAt = h.lldp, h.lldpAt.UnixMilli()
+			out.LLDPSeen, out.LLDPNeighbors, out.LLDPAt = h.lldp, h.lldpNeighbors, h.lldpAt.UnixMilli()
 		}
 	} else {
 		out.Ports, newest = swconfigPorts(h, now)
@@ -622,6 +734,11 @@ func portVLANs(h heldPorts, nd collector.PortNetDev, onPort map[string]bool, now
 			"the port is up.")
 	case !b.VLANFiltering && len(b.VLANs) == 0:
 		return &api.PortVLANs{Known: true, Bridge: nd.Master, Unfiltered: true, Members: []api.PortVLAN{}}
+	case !b.VLANFiltering:
+		// netifd keeps an explicit vlan_filtering=0 even with bridge-vlan
+		// sections (config.c), so its entries may or may not be applied.
+		return unknown("netifd reports VLAN filtering off on " + nd.Master + " but lists VLAN entries for it, so " +
+			"whether they apply is not shown.")
 	case len(b.VLANs) == 0:
 		return unknown(nd.Master + " filters VLANs but netifd lists none, so the kernel's default VLAN applies, " +
 			"which netifd does not report.")

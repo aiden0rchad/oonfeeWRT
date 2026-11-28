@@ -64,6 +64,29 @@ describe('isolated demo', () => {
     expect(view.left_out[0].detail).toBe(`The eligible port ${move.to_port} is already the suggested destination for the cable on ${move.from_port}.`)
   })
 
+  it('applies the controller\u2019s usage vetoes: unread port rules, an unread connection state, an unnamed wired port', () => {
+    const move = demoCabling().moves[0]
+    const withPorts = (change: (res: ReturnType<typeof switchPortsReport>) => ReturnType<typeof switchPortsReport>) =>
+      (id: number) => `device:${id}` === move.parent_id ? change(switchPortsReport(id)) : switchPortsReport(id)
+    const rules = demoCabling({ ports: withPorts((res) => ({ ...res, alerts_reason: 'The port rules could not be read' })) })
+    expect(rules.left_out.map((item) => item.why)).toEqual(['usage_unknown'])
+    const unread = demoCabling({ ports: withPorts((res) => ({ ...res, ports: res.ports.map((p) =>
+      p.interface === move.to_port ? { ...p, connected_reason: 'The forwarding table was not read.' } : p) })) })
+    expect(unread.moves.map((item) => item.to_port)).not.toContain(move.to_port)
+    const map = topology()
+    const first = map.edges.find((edge) => Number(edge.id) === move.edge_id)!
+    map.edges = [...map.edges, { ...first, id: '9002', child_id: 'client:02:00:00:00:00:99', parent_port: undefined }]
+    expect(demoCabling({ map }).left_out.map((item) => item.why)).toEqual(['usage_unknown'])
+    // An ended wired link in the last day that named no port withholds the move too; a wireless one, or one older than
+    // the day, does not.
+    const hour = 3_600_000
+    const unnamed = (medium: 'wired' | 'wireless', end: number) => demoCabling({ extraLinks: [{ parent: move.parent_id,
+      child: 'client:02:00:00:00:00:98', port: '', medium, confidence: 'inferred', start: end - hour, end }] })
+    expect(unnamed('wired', demoNow - 5 * hour).left_out.map((item) => item.why)).toEqual(['usage_unknown'])
+    expect(unnamed('wireless', demoNow - 5 * hour).moves.map((item) => item.to_port)).toEqual([move.to_port])
+    expect(unnamed('wired', demoNow - 25 * hour).moves.map((item) => item.to_port)).toEqual([move.to_port])
+  })
+
   it('supplies populated read-only workspaces without network calls or shared mutable responses', async () => {
     expect(isDemo).toBe(true)
     expect(await api.setupState()).toEqual({ needs_setup: false })

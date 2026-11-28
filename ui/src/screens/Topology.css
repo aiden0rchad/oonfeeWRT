@@ -309,6 +309,7 @@
   .topology-tool, .topology-select, .topology-coverage, .topology-check, .topology-segment button, .topology-unplaced-handle { min-height: 44px; }
   .topology-pin-list .topology-text-button, .topology-panel-list .topology-text-button, .topology-pin-port, .topology-tunnel-row,
   .topology-tunnel-end-button { min-height: 44px; }
+  .topology-tunnel-end-button { min-inline-size: 44px; }
 }
 
 @media (max-width: 719.98px) {

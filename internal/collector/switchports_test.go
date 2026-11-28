@@ -460,11 +460,17 @@ func TestNetifdBridgeVLANsAreReadAsNetifdPrintsThem(t *testing.T) {
 // taken from it, so a valid name beside the bad entry cannot pass for one.
 func TestNetifdBridgeMembersAreAllOrNothing(t *testing.T) {
 	for raw, want := range map[string][]string{
-		`["lan1","lan2"]`: {"lan1", "lan2"},
-		`["lan1",null]`:   nil,
-		`["lan1",7]`:      nil,
-		`null`:            nil,
-		`"lan1"`:          nil,
+		`["lan1","lan2"]`:     {"lan1", "lan2"},
+		`["lan1",null]`:       nil,
+		`["lan1",7]`:          nil,
+		`["lan1",""]`:         nil,
+		`["lan1","lan1"]`:     nil,
+		`["lan1","bad/name"]`: nil,
+		// An address alias label, which the kernel never gives an interface.
+		`["lan1","eth0:1"]`: nil,
+		`["lan1",".."]`:     nil,
+		`null`:              nil,
+		`"lan1"`:            nil,
 	} {
 		b := decodeNetifdBridge([]byte(raw), []byte(`{"vlan_filtering":false}`), nil)
 		if !slices.Equal(b.Members, want) || b.MembersMalformed != (want == nil) || !b.AttributesKnown {

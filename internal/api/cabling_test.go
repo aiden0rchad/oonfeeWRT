@@ -68,10 +68,15 @@ func cabInput(edges []model.TopologyEdge, ports ...SwitchPort) cablingInput {
 		}
 		seen[e.ParentPort][strings.TrimPrefix(e.ChildNode, "device:")] = true
 	}
+	covered := map[string]bool{}
+	for _, p := range ports {
+		covered[p.Interface] = true
+	}
 	return cablingInput{At: cabAt, MaxAge: cabAge, Racked: map[string]bool{cabCore: true, cabAnnex: true, cabAP: true}, Edges: edges,
 		LLDP: map[int64]model.TopologySourceObservation{1: {DeviceID: 1, Source: topology.SourceLLDP, State: model.TopologySourceObserved, ObservedAt: cabAt}},
 		Ports: map[int64]*SwitchPortsResult{1: {DeviceID: 1, Kind: "dsa", State: "ok", ReadAt: &read, Ports: ports,
-			FDBCovered: map[string]bool{"br-lan": true}, FDBCoveredAt: cabAt, LLDPSeen: seen, LLDPAt: cabAt}},
+			FDBCovered: map[string]map[string]bool{"br-lan": covered}, FDBCoveredAt: cabAt, FDBCleanSince: cabAt - 25*3_600_000,
+			LLDPSeen: seen, LLDPAt: cabAt}},
 		History: map[string]map[string]bool{}, HistoryRead: map[string]bool{cabCore: true}, CarrierSeen: map[int64]map[string]bool{1: {}}}
 }
 
@@ -164,12 +169,15 @@ func TestCableCheckMovesOnlyToAPortWithTheSameConfiguredVLANs(t *testing.T) {
 		}, "vlans_unknown"},
 		"history unread":   {func(in *cablingInput) { in.HistoryRead = map[string]bool{} }, "usage_unknown"},
 		"buckets unread":   {func(in *cablingInput) { in.CarrierSeen = map[int64]map[string]bool{} }, "usage_unknown"},
-		"bridge uncovered": {func(in *cablingInput) { in.Ports[1].FDBCovered["br-lan"] = false }, "usage_unknown"},
+		"bridge uncovered": {func(in *cablingInput) { delete(in.Ports[1].FDBCovered, "br-lan") }, "usage_unknown"},
 		"other bridge only covered": {func(in *cablingInput) {
-			in.Ports[1].FDBCovered = map[string]bool{"br-guest": true}
+			in.Ports[1].FDBCovered = map[string]map[string]bool{"br-guest": {"lan1": true, "lan3": true}}
 		}, "usage_unknown"},
-		"coverage old": {func(in *cablingInput) { in.Ports[1].FDBCoveredAt = cabAt - cabAge }, "usage_unknown"},
-		"rules unread": {func(in *cablingInput) { in.Ports[1].AlertsReason = "The stored port readings could not be read" }, "usage_unknown"},
+		// The faulty port, or the free-looking one, joined the bridge after the last forwarding-table read.
+		"faulty port not in the fdb read": {func(in *cablingInput) { delete(in.Ports[1].FDBCovered["br-lan"], "lan1") }, "usage_unknown"},
+		"free port not in the fdb read":   {func(in *cablingInput) { delete(in.Ports[1].FDBCovered["br-lan"], "lan3") }, "no_free_port"},
+		"coverage old":                    {func(in *cablingInput) { in.Ports[1].FDBCoveredAt = cabAt - cabAge }, "usage_unknown"},
+		"rules unread":                    {func(in *cablingInput) { in.Ports[1].AlertsReason = "The stored port readings could not be read" }, "usage_unknown"},
 		"in the fdb read": {func(in *cablingInput) {
 			in.Ports[1].FDBOccupied = map[string]map[string]bool{"br-lan": {"lan3": true}}
 		}, "no_free_port"},
@@ -204,6 +212,12 @@ func TestCableCheckMovesOnlyToAPortWithTheSameConfiguredVLANs(t *testing.T) {
 		"vlans from another holding": {func(in *cablingInput) { in.Ports[1].Ports[0].VLANs.Bridge = "br-guest" }, "vlans_unknown"},
 		// Any bridge's read with an address on an unnamed port: that address may be on the destination.
 		"unmapped address in the held read": {func(in *cablingInput) { in.Ports[1].FDBUnmapped = true }, "usage_unknown"},
+		// The forwarding table has not been read, every address placed, for the whole day (a restart, a failed read or
+		// an unplaced address since): an address it could not place is never in the link history.
+		"fdb run under a day": {func(in *cablingInput) { in.Ports[1].FDBCleanSince = cabAt - 23*3_600_000 }, "usage_unknown"},
+		"fdb run broken":      {func(in *cablingInput) { in.Ports[1].FDBCleanSince = 0 }, "usage_unknown"},
+		// A link in the last 24 hours on a port the forwarding table could not name: it may have been the destination.
+		"unnamed link in the day": {func(in *cablingInput) { in.History[cabCore] = map[string]bool{"": true} }, "usage_unknown"},
 		// The latest LLDP sample saw a neighbour on the destination before any link to it was stored.
 		"lldp neighbour on destination": {func(in *cablingInput) {
 			in.Ports[1].LLDPSeen["lan3"] = map[string]bool{"02:00:00:00:00:97": true}
@@ -311,17 +325,20 @@ func TestProposedCablingJudgesOnlyConfirmedMeasuredCablesInTheRack(t *testing.T)
 		"lldp sample old": func(in *cablingInput) { in.Ports[1].LLDPAt = cabAt - cabAge },
 		// That same read saw a second neighbour on lan1, which the map did not keep as a link.
 		"shared in the read": func(in *cablingInput) { in.Ports[1].LLDPSeen["lan1"]["02:00:00:00:00:77"] = true },
-		"fdb only":           func(in *cablingInput) { in.Edges[0] = noLLDP },
-		"ports_unread":       func(in *cablingInput) { in.Ports[1].State = "partial" },
-		"stale port":         func(in *cablingInput) { zero := int64(0); in.Ports[1].Ports[0].FreshForSeconds = &zero },
-		"paused":             func(in *cablingInput) { in.Ports[1].Paused = true },
-		"unlisted":           func(in *cablingInput) { in.Ports[1].Ports[0].Interface = "lan9" },
-		"unread":             func(in *cablingInput) { delete(in.Ports, 1) },
+		// The same chassis through two of its ports on lan1: two neighbours, not one cable.
+		"shared chassis": func(in *cablingInput) { in.Ports[1].LLDPNeighbors = map[string]int{"lan1": 2} },
+		"fdb only":       func(in *cablingInput) { in.Edges[0] = noLLDP },
+		"ports_unread":   func(in *cablingInput) { in.Ports[1].State = "partial" },
+		"stale port":     func(in *cablingInput) { zero := int64(0); in.Ports[1].Ports[0].FreshForSeconds = &zero },
+		"paused":         func(in *cablingInput) { in.Ports[1].Paused = true },
+		"unlisted":       func(in *cablingInput) { in.Ports[1].Ports[0].Interface = "lan9" },
+		"unread":         func(in *cablingInput) { delete(in.Ports, 1) },
 	} {
 		in := cabInput(slices.Clone(one), cabPort("lan1", "up", halfDuplex))
 		edit(&in)
 		why := map[string]string{"shared_port": "shared_port", "shared ambiguous": "shared_port", "shared in the read": "shared_port",
-			"not_recent": "not_recent"}[want]
+			"shared chassis": "shared_port",
+			"not_recent":     "not_recent"}[want]
 		if why == "" && (len(want) > 4 && want[:4] == "lldp" || want == "fdb only") {
 			why = "lldp_unconfirmed"
 		} else if why == "" {
@@ -354,7 +371,7 @@ func TestRackProposalsRouteIsOptInAndReadsOnlyTheController(t *testing.T) {
 	h.srv.SwitchPorts = func(_ context.Context, id int64) (*SwitchPortsResult, error) {
 		reads++
 		res := &SwitchPortsResult{DeviceID: id, DeviceName: "switch", DeviceMAC: sc.dev.MAC, Kind: "dsa", State: "ok",
-			FDBCovered: map[string]bool{"br-lan": covered}, FDBCoveredAt: sc.now.UnixMilli(),
+			FDBCovered: map[string]map[string]bool{}, FDBCoveredAt: sc.now.UnixMilli(), FDBCleanSince: sc.now.Add(-25 * time.Hour).UnixMilli(),
 			LLDPSeen: map[string]map[string]bool{"lan1": {"02:00:00:00:40:02": true}}, LLDPAt: sc.now.UnixMilli()}
 		fresh, hundred, full := int64(600), 100, "full"
 		for _, k := range []string{"lan1", "lan2"} {
@@ -364,6 +381,9 @@ func TestRackProposalsRouteIsOptInAndReadsOnlyTheController(t *testing.T) {
 				p.Link, p.SpeedMbps, p.Duplex = "up", &hundred, &full
 			}
 			res.Ports = append(res.Ports, p)
+		}
+		if covered {
+			res.FDBCovered["br-lan"] = map[string]bool{"lan1": true, "lan2": true}
 		}
 		return res, nil
 	}
