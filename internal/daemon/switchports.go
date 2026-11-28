@@ -95,6 +95,12 @@ type heldPorts struct {
 	// history, so the cable check trusts that history only for a day inside
 	// such a run. Memory only: a restart starts a new run.
 	fdbCleanSince time.Time
+	// fdbSeen is, by port name, the last topology cycle whose forwarding
+	// table placed a learned address on that port, kept for fdbSeenFor. The
+	// link history is written after inference, which can drop even a placed
+	// sighting; this is the cable check's own record of a port in use, as
+	// long as the clean run above, and lost with it.
+	fdbSeen map[string]time.Time
 
 	// lldp is, by local port, each remote MAC the last topology cycle's LLDP
 	// read reported (lldpAt is that cycle), set only when that read
@@ -156,6 +162,9 @@ func (m *portsStore) put(s collector.Snapshot) {
 				hs.part, hs.at = failed, s.At
 			}
 			h.status = nil
+			// A poll that failed as a whole may have been the topology cycle:
+			// what it would have read is unknown, so the clean run starts again.
+			h.fdbCleanSince, h.fdbSeen = time.Time{}, nil
 		}
 		return
 	}
@@ -216,15 +225,24 @@ func (m *portsStore) put(s collector.Snapshot) {
 		}
 		h.stp, h.stpAt = stp, s.At
 		covered, occupied, unmapped := fdbCoverage(s.Topology.Bridges)
-		clean := !unmapped
-		for _, b := range s.Topology.Bridges {
-			clean = clean && b.FDBRead && covered[b.Bridge] != nil
-		}
 		switch {
-		case !clean:
-			h.fdbCleanSince = time.Time{}
+		case !fdbCycleClean(s.Topology, covered, unmapped):
+			h.fdbCleanSince, h.fdbSeen = time.Time{}, nil
 		case h.fdbCleanSince.IsZero() || h.fdbAt.IsZero() || s.At.Sub(h.fdbAt) > stpStaleAfter:
-			h.fdbCleanSince = s.At
+			h.fdbCleanSince, h.fdbSeen = s.At, nil
+		}
+		for _, ports := range occupied {
+			for name := range ports {
+				if h.fdbSeen == nil {
+					h.fdbSeen = map[string]time.Time{}
+				}
+				h.fdbSeen[name] = s.At
+			}
+		}
+		for name, at := range h.fdbSeen {
+			if s.At.Sub(at) > fdbSeenFor {
+				delete(h.fdbSeen, name)
+			}
 		}
 		h.fdbCovered, h.fdbOccupied, h.fdbUnmapped = covered, occupied, unmapped
 		h.fdbAt = s.At
@@ -343,6 +361,46 @@ func fdbCoverage(bridges []topology.BridgeObservation) (map[string]map[string]bo
 		covered[b.Bridge], occupied[b.Bridge] = ports, held
 	}
 	return covered, occupied, unmapped
+}
+
+// fdbSeenFor is how long the held view remembers a port the forwarding table
+// placed an address on: the cable check's 24-hour window.
+const fdbSeenFor = 24 * time.Hour
+
+// fdbCycleClean says a topology cycle read every bridge's forwarding table
+// whole: the bridge inventory (getNetworkDevices), every showmacs and every
+// showstp of the cycle answered; every bridge that inventory names was asked
+// (the calls follow the previous cycle's list, so a new bridge is not) and is
+// covered; and no learned address went unplaced. A bridge whose two reads
+// both failed adds no observation, so the observations alone cannot say it.
+func fdbCycleClean(t collector.TopologySnapshot, covered map[string]map[string]bool, unmapped bool) bool {
+	if unmapped {
+		return false
+	}
+	for _, source := range []string{collector.TopologySourceNetworkDevices, topology.SourceBridgeFDB, collector.TopologySourceBridgeSTP} {
+		ok := false
+		for _, o := range t.Sources {
+			if o.Source == source {
+				ok = o.State == model.TopologySourceObserved || o.State == model.TopologySourceEmpty
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	read := map[string]bool{}
+	for _, b := range t.Bridges {
+		if !b.FDBRead || covered[b.Bridge] == nil {
+			return false
+		}
+		read[b.Bridge] = true
+	}
+	for _, d := range t.NetworkDevices {
+		if len(d.BridgeOf) > 0 && !read[d.Name] {
+			return false
+		}
+	}
+	return true
 }
 
 // lldpSample is, by local port, the remote MACs a topology cycle's LLDP read
@@ -531,6 +589,14 @@ func (d *Daemon) SwitchPortsReport(ctx context.Context, deviceID int64) (*api.Sw
 			out.FDBUnmapped = h.fdbUnmapped
 			if !h.fdbCleanSince.IsZero() {
 				out.FDBCleanSince = h.fdbCleanSince.UnixMilli()
+			}
+		}
+		for name, at := range h.fdbSeen {
+			if now.Sub(at) <= fdbSeenFor {
+				if out.FDBSeen == nil {
+					out.FDBSeen = map[string]bool{}
+				}
+				out.FDBSeen[name] = true
 			}
 		}
 		if !h.lldpAt.IsZero() && !h.pollFailed() {

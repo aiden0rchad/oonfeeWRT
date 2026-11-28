@@ -502,6 +502,9 @@ func (d *Daemon) WireGuardTunnelsReport(ctx context.Context) (*api.WireGuardTunn
 	// that purge, briefly, and fails rather than name a key's other holder.
 	var devices []*store.Device
 	var fleet wireGuardFleet
+	// One evaluation time for every router's freshness and key window, the
+	// orphan check's too.
+	now := time.Now()
 	for attempt := 0; ; attempt++ {
 		var err error
 		fleet, err = d.wireGuard.fleetWith(func() error {
@@ -511,7 +514,7 @@ func (d *Daemon) WireGuardTunnelsReport(ctx context.Context) (*api.WireGuardTunn
 		if err != nil {
 			return nil, err
 		}
-		if orphanedWireGuard(fleet, devices) == 0 {
+		if orphanedWireGuard(fleet, devices, now) == 0 {
 			break
 		}
 		if attempt == 2 {
@@ -524,8 +527,6 @@ func (d *Daemon) WireGuardTunnelsReport(ctx context.Context) (*api.WireGuardTunn
 		}
 	}
 	out := &api.WireGuardTunnels{}
-	// One evaluation time for every router's freshness and key window.
-	now := time.Now()
 	for _, dev := range devices {
 		if !dev.Adopted() {
 			continue
@@ -600,10 +601,12 @@ func (d *Daemon) WireGuardTunnelsReport(ctx context.Context) (*api.WireGuardTunn
 	return out, nil
 }
 
-// orphanedWireGuard counts held own keys (in a held read, or saved) whose
-// router is not adopted in devices under the MAC it was read from: keys
-// the report could not see, which could leave another holder named alone.
-func orphanedWireGuard(fleet wireGuardFleet, devices []*store.Device) int {
+// orphanedWireGuard counts held own keys (in a held read, or saved), at
+// least one and read within the veto window at now, whose router is not
+// adopted in devices under the MAC it was read from: keys the report could
+// not see, which could leave another holder named alone. An empty key map
+// or one past the window vetoes nothing, so it cannot hide a holder either.
+func orphanedWireGuard(fleet wireGuardFleet, devices []*store.Device, now time.Time) int {
 	adopted := make(map[int64]string, len(devices))
 	for _, dev := range devices {
 		if dev.Adopted() {
@@ -614,14 +617,15 @@ func orphanedWireGuard(fleet wireGuardFleet, devices []*store.Device) int {
 		want, ok := adopted[id]
 		return ok && strings.EqualFold(want, mac)
 	}
+	live := func(at time.Time) bool { return now.Sub(at) <= collector.TunnelAddressesStaleAfter }
 	n := 0
 	for id, h := range fleet.byID {
-		if h.read != nil && len(h.read.Keys.ByInterface) > 0 && !held(id, h.mac) {
+		if h.read != nil && len(h.read.Keys.ByInterface) > 0 && live(h.at) && !held(id, h.mac) {
 			n++
 		}
 	}
 	for id, k := range fleet.keys {
-		if !held(id, k.mac) {
+		if len(k.keys) > 0 && live(k.at) && !held(id, k.mac) {
 			n++
 		}
 	}

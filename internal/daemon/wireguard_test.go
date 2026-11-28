@@ -629,3 +629,29 @@ func TestWireGuardTunnelsReportSeesEveryKeyHolder(t *testing.T) {
 		t.Fatalf("report after the purge = %+v, %v", held, err)
 	}
 }
+
+// Only keys that could veto a match make the report wait: an empty key map or keys read before the veto window at the
+// report's own time cannot hide another holder, so they never blank the map.
+func TestOrphanedWireGuardCountsOnlyLiveKeys(t *testing.T) {
+	now := time.Unix(900_000, 0)
+	key := map[string]string{"wg0": "RVadpX9Le/Ry16hk70eBRRyuY4P+6fsK5AxZqhzkdbc="}
+	old := now.Add(-collector.TunnelAddressesStaleAfter - time.Second)
+	read := func(keys map[string]string) *collector.WireGuardRead {
+		return &collector.WireGuardRead{Keys: collector.WireGuardOwnKeys{ByInterface: keys}}
+	}
+	for name, tc := range map[string]struct {
+		fleet wireGuardFleet
+		want  int
+	}{
+		"live read":   {wireGuardFleet{byID: map[int64]heldWireGuard{7: {read: read(key), at: now, mac: "02:00:00:00:41:07"}}}, 1},
+		"live saved":  {wireGuardFleet{keys: map[int64]heldKeys{7: {mac: "02:00:00:00:41:07", keys: key, at: now}}}, 1},
+		"empty read":  {wireGuardFleet{byID: map[int64]heldWireGuard{7: {read: read(map[string]string{}), at: now, mac: "02:00:00:00:41:07"}}}, 0},
+		"empty saved": {wireGuardFleet{keys: map[int64]heldKeys{7: {mac: "02:00:00:00:41:07", keys: map[string]string{}, at: now}}}, 0},
+		"old read":    {wireGuardFleet{byID: map[int64]heldWireGuard{7: {read: read(key), at: old, mac: "02:00:00:00:41:07"}}}, 0},
+		"old saved":   {wireGuardFleet{keys: map[int64]heldKeys{7: {mac: "02:00:00:00:41:07", keys: key, at: old}}}, 0},
+	} {
+		if got := orphanedWireGuard(tc.fleet, nil, now); got != tc.want {
+			t.Errorf("%s: %d orphans, want %d", name, got, tc.want)
+		}
+	}
+}

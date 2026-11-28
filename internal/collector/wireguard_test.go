@@ -405,6 +405,27 @@ func TestWireGuardOwnKeysReadApartFromThePeers(t *testing.T) {
 		!maps.Equal(churn.Keys.ByInterface, map[string]string{"wg0": k0, "wg1": k1}) {
 		t.Errorf("peer churn = %+v, want unavailable with both own keys kept", churn)
 	}
+	// A failed transfer read leaves the peers unavailable, but the own keys, checked against both interface lists,
+	// still stand as a veto; interface lists that name an interface twice or a name no kernel gives keep none.
+	var failed Snapshot
+	failed.wireGuard.asked = true
+	for i, raw := range []json.RawMessage{ifaces, empty, nil, empty, empty, execEnvelope("wg0\t"+k0+"\nwg1\t"+k1+"\n", "", 0), ifaces} {
+		if raw != nil {
+			_ = decodeWireGuard(i)(raw, &failed)
+		}
+	}
+	failed.wireGuardFailed(wireGuardCall(wgTransfer), ubus.StatusUnknownError, CauseDevice)
+	if r := parseWireGuardReads(1, &failed.wireGuard); r.State != WireGuardUnavailable ||
+		!maps.Equal(r.Keys.ByInterface, map[string]string{"wg0": k0, "wg1": k1}) {
+		t.Errorf("failed transfer = %+v, want unavailable with both own keys kept", r)
+	}
+	for name, list := range map[string]string{"listed twice": "wg0 wg0 wg1\n", "slash": "wg0 w/g1\n", "too long": "wg0 wireguard-interface\n"} {
+		r := decodeAll(t, [wgReads]json.RawMessage{execEnvelope(list, "", 0), empty, empty, empty, empty,
+			execEnvelope("wg0\t"+k0+"\nwg1\t"+k1+"\n", "", 0), execEnvelope(list, "", 0)})
+		if len(r.Keys.ByInterface) != 0 || r.Keys.Reason != wireGuardKeysParseReason {
+			t.Errorf("%s: keys = %+v, want none because the list is malformed", name, r.Keys)
+		}
+	}
 }
 
 // A router without wg answers NOT_FOUND before rpcd checks the ACL: that is

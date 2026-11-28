@@ -547,7 +547,7 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
             <RackDrawing rack={shown.rack} picture={picture} width={width} nameOf={nameOf}
               problems={shown.draft ? problemSlotNodes(draft!, problemSlots) : new Set()}
               disputed={disputed} openLinkID={openLinkID} onShowLink={onShowLink} onShowNode={onShowNode} scrolls={phone}
-              moves={shown.draft ? [] : drawnMoves} />
+              moves={shown.draft ? [] : drawnMoves} checkOn={proposalsOn && !shown.draft} />
           )}
           {(!phone || shown.draft) && (
             <>
@@ -568,8 +568,12 @@ export function TopologyRack({ nodes, edges, disputed, nameOf, canEdit, editReas
 function problemSlotNodes(draft: RackDraft, indexes: ReadonlySet<number>) {
   return new Set([...indexes].map((index) => draft.slots[index]?.node_id).filter(Boolean))
 }
+/** Room kept for suggested moves beside the observed links: move lanes, the longest move label in characters, and
+ *  move ends by device. */
+interface Reserve { lanes: number; chars: number; ends: ReadonlyMap<string, number> }
+const NO_RESERVE: Reserve = { lanes: 0, chars: 0, ends: new Map() }
 
-function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLinkID, onShowLink, onShowNode, scrolls, moves }: {
+function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLinkID, onShowLink, onShowNode, scrolls, moves, checkOn }: {
   rack: Rack
   picture: RackPicture
   width: number
@@ -585,6 +589,8 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
   /** Suggested moves to draw (empty when the check is off): each in its own lane beyond the observed links, never in
    *  an observed link's style. */
   moves: CablingMove[]
+  /** Whether the cable check is on: while it is, the room moves were drawn in is kept (see below). */
+  checkOn: boolean
 }) {
   // On a phone or any touch screen the drawing opens nothing: the 44 px rows of the lists are the way in.
   const coarse = useMedia('(pointer: coarse)')
@@ -611,12 +617,10 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
     return { name, state, span, tag, text: cut(name + state, room - tag.length * CHAR_W - 12) }
   }
   const moveText = (move: CablingMove) => `suggested: ${move.to_port}`
-  // The drawing for a set of moves. A move gets a lane of its own outside every observed lane, packed among the moves
-  // the same way, so it never shares or crosses into an observed link's lane, and ends of its own on each device, so
-  // its label never sits on an observed line.
-  const plan = (candidates: CablingMove[]) => {
+  // Each move's lane outside every observed lane, packed among the moves the same way observed links are.
+  const pack = (candidates: CablingMove[]) => {
     const moveLanes: Array<Array<readonly [number, number]>> = []
-    const placedMoves = candidates.map((move) => {
+    const placed = candidates.map((move) => {
       const [a, b] = [middle(move.child_id), middle(move.parent_id)]
       const [low, high] = [Math.min(a, b), Math.max(a, b)]
       let lane = moveLanes.findIndex((used) => used.every(([l, h]) => high < l || low > h))
@@ -624,35 +628,46 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
       moveLanes[lane].push([low, high])
       return { move, lane: observedLanes + lane }
     })
-    const lanes = observedLanes + moveLanes.length
+    // The ends each device needs for these moves.
+    const ends = new Map<string, number>()
+    for (const { move } of placed) for (const id of [move.child_id, move.parent_id]) ends.set(id, (ends.get(id) ?? 0) + 1)
+    return { placed, lanes: moveLanes.length, chars: placed.reduce((most, { move }) => Math.max(most, moveText(move).length), 0), ends }
+  }
+  // The drawing for a set of placed moves within the room reserved for moves (lanes beyond the observed ones, the
+  // longest label, and end positions on each device after its observed ends). The observed links are laid out from
+  // themselves and that room alone, never from the moves drawn, so their boxes, ends, lanes and labels are the same
+  // while the moves are withheld and when they return.
+  const plan = (placedMoves: ReturnType<typeof pack>['placed'], room: Reserve) => {
+    const lanes = observedLanes + room.lanes
     // From the first lane to the last: no gap is left after the last cable.
     const spread = lanes > 0 ? (lanes - 1) * LANE_GAP : 0
-    // Room beside the rack for the longest parent port in full, as far as the width allows with a readable rack body.
-    const longest = Math.max(drawn.reduce((most, { edge }) => Math.max(most, (edge.parent_port || '?').length), 0),
-      ...placedMoves.map(({ move }) => moveText(move).length))
+    // Room beside the rack for the longest parent port, or reserved move label, in full, as far as the width allows
+    // with a readable rack body.
+    const longest = Math.max(room.chars, drawn.reduce((most, { edge }) => Math.max(most, (edge.parent_port || '?').length), 0))
     const labelZone = Math.max(LABEL_ZONE, Math.min(Math.ceil(longest * PORT_CHAR_W) + 12, width - GUTTER - 140 - spread - RIGHT_PAD))
     const channel = lanes > 0 ? labelZone + spread + RIGHT_PAD : RIGHT_PAD
     // As wide as a rack reads on screen: wider rows put the cable channel far from the names it joins.
     const body = Math.max(140, Math.min(RACK_BODY_MAX, width - GUTTER - channel))
     const bodyRight = GUTTER + body
 
-    // The link ends on each device, highest other end first, so links to higher devices leave nearer its top.
+    // The observed link ends on each device, highest other end first, so links to higher devices leave nearer its top.
     const byDevice = new Map<string, Array<{ key: string; other: number }>>()
-    const addEnds = (key: string, child: string, parent: string) => {
+    const addEnds = (into: typeof byDevice, key: string, child: string, parent: string) => {
       for (const [end, other] of [[child, parent], [parent, child]] as const) {
-        const list = byDevice.get(end) ?? []
+        const list = into.get(end) ?? []
         list.push({ key: `${key}:${end}`, other: middle(other) })
-        byDevice.set(end, list)
+        into.set(end, list)
       }
     }
-    for (const { edge } of drawn) addEnds(String(edge.id), edge.child_id, edge.parent_id)
-    for (const { move } of placedMoves) addEnds(move.id, move.child_id, move.parent_id)
-    // A U is drawn taller when a device's ends would otherwise sit closer than END_GAP, with LABEL_TOP above the first
-    // end for its port name, up to U_HEIGHT_MAX. A device whose ends still do not fit has its port names in the lists
-    // below only, rather than names that could be read against the wrong line.
+    for (const { edge } of drawn) addEnds(byDevice, String(edge.id), edge.child_id, edge.parent_id)
+    // A U is drawn taller when a device's ends (its observed ends and those reserved for moves) would otherwise sit
+    // closer than END_GAP, with LABEL_TOP above the first end for its port name, up to U_HEIGHT_MAX. A device whose ends
+    // still do not fit has its port names in the lists below only, rather than names that could be read against the
+    // wrong line.
     const block = (count: number) => LABEL_TOP + (count - 1) * END_GAP + END_BOTTOM
-    const unit = Math.min(U_HEIGHT_MAX, Math.max(U_HEIGHT, ...[...byDevice].map(([device, list]) =>
-      Math.ceil((block(list.length) + 6) / slotOf.get(device)!.height_u))))
+    const count = (device: string) => (byDevice.get(device)?.length ?? 0) + (room.ends.get(device) ?? 0)
+    const unit = Math.min(U_HEIGHT_MAX, Math.max(U_HEIGHT, ...picture.slots.filter(({ slot }) => count(slot.node_id) > 0).map(({ slot }) =>
+      Math.ceil((block(count(slot.node_id)) + 6) / slot.height_u))))
     const top = (position: number, size: number) => (rack.height_u - (position + size - 1)) * unit
 
     // Overlapping slots (only a draft can have them) share the width side by side, so both stay readable; a link
@@ -665,31 +680,44 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
     }
     const ends = new Map<string, number>()
     const unlabelled = new Set<string>()
-    for (const [device, list] of byDevice) {
-      const slot = slotOf.get(device)!
+    // The reserved positions on each device after its observed ends, for the moves' ends.
+    const free = new Map<string, number[]>()
+    for (const { slot } of picture.slots) {
+      const all = count(slot.node_id)
+      if (all === 0) continue
       const y0 = top(slot.position_u, slot.height_u) + 3
-      const room = slot.height_u * unit - 6
+      const space = slot.height_u * unit - 6
+      const list = byDevice.get(slot.node_id) ?? []
       list.sort((a, b) => b.other - a.other)
-      if (room < block(list.length)) {
-        unlabelled.add(device)
-        list.forEach((end, index) => ends.set(end.key, y0 + (room * (index + 1)) / (list.length + 1)))
+      if (space < block(all)) {
+        unlabelled.add(slot.node_id)
+        list.forEach((end, index) => ends.set(end.key, y0 + (space * (index + 1)) / (all + 1)))
         continue
       }
       // The ends as one block, centred in the slot: the first has its port name's height above it.
-      const start = y0 + (room - block(list.length)) / 2 + LABEL_TOP
+      const start = y0 + (space - block(all)) / 2 + LABEL_TOP
       list.forEach((end, index) => ends.set(end.key, start + index * END_GAP))
+      free.set(slot.node_id, Array.from({ length: all - list.length }, (_, index) => start + (list.length + index) * END_GAP))
+    }
+    // The moves' ends in the reserved positions, highest other end first.
+    const moveEnds = new Map<string, Array<{ key: string; other: number }>>()
+    for (const { move } of placedMoves) addEnds(moveEnds, move.id, move.child_id, move.parent_id)
+    for (const [device, list] of moveEnds) {
+      list.sort((a, b) => b.other - a.other)
+      const places = free.get(device) ?? []
+      list.forEach((end, index) => { if (index < places.length) ends.set(end.key, places[index]) })
     }
     const laneX = (lane: number) => bodyRight + labelZone + lane * LANE_GAP
     const rightOf = (id: string) => { const b = box(id); return b.x + b.w }
     const portRoom = (parent: string, lane: number) => laneX(lane) - rightOf(parent) - 8
-    // The text each observed port name and each device name is drawn with: moves are drawn only when none changes.
+    // The text each observed port name is drawn with.
     const portTexts = drawn.map(({ edge, lane }) => unlabelled.has(edge.parent_id) ? null : portText(edge.parent_port, portRoom(edge.parent_id, lane)))
-    const slotTexts = picture.slots.map((item) => slotText(item, box(item.slot.node_id).w).text)
     const shortened = drawn.filter(({ edge }, index) => edge.parent_port && portTexts[index] !== null && portTexts[index] !== edge.parent_port).length
-    // A move is drawn only with its "suggested: port" label in full, never as an unlabelled dashed line that could be
-    // read as an observed one.
+    // A move is drawn only with both ends attached and its "suggested: port" label in full, never as an unlabelled
+    // dashed line that could be read as an observed one.
     const labelled = placedMoves.filter(({ move, lane }) =>
-      !unlabelled.has(move.parent_id) && portText(moveText(move), portRoom(move.parent_id, lane)) === moveText(move))
+      ends.has(`${move.id}:${move.child_id}`) && ends.has(`${move.id}:${move.parent_id}`) &&
+      portText(moveText(move), portRoom(move.parent_id, lane)) === moveText(move))
     // The three straight runs of a line: out of the child, along its lane, into the parent.
     const runs = (key: string, child: string, parent: string, lane: number) => {
       const [yc, yp, x] = [ends.get(`${key}:${child}`)!, ends.get(`${key}:${parent}`)!, laneX(lane)]
@@ -704,23 +732,29 @@ function RackDrawing({ rack, picture, width, nameOf, problems, disputed, openLin
     const moveRuns = labelled.map(({ move, lane }) => runs(move.id, move.child_id, move.parent_id, lane))
     const clear = moveRuns.every((mine, index) => mine.every((run) =>
       [...others, ...moveRuns.filter((_, other) => other !== index).flat()].every((line) => !alongside(run, line))))
-    return { labelled, clear, portTexts, slotTexts, labelZone, body, bodyRight, total: GUTTER + body + channel, unit, height: rack.height_u * unit, top, box, ends, unlabelled, shortened }
+    return { labelled, clear, portTexts, labelZone, body, bodyRight, total: GUTTER + body + channel, unit, height: rack.height_u * unit, top, box, ends, unlabelled, shortened }
   }
-  // Observed links are laid out first. Moves are drawn only when every move whose measured link is drawn fits with its
-  // label in full, clear of every observed line, at no cost to any observed port name's or device name's text;
-  // otherwise none is drawn and all are listed with the cable check, so advice never shortens or hides what was
-  // observed. On a phone moves are listed only: the drawing may scroll, and a label off screen would leave a line that
-  // reads as an observed one.
+  // While the check stays on, the drawing keeps the room the moves it has drawn needed, so a recheck that withholds
+  // them for a moment, and their return, leave every observed box, end, lane and label where it was; the drawing may
+  // change once, when moves are first drawn. Turning the check off gives the room back. Moves are drawn only when every
+  // move whose measured link is drawn fits with its label in full and both ends attached, clear of every observed line,
+  // at no cost to any observed port name (none cut shorter, none moved to the lists) and without widening the drawing
+  // past the frame (where it would be scaled down, every observed label with it); otherwise none is drawn, all are
+  // listed with the cable check, and no room is taken for them. On a phone moves are listed only: the drawing may
+  // scroll, and a label off screen would leave a line that reads as an observed one.
+  const reserved = useRef<Reserve>(NO_RESERVE)
+  if (!checkOn) reserved.current = NO_RESERVE
   const candidates = (scrolls ? [] : moves).filter((move) => drawn.some(({ edge }) => String(edge.id) === String(move.edge_id)))
-  const observed = plan([])
-  const withMoves = candidates.length > 0 ? plan(candidates) : observed
-  // Moves never widen the drawing past the frame, where it would be scaled down and every observed label with it, and
-  // never make a U taller: the observed drawing keeps its size whether or not advice is drawn, so a recheck that
-  // withholds the moves for a moment does not make it jump. A move that needs more room is listed only.
-  const fits = withMoves.labelled.length === candidates.length && withMoves.clear && withMoves.total <= Math.max(width, observed.total) &&
-    withMoves.unit === observed.unit &&
-    withMoves.portTexts.every((text, index) => text === observed.portTexts[index]) &&
-    withMoves.slotTexts.every((text, index) => text === observed.slotTexts[index])
+  const bare = plan([], NO_RESERVE)
+  const observed = reserved.current === NO_RESERVE ? bare : plan([], reserved.current)
+  const packed = pack(candidates)
+  const endRoom = new Map(reserved.current.ends)
+  for (const [device, n] of packed.ends) endRoom.set(device, Math.max(endRoom.get(device) ?? 0, n))
+  const room: Reserve = { lanes: Math.max(reserved.current.lanes, packed.lanes), chars: Math.max(reserved.current.chars, packed.chars), ends: endRoom }
+  const withMoves = candidates.length > 0 ? plan(packed.placed, room) : observed
+  const fits = withMoves.labelled.length === candidates.length && withMoves.clear && withMoves.total <= Math.max(width, bare.total) &&
+    withMoves.portTexts.every((text, index) => text === bare.portTexts[index])
+  if (fits && checkOn && candidates.length > 0) reserved.current = room
   const { labelled: labelledMoves, labelZone, body, bodyRight, total, unit, height, top, box, ends, unlabelled, shortened } = fits ? withMoves : observed
   const listOnly = moves.length - labelledMoves.length
   const counts: Partial<Record<Confidence, number>> = {}
@@ -887,7 +921,7 @@ const notConsideredWords: Record<CablingProposals['not_considered'][number]['why
   pinned: () => 'Pinned by an operator: a statement, not a measurement',
   not_wired: () => 'Not a cable',
   no_port: () => 'The link names no port',
-  shared_port: () => 'Another measured link names the same port, so neither can be a direct cable',
+  shared_port: () => 'More than one neighbour was reported on this port, so the check could not confirm a single direct cable',
   not_recent: () => 'Not seen in the last 31 minutes: the reading behind it may have failed since',
   lldp_unconfirmed: (parent) => `${parent}\u2019s latest LLDP read failed, is more than 31 minutes old, or did not see this link on this port`,
   ports_unread: (parent) => `${parent} has no complete, fresh port read that lists this port`,
@@ -976,6 +1010,9 @@ function cablingEmpty(v: CablingProposals) {
   return 'Nothing to check: no measured cable in this rack has a confirmed link and a port read that can be judged.'
 }
 
+/** The open-state key of the "How cables are checked" disclosure; a move's key always holds a space. */
+const BASIS_KEY = 'basis'
+
 /**
  * The cable check as text (Phases 40 and 41): every suggested move, every measured cable with a port fault and why no
  * move is suggested, and the links that are not judged. The short caveat is beside the toggle and the full basis here.
@@ -1014,8 +1051,28 @@ function CablingSection({ view, changed, error, nameOf, openFree, setOpenFree, f
         onBlur={(event) => { focusedMove.current = (event.relatedTarget as HTMLElement | null)?.dataset?.freeSummary ?? null }}>
         {CHECK_LABEL} <span className="rack-proposal-badge">Advice, not observed</span>
       </h3>
-      <details className="rack-proposal-basis">
-        <summary>How cables are checked</summary>
+      {/* Kept open, and focus returned to it, across a remount at the phone width, as each move's disclosure is: its
+          state rides in the same set under a key no move has. */}
+      <details className="rack-proposal-basis" open={openFree.has(BASIS_KEY)}
+        onToggle={(event) => {
+          const open = event.currentTarget.open
+          setOpenFree((prior) => {
+            if (prior.has(BASIS_KEY) === open) return prior
+            const next = new Set(prior)
+            if (open) next.add(BASIS_KEY)
+            else next.delete(BASIS_KEY)
+            return next
+          })
+        }}>
+        <summary data-free-summary={BASIS_KEY}
+          onFocus={() => { focusedMove.current = BASIS_KEY }}
+          onBlur={(event) => {
+            const el = event.currentTarget
+            if (event.relatedTarget) focusedMove.current = null
+            else requestAnimationFrame(() => { if (el.isConnected) focusedMove.current = null })
+          }}>
+          How cables are checked
+        </summary>
         <p>
           Only a measured cable between two devices in this rack is judged: one the parent&apos;s latest LLDP read, within
           the last 31 minutes, saw on that port; the only link that read or a measured link names on that port; and on a
@@ -1034,7 +1091,9 @@ function CablingSection({ view, changed, error, nameOf, openFree, setOpenFree, f
           <strong>&ldquo;Reads as free&rdquo; means only what the controller can read:</strong> the port is switched on
           with no link at its last complete port read, and the newest five-minute link record agrees; no link change in
           the last hour, no link in the last 24 hours, and no carrier recorded in the last 24 hours; the bridge&apos;s whole
-          forwarding table was read on the last topology cycle with every address on a named port, and none on this one;
+          forwarding table was read on every topology cycle of the last 24 hours (the bridge list and both reads of every
+          bridge answered, every address on a named port, no cycle missed) and none of those reads placed an address on
+          this one, so no move is suggested in the first 24 hours after the controller starts or after a cycle breaks that run;
           no current, pinned or last-24-hour link names it; it is neither the WAN nor the upstream port, its port rules
           could be judged and none is firing on it, and the
           owner has not marked it to stay empty.

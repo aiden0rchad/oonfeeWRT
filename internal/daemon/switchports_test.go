@@ -628,28 +628,50 @@ func TestHeldLLDPSampleIsTheLastCyclesSuccessfulRead(t *testing.T) {
 
 // The cable check trusts the day's link history only inside an unbroken run of topology cycles that read every
 // bridge's forwarding table with every address placed: an address the inference could not place (showstp failed
-// beside a working showmacs) never reaches that history, and the next clean read must not hide it.
+// beside a working showmacs) never reaches that history, and the next clean read must not hide it. So does a cycle
+// whose bridge inventory or a showstp failed, or one that did not ask a bridge the inventory names. A port the table
+// placed an address on is remembered for the run, and forgotten with it.
 func TestHeldFDBCleanRunStartsAgainAfterAnUnplacedAddress(t *testing.T) {
 	var m portsStore
 	stp := &topology.STPState{Bridge: "br-lan", Ports: []topology.STPPort{{Name: "lan1", Port: 1}, {Name: "lan13", Port: 258}}}
-	cycle := func(at time.Time, b topology.BridgeObservation) time.Time {
-		m.put(collector.Snapshot{DeviceID: 1, At: at, SwitchPorts: &collector.SwitchPortsRead{},
-			Topology: collector.TopologySnapshot{Cycle: true, Bridges: []topology.BridgeObservation{b}}})
+	sources := func(stpState model.TopologySourceState) []model.TopologySourceObservation {
+		return []model.TopologySourceObservation{
+			{DeviceID: 1, Source: collector.TopologySourceNetworkDevices, State: model.TopologySourceObserved},
+			{DeviceID: 1, Source: topology.SourceBridgeFDB, State: model.TopologySourceObserved},
+			{DeviceID: 1, Source: collector.TopologySourceBridgeSTP, State: stpState},
+		}
+	}
+	inventory := []topology.NetworkDevice{{Name: "br-lan", BridgeOf: []string{"lan1", "lan13"}}}
+	put := func(at time.Time, snap collector.TopologySnapshot) heldPorts {
+		snap.Cycle = true
+		m.put(collector.Snapshot{DeviceID: 1, At: at, SwitchPorts: &collector.SwitchPortsRead{}, Topology: snap})
 		h, _ := m.get(1)
-		return h.fdbCleanSince
+		return h
+	}
+	cycle := func(at time.Time, b topology.BridgeObservation) time.Time {
+		return put(at, collector.TopologySnapshot{NetworkDevices: inventory, Sources: sources(model.TopologySourceObserved),
+			Bridges: []topology.BridgeObservation{b}}).fdbCleanSince
 	}
 	t0 := time.Unix(600_000, 0)
 	clean := topology.BridgeObservation{Bridge: "br-lan", FDBRead: true, STP: stp}
-	if got := cycle(t0, clean); !got.Equal(t0) {
+	seenLan1 := topology.BridgeObservation{Bridge: "br-lan", FDBRead: true, STP: stp,
+		Entries: []topology.FDBEntry{{Port: 1, MAC: "02:00:00:00:00:01"}}}
+	if got := cycle(t0, seenLan1); !got.Equal(t0) {
 		t.Fatalf("first clean read: run since %v", got)
 	}
 	if got := cycle(t0.Add(5*time.Minute), clean); !got.Equal(t0) {
 		t.Fatalf("second clean read moved the run to %v", got)
 	}
+	if h, _ := m.get(1); !h.fdbSeen["lan1"].Equal(t0) {
+		t.Fatalf("lan1's sighting not kept through an empty read: %v", h.fdbSeen)
+	}
 	// showmacs answered with an address on lan13 (printed as 2), showstp did not.
 	if got := cycle(t0.Add(10*time.Minute), topology.BridgeObservation{Bridge: "br-lan", FDBRead: true,
 		Entries: []topology.FDBEntry{{Port: 2, MAC: "02:00:00:00:00:13"}}}); !got.IsZero() {
 		t.Fatalf("unplaced address left the run at %v", got)
+	}
+	if h, _ := m.get(1); h.fdbSeen["lan1"] != (time.Time{}) {
+		t.Fatalf("a broken run kept lan1's sighting: %v", h.fdbSeen)
 	}
 	if got := cycle(t0.Add(15*time.Minute), clean); !got.Equal(t0.Add(15 * time.Minute)) {
 		t.Fatalf("clean read after it: run since %v, want it to start again", got)
@@ -661,5 +683,24 @@ func TestHeldFDBCleanRunStartsAgainAfterAnUnplacedAddress(t *testing.T) {
 	}
 	if got := cycle(later.Add(time.Minute), topology.BridgeObservation{Bridge: "br-lan", STP: stp}); !got.IsZero() {
 		t.Fatalf("failed showmacs left the run at %v", got)
+	}
+	broken := map[string]collector.TopologySnapshot{
+		// The inventory names a bridge the cycle never asked (the calls follow the previous cycle's list).
+		"unasked bridge": {NetworkDevices: append(slices.Clone(inventory), topology.NetworkDevice{Name: "br-guest", BridgeOf: []string{"lan2"}}),
+			Sources: sources(model.TopologySourceObserved), Bridges: []topology.BridgeObservation{clean}},
+		// A showstp of the cycle failed on another bridge whose two reads both failed, so it left no observation.
+		"failed showstp": {NetworkDevices: inventory, Sources: sources(model.TopologySourceError), Bridges: []topology.BridgeObservation{clean}},
+		"no inventory":   {Sources: sources(model.TopologySourceObserved)[1:], Bridges: []topology.BridgeObservation{clean}},
+	}
+	at := later.Add(2 * time.Minute)
+	for name, snap := range broken {
+		if got := cycle(at, clean); !got.Equal(at) {
+			t.Fatalf("%s: clean read before it: run since %v", name, got)
+		}
+		at = at.Add(time.Minute)
+		if h := put(at, snap); !h.fdbCleanSince.IsZero() {
+			t.Errorf("%s left the run at %v", name, h.fdbCleanSince)
+		}
+		at = at.Add(time.Minute)
 	}
 }

@@ -1136,6 +1136,9 @@ export function demoCabling({ extraLinks = [], ports = switchPortsReport, map = 
     if (missing.length > 0) out.incomplete.push({ edge_id: Number(e.id), child_id: e.child_id, parent_id: e.parent_id, port: e.parent_port!, missing })
     const until = at + cur.fresh_for_seconds! * 1000
     if (valid === 0 || until < valid) valid = until
+    // Go's LLDP expiry: the cable's confirming LLDP reading stops being current 31 minutes after it.
+    const lldpUntil = (e.last_seen ?? 0) + 31 * 60_000
+    if (lldpUntil < valid) valid = lldpUntil
     const reasons: string[] = []
     if (cur.link === 'up' && cur.duplex === 'half') reasons.push(`${cur.interface} negotiated half duplex at the last read.`)
     if (cur.link === 'up' && cur.speed_mbps != null && cur.expected_speed_mbps != null && cur.speed_mbps < cur.expected_speed_mbps) {
@@ -1919,6 +1922,11 @@ function demoTunnels(): { tunnels: TopologyTunnel[]; wireguard: TopologyWireGuar
   const ref = (device: number, key: string) => `${device}:wg0:${key.replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')}`
   const base = { parent_port: 'wg0', medium: 'tunnel' as const, last_seen: at, ambiguities: [] as string[] }
   const [first, second, third, fourth] = demoWGPeers
+  // As Go counts them (infer.go): every other router, its own keys read when its WireGuard read is current and the
+  // core switch's access list did not refuse the key read.
+  const others = devices.filter((device) => device.id !== 1)
+  const keysChecked = others.filter((device) => device.id !== CORE && ['peers', 'no_peers', 'absent'].includes(wireGuardReport(device.id).state)).length
+  const keysUnread = others.length - keysChecked
   const tunnels: TopologyTunnel[] = [
     { ...base, id: `wg:${ref(1, first.key)}`, parent_id: 'device:1', parent_device_id: 1, child_id: `device:${UPSTAIRS}`, child_name: up,
       confidence: 'inferred', resolved: true, evidence: [
@@ -1934,7 +1942,7 @@ function demoTunnels(): { tunnels: TopologyTunnel[]; wireguard: TopologyWireGuar
       ambiguities: [`the far end of this tunnel is unresolved: the endpoint ${client.ipv4} is held by ${client.name} in ${gw}'s neighbour table, but no read binds the peer's public key to a host, so the far end is not named`],
       evidence: [
         peer(1, fourth.key, `${client.ipv4}:41222`, ['10.44.0.3/32'], demoSeconds - fourth.handshakeAge),
-        clue(1, 'tunnel_client_address', `The peer's endpoint ${client.ipv4} is in ${gw}'s own subnet 192.0.2.0/24 (lan), the peer completed a handshake within 5 minutes of the read, and ${gw}'s neighbour table, read recently, has exactly one confirmed entry there: ${client.name} (REACHABLE) on br-lan. The peer's key is not the own key of any of the 4 other routers whose keys were read (4 not read). The entry names the LAN host seen at the endpoint address; the owner of the peer key is unknown.`,
+        clue(1, 'tunnel_client_address', `The peer's endpoint ${client.ipv4} is in ${gw}'s own subnet 192.0.2.0/24 (lan), the peer completed a handshake within 5 minutes of the read, and ${gw}'s neighbour table, read recently, has exactly one confirmed entry there: ${client.name} (REACHABLE) on br-lan. The peer's key is not the own key of any of the ${keysChecked} other routers whose keys were read (${keysUnread} not read). The entry names the LAN host seen at the endpoint address; the owner of the peer key is unknown.`,
           'ip-4-neigh'),
       ] },
     { ...base, id: `wg:${ref(1, second.key)}`, parent_id: 'device:1', parent_device_id: 1, child_id: `tunnel:${ref(1, second.key)}`, child_name: 'Unresolved peer',

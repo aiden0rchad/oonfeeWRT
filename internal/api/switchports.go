@@ -266,6 +266,10 @@ type SwitchPortsResult struct {
 	// a named port, Unix milliseconds; zero when the last cycle broke it or
 	// none is held. Not sent.
 	FDBCleanSince int64 `json:"-"`
+	// FDBSeen is each port a forwarding-table read placed a learned address
+	// on in the last 24 hours, as long as the held view goes back (see
+	// FDBCleanSince). Not sent.
+	FDBSeen map[string]bool `json:"-"`
 	// HeldGen identifies the holding this report was built from: the polls
 	// kept so far. Not sent.
 	HeldGen uint64 `json:"-"`

@@ -306,9 +306,10 @@ describe('Check cables', () => {
     expect(toggle.getAttribute('aria-pressed')).toBe('false')
   })
 
-  // Room for the move's ends without a taller U: the Gateway at 2 U, the Core switch at 3 U.
-  const roomy: RackLayout = { ...stored, rack: { ...stored.rack!, slots: stored.rack!.slots.map((slot) =>
-    slot.node_id === 'device:1' ? { ...slot, height_u: 2 } : slot.node_id === 'device:2' ? { ...slot, height_u: 3 } : slot) } }
+  // Room for the move's ends beside the observed ends, which stay where they are: the Gateway at 3 U, the Core switch
+  // at 3 U, in a 14 U rack.
+  const roomy: RackLayout = { ...stored, rack: { ...stored.rack!, height_u: 14, slots: stored.rack!.slots.map((slot) =>
+    slot.node_id === 'device:1' ? { ...slot, height_u: 3 } : slot.node_id === 'device:2' ? { ...slot, height_u: 3 } : slot) } }
 
   it('draws a suggested move apart from the observed link, never in its style, and drops it with the check', async () => {
     api.rack.mockResolvedValue(roomy)
@@ -347,17 +348,19 @@ describe('Check cables', () => {
     expect(document.querySelector('.rack-link[data-edges="2"]')).toBeTruthy()
   })
 
-  it('lists a move that would need a taller U, so the observed drawing keeps its size through a recheck', async () => {
-    // The 1 U Gateway holds one labelled end in a 28 px U; the move's second end there would need 41 px.
+  it('takes room for a move once, when it is first drawn, and gives it back when the check is turned off', async () => {
+    // The 1 U Gateway holds one labelled end in a 28 px U; the move's second end there needs a taller U.
     api.rack.mockResolvedValue(stored)
     api.rackWithProposals.mockResolvedValue({ ...stored, proposals: view({ ...judged, moves: [move] }) })
     render(<Topology />)
     await screen.findByRole('heading', { name: /Rack: Studio rack/ })
     const before = document.querySelector('.rack-svg')!.getAttribute('height')
-    fireEvent.click(screen.getByRole('button', { name: 'Check cables' }))
-    await screen.findByText(/One suggested move is not drawn here/)
-    expect(document.querySelector('.rack-svg [data-proposal]')).toBeNull()
-    expect(document.querySelector('.rack-svg')!.getAttribute('height')).toBe(before)
+    const toggle = screen.getByRole('button', { name: 'Check cables' })
+    fireEvent.click(toggle)
+    await waitFor(() => expect(document.querySelector('.rack-svg g[data-proposal]')).not.toBeNull())
+    expect(Number(document.querySelector('.rack-svg')!.getAttribute('height'))).toBeGreaterThan(Number(before))
+    fireEvent.click(toggle)
+    await waitFor(() => expect(document.querySelector('.rack-svg')!.getAttribute('height')).toBe(before))
   })
 
   it('withholds a clean verdict on a cable whose port the map shows shared with a second peer', async () => {
@@ -485,6 +488,29 @@ describe('Check cables', () => {
     const back = await screen.findByText('Why lan4 reads as free')
     await waitFor(() => expect(document.activeElement).toBe(back))
     expect(back.closest('details')!.open).toBe(true)
+  })
+
+  it('keeps every observed box, line and label where it was while a recheck withholds the drawn move and when it returns', async () => {
+    api.rack.mockResolvedValue(roomy)
+    const answers: Array<(value: unknown) => void> = []
+    api.rackWithProposals.mockResolvedValueOnce({ ...roomy, proposals: view({ ...judged, moves: [move] }) })
+      .mockImplementation(() => new Promise((resolve) => { answers.push(resolve) }))
+    render(<Topology />)
+    await screen.findByRole('heading', { name: /Rack: Studio rack/ })
+    const observed = () => [...document.querySelectorAll('.rack-svg .rack-link, .rack-svg .rack-slot')].map((el) => el.outerHTML)
+    fireEvent.click(screen.getByRole('button', { name: 'Check cables' }))
+    await waitFor(() => expect(document.querySelector('g[data-proposal]')).not.toBeNull())
+    const drawn = observed()
+    api.topology.mockResolvedValue({ ...snapshot })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await screen.findByText('Rechecking against the latest readings…')
+    expect(document.querySelector('g[data-proposal]')).toBeNull()
+    expect(observed()).toEqual(drawn)
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    answers[answers.length - 1]({ ...roomy, proposals: view({ ...judged, moves: [move] }) })
+    await waitFor(() => expect(document.querySelector('g[data-proposal]')).not.toBeNull())
+    expect(observed()).toEqual(drawn)
   })
 
   it('withholds the whole view while the map differs from what was checked', async () => {

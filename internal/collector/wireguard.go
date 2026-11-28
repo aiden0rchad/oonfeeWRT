@@ -450,19 +450,22 @@ func (p *poller) settleWireGuard(snap *Snapshot) {
 }
 
 func parseWireGuardReads(deviceID int64, w *wireGuardPoll) *WireGuardRead {
+	// Every unavailable read still carries the own-key answer, judged on its
+	// own against both interface lists: a held key is a veto of a match by
+	// the same key on another router even when the peers cannot be used.
 	if w.reason != "" {
-		return &WireGuardRead{State: WireGuardUnavailable, Reason: w.reason, Cause: w.cause}
+		return &WireGuardRead{State: WireGuardUnavailable, Reason: w.reason, Cause: w.cause, Keys: parseWireGuardKeys(w)}
 	}
 	for read := range wgReads {
 		if !w.got[read] && !apartRead(read) {
 			return &WireGuardRead{State: WireGuardUnavailable, Cause: CauseUnknown,
-				Reason: "the router gave no answer when asked to " + wireGuardWhat[read]}
+				Reason: "the router gave no answer when asked to " + wireGuardWhat[read], Keys: parseWireGuardKeys(w)}
 		}
 	}
 	// The interface list before and after the other reads must agree; a
 	// change means an interface came or went while they ran.
 	if !slices.Equal(strings.Fields(w.out[wgInterfaces]), strings.Fields(w.out[wgInterfacesAgain])) {
-		return &WireGuardRead{State: WireGuardUnavailable, Cause: CauseDevice, Reason: wireGuardChurnReason}
+		return &WireGuardRead{State: WireGuardUnavailable, Cause: CauseDevice, Reason: wireGuardChurnReason, Keys: parseWireGuardKeys(w)}
 	}
 	parsed := integrations.ParseWireGuard(deviceID, integrations.WireGuardRaw{
 		ProtocolVersion: 1, State: "observed",
@@ -500,9 +503,11 @@ func parseWireGuardReads(deviceID int64, w *wireGuardPoll) *WireGuardRead {
 // :295-298, the same at v1.0.20210914 and v1.0.20260223; `wg show all`
 // passes with_interface, so every line is `<iface>\t<key>\n`, the key being
 // "(none)" for an interface without a private key). It keeps the keys only
-// when the lines name exactly the interfaces the interface list named, each
-// once: an interface added, removed or renamed between the reads would
-// otherwise leave one interface with another's key.
+// when both interface lists answered, agree, and name each interface once
+// with a name the kernel could have given, and the lines name exactly those
+// interfaces, each once: an interface added, removed or renamed between the
+// reads would otherwise leave one interface with another's key. It is judged
+// apart from the peer reads, which may have failed.
 func parseWireGuardKeys(w *wireGuardPoll) WireGuardOwnKeys {
 	if w.keyReason != "" {
 		return WireGuardOwnKeys{Reason: w.keyReason, Cause: w.keyCause}
@@ -511,8 +516,14 @@ func parseWireGuardKeys(w *wireGuardPoll) WireGuardOwnKeys {
 		return WireGuardOwnKeys{Reason: "the router gave no answer when asked to " + wireGuardWhat[wgPublicKeys], Cause: CauseUnknown}
 	}
 	listed := strings.Fields(w.out[wgInterfaces])
+	if !w.got[wgInterfaces] || !w.got[wgInterfacesAgain] || !slices.Equal(listed, strings.Fields(w.out[wgInterfacesAgain])) {
+		return WireGuardOwnKeys{Reason: wireGuardKeysChurnReason, Cause: CauseDevice}
+	}
 	names := make(map[string]bool, len(listed))
 	for _, name := range listed {
+		if names[name] || !wireGuardIfaceName(name) {
+			return WireGuardOwnKeys{Reason: wireGuardKeysParseReason, Cause: CauseDecode}
+		}
 		names[name] = true
 	}
 	seen := map[string]bool{}
@@ -541,6 +552,21 @@ func parseWireGuardKeys(w *wireGuardPoll) WireGuardOwnKeys {
 		return WireGuardOwnKeys{Reason: wireGuardKeysChurnReason, Cause: CauseDevice}
 	}
 	return WireGuardOwnKeys{ByInterface: keys}
+}
+
+// wireGuardIfaceName reports a name Linux could give an interface: 1 to 15
+// bytes (IFNAMSIZ less the terminator), none of them '/', ':' or a control
+// character; the list is split on white space already.
+func wireGuardIfaceName(name string) bool {
+	if len(name) == 0 || len(name) > 15 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		if c := name[i]; c == '/' || c == ':' || c < 0x21 || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // maxWireGuardAllowedIPs bounds what one read keeps of allowed-ips.

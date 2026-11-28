@@ -150,8 +150,9 @@ func DecodeLLDPJSON(deviceID int64, raw []byte) ([]LLDPLink, error) {
 
 // lldpRemotePort is the remote port ID of an lldpd neighbour, "type:value",
 // from "port": {"id": {...}} or the regular form's lists ("port": [{"id":
-// [{...}]}]), the first of each; "" when it has none in either form: it only
-// tells neighbours apart, so a missing one never fails the read.
+// [{...}]}]), each list holding exactly one; "" for any other shape, a
+// missing or empty type or value: it only tells neighbours apart, so an
+// unreadable one never fails the read and is never taken as equal to another.
 func lldpRemotePort(raw json.RawMessage) string {
 	type portID struct {
 		Type  string `json:"type"`
@@ -160,14 +161,14 @@ func lldpRemotePort(raw json.RawMessage) string {
 	type portValue struct {
 		ID json.RawMessage `json:"id"`
 	}
-	// first decodes raw as one T or, failing that, as a list of T, taking its first.
-	first := func(raw json.RawMessage, out any, list any, pick func() bool) bool {
-		return raw != nil && (json.Unmarshal(raw, out) == nil || json.Unmarshal(raw, list) == nil && pick())
+	// one decodes raw as one T or, failing that, as a list of exactly one T.
+	one := func(raw json.RawMessage, out any, list any, only func() bool) bool {
+		return raw != nil && (json.Unmarshal(raw, out) == nil || json.Unmarshal(raw, list) == nil && only())
 	}
 	var port portValue
 	var ports []portValue
-	if !first(raw, &port, &ports, func() bool {
-		if len(ports) == 0 {
+	if !one(raw, &port, &ports, func() bool {
+		if len(ports) != 1 {
 			return false
 		}
 		port = ports[0]
@@ -177,13 +178,13 @@ func lldpRemotePort(raw json.RawMessage) string {
 	}
 	var id portID
 	var ids []portID
-	if !first(port.ID, &id, &ids, func() bool {
-		if len(ids) == 0 {
+	if !one(port.ID, &id, &ids, func() bool {
+		if len(ids) != 1 {
 			return false
 		}
 		id = ids[0]
 		return true
-	}) || id.Value == "" || len(id.Value) > 255 {
+	}) || id.Type == "" || id.Value == "" || len(id.Value) > 255 || len(id.Type) > 64 {
 		return ""
 	}
 	return id.Type + ":" + id.Value

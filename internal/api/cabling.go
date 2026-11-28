@@ -128,7 +128,8 @@ type cablingLeftOut struct {
 // cablingNotConsidered is a link between two racked devices that is not
 // judged. Why is the confidence ("inferred", "ambiguous", "pinned"), or
 // "not_wired", "no_port" (the link names no parent port), "shared_port"
-// (another measured link, in the rack or not, names the same parent port),
+// (more than one measured or LLDP-reported peer on the same parent port, in
+// the rack or not, or more than one neighbour in the parent's LLDP read there),
 // "not_recent" (not seen within the current-topology window),
 // "lldp_unconfirmed" (the parent's latest LLDP read failed, is too old or
 // did not see this peer on this port) or "ports_unread" (the parent's port
@@ -354,7 +355,7 @@ func proposeCabling(in cablingInput) cablingView {
 		for i := range res.Ports {
 			p := &res.Ports[i]
 			if p.Interface == "" || p.Interface == cur.Interface || used[e.ParentNode][p.Interface] ||
-				res.FDBOccupied[cur.Bridge][p.Interface] || len(res.LLDPSeen[p.Interface]) > 0 || !emptyPort(*p, in, pid) {
+				res.FDBOccupied[cur.Bridge][p.Interface] || res.FDBSeen[p.Interface] || len(res.LLDPSeen[p.Interface]) > 0 || !emptyPort(*p, in, pid) {
 				continue
 			}
 			switch {

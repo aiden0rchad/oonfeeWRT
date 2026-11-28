@@ -457,9 +457,12 @@ For a faulty cable, a **suggested move** to another port of the same device is
 listed under **Suggested moves** and, on a wide screen, drawn in the rack as a
 separate violet long-dashed line in a lane of its own, with a hollow end dot and
 the label "suggested: *port*"; it never takes an observed link's style. One that
-cannot be labelled in full, and every move on a phone (where the drawing scrolls
-and a label could sit off screen), is listed only. A move is suggested only when
-all of these hold for the other port:
+cannot be labelled in full, or whose ends find no room on a device below the
+observed ends, and every move on a phone (where the drawing scrolls
+and a label could sit off screen), is listed only. Observed links never move to
+make room: while the check stays on, the room the drawn moves took is kept, so a
+recheck that briefly withholds them leaves every observed line where it was. A
+move is suggested only when all of these hold for the other port:
 
 - **The same bridge, one that filters no VLAN.** netifd's status of the bridge
   (`network.device status`, its `bridge-attributes` and `bridge-vlans`), which
@@ -478,10 +481,14 @@ all of these hold for the other port:
   netifd's member list is not a list of names, and
   when a port is listed twice in one VLAN; the faulty cable then says why.
 - **Nothing says the port is in use.** The bridge's whole forwarding table was
-  read on the last topology cycle with every address on a named port, and that
-  same read placed none on this one; no bridge's read and no stored link holds
-  a wired address on a port it could not name; the latest LLDP read names no
-  neighbour on the port; no current, pinned or last-24-hour link names the
+  read on every topology cycle of the last 24 hours: the bridge list and both
+  reads of every bridge in it answered, every address sat on a named port, and
+  no cycle was missed or failed. No move is suggested until such a run is 24
+  hours old, so none in the first day after the controller starts or after a
+  cycle that broke the run (the run is held in memory only). None of those
+  reads placed an address on this port; no bridge's read and no stored link
+  holds a wired address on a port it could not name; the latest LLDP read names
+  no neighbour on the port; no current, pinned or last-24-hour link names the
   port (the device's own Internet uplink counts as a link on its port); the
   last 24 hours of the device's links could be read; and its port rules could
   be read and judged. The port reading and the VLAN reading must come from the

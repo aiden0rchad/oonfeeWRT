@@ -88,6 +88,25 @@ func TestDecodeLLDPJSONKeepsEachRemotePortOfAChassis(t *testing.T) {
 	}
 }
 
+// A remote port ID with no type, an empty value, or a list of more than one is unreadable: each such record may be
+// another port of the chassis, so none of them is folded into another by an apparently equal ID.
+func TestDecodeLLDPJSONUnreadableRemotePortsNeverDeduplicate(t *testing.T) {
+	raw := []byte(`{"lldp":{"interface":[
+  {"lan3":{"via":"LLDP","chassis":{"sw":{"id":{"type":"mac","value":"02:00:00:00:00:03"}}},"port":{"id":{"value":"p1"}}}},
+  {"lan3":{"via":"LLDP","chassis":{"sw":{"id":{"type":"mac","value":"02:00:00:00:00:03"}}},"port":{"id":{"value":"p1"}}}},
+  {"lan3":{"via":"LLDP","chassis":{"sw":{"id":{"type":"mac","value":"02:00:00:00:00:03"}}},"port":{"id":[{"type":"ifname","value":"p2"},{"type":"ifname","value":"p3"}]}}},
+  {"lan3":{"via":"LLDP","chassis":{"sw":{"id":{"type":"mac","value":"02:00:00:00:00:03"}}},"port":{"id":{"type":"ifname","value":""}}}}
+]}}`)
+	got, err := DecodeLLDPJSON(9, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []LLDPLink{{DeviceID: 9, Port: "lan3", RemoteMAC: "02:00:00:00:00:03", UnnamedPorts: 4}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("links = %#v, want %#v", got, want)
+	}
+}
+
 // BusyBox showmacs prints a port number's low byte; showstp the whole number. An entry is placed on the one named
 // port with that low byte, never on a different port that happens to have the printed number.
 func TestFDBPortPlacesBusyBoxLowByteOnlyWhenUnique(t *testing.T) {
