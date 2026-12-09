@@ -1758,6 +1758,72 @@ func TestSTAInterfacesAreUplinkTelemetryNotDownstreamClients(t *testing.T) {
 	}
 }
 
+// Issue #49. An AP with `wds '1'` grows one `<ap>.sta<N>` netdev per 4-address
+// station. iwinfo.devices lists it, getWirelessDevices has no mode for it, and
+// there is no hostapd object behind it — so asking it failed on every poll and
+// held APsFresh false, which withheld the whole fleet's wireless client total.
+func TestWDSStationInterfacesAreNotAskedAsAccessPoints(t *testing.T) {
+	ctx := context.Background()
+	c := New(newRecorder(), fastOptions())
+	c.Add(Target{DeviceID: 1, MAC: "aa", Name: "d", Connect: mockConnect(t)})
+	p := c.pollers[1]
+	client, err := p.dial(ctx, p.target)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	ifaces := []string{"wlan1.sta1", "wlan0", "wlan1"}
+	modes := map[string]string{"wlan0": "ap", "wlan1": "ap"}
+
+	for _, tier := range []Tier{Baseline, Focused} {
+		asked := map[string]bool{}
+		for _, call := range p.buildCalls(tier, ifaces, modes) {
+			asked[call.inv.Object] = true
+		}
+		if asked["hostapd.wlan1.sta1"] {
+			t.Errorf("%s tier asked hostapd about the WDS per-station interface", tier)
+		}
+		if !asked["hostapd.wlan0"] || !asked["hostapd.wlan1"] {
+			t.Errorf("%s tier stopped asking a real AP: %v", tier, asked)
+		}
+	}
+
+	snap := p.poll(ctx, client, p.target, Baseline, ifaces, modes)
+	if !snap.APsFresh {
+		t.Fatalf("a WDS per-station interface kept the AP list from being fresh "+
+			"(degraded: %v)", snap.Degraded)
+	}
+	if _, ok := snap.ClientCount(); !ok {
+		t.Error("the client count is unknown although every real AP answered")
+	}
+
+	// Named like one, but with no parent AP beside it: still asked, because
+	// dropping it on the name alone would quietly stop counting its clients.
+	for _, call := range p.buildCalls(Baseline, []string{"wlan9.sta1"}, nil) {
+		if call.inv.Object == "hostapd.wlan9.sta1" {
+			return
+		}
+	}
+	t.Error("an interface without a listed parent AP was dropped on its name alone")
+}
+
+func TestWDSStationParent(t *testing.T) {
+	for iface, want := range map[string]string{
+		"phy2-ap0.sta1":  "phy2-ap0",
+		"wlan0.sta12":    "wlan0",
+		"phy2-ap0":       "",
+		"phy0-sta0":      "",
+		"wlan0.sta":      "",
+		"wlan0.sta1x":    "",
+		".sta1":          "",
+		"wlan0.10.sta2":  "wlan0.10",
+		"wlan0.sta1.100": "",
+	} {
+		if got := wdsStationParent(iface); got != want {
+			t.Errorf("wdsStationParent(%q) = %q, want %q", iface, got, want)
+		}
+	}
+}
+
 // Channel utilization is a property of the radio's channel, not of what the
 // interface is for. A radio carrying only a mesh point would otherwise report
 // no utilization at all.
