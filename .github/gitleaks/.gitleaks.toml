@@ -16,3 +16,44 @@ regexes = [
   '''^[[:space:]]*"unquoted password secret sentinel", "unquoted passphrase secret sentinel", "ymfzawmtc2vjcmv0lxnlbnrpbmvs",$''',
   '''^[[:space:]]*"argon-hash-secret-sentinel", "sha512-crypt-secret-sentinel", "\$6\$rounds=5000",$''',
 ]
+
+# Fixtures on feature/clean-view, confirmed synthetic by the maintainer. Whole
+# lines again, so a different key or token in the same place is still reported.
+[[allowlists]]
+description = "Generated WireGuard peer public keys in tests and the ubus mock"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = [
+  '''^[[:space:]]*keyA, keyB := wgTestKey, "RVadpX9Le/Ry16hk70eBRRyuY4P\+6fsK5AxZqhzkdbc="$''',
+  '''^[[:space:]]*keyA = "XMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA="$''',
+  '''^[[:space:]]*keyB = "RVadpX9Le/Ry16hk70eBRRyuY4P\+6fsK5AxZqhzkdbc="$''',
+  '''^[[:space:]]*keyC = "XuwNxBmqgze/cl8Cb9qceMHLHGQu6v\+dbhES83eD6UI="$''',
+  '''^[[:space:]]*keyD = "kL0C3pPx3VYHOT\+GWsw5dGMcGJgjSVCmR2YZaCMs8Hg="$''',
+  '''^[[:space:]]*\{"iface": "wg0", "key": "XMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA=", "age": 75,$''',
+  '''^[[:space:]]*\{"iface": "wg0", "key": "RVadpX9Le/Ry16hk70eBRRyuY4P\+6fsK5AxZqhzkdbc=", "age": 7200,$''',
+  '''^[[:space:]]*\{"iface": "wg0", "key": "XuwNxBmqgze/cl8Cb9qceMHLHGQu6v\+dbhES83eD6UI=", "age": None,$''',
+  '''^[[:space:]]*\{"iface": "wg1", "key": "lGsNbjPW8ugdjpb8K1BLVXYBv//Sa\+S/2M2/xl28dHA=", "age": 110,$''',
+  '''^[[:space:]]*const key = "XMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA="$''',
+  '''^[[:space:]]*const wgTestKey = "XMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA="$''',
+  '''^[[:space:]]*wgKeyA = "XMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA="$''',
+  '''^[[:space:]]*wgKeyB = "RVadpX9Le/Ry16hk70eBRRyuY4P\+6fsK5AxZqhzkdbc="$''',
+  '''^[[:space:]]*const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8='$''',
+]
+
+[[allowlists]]
+description = "Made-up MQTT discovery identifiers and the hex-alphabet check that validates them"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = [
+  '''^[[:space:]]*if !ok \|\| len\(token\) != 16 \|\| strings\.Trim\(token, "0123456789abcdef"\) != "" \|\|$''',
+  '''^[[:space:]]*r\.DiscoveryToken = "fedcba9876543210"$''',
+  '''^[[:space:]]*other\.DiscoveryToken = "0123456789abcdef"$''',
+]
+
+[[allowlists]]
+description = "RFC 8291 section 5 example auth secret, as published"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = [
+  '''^[[:space:]]*rfcAuth      = "BTBZMqHH6r4Tts7J_aSIgg"$''',
+]
