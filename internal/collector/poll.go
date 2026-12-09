@@ -119,12 +119,7 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 	// What this poll is about to ask about broadcasting interfaces. The flag
 	// itself is set at the END, from what came BACK — see below.
 	listed := len(ifaces) > 0 || p.everListedIfaces()
-	askedAPs := 0
-	for _, iface := range ifaces {
-		if servesClients(modes, iface) {
-			askedAPs++
-		}
-	}
+	askedAPs := len(clientIfaces(ifaces, modes))
 	calls := p.buildCalls(tier, ifaces, modes)
 	for _, spec := range calls {
 		if spec.radioInventory {
@@ -554,12 +549,9 @@ func (p *poller) buildCalls(tier Tier, ifaces []string, modes map[string]string)
 	if p.takeLogs() {
 		calls = append(calls, logCalls()...)
 	}
-	for _, iface := range ifaces {
-		// A mesh point's peers are other access points, not clients. Asking
-		// hostapd for its "clients" reports the backhaul as connected users.
-		if !servesClients(modes, iface) {
-			continue
-		}
+	// A mesh point's peers are other access points, not clients. Asking
+	// hostapd for its "clients" reports the backhaul as connected users.
+	for _, iface := range clientIfaces(ifaces, modes) {
 		obj := "hostapd." + iface
 		calls = append(calls,
 			call{
@@ -1408,6 +1400,48 @@ func servesClients(modes map[string]string, iface string) bool {
 		return true
 	}
 	return m == "ap"
+}
+
+// clientIfaces is the subset of ifaces that has a hostapd object of its own to
+// ask for clients. poll counts it and buildCalls asks it, so APsFresh compares
+// the answers against exactly the questions that were put.
+//
+// Besides servesClients, it drops hostapd's WDS per-station interfaces. An AP
+// with `wds '1'` gets one `<ap>.sta<N>` netdev per 4-address station, and
+// iwinfo.devices lists it beside the AP it belongs to. It has no mode in
+// getWirelessDevices (no UCI section), so servesClients assumes AP, and no
+// `hostapd.<ap>.sta<N>` object exists: the two calls fail on every poll and
+// APsFresh never comes true, which withholds the device's client count and the
+// fleet total with it. The station itself is already in the parent's
+// get_clients. Only dropped when the parent is listed too, so an interface
+// that merely happens to be named like one is still asked.
+func clientIfaces(ifaces []string, modes map[string]string) []string {
+	var out []string
+	for _, iface := range ifaces {
+		if !servesClients(modes, iface) {
+			continue
+		}
+		if parent := wdsStationParent(iface); parent != "" && slices.Contains(ifaces, parent) {
+			continue
+		}
+		out = append(out, iface)
+	}
+	return out
+}
+
+// wdsStationParent returns the AP interface a hostapd WDS per-station
+// interface (`<ap>.sta<N>`) hangs off, or "" when the name is not one.
+func wdsStationParent(iface string) string {
+	i := strings.LastIndex(iface, ".sta")
+	if i <= 0 || i+len(".sta") == len(iface) {
+		return ""
+	}
+	for _, r := range iface[i+len(".sta"):] {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return iface[:i]
 }
 
 // discoverIfaces lists the wireless interfaces in a single call.
