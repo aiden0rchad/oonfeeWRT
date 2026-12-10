@@ -120,6 +120,10 @@ fresh evidence rather than visual interpolation across chart gaps.
 
 ## Read the speed test history
 
+::: info Unreleased after v0.1.8
+The Speed test history view in Statistics is new after v0.1.8.
+:::
+
 **Speed test history** lists every retained controller speed test (the newest
 500) and is not limited by the time range above. Each result and each
 comparison is labelled **Measured from the controller host**.

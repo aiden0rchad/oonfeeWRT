@@ -472,9 +472,11 @@ delivery: a generic webhook, ntfy and Telegram channels, and Web Push to a
 browser that an Owner turned on from that browser. Nothing is sent to a third
 party until delivery is configured and enabled. Push messages pass through the
 browser maker's push service, which sees when each is sent and to which browser
-but cannot read it. Rules cover device-offline, WAN latency/loss, memory
-use and speed-below-plan conditions, each with a category and an urgency
-(critical, warning or info); CPU-load rules are not included.
+but cannot read it. Rules cover device-offline, WAN latency/loss, memory use,
+CPU use, high temperature, frequent roaming, client-offline, speed-below-plan,
+WireGuard stale-handshake, port-flapping, degraded-port and ghost-device
+conditions. Each has a category
+and an urgency (critical, warning or info).
 This is not automatic network repair. See the [Alerts guide](../guide/alerts.md)
 for freshness, hold-window, cooldown, and retry boundaries.
 

@@ -39,6 +39,12 @@ oonfeewrtd [flags]
 | `-version` | false | Print the embedded version and exit without opening controller data |
 | `-h`, `-help` | — | Print standard flag help; v0.1.8 then exits non-zero (a known CLI quirk) |
 
+::: info Unreleased after v0.1.8
+The `-trusted-proxies` flag (and `OONFEE_TRUSTED_PROXIES`) and the
+`-revoke-all-api-tokens` recovery flag are new after v0.1.8. Use a branch
+build for these options; the v0.1.8 binary rejects these flags.
+:::
+
 Flags are parsed after environment configuration, so an explicit flag overrides
 a valid corresponding environment value. Environment loading/validation happens
 first; an invalid non-empty environment setting fails before flags are parsed.

@@ -5,7 +5,7 @@ description: How oonfeeWRT is divided, where it runs, and how controller intent 
 
 # Architecture
 
-This page describes the architecture of **oonfeeWRT v0.1.8**. For the
+This page describes the architecture of the **unreleased branch after v0.1.8**. For the
 implementation record and historical design decisions, see
 [`ARCHITECTURE.md`](../ARCHITECTURE.md) and
 [`IMPLEMENTATION.md`](../IMPLEMENTATION.md).
@@ -15,7 +15,7 @@ v0.1.8 keeps schema 25 while normalizing null LLDP package lists and preserving
 authoritative UCI radio section keys on shared-PHY devices. v0.1.7 introduced
 the Precision shell and navigation; v0.1.6 introduced
 Reports, Alerts, firmware-catalogue and
-integration readers, browser-local topology layout, an isolated demo, and
+integration readers, editable topology, an isolated demo, and
 mobile presentation. Schema 24 persists alerts; schema 25 persists encrypted
 AdGuard settings. The optional manually installed rpcd helper is an explicit
 extension to the historical no-controller-code-on-router rule. It does not
@@ -94,12 +94,11 @@ Every screen has one form: its title is the top bar's heading, and lists open
 a shared property panel. Principal routes have responsive light/dark browser
 coverage.
 
-Browser preferences are not controller desired state. Theme, density, table
-columns, navigation expansion, and topology arrangement live locally
-when storage is available. Navigation expansion and topology arrangement use
-an account-scoped key; Current and History maps have separate positions.
-These preferences do not synchronize to another browser or survive clearing
-site data, and they never change router links or permissions.
+Theme, density and table columns are browser preferences, not router desired
+state. From schema 33, topology arrangement is shared controller state,
+visible to every account and editable by Operator and above. Arrangement and
+pins are included in portable backups; rack placement is included from schema
+43. Reset affects the site's shared drawing, never router links.
 
 The [isolated demo](../guide/demo.md) is built into `ui/demo-dist`, not the
 embedded `ui/dist`. Compile-time replacement excludes the real API, live

@@ -38,8 +38,9 @@ UI source before tagging. No service was connected for these captures.
 | Turn Home Assistant discovery on or off, or change its prefix | Owner; every change needs recent reauthentication | Changes only the controller's MQTT record and its audit log; one record per change. |
 
 No external service is contacted merely because a connection was saved or a
-page was opened. The one scheduled read is AdGuard Home history, which only an
-Owner can turn on and which is off by default. AdGuard Home connection changes
+page was opened. AdGuard Home aggregate history is an optional schedule, off by default.
+WireGuard peers are collected automatically every five minutes through the
+adoption ACL; the helper check below remains a separate explicit action. AdGuard Home connection changes
 are saved and audited in one transaction. Check results identify the endpoint
 or device actually checked and include the observation time.
 
@@ -120,6 +121,10 @@ missing protection field means it was not observed. Likewise, zero DNS queries
 is a valid measured zero only when the service actually returned it.
 
 ### History
+
+::: info Unreleased after v0.1.8
+Scheduled AdGuard Home aggregate history is new after v0.1.8.
+:::
 
 History is a separate Owner switch, off by default. Turning it on needs a saved
 connection and your controller password, and you choose how often the
@@ -249,14 +254,34 @@ rights within AdGuard Home itself. Restrict access to that credential accordingl
 
 ## WireGuard
 
-### Enable the optional read path
+### Automatic peers collection
+
+::: info Unreleased after v0.1.8
+Automatic five-minute WireGuard peer collection is new after v0.1.8.
+The separate optional helper check below already existed.
+:::
+
+Every adopted device, including monitor-only devices, is asked for WireGuard
+peers every five minutes inside the normal poll. The adoption ACL grants six
+distinct `wg show` commands (seven executions, including an interfaces recheck).
+They read public keys, endpoints, allowed IPs, handshakes and counters, never
+private or preshared keys. There is no opt-out. Older adoptions need an
+acknowledged access refresh for these grants. Every role can read the device's
+WireGuard tab and tunnel evidence. See [device peers](./devices.md#read-a-devices-wireguard-peers).
+
+To stop these reads, pause device polling (all collection stops), or remove
+the six exec grants from the router ACL (WireGuard becomes unavailable and
+retries every five minutes). An access refresh reinstalls them. See
+[permissions](../concepts/permissions.md).
+
+### Enable the separate optional helper check
 
 1. Review the [optional router helper](/guide/firmware#optional-read-only-router-helper)
    and build/install its current source package manually on the intended router.
 2. Confirm the router already has WireGuard tools if WireGuard visibility is
    wanted. The helper does not install or configure them for you.
 3. Explicitly grant only `oonfeewrt-agent-read` to the controller's rpcd login.
-   Default adoption ACLs are not expanded automatically.
+   This helper permission is separate from the automatic collection grants.
 4. In **Settings → Integrations**, select the adopted router and request a
    WireGuard check.
 
@@ -298,6 +323,11 @@ Read responses are capped at 64 interfaces and 1,024 peers. Unsupported or
 ambiguous output is rejected instead of being turned into a plausible graph.
 
 ## MQTT publishing
+
+::: info Unreleased after v0.1.8
+MQTT publishing and the Home Assistant discovery option below are new
+after v0.1.8.
+:::
 
 Off by default. No state or alert is published to any broker until the Owner
 saves a broker and turns publishing on. The one exception is **Test
@@ -348,7 +378,7 @@ With the default prefix `oonfeewrt`:
 | --- | --- | --- |
 | `oonfeewrt/status` | Yes | `online`, or `offline`, which the broker publishes as the controller's last will whenever the connection ends: on shutdown, on turning publishing off, on a settings change, or when the controller disappears |
 | `oonfeewrt/devices/<id>/state` | Yes | One router's state as JSON. Once the router is removed, an empty retained message clears it on the next sweep of a connected session, including a router removed while the broker was unreachable or the controller was stopped. The controller keeps the router on its list, and clears it again on the next connection, until the broker has answered a ping sent after the clear; QoS 0 gives no stronger receipt, so there is no delivery deadline |
-| `oonfeewrt/wan/state` | Yes | The internet state as JSON, sent when it changes, checked each minute |
+| `oonfeewrt/wan/state` | Yes | The internet state as JSON, sent when it changes, checked each minute. `download_bps` and `upload_bps` are bytes per second (B/s), despite their key names |
 | `oonfeewrt/alerts` | No | One alert opening or resolving, as JSON |
 | `oonfeewrt/test` | No | Sent only by **Test connection** while publishing is on |
 

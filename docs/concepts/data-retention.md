@@ -30,6 +30,12 @@ serve it as static content.
 
 <span id="v0-1-7-retains-schema-25"></span>
 
+### Schema 43 on the unreleased branch
+
+This branch migrates schema 25 → 43 on first start. A v0.1.8 binary refuses
+the migrated database; keep a matching pre-upgrade recovery unit. The following
+schema-25 history describes v0.1.8.
+
 ### v0.1.8 retains schema 25
 
 v0.1.8 adds no migration over v0.1.6 or v0.1.7. v0.1.5 uses schema 23;
@@ -60,8 +66,7 @@ An exported CSV is a local downloaded copy outside controller retention and
 access controls. Firmware and integration check results shown in a browser
 are not a durable firmware history, VPN history, or AdGuard query-log archive.
 
-AdGuard Home history (schema 37) is the one stored integration series, and it
-is off until an Owner turns it on. It keeps one row per completed hour: the
+AdGuard Home aggregate history (schema 37) is off until an Owner turns it on. It keeps one row per completed hour: the
 hour's start, its DNS-query count, its count blocked by filtering rules, and
 when it was read. Rows older than 90 days are removed by the ordinary pruning
 pass, so the table holds at most 2,160 rows. Removing the AdGuard Home
@@ -69,15 +74,23 @@ connection, or saving one to a different server origin, deletes the stored
 hours. No domain, client or query-log entry is stored. See
 [Integrations](../guide/integrations.md#history).
 
-### Browser-local appearance state
+### Appearance state and shared topology
 
-Since v0.1.7, the browser saves theme, navigation expansion, Devices Cards/List
-selection, and topology coordinates when permitted; v0.1.8 retains that state. Topology and
-navigation expansion are scoped to the account and controller origin; Current
-and History topology arrangements are separate. These preferences are not
-synced between browsers, stored in SQLite, included in portable backups, or
-configuration authority. Clearing site data removes them. The isolated demo
-uses its own origin and synthetic identities, not live controller storage.
+Theme, density and table preferences remain browser-local where storage is
+available. Clearing site data removes those local preferences.
+
+From schema 33, the topology arrangement is stored on the controller and
+shared by all accounts on the site. Operator and above can arrange or reset
+it and edit pins and rack placement. The shared arrangement and pins are
+included in [portable backups](../operations/backups.md); rack placement is
+included from schema 43. A legacy browser arrangement can be offered for import.
+
+Automatic WireGuard collection reads peer public keys, endpoints, allowed IPs,
+handshake times and counters. Current reads are held in controller memory;
+peer counter rates are stored as telemetry, keyed by interface and public key,
+under the metric retention policy below. Tunnel endpoints and allowed IPs are
+current-map evidence held in memory, not historical topology records. No private or preshared key is read. The separate helper check is not
+a durable VPN history.
 
 ## Compatibility reports are not retained
 

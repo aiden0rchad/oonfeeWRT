@@ -5,6 +5,11 @@ oonfeeWRT state is not one interchangeable database file. `oonfeewrt.db` and its
 The recommended v0.1.8 workflow packages the consistent database snapshot and matching wrapped key material into one encrypted `.oowrtbak` file. Schema-25 backups include device management modes, named policy sets, alert state, and encrypted integration settings.
 
 ::: warning v0.1.8 backups are not v0.1.5 downgrade artifacts
+This development branch is **unreleased after v0.1.8** and uses **schema 43**.
+The first start migrates schema 25 → 43; v0.1.8 cannot open it afterwards.
+Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
+and v0.1.8 binary/image before upgrading.
+
 v0.1.8 retains schema 25 from v0.1.6 and v0.1.7, with no additional migration.
 The earlier schema-24 and schema-25 migrations added persistent alerts and
 encrypted AdGuard connection settings. Protect those credentials as
@@ -238,6 +243,12 @@ For a named Compose volume, use portable export or established volume-backup too
 
 ### Putting a filesystem backup back
 
+::: info Unreleased after v0.1.8
+The `-revoke-all-api-tokens` recovery command and the API-token, MQTT and
+AdGuard Home history recovery precautions below are new after v0.1.8.
+The v0.1.8 binary does not accept this command.
+:::
+
 A filesystem copy keeps every [API token](accounts.md#api-tokens) that existed when it was taken, including tokens revoked since, whether MQTT publishing was on, and whether AdGuard Home history was polling. Portable restore removes the tokens and turns publishing and history off; a filesystem copy does none of that, so run this after putting the copy back and before the controller starts on it. The controller must be stopped; the command refuses while it runs or while a controller restore is pending, needs no passphrase, records one `auth.api_token_revoked` audit event per removed token, turns MQTT publishing off with an `integration.mqtt.disabled` audit event if it was on, and turns AdGuard Home history off with an `integration.adguard.history.disabled` audit event (reason `offline_recovery`) if it was on, keeping the stored hours and the interval:
 
 ```sh
@@ -257,7 +268,7 @@ It prints `removed N API token(s); the table is empty`, and, when publishing or 
 - Always pair the database with its exact `keyring.json`.
 - Preserve the runtime passphrase separately.
 - Do not mix files from two controllers even when their runtime passphrases match; each keyring contains a random data key.
-- Run `oonfeewrtd -revoke-all-api-tokens` on a filesystem copy before a controller serves from it; otherwise a token revoked after the copy was taken works again, the copy starts publishing to the MQTT broker the original publishes to, and it polls AdGuard Home with the saved credentials.
+- On this unreleased branch (not v0.1.8), run `oonfeewrtd -revoke-all-api-tokens` on a filesystem copy before a controller serves from it; otherwise a token revoked after the copy was taken works again, the copy starts publishing to the MQTT broker the original publishes to, and it polls AdGuard Home with the saved credentials.
 - Do not delete old pre-schema-14 backups casually. They may contain plaintext WLAN/mesh keys and ownership verifiers that later migration cannot scrub outside the live store.
 - Do not point an older daemon at a newer unsupported schema.
 - Do not manually edit restore markers, suppression records, schema versions, or safety-artifact names.

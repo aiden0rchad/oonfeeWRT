@@ -1,11 +1,13 @@
 # oonfeeWRT — Roadmap
 
+> The unreleased branch includes opt-in ntfy, Telegram and browser Web Push delivery.
+
 > **v0.1.6 checkpoint (2026-09-12):** Historical v0.1.5 remains schema
 > 23. v0.1.6 uses schema 25 and adds
 > Reports, Alerts, editable topology, inventory presentation, explicit firmware
 > metadata/integration checks, mobile presentation, and an isolated demo.
 > These features are not complete parity. Firmware execution, SNMP,
-> Web Push, Telegram-specific delivery, full localization, and VM nesting
+> full localization, and VM nesting
 > remain pending. The historical no-device-code rule below is superseded only
 > for the manually installed, on-demand read-only rpcd helper; ordinary adoption
 > remains agent-free with no automatic helper installation. See

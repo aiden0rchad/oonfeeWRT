@@ -69,6 +69,10 @@ numbers.
 
 ### Neighbouring networks
 
+::: info Unreleased after v0.1.8
+The Neighbouring networks scan-snapshot view is new after v0.1.8.
+:::
+
 For each radio whose latest stored scan completed, **Neighbouring networks**
 draws what that one scan saw. It is labelled **Snapshot, not continuous** with
 the scan time; a scan older than a day is marked so. Nothing here starts a scan

@@ -84,6 +84,11 @@ Then:
 
 When `X-Forwarded-Proto` is `https`, oonfeeWRT marks both session and CSRF cookies `Secure`. The session cookie is also `HttpOnly` and `SameSite=Strict`.
 
+::: info Unreleased after v0.1.8
+The `-trusted-proxies` flag and `OONFEE_TRUSTED_PROXIES` setting are new
+after v0.1.8.
+:::
+
 API tokens (assistant tokens on `/mcp` included), backups and restores need TLS end to end. oonfeeWRT accepts them over plain HTTP only from a direct loopback client that sends no forwarding headers. A proxied request counts as TLS only when the proxy's socket address is loopback or listed in `OONFEE_TRUSTED_PROXIES` (or `-trusted-proxies`) and it sends exactly one `X-Forwarded-Proto: https`; anything else gets `426 secure_transport_required`. Forwarding headers from any other address are ignored. A prefix broader than `/16` (IPv4) or `/64` (IPv6) is refused at startup.
 
 Trust only the proxy's address. Anyone who can connect from a trusted address can claim HTTPS for a plain-HTTP request, and then API tokens, the token-creation response, backup downloads and restore passphrases cross the network in the clear. Do not log the `Authorization` header or the body of the token-creation response at the proxy.
