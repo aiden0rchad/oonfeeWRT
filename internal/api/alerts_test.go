@@ -379,3 +379,71 @@ func TestAlertTemperatureEvidenceIgnoresABucketOnceTheReadingIsGone(t *testing.T
 		t.Fatalf("bucket while paused: %+v", e)
 	}
 }
+
+func TestAlertHoldsFollowSlowFullPollCadence(t *testing.T) {
+	for _, seconds := range []int{480, 600, 900} {
+		for _, condition := range []string{alerts.MemoryUse, alerts.CPUUse, alerts.TemperatureHigh, alerts.PortDegraded} {
+			t.Run(fmt.Sprintf("%s/%ds", condition, seconds), func(t *testing.T) {
+				sc := newPortScene(t)
+				h, dev := sc.h, sc.dev
+				ctx := context.Background()
+				h.fleet.overhead[dev.ID] = collector.Overhead{Interval: time.Duration(seconds) * time.Second}
+				h.srv.Alerts.Now = func() time.Time { return sc.now }
+				created := h.do(http.MethodPost, "/api/v1/alerts/rules", map[string]any{
+					"name": "Sustained load", "condition": condition, "device_id": dev.ID,
+					"threshold": 80, "hold_seconds": 900, "cooldown_seconds": 600, "urgency": "warning", "enabled": true})
+				if created.Code != http.StatusCreated {
+					t.Fatalf("create rule: %d %s", created.Code, created.Body.String())
+				}
+				// Give the slow port a measured 1 Gb/s expectation in its history.
+				sc.reading(telemetry.KindPortSpeed, "lan1", sc.now.Add(-2*time.Hour).Truncate(portBucket).Unix(), 1000)
+				if err := h.db.WriteRollups(ctx, sc.rows); err != nil {
+					t.Fatal(err)
+				}
+				start := sc.now
+				fired := false
+				for elapsed := 0; elapsed <= 3600; elapsed += 60 {
+					sc.now = start.Add(time.Duration(elapsed) * time.Second)
+					if elapsed%seconds == 0 {
+						kind := map[string]telemetry.Kind{alerts.MemoryUse: telemetry.KindMemPct, alerts.CPUUse: telemetry.KindCPUPct,
+							alerts.TemperatureHigh: telemetry.KindTempC, alerts.PortDegraded: telemetry.KindPortCarrier}[condition]
+						row := store.RollupRow{DeviceID: dev.ID, Kind: string(kind), TS: sc.now.Truncate(portBucket).Unix(), Avg: 95, Min: 95, Max: 95, Cnt: 1}
+						rows := []store.RollupRow{row}
+						if condition == alerts.PortDegraded {
+							rows[0].Key, rows[0].Avg, rows[0].Min, rows[0].Max = "lan1", 1, 1, 1
+							row.Kind, row.Key, row.Avg, row.Min, row.Max = string(telemetry.KindPortSpeed), "lan1", 100, 100, 100
+							rows = append(rows, row)
+						}
+						if err := h.db.WriteRollups(ctx, rows); err != nil {
+							t.Fatal(err)
+						}
+						h.fleet.setVitals(dev.ID, DeviceVitals{At: sc.now, Temp: collector.TempReading{State: collector.TempMeasured, MilliC: 95000}})
+					}
+					if err := h.srv.Alerts.Tick(ctx); err != nil {
+						t.Fatal(err)
+					}
+					list, err := h.srv.Alerts.List(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(list.Incidents) > 0 {
+						fired = true
+						break
+					}
+				}
+				if !fired {
+					t.Fatal("continuous breaches never accumulated the 15-minute hold")
+				}
+				// A missed poll still leaves the incident unresolved.
+				sc.now = sc.now.Add(time.Hour)
+				if err := h.srv.Alerts.Tick(ctx); err != nil {
+					t.Fatal(err)
+				}
+				list, err := h.srv.Alerts.List(ctx)
+				if err != nil || list.Rules[0].State != "unknown" || list.Incidents[0].State != "firing" {
+					t.Fatalf("missing evidence: %+v %v", list, err)
+				}
+			})
+		}
+	}
+}

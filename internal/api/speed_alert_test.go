@@ -49,7 +49,7 @@ func TestSpeedBelowPlanAlertNeverFiresFromStaleOrFailedTests(t *testing.T) {
 		if state == "failed" {
 			detail = "provider unreachable"
 		}
-		if err := h.db.FinishSpeedTest(ctx, id, state, speedtest.Measurement{DownloadMbps: down, UploadMbps: up},
+		if err := h.db.FinishSpeedTest(ctx, id, state, speedEvidenceMeasurement(down, up),
 			detail, finishedAt.UnixMilli(), speedtest.MaxHistory); err != nil {
 			t.Fatal(err)
 		}
@@ -213,7 +213,7 @@ func TestSpeedTestStartWaitsForTheBelowPlanEvaluation(t *testing.T) {
 	if _, err := h.db.CreateSpeedTest(ctx, job, speedtest.MaxHistory); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.db.FinishSpeedTest(ctx, job.ID, "completed", speedtest.Measurement{DownloadMbps: &slow, UploadMbps: &slow},
+	if err := h.db.FinishSpeedTest(ctx, job.ID, "completed", speedEvidenceMeasurement(&slow, &slow),
 		"", now.Add(-time.Second).UnixMilli(), speedtest.MaxHistory); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestSpeedBelowPlanEvaluationNeverTouchesFleet(t *testing.T) {
 	if _, err := h.db.CreateSpeedTest(ctx, job, speedtest.MaxHistory); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.db.FinishSpeedTest(ctx, job.ID, "completed", speedtest.Measurement{DownloadMbps: &slow, UploadMbps: &slow},
+	if err := h.db.FinishSpeedTest(ctx, job.ID, "completed", speedEvidenceMeasurement(&slow, &slow),
 		"", now.Add(-time.Second).UnixMilli(), speedtest.MaxHistory); err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestSpeedTestCollectionCarriesTheBelowPlanDecision(t *testing.T) {
 			t.Fatal(err)
 		}
 		down, up := 300.0, 40.0
-		if err := h.db.FinishSpeedTest(ctx, id, state, speedtest.Measurement{DownloadMbps: &down, UploadMbps: &up},
+		if err := h.db.FinishSpeedTest(ctx, id, state, speedEvidenceMeasurement(&down, &up),
 			"", finishedAt.UnixMilli(), speedtest.MaxHistory); err != nil {
 			t.Fatal(err)
 		}
@@ -476,7 +476,7 @@ func TestALibreSpeedResultIsNeverBelowPlanEvidence(t *testing.T) {
 		if _, err := h.db.CreateSpeedTest(ctx, job, speedtest.MaxHistory); err != nil {
 			t.Fatal(err)
 		}
-		if err := h.db.FinishSpeedTest(ctx, id, "completed", speedtest.Measurement{DownloadMbps: &down, UploadMbps: &up},
+		if err := h.db.FinishSpeedTest(ctx, id, "completed", speedEvidenceMeasurement(&down, &up),
 			"", finishedAt.UnixMilli(), speedtest.MaxHistory); err != nil {
 			t.Fatal(err)
 		}

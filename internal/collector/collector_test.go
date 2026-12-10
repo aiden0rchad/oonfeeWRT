@@ -1345,6 +1345,52 @@ func TestRemoveIsABoundaryForInFlightSnapshotEmission(t *testing.T) {
 	}
 }
 
+func TestAddDoesNotHoldCollectorLockWhileDrainingSink(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	c := New(SinkFunc(func(context.Context, Snapshot) {
+		close(entered)
+		<-release
+	}), fastOptions())
+	target := Target{DeviceID: 7, MAC: "aa", ConnectionKey: "old"}
+	c.Add(target)
+	p := c.pollers[7]
+	emitted := make(chan struct{})
+	go func() { p.emit(context.Background(), Snapshot{DeviceID: 7}); close(emitted) }()
+	<-entered
+	added := make(chan struct{})
+	target.ConnectionKey = "new"
+	go func() { c.Add(target); close(added) }()
+	defer func() { close(release); <-emitted; <-added }()
+	// Wait until Add has replaced the identity and is draining the sink.
+	deadline := time.Now().Add(time.Second)
+	for {
+		p.mu.Lock()
+		changed := p.target.ConnectionKey == "new"
+		p.mu.Unlock()
+		if changed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Add never replaced the target")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-added:
+		t.Fatal("Add returned before the old emission finished")
+	default:
+	}
+	// An alert evaluation holds its rules lock while calling Tier. A sink
+	// waiting for those rules must not keep that evaluation behind Add.
+	read := make(chan struct{})
+	go func() { c.Tier(7); close(read) }()
+	select {
+	case <-read:
+	case <-time.After(time.Second):
+		t.Error("Add held the collector lock while waiting for the sink")
+	}
+}
+
 func TestStopIsIdempotent(t *testing.T) {
 	c := New(newRecorder(), fastOptions())
 	c.Stop() // never started

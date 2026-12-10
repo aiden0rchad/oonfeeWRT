@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
+	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 	"github.com/aiden0rchad/oonfeewrt/internal/model"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
 	"github.com/aiden0rchad/oonfeewrt/internal/telemetry"
@@ -118,6 +119,90 @@ func TestFlappingCountsChangesBetweenConsecutiveReadsOnly(t *testing.T) {
 	if !e.Known || e.Value != 11 || !strings.Contains(e.Reason, "lan1: at least 11 link changes seen between polls") ||
 		!strings.Contains(e.Reason, "changes between two polls are not seen") || strings.Contains(e.Reason, "lan2") {
 		t.Fatalf("flapping port: %+v", e)
+	}
+}
+
+func TestPortReadContinuityFollowsSlowFullPolls(t *testing.T) {
+	for _, tc := range []struct {
+		pattern     string
+		transitions float64
+	}{{"1..0..1..0", 3}, {"0..0..0..0", 0}} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			sc := newPortScene(t)
+			sc.h.fleet.overhead[sc.dev.ID] = collector.Overhead{Interval: 15 * time.Minute}
+			sc.carrier("lan1", tc.pattern)
+			e := sc.evidence(alerts.PortFlapping, 2)
+			if !e.Known || e.Value != tc.transitions || e.MaxGap < 900 || e.MaxAge <= 900 {
+				t.Fatalf("slow poll continuity: %+v", e)
+			}
+			if tc.transitions > 2 && (!strings.Contains(e.Reason, "counted between consecutive polls") || strings.Contains(e.Reason, "five-minute polls")) {
+				t.Fatalf("slow poll wording: %q", e.Reason)
+			}
+			if tc.transitions == 0 {
+				j, err := sc.h.srv.judgePorts(context.Background(), sc.dev.ID, sc.now, nil)
+				if err != nil || j.Ports[0].downSince != (sc.bucket(len(tc.pattern)-1)+300)*1000 {
+					t.Fatalf("sustained down run: %+v %v", j, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPortViewMatchesSlowPollRuleEvidence(t *testing.T) {
+	sc := newPortScene(t)
+	ctx := context.Background()
+	sc.h.fleet.overhead[sc.dev.ID] = collector.Overhead{Interval: 15 * time.Minute}
+	sc.carrier("lan1", "1..0..1..0")
+	config := alerts.Config{Name: "Slow switch flapping", DeviceID: sc.dev.ID, Condition: alerts.PortFlapping,
+		Threshold: 2, HoldSeconds: 900, CooldownSeconds: 600, Urgency: alerts.UrgencyWarning, Enabled: true}
+	rule, err := sc.h.srv.Alerts.SaveRule(ctx, 0, config, func(int64) (string, error) { return sc.dev.MAC, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := sc.evidence(alerts.PortFlapping, config.Threshold)
+	if !e.Known || e.Value != 3 {
+		t.Fatalf("rule evidence: %+v", e)
+	}
+	res, err := sc.h.srv.SwitchPorts(ctx, sc.dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The daemon reports the fixed port-read cadence in this field, even
+	// when full polls actually run every fifteen minutes.
+	res.IntervalSeconds = 300
+	sc.h.srv.addPortAlerts(ctx, res, nil)
+	p := res.Ports[0]
+	if res.AlertsReason != "" || p.Transitions == nil || float64(*p.Transitions) != e.Value || len(p.Faults) != 1 {
+		t.Fatalf("view differs from rule %+v: port=%+v reason=%q", e, p, res.AlertsReason)
+	}
+	fault := p.Faults[0]
+	if fault.RuleID != rule.ID || fault.Condition != alerts.PortFlapping || !strings.Contains(e.Reason, fault.Text) {
+		t.Fatalf("view fault differs from rule: %+v; evidence=%+v", fault, e)
+	}
+}
+
+func TestPortViewWithoutEnabledRulesDoesNotReadFleet(t *testing.T) {
+	sc := newPortScene(t)
+	ctx := context.Background()
+	spy := &speedFleetSpy{}
+	sc.h.srv.Fleet = spy
+	for _, disabled := range []bool{false, true} {
+		if disabled {
+			_, err := sc.h.srv.Alerts.SaveRule(ctx, 0, alerts.Config{Name: "Disabled flapping", DeviceID: sc.dev.ID,
+				Condition: alerts.PortFlapping, Threshold: 2, HoldSeconds: 900, CooldownSeconds: 600, Urgency: alerts.UrgencyWarning},
+				func(int64) (string, error) { return sc.dev.MAC, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := sc.h.srv.SwitchPorts(ctx, sc.dev.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc.h.srv.addPortAlerts(ctx, res, nil)
+		if got := spy.calls.Load(); got != 0 {
+			t.Fatalf("without enabled rules (disabled=%v): %d Fleet calls", disabled, got)
+		}
 	}
 }
 

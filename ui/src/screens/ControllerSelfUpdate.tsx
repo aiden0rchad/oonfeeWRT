@@ -113,6 +113,8 @@ function LastOutcome({ last, current }: { last: ControllerUpdateLast; current: s
 /** What to do after a refusal, by its code. */
 function nextStep(code: string | undefined, source: string): ReactNode {
   switch (code) {
+    case 'not_signed_yet':
+      return 'Wait until the release has been signed, then try again.'
     case 'signature_invalid':
     case 'manifest_invalid':
     case 'tag_mismatch':

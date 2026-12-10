@@ -15,7 +15,7 @@ export function vantageOf(provenance: string | null | undefined): string {
 }
 
 /** Printed under every comparison with the plan: when it does not hold, nothing else in the UI says so. */
-export const SPEED_CAVEAT = 'The plan comparison holds only when the controller host uses the same internet connection as your network.'
+export const SPEED_CAVEAT = 'The plan comparison holds only when the controller host uses the same internet connection as your network. On fast connections this short single-stream test reads low, so the result is a lower bound.'
 
 /** The Statistics section that lists every retained result; Dashboard links land on it. */
 export const SPEED_HISTORY_ANCHOR = 'speed-test-history'

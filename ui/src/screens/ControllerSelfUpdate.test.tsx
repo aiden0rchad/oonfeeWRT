@@ -99,6 +99,16 @@ describe('ControllerSelfUpdate', () => {
     expect(screen.getByRole('alert').textContent).toMatch(/stopped\..*isn't signed.*was not replaced or restarted.*Running now: v0\.1\.8.*Releases come from https:\/\/github\.com/)
   })
 
+  it('asks the owner to wait for signing when the signature is missing', () => {
+    render(<ControllerUpdates status={{ ...status, install: { ...plan, job: {
+      id: 'j1', state: 'failed', phase: 'downloading', message: '', progress_percent: 0, tag: 'v0.1.9', started_at: 1,
+      error_code: 'not_signed_yet', error: 'This release has not been signed yet.',
+    } } }} session={owner} />)
+    const message = screen.getByRole('alert').textContent
+    expect(message).toMatch(/Wait until the release has been signed, then try again/)
+    expect(message).not.toMatch(/connection to the release source/)
+  })
+
   it('reports a rollback in plain words', () => {
     render(<ControllerUpdates status={{ ...status, install: { ...plan, last: {
       id: 'j1', state: 'rolled_back', from_version: 'v0.1.8', to_tag: 'v0.1.9', reason_code: 'exited',
