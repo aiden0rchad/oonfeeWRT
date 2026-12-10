@@ -3079,7 +3079,8 @@ const policyEditors: Array<{ name: string, url: RegExp, request: string, open: (
       await page.getByRole('combobox', { name: /^Client\b/ }).selectOption({ index: 0 })
       await page.getByRole('button', { name: 'Edit selected client' }).click()
     },
-    fill: async () => {},
+    // Save is enabled only once something changed: the form sends the fields that were edited, not all three.
+    fill: async (sheet) => { await sheet.getByLabel('Client group (blank clears)').fill('fixture-group') },
   },
 ]
 
