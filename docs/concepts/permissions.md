@@ -17,7 +17,7 @@ Higher roles include the permissions of lower roles.
 |---|---|---|
 | **Owner** | `owner` | Full controller access, account/session administration, portable backup and restore |
 | **Administrator** | `admin` | Configure the controller, adopt/manage devices, edit site intent, Preview/Apply, and generate diagnostics; cannot manage accounts or controller backups/restores |
-| **Operator** | `operator` | Read state and run approved operational actions such as RF scans, on-air verification, and controller-host speed tests; cannot edit configuration or accounts |
+| **Operator** | `operator` | Read state and run approved operational actions such as RF scans, on-air verification, and controller-host speed tests; can arrange the shared topology, pins and rack, but cannot edit router configuration or accounts |
 | **Read-only** | `viewer` | View controller state without configuration/account mutations |
 
 Some sensitive event details require Administrator or Owner even though the
@@ -48,15 +48,21 @@ boundary.
 
 ### Permissions introduced in v0.1.6 {#additional-development-permissions}
 
-The following routes were added in v0.1.6 and retain their permissions in
-v0.1.8. Moving Firmware and Integrations into Settings does not grant access
-or run checks automatically. They use the same server-enforced
-role hierarchy as the existing workspaces.
+The table includes the v0.1.6 observation workspaces and the unreleased
+branch additions. Moving a feature into Settings does not grant access or
+run its explicit check. The server enforces the role hierarchy.
 
 | Task | Read-only | Operator | Administrator | Owner |
 |---|:---:|:---:|:---:|:---:|
 | Read Statistics, Reports, Alerts, firmware inventory, and saved integration metadata | Yes | Yes | Yes | Yes |
-| Export a report CSV in the browser or arrange your topology map | Yes | Yes | Yes | Yes |
+| Export a report CSV in the browser | Yes | Yes | Yes | Yes |
+| View WireGuard peers and tunnel links, including endpoint and allowed-IP evidence | Yes | Yes | Yes | Yes |
+| Arrange/reset the shared topology, edit pins or rack | No | Yes | Yes | Yes |
+| Pause or resume device polling | No | No | Yes | Yes |
+| Change per-port alert settings or WireGuard peer thresholds | No | No | No | Yes |
+| Change the sticky-client threshold | No | No | No | Yes, recent password confirmation |
+| Turn assistant access on/off or start/cancel controller self-update | No | No | No | Yes, recent password confirmation |
+| Allow private-LAN ntfy destinations | No | No | No | Yes, recent password confirmation |
 | Run the explicit official firmware-catalogue, AdGuard, or WireGuard check | No | No | Yes | Yes |
 | Create/edit/delete alert rules or configure webhook delivery | No | No | No | Yes |
 | Save/remove the AdGuard connection and credentials | No | No | No | Yes, recent password confirmation |
@@ -64,11 +70,33 @@ role hierarchy as the existing workspaces.
 | Choose the speed-test provider (Cloudflare or the Owner's LibreSpeed server) | No | No | No | Yes, recent password confirmation |
 | See, save, remove, test, or turn on/off MQTT publishing | No | No | No | Yes; every change needs recent password confirmation |
 
-Firmware and integration checks are **observations**, but they can contact an
-external service or router; therefore they are not made automatic merely
-because they do not change configuration. The optional WireGuard helper also
-requires a separate manually granted router read permission. Being an Owner
-does not make missing helper access or unavailable evidence valid.
+The explicit firmware, AdGuard and helper-backed WireGuard checks require
+Administrator or Owner. The helper check needs its own manually granted read
+permission. It is separate from automatic WireGuard collection: the managed
+and monitor-only adoption ACLs grant six distinct `/usr/bin/wg show` commands,
+including peers, endpoints and allowed IPs, polled every five minutes with no
+opt-out. Every signed-in role can view peers and tunnel evidence. See
+[WireGuard peers](../guide/devices.md#read-a-devices-wireguard-peers).
+
+The six command grants are:
+`/usr/bin/wg show interfaces`,
+`/usr/bin/wg show all latest-handshakes`,
+`/usr/bin/wg show all transfer`,
+`/usr/bin/wg show all endpoints`,
+`/usr/bin/wg show all allowed-ips`, and
+`/usr/bin/wg show all public-key`.
+The interfaces read runs twice to check the interface list stayed stable.
+An Owner can stop collection by pausing the device's polling, which stops all
+its collection, or remove these exec grants from the router's controller ACL
+to refuse WireGuard reads specifically. Refused reads show unavailable and are
+retried at each five-minute interval; an access refresh reinstalls the grants.
+
+This branch also adds thermal-zone list/read grants to both adoption ACLs.
+Older adoptions receive these grants only through an acknowledged access
+refresh. Read-only usteer `local_info` and `remote_info` grants are separate:
+only an acknowledged refresh on a managed access point adds them. Once
+granted, status is read every 15 minutes; monitor-only devices are excluded.
+No helper, WireGuard tools or usteer package is installed by these reads.
 
 The [isolated demo](../guide/demo.md) uses a fictional Read-only account and
 refuses all checks and mutations locally. It does not grant access to a real
@@ -171,13 +199,17 @@ Step-up is required for:
 - starting, cancelling, or downloading a portable backup export;
 - uploading and previewing a restore;
 - confirming a restore;
-- resuming router writes after restore; and
+- resuming router writes after restore;
+- changing the sticky-client threshold or allowing private-LAN ntfy;
+- turning assistant access on or off;
+- starting or cancelling a controller self-update; and
 - creating or revoking an API token. A token itself never satisfies the
   confirmation; these routes refuse every token.
 
-v0.1.8 also requires this confirmation when saving or removing
-AdGuard Home connection credentials, and for every MQTT publishing change:
-saving or removing the broker and turning publishing on or off. Alert
+v0.1.8 requires this confirmation when saving or removing AdGuard Home
+connection credentials. The unreleased branch also requires it for every MQTT
+publishing change: saving or removing the broker, turning publishing on or
+off, or changing Home Assistant discovery. Alert
 rule/delivery editing is Owner-only but does not use the recent-password gate;
 do not assume all Owner endpoints have identical confirmation requirements.
 

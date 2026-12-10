@@ -26,7 +26,7 @@ and not confirmation that an existing incident recovered.
 
 ## Create a rule
 
-1. Sign in as an **Owner** and open **Insights → Alerts** in the sidebar
+1. Sign in as an **Owner** and open **Insights → Alerts**
    (direct route: `/alerts`).
 2. Choose one of the conditions below and, for a device condition, an adopted
    device. **Speed below plan** has no device: it is measured from the
@@ -42,6 +42,14 @@ All signed-in roles can read rules and incidents. Only Owners can create,
 change, or remove rules and configure notification delivery. The endpoints
 retain the controller's normal session and CSRF protections.
 
+::: info Unreleased after v0.1.8
+The conditions added after v0.1.8 are memory use, CPU use, high temperature,
+frequent roaming, client offline, speed below plan, stale WireGuard handshakes,
+port flapping, degraded port links and ghost devices. Categories and urgency
+are also new. Device-offline, WAN latency/loss rules, incidents and webhook
+delivery shipped in v0.1.6.
+:::
+
 | Condition | Category | Default urgency | Threshold | Required evidence |
 |---|---|---|---|---|
 | Device offline | Device | Critical | Not applicable | An adopted device that has answered before, has active polling, and has exceeded its effective offline timeout |
@@ -53,13 +61,22 @@ retain the controller's normal session and CSRF protections.
 | WireGuard handshake older than threshold | Device | Warning | Not applicable: each peer's stale threshold is set on the peer, on the device's [WireGuard tab](./devices.md#read-a-devices-wireguard-peers); a peer without one is never counted. Sustained time at least 5 minutes | A current polled WireGuard read of the selected device. Every read across the sustained time must find at least one thresholded peer whose latest handshake is older than its threshold, or that has never handshaken (not necessarily the same peer). An unavailable, missing or out-of-date read, or paused polling, awaits evidence. A handshake age is not proof the tunnel is down: an idle peer stops handshaking. While at least one such rule is enabled for the device, a thresholded peer crossing its threshold either way is also written to the event log; with no enabled rule nothing is judged or written |
 | Frequent roaming | Wi-Fi | Warning | More than the configured whole number of roams to or from the access point in an hour | The last hour of every Wi-Fi router's log, read without a break and freshly, with no association history removed by retention inside it, from an access point that logs Wi-Fi associations |
 | Speed below plan | Internet | Warning | Below the configured whole percentage of the [internet plan](./dashboard.md#set-the-internet-plan) | The latest completed Cloudflare speed test someone ran by hand, which must have finished within the last 24 hours and run under the plan still in force. A test against your own LibreSpeed server measures the path to that server, not the internet connection, and is never used. Nothing runs tests on a schedule |
+| Port flapping | Port | Warning | More than N observed link changes in one hour; N is 2–11, so the minimum firing count is 3 | Complete, fresh port observations; changes between reads can be missed. Sustained time at least 5 minutes |
+| Degraded port link | Port | Warning | An up link below its expected speed, or more than N errors in an hour; N is 1–1,000,000,000 | Expected speed is the highest negotiated speed stored in the last seven days or the Owner's override; missing speed/counter evidence remains unknown. Sustained time at least 5 minutes |
+| Ghost device | Port | Warning | No numeric threshold | DSA only: forwarding-table MACs on a down or Owner-marked expected-empty port, confirmed after a later forwarding-table cycle. Sustained time at least 5 minutes; this is evidence of a stale or unexpected entry, not proof of an attached device |
 | Client offline | Client | Warning | Not applicable | Made only from a client's panel (below). No current sighting of the client by any adopted device, while every device that last saw it can still be read and has read again the source that saw it |
+
+Port alert settings are Owner-only on the device's Ports tab: expected speed,
+"Nothing should be connected here" (expected empty), and leaving the port out
+of ghost rules. The two ghost settings need a DSA switch. Flapping and
+degraded-link rules still cover the port. They change controller evidence
+expectations, never the switch configuration.
 
 ### Category and urgency
 
 Every rule belongs to one **category**, which follows from its condition:
-**Device**, **Internet**, **Wi-Fi**, **Client**, **Port**, or **System**. Port
-has no condition yet, so no rule is filed under it. The
+**Device**, **Internet**, **Wi-Fi**, **Client**, **Port**, or **System**. The three
+port conditions belong to Port. The
 Rules list is grouped by category, and both the Rules list and the open
 incidents can be filtered by category and by urgency (the filters are kept in
 the page address, for example `/alerts?urgency=critical`).
@@ -90,6 +107,10 @@ changes the count is the radio side (cell overlap, transmit power, 802.11r/k/v)
 rather than any one client or the router's health.
 
 ### Offline alerts for a chosen client
+
+::: info Unreleased after v0.1.8
+Opt-in Client offline rules from client panels are new after v0.1.8.
+:::
 
 No client is followed by default. An Owner opts one in from its panel: open it
 on **Clients**, and under **Offline alert** read what the rule will do, then
@@ -359,7 +380,9 @@ payload need an adapter you control.
   is rejected. Environment proxy settings cannot bypass this check.
 - The receiver sees the controller's outbound public address and the incident
   fields, including rule name, device name, condition, category, urgency,
-  value, and timestamps. Configure delivery only to a destination you trust
+  value, timestamps, and optional `detail`. Port detail includes port names and
+  client MAC addresses on a ghost port; stale WireGuard detail includes the
+  interface and first 8 characters of each peer public key. Configure delivery only to a destination you trust
   with that information.
 
 ### Payload and delivery behavior
@@ -374,18 +397,19 @@ Each request uses `Content-Type: application/json` and includes:
   "incident": {
     "id": 12,
     "rule_id": 3,
-    "rule_name": "Gateway latency",
+    "rule_name": "Unexpected device on lan3",
     "device_id": 1,
     "device_name": "Gateway",
-    "condition": "wan_latency",
-    "category": "internet",
+    "condition": "port_ghost",
+    "category": "port",
     "urgency": "warning",
     "state": "firing",
     "started_at": 1800000000,
     "resolved_at": null,
-    "value": 130,
+    "value": 1,
     "delivery_state": "pending",
-    "delivery_error": ""
+    "delivery_error": "",
+    "detail": "lan3 (link down): aa:bb:cc:dd:ee:ff"
   }
 }
 ```
@@ -430,6 +454,11 @@ Re-enabling does not replay cancelled historical notifications. In-app rule
 evaluation can resume independently of external delivery.
 
 ## Send to ntfy or Telegram
+
+::: info Unreleased after v0.1.8
+ntfy and Telegram channels, including the private-LAN ntfy permission below,
+are new after v0.1.8. Existing webhook delivery keeps its separate queue.
+:::
 
 Beside the webhook, an Owner can add up to four **channels** in
 **Alerts → Delivery**, each an [ntfy](https://ntfy.sh) topic or a Telegram chat.
@@ -482,7 +511,12 @@ notices still hold give up those notices, and their channels' cards say so.
 What each channel sends is said beside it and in its form, which names the
 server you are typing before you save: each incident's number, rule name,
 condition, urgency, category and start and recovery times, with the device
-name and measured value when the incident has them. The ntfy server's operator
+name and measured value when the incident has them. Firing ntfy and Telegram
+notices also include incident detail: port names, client MAC addresses on a
+ghost port, and the interface and first 8 characters of each stale WireGuard
+peer public key. Recovery notices omit that detail. The webhook JSON includes
+`detail` when present, including in recovery payloads; Web Push carries no
+incident detail. The ntfy server's operator
 and anyone who can read the topic can read them; for Telegram, Telegram and
 everyone in the chat can. The server URL, topic, tokens and chat ID are
 encrypted with the controller keyring, sealed to that one channel, and never
@@ -531,6 +565,10 @@ force, so a channel with a private server shows a delivery error until it is
 changed.
 
 ## Browser push notifications
+
+::: info Unreleased after v0.1.8
+Browser Web Push delivery is new after v0.1.8.
+:::
 
 An Owner can have alerts shown as **notifications in a browser**, on a desktop
 or a phone, with the browser's own Web Push. Open **Alerts → Delivery** in the

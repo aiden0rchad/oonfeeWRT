@@ -57,6 +57,10 @@ operating system. Names and vendor hints are not authentication.
 
 ### Read the inferred type
 
+::: info Unreleased after v0.1.8
+The Inferred type column and its client-panel evidence are new after v0.1.8.
+:::
+
 The **Inferred type** column is a guess at what kind of device a client is,
 and reads as one: "Likely phone, by name" or "Likely speaker, by vendor". The
 client panel's Identity section repeats it with the full evidence.
@@ -297,6 +301,10 @@ evidence answer different questions: an online device can still be unplaced.
 
 ## Pin where a node connects
 
+::: info Unreleased after v0.1.8
+Operator pins on the topology map are new after v0.1.8.
+:::
+
 A pin is an operator stating where a device or client connects, for a placement
 the routers cannot report (an unmanaged switch, a port without LLDP). It is a
 statement, not a measurement, and the controller treats it as one:
@@ -366,6 +374,10 @@ keeps drawing the old place. Review pins after recabling.
 
 ## Draw the rack
 
+::: info Unreleased after v0.1.8
+The shared rack drawing below is new after v0.1.8.
+:::
+
 **Rack** in the topology toolbar shows the site's physical rack: the devices in
 it, by slot, and the current map's links between them. The controller cannot
 detect where a device sits, so every position and height is typed in by an
@@ -427,6 +439,10 @@ rack…** asks first. Every save and removal is an audit event
 before and after. Nothing is sent to a router.
 
 ### Check cables
+
+::: info Unreleased after v0.1.8
+The rack's Check cables view is new after v0.1.8.
+:::
 
 **Check cables** above the rack drawing is off each time the rack is opened,
 for every account; the choice is not remembered. While it is off the
@@ -514,6 +530,10 @@ look at the port before moving a cable. Nothing is saved, audited or sent to a
 router.
 
 ## WireGuard tunnels
+
+::: info Unreleased after v0.1.8
+WireGuard tunnel links on the current topology map are new after v0.1.8.
+:::
 
 On the current map, each WireGuard peer of a router whose read is current is a
 tunnel, listed under **WireGuard tunnels** below the map or table. The reads are
@@ -650,3 +670,24 @@ each source answers a different question and must still be fresh.
 - [Radios and channel planning](./radios.md)
 - [Telemetry and retention](../concepts/data-retention.md)
 - [Logs and diagnostics](./logs-diagnostics.md)
+
+## Sticky clients and the signal matrix
+
+::: info Unreleased after v0.1.8
+The signal matrix and sticky-client inference, including the Owner threshold
+setting below, are new after v0.1.8.
+:::
+
+Open **Settings → Wireless** for **Signal matrix** and the **Sticky-client
+threshold**. The matrix shows each access point's current associated clients
+and its last stored signal readings within 24 hours. A missing cell means
+no report, not that the client is out of range. Stored signal averages come
+from focused polls, so unwatched periods can have gaps.
+
+An Owner can enable detection with recent password confirmation, setting RSSI
+from −95 to −50 dBm and dwell from 5 to 240 minutes; it starts off. **Clients**
+then shows inferred sticky verdicts. A flag needs consecutive weak readings
+and a candidate in the last usable same-SSID neighbour list that has not been
+ruled out as weak. A candidate need not have heard the client, so this does
+not prove it is a better AP. Gaps remain unknown. The feature reads existing
+observations and never steers or disconnects a client.

@@ -57,6 +57,11 @@ notice itself never installs, restarts, or runs these commands.
 
 ### Update from here (standalone binary, Owner only) {#update-from-here}
 
+::: info Unreleased after v0.1.8
+The Owner-operated `Update from here` standalone-binary workflow below
+is new after v0.1.8.
+:::
+
 On a standalone binary install, the Owner sees an **Update from here** group on
 **Settings → Updates**. Container and unknown installs, Admins and Viewers never
 see it. Nothing runs on a timer: an update starts only when the Owner presses
@@ -140,6 +145,30 @@ Before v0.1.8 opens your data, preserve a verified, matching
 Use a disposable data copy if evaluating first. A v0.1.5 binary cannot open
 schema 24 or 25. Changing only the executable or image tag is not a rollback.
 :::
+
+## Upgrading from v0.1.8 (unreleased)
+
+The first start of this branch applies 18 ordered migrations, **25 → 43**.
+This is one-way: a v0.1.8 binary refuses the migrated database. A backup taken
+before upgrading is the way back. Keep the untouched schema-25 database,
+matching `keyring.json`, runtime passphrase, and v0.1.8 binary or image together.
+Use a verified portable backup or a consistent filesystem copy made while the
+controller is stopped. To return, stop the new controller and restore that
+matching recovery unit; do not edit schema metadata.
+
+Speed-test retention rises from 3 to 500 finished tests. New managed and
+monitor-only adoption ACLs grant six distinct `/usr/bin/wg show` commands and
+thermal-zone list/read access. Earlier adoptions need an acknowledged
+**Refresh controller access** to receive those grants. WireGuard peers are
+polled every five minutes without a per-device opt-out; no private or preshared
+key is read. The separate usteer grant is added only by an acknowledged refresh
+on managed access points; it permits `local_info` and `remote_info` every
+15 minutes, with no steering or package installation.
+
+For backup operations behind a loopback reverse proxy, requests carrying
+`X-Forwarded-For` or `Forwarded` must also carry exactly one
+`X-Forwarded-Proto: https`. A direct loopback request without forwarding
+headers remains accepted. See [reverse-proxy TLS](./reverse-proxy.md).
 
 ## Upgrade v0.1.6 or v0.1.7 to v0.1.8 {#upgrade-v016-to-v017}
 

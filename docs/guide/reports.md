@@ -79,6 +79,10 @@ proved, throughput is unavailable even when ICMP history exists.
 
 ## Routers
 
+::: info Unreleased after v0.1.8
+The Routers report below is new after v0.1.8.
+:::
+
 Below the WAN summaries, **Routers** lists every adopted router with these
 figures, each beside its own observed / expected intervals:
 
@@ -124,6 +128,10 @@ figures beside the WAN summaries.
 
 ## Clients
 
+::: info Unreleased after v0.1.8
+The Clients report below is new after v0.1.8.
+:::
+
 **Clients** gives each client its **availability**: the share of its coverage
 it was associated to Wi-Fi. **Coverage** is the time its presence could be read
 from the routers' logs, out of the whole period (for example
@@ -166,6 +174,10 @@ a gap. One report lists at most 2,000 clients, those with association history
 first.
 
 ## Roaming
+
+::: info Unreleased after v0.1.8
+The Roaming report below is new after v0.1.8.
+:::
 
 **Roaming** counts the recorded roams in the period per access-point pair and
 lists the newest 200 one by one, each with its time, the access point and

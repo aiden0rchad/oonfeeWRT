@@ -66,10 +66,12 @@ controller to display it.
 <DocScreenshot
   src="wireless-networks" :width="1600" :height="1000"
   alt="WLAN editor with SSID, security, network, AP group, and roaming controls"
-  caption="Select Edit under Settings → Network → Wireless networks to review this WLAN form. Choose the intended network and AP group, then review security and roaming before saving desired state."
+  caption="Select Edit under Settings → Wireless → Wireless networks to review this WLAN form. Choose the intended network and AP group, then review security and roaming before saving desired state."
 />
 
-1. Open **Settings → Network** and find **Wireless networks**.
+This picture shows the earlier layout.
+
+1. Open **Settings → Wireless** and find **Wireless networks**.
 2. Choose **Add a WLAN**, or select **Edit** for the WLAN you intend to change.
 3. Enter the SSID exactly as clients should see it.
 4. Select a security mode supported by every target AP/client combination.
@@ -121,6 +123,10 @@ and ownership rules. After a controller restore, review neighbour intent before
 entering `RESUME ROUTER WRITES`.
 
 ### Steering status (usteer)
+
+::: info Unreleased after v0.1.8
+The read-only usteer status view below is new after v0.1.8.
+:::
 
 If you installed and configured usteer on your access points yourself,
 **Wireless > Steering (usteer)** shows what it reports for each managed access
@@ -250,3 +256,17 @@ credentials.
 - [Networks, VLANs, and DHCP](./networks.md)
 - [Clients and topology](./clients-topology.md)
 - [Safety and ownership model](../concepts/safety.md)
+
+## Read observed roaming support
+
+::: info Unreleased after v0.1.8
+The per-SSID desired, read-back and runtime roaming-status view below is
+new after v0.1.8.
+:::
+
+**Settings → Wireless → Roaming status** separates desired 802.11r/k/v
+settings, configuration read back from the access point, and observed runtime
+support per SSID. Drift compares desired with read-back state. Unknown means
+there was not enough evidence, not that a feature is off. Expand an SSID to
+inspect its radios and missing comparisons. This status view does not enable
+roaming, push configuration or prove that a client can roam successfully.

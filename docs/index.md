@@ -52,6 +52,11 @@ in a fresh Preview before an explicitly authorized Apply.
 :::
 
 ::: info Schema-safe upgrades
+This development branch is **unreleased after v0.1.8** and uses **schema 43**.
+The first start migrates schema 25 → 43; v0.1.8 cannot open it afterwards.
+Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
+and v0.1.8 binary/image before upgrading.
+
 v0.1.8 retains **schema 25** from v0.1.6 and v0.1.7, with no new migration
 between those versions. Older v0.1.5 data still migrates **23 → 24 → 25**. Preserve the matching
 pre-upgrade database, keyring, runtime passphrase, and old binary/image before

@@ -9,8 +9,8 @@ adoption never equals applying network configuration.
 ## The device lifecycle
 
 ::: info Device views
-The illustrated **Cards** and **List** views, and the fleet summary above the
-list, were replaced by one table. Adoption, management-mode fences, and
+On the unreleased branch after v0.1.8, the illustrated **Cards** and **List**
+views, and the fleet summary above the list, were replaced by one table. Adoption, management-mode fences, and
 configuration approval are unchanged.
 :::
 
@@ -251,6 +251,10 @@ The detail view can include:
 
 ### Read a switch's ports
 
+::: info Unreleased after v0.1.8
+The device Ports tab described below is new after v0.1.8.
+:::
+
 A device with a switch function has a **Ports** tab; one without has none.
 It draws each port as a box, in name order (WAN first), with the caption
 "Schematic: order by name, not physical position". A filled box has a link,
@@ -277,6 +281,11 @@ older list shows the ports as unknown with the reason, and the fix is the
 acknowledged ACL refresh below.
 
 ### Read a device's WireGuard peers
+
+::: info Unreleased after v0.1.8
+Automatic WireGuard peer collection and per-peer stale thresholds below are
+new after v0.1.8. The separate helper-backed check already existed.
+:::
 
 The **WireGuard** tab of a device shows its peers as the polls last read them,
 about every 5 minutes, through stock rpcd: `/usr/bin/wg show interfaces`,
@@ -457,3 +466,36 @@ from the controller.
 - [Safety and ownership model](../concepts/safety.md)
 - [Requirements and compatibility](../reference/requirements.md)
 - [Clients and topology](./clients-topology.md)
+
+## CPU use and temperature
+
+::: info Unreleased after v0.1.8
+CPU busy-time readings from `/proc/stat` and thermal-zone temperature readings
+are new after v0.1.8.
+:::
+
+Open a device's overview for its current CPU and temperature readings. CPU use
+is busy time between two comparable `/proc/stat` reads, with per-core values
+where available. The first poll, restart or gap can show a settling state.
+Temperature is the hottest valid kernel thermal zone in degrees Celsius.
+The adoption ACL must allow the thermal reads; older devices need an
+acknowledged access refresh. Missing or refused readings stay unknown.
+These observations do not change CPU settings, fans or thermal limits.
+
+## Wi-Fi quality and clients per band
+
+::: info Unreleased after v0.1.8
+The per-access-point Wi-Fi quality score and per-band client counts below
+are new after v0.1.8.
+:::
+
+On an access point's overview, **Clients by band** groups the latest radio
+client counts by band; an unknown band remains unknown. **Wi-Fi quality**
+also appears in the Dashboard access-point table, out of 100. It uses stored
+five-minute buckets: 50% client experience, 25% utilization headroom and 25%
+retry headroom. An access point takes its lowest measured radio score;
+missing required inputs leave it unknown, without redistributing weights.
+The inputs are recorded while a screen focuses the access point; the view
+shows the observation time and client coverage. This is a Wi-Fi measurement,
+not an overall device-health score or proof of Internet service. Viewing the
+score does not apply configuration or repair the network.

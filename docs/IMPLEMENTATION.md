@@ -1,5 +1,7 @@
 # oonfeeWRT — Implementation Specification
 
+> The unreleased branch includes opt-in ntfy, Telegram and browser Web Push delivery.
+
 > **v0.1.6 supersession (2026-09-12):** Dated contracts and proof below
 > remain historical evidence. v0.1.6 uses schema 25; historical
 > v0.1.5/schema-23 artifacts remain unchanged. The current
@@ -8,7 +10,7 @@
 > editable topology, firmware metadata, and read-only integrations. A manually
 > installed on-demand rpcd helper is the narrow exception to old blanket
 > no-device-code wording; ordinary adoption stays agent-free. Firmware
-> execution, SNMP, Web Push, Telegram-specific delivery, localization, and VM
+> execution, SNMP, localization, and VM
 > nesting are not completed features. No new screenshot or demo is hardware
 > validation of an optional operation. The helper remains experimental source;
 > SDK builds and real-router helper tests are still required.

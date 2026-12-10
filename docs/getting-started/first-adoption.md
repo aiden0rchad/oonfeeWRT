@@ -41,13 +41,15 @@ The administrator password and optional SSH private key exist only for this requ
 
 ## 1. Open the adoption screen
 
-Sign in and select **Adopt a device** in the left navigation.
+Sign in and open **Devices** and select **Adopt a device**.
 
 <DocScreenshot
   src="adoption-overview" :width="1600" :height="1000"
   alt="Adopt a device workspace with the connection and device-use steps"
   caption="The adoption page separates connecting, choosing how to use the device, and reviewing controller access. Opening this form does not adopt or configure a router."
 />
+
+This picture shows the earlier layout.
 
 The page always provides add-by-address. Its discovery scan is only a convenience:
 
@@ -172,6 +174,8 @@ separate access notice.
   caption="The concise access explanation and consent checkbox are grouped together. Open View access details before accepting; leaving the checkbox unchecked keeps Adopt unavailable."
 />
 
+This picture shows the earlier layout.
+
 Read the access plan before proceeding. For a Managed device, the scoped ACL grants:
 
 - supported inventory, topology, radio/scan, OpenWrt log, and fixed-target `1.1.1.1` ICMP observations;
@@ -240,7 +244,7 @@ When you are ready:
 This section applies only to managed devices. A monitor-only device is omitted
 from the Preview target set and its configuration controls remain unavailable.
 
-1. Open **Settings → Network**.
+1. Open **Settings → Networks**, **Wireless**, or **Access point groups**, as appropriate.
 2. Create or edit only the intended network, AP group, or WLAN.
 3. Save. This changes controller desired state only.
 4. Select **Preview changes**.

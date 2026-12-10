@@ -50,6 +50,11 @@ Apply outcome and current router state, re-probe the device, and review a fresh
 Preview for distinct radio targets before separately authorizing Apply. Do not
 clear ownership, edit the database, or re-adopt as recovery.
 
+This development branch is **unreleased after v0.1.8** and uses **schema 43**.
+The first start migrates schema 25 → 43; v0.1.8 cannot open it afterwards.
+Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
+and v0.1.8 binary/image before upgrading.
+
 v0.1.8 keeps database **schema 25**. Upgrades from v0.1.6 or v0.1.7 add no
 migration, router permission, package action, or automatic Apply. Older v0.1.5
 data still follows **23 → 24 → 25**. The v0.1.7 Precision interface and its
@@ -259,6 +264,11 @@ persistence, upgrades, and rollback, follow the
 <span id="upgrade-from-v016-or-earlier"></span>
 
 ### Upgrade to v0.1.8
+
+This development branch is **unreleased after v0.1.8** and uses **schema 43**.
+The first start migrates schema 25 → 43; v0.1.8 cannot open it afterwards.
+Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
+and v0.1.8 binary/image before upgrading.
 
 v0.1.6, v0.1.7, and v0.1.8 use **schema 25**. Upgrading from v0.1.6 or
 v0.1.7 adds no schema migration. Preserve a verified backup and matching
@@ -470,9 +480,13 @@ passphrases.
   download, image-byte verification, staging, flashing, or firmware recovery
   engine is provided. The optional helper is manually built experimental
   source, not an SDK- or hardware-validated release package.
-- AdGuard Home and WireGuard integration reads are on demand. This release
-  does not provision those services, add SNMP monitoring, deliver Web Push or
-  Telegram-specific messages, identify VMs, or host a public demo.
+- WireGuard peers are polled every five minutes through the adoption ACL,
+  including monitor-only devices. Pause device polling to stop all reads,
+  or remove the six WireGuard exec grants in the router ACL to refuse those reads
+  (see [permissions](docs/concepts/permissions.md)). AdGuard Home checks are explicit; its optional
+  aggregate history schedule is off by default. ntfy, Telegram and Web Push
+  delivery require Owner setup. The controller does not provision AdGuard or
+  WireGuard, add SNMP monitoring, identify VMs, or host a public demo.
 
 Detailed hardware evidence and known gaps are in the
 [fresh-start validation record](docs/FRESH-START-VALIDATION.md) and

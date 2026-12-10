@@ -5,7 +5,7 @@
 > runs only on demand; it adds no daemon or listener and carries no new hardware
 > budget proof merely because its source tests pass. Ordinary adoption remains
 > agent-free. Reports/Statistics reuse stored observations; topology layout is
-> browser-local. See [current capabilities](reference/capabilities.md) before
+> shared controller state, saved by Operator and above. See [current capabilities](reference/capabilities.md) before
 > interpreting a historical prohibition or proposed package as current scope.
 
 The wrapper promise is worthless if the wrapper degrades the router. A management
@@ -100,7 +100,8 @@ data via a spawned `iw`.
   `iwinfo`, `network.device`, `system.info`, `luci-rpc.getHostHints` cost no
   process spawn.
 - Use `file.exec` only for data with no ubus equivalent (LLDP neighbours,
-  `ethtool -S`), and at the slow-loop interval, never the fast one. Channel
+  `ethtool -S`), and normally at the 15-minute slow-loop interval. Switch-port and
+  WireGuard reads are five-minute exceptions described below. Channel
   survey is *not* one of these — `iwinfo.survey` is native ubus.
 - **Measured, class A — and this is the single biggest win available.** The six
   `iwinfo` calls are ~92 % of a focused poll: seven non-wifi calls total 15.8 ms,
@@ -207,6 +208,10 @@ What each screen actually costs on class C. Use this to decide what ships.
 | Per-client RSSI / rate / retries | 0 | native `iwinfo.assoclist`; cheap `hostapd.get_clients` enrichment | low; focused-rate only; no station-dump spawn/grant | **on (focused)** |
 | Interface throughput | 0 | `network.device` counters | negligible | **on** |
 | Effective WAN identity | 0 | `/sbin/ip -4 route show table all` + `network.interface.dump` | one bounded process spawn plus one native call on the 15-minute network/topology cycle; no extra fast poll | **on** |
+| Switch ports | 0 | DSA native `getNetworkDevices` (shared when already in the batch); swconfig `dev <switch> show` per switch | five-minute cadence; swconfig forks a process per known switch; discovery also uses `swconfig list` and `getBoardJSON`; no physical class-C timing established here | on when capability is present |
+| CPU use | 0 | `file.read /proc/stat` bracketed by boot-ID reads in the full poll | no command spawn; delta needs two comparable polls; see Phase 26 mock figures below | on when readable |
+| Temperature | 0 | Thermal-zone file list and reads in the batch | each full poll reads temp per zone; rediscovery reads list/type; see Phase 32 mock figures below | on when readable |
+| WireGuard peers | 0 | Up to seven `wg show` executions in the batch every five minutes | six distinct commands, with interfaces repeated; see Phase 33/34/41 mock figures below, not hardware timings | on for every adopted device, no opt-out |
 | Compatibility report export | 0 | server projection of an already successful Inspect result | **zero additional router requests**; no controller persistence or upload | manual only |
 | WiFi config read/write | 0 | `uci` | negligible | **on** |
 | Firewall / VLAN / DHCP config | 0 | `uci` | negligible | **on** |
@@ -223,6 +228,17 @@ What each screen actually costs on class C. Use this to decide what ships.
 | Firewall event enrichment | 0 | nftables rate-limited log lines when configured | scales with rule hit rate; no nflog pipeline in Phase 4 | opt-in |
 | RF scan | 0 | native `iwinfo.scan`, explicit acknowledged request | disrupts clients on that radio; 45s timeout; never scheduled | manual only |
 | **Flows / DPI / app identification** | 2 | `netifyd`, `ntopng` | **out of budget** | **unavailable on class C** |
+
+### Phase 28a: switch-port collection
+
+Switch ports and WireGuard are explicit five-minute exceptions to the
+15-minute `file.exec` rule. For swconfig, each known switch gets
+`/sbin/swconfig dev <switch> show` every five minutes. Rediscovery also runs
+`/sbin/swconfig list` and reads `luci-rpc.getBoardJSON`. For DSA,
+`luci-rpc.getNetworkDevices` is shared with a poll already asking for it;
+otherwise the port read is added at the five-minute cadence. These are reads,
+with no port or VLAN writes. No swconfig-board timing was measured for this
+documentation change; the mock measurements below do not establish that cost.
 
 ### 5.1 Phase-4 controller bounds
 

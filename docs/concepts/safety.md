@@ -21,6 +21,10 @@ mutation. A device appearing in the UI is never permission to change it.
 | Diagnostics bundle | No live router calls | No | Packages bounded, redacted stored controller evidence |
 | Portable backup/restore preview | No | No | Reads, authenticates, and stages controller data |
 | Controller-host speed test | No router API/SSH call | No | Sends about 15 MiB through the normal WAN path to the provider named in the disclosure (Cloudflare unless the Owner chose a LibreSpeed server); may saturate it for up to 30 seconds |
+| WireGuard peers collection | Six distinct read-only `/usr/bin/wg show` commands via `file.exec`, up to seven executions because `show interfaces` brackets the read, inside the normal poll every five minutes on every adopted device, monitor-only included | No | Reads public keys, endpoints, allowed IPs, handshake times and byte counters; no private or preshared key; visible to all signed-in roles; no opt-out |
+| CPU collection | `file.read` of `/proc/stat` with boot-ID reads in the full poll | No | Computes busy time between comparable readings; missing evidence stays unknown |
+| Temperature collection | Thermal-zone `file.list` and `file.read` in the poll | No | Reads each zone's temperature and reports the hottest valid zone; no sensor configuration |
+| usteer collection | Read-only `local_info` and `remote_info`, every 15 minutes after the acknowledged grant on managed access points | No | Reads node status only; no steering, package install or monitor-only reads |
 | Switch ports collection | Read-only ubus calls inside the normal poll (`luci-rpc getNetworkDevices` and `getBoardJSON`, `network.device status`) and, on a swconfig switch, `file.exec` of `/sbin/swconfig list` and `/sbin/swconfig dev <switch> show` every five minutes, all already in the shipped ACLs | No | Shows each port's link state as up, no link, disabled or unknown; never changes a port, VLAN or switch setting |
 | Correct a switch's port order | No | No | Administrator or Owner changes a controller setting only (the drawing's order), with an audit entry naming the order before and after; the router is not contacted |
 | Effective-WAN/topology collection | Read-only ubus and bounded `file.exec` calls | No | Observes the route table and logical interfaces; does not change routes, metrics, PPPoE, firewall, or failover |
@@ -34,17 +38,17 @@ mutation. A device appearing in the UI is never permission to change it.
 
 <span id="optional-actions-retained-in-v0-1-7"></span>
 
-### Optional actions retained in v0.1.8
+### Explicit actions and integration boundaries
 
-These actions were introduced in v0.1.6 and are retained in v0.1.8.
-The Precision navigation and compact presentation do not relax their gates.
+This table describes the unreleased branch after v0.1.8. The navigation
+changes do not relax action permissions.
 Opening Settings → Firmware or Settings → Integrations loads stored state;
 it does not perform an external catalogue or service check.
 
 | Action | Contact or change boundary |
 |---|---|
 | Statistics, Reports, CSV export, inventory filters | Reads stored observations; CSV is downloaded in the browser, not uploaded |
-| Topology arrangement/reset | Changes account-scoped browser coordinates only; never creates a link or edits controller/router state |
+| Topology arrangement/reset | Operator or above changes the shared arrangement in controller state for all accounts; never creates a router link |
 | Create an alert rule | Owner changes controller state; evaluation uses existing evidence, not extra router probes or automatic remediation |
 | Enable webhook delivery | Explicitly authorizes bounded outbound notification requests to the configured destination; this is external data disclosure, not router configuration |
 | Check firmware catalogue | Administrator/Owner explicitly contacts the official OpenWrt service using stored target/release information; no router call, image download, or flash |
@@ -52,7 +56,7 @@ it does not perform an external catalogue or service check.
 | Check AdGuard | Administrator/Owner explicitly reads aggregate service observations; no DNS configuration change or client query-log collection |
 | Choose the speed-test provider | Reauthenticated Owner; Cloudflare by default. A LibreSpeed server must be the Owner's own, at a validated http(s) address. Saving contacts no provider and runs no test; it is audited with the previous and new choice. Every run still needs its own confirmation, and its disclosure names the provider and endpoint first. No router contact |
 | Turn AdGuard Home history on, off or change its interval | Reauthenticated Owner; off by default. While on, the controller reads AdGuard Home's statistics with the saved connection on that schedule and stores only hourly totals of DNS queries and of queries blocked by filtering rules; never domains or clients. No router contact |
-| Check WireGuard | Administrator/Owner requests narrow helper-backed peer/counter reads; missing access stays unavailable, with no automatic install or permission grant |
+| Check WireGuard | Separate from automatic peers collection above: Administrator/Owner requests narrow helper-backed peer/counter reads; missing access stays unavailable, with no automatic install or permission grant |
 | Save the MQTT broker or turn publishing on | Reauthenticated Owner; while on, router state, internet state and alert transitions are sent to the owner's broker by number, never with client identities, router names, addresses or rule names. Publish only: nothing is subscribed, and no router is contacted. Every change cuts the old connection before it is answered |
 | Turn Home Assistant discovery on, off or change its prefix | Reauthenticated Owner; off by default even while publishing is on. Sends retained descriptions of the topics above under the discovery prefix, keyed by a random controller identifier, router numbers and a random per-adoption token; no name or address. Publish only, no router contact |
 | Build/run isolated demo | Synthetic local fixtures only; no real API/live channel, controller database, external checks, or router contact |
