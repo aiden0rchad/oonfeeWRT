@@ -734,10 +734,17 @@ func (db *DB) FinishRadioScan(ctx context.Context, scanID int64, status model.Ra
 		return err
 	}
 	for _, bss := range observations {
+		var above any // NULL when the scan did not say which side
+		if bss.SecondaryAbove != nil {
+			above = 0
+			if *bss.SecondaryAbove {
+				above = 1
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO radio_scan_bss (scan_id,bssid,ssid,mhz,channel,signal,width)
-VALUES (?,?,?,?,?,?,?)`, scanID, bss.BSSID, bss.SSID, bss.MHz,
-			bss.Channel, bss.Signal, bss.Width); err != nil {
+INSERT INTO radio_scan_bss (scan_id,bssid,ssid,mhz,channel,signal,width,secondary_above)
+VALUES (?,?,?,?,?,?,?,?)`, scanID, bss.BSSID, bss.SSID, bss.MHz,
+			bss.Channel, bss.Signal, bss.Width, above); err != nil {
 			return fmt.Errorf("store: record radio scan BSS: %w", err)
 		}
 	}
@@ -770,7 +777,7 @@ SELECT id,device_id,radio_key,started_at,finished_at,status,detail_json
 	}
 	scan.Detail = json.RawMessage(detail)
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT scan_id,bssid,ssid,mhz,channel,signal,width
+SELECT scan_id,bssid,ssid,mhz,channel,signal,width,secondary_above
   FROM radio_scan_bss WHERE scan_id=? ORDER BY signal DESC,bssid,mhz`, id)
 	if err != nil {
 		return scan, nil, err
@@ -779,9 +786,9 @@ SELECT scan_id,bssid,ssid,mhz,channel,signal,width
 	observations := []model.RadioScanBSS{}
 	for rows.Next() {
 		var bss model.RadioScanBSS
-		var signal, width sql.NullInt64
+		var signal, width, above sql.NullInt64
 		if err := rows.Scan(&bss.ScanID, &bss.BSSID, &bss.SSID, &bss.MHz,
-			&bss.Channel, &signal, &width); err != nil {
+			&bss.Channel, &signal, &width, &above); err != nil {
 			return scan, nil, err
 		}
 		if signal.Valid {
@@ -791,6 +798,10 @@ SELECT scan_id,bssid,ssid,mhz,channel,signal,width
 		if width.Valid {
 			v := int(width.Int64)
 			bss.Width = &v
+		}
+		if above.Valid {
+			v := above.Int64 != 0
+			bss.SecondaryAbove = &v
 		}
 		observations = append(observations, bss)
 	}

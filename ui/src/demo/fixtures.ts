@@ -934,7 +934,7 @@ const baseDashboard: Dashboard = {
   // wireless total is not a fleet total.
   wireless_clients_complete: false, wireless_clients_unknown_on: [devices[GALLERY - 1].name, devices[2].name].sort(),
   known_devices: clients.length, active_devices: clients.filter((client) => client.online).length,
-  upstream_devices: 0, unscoped_devices: 0, gateway_uplinks: [{ device_id: 1, name: devices[0].name, state: 'up' }],
+  upstream_devices: 0, unscoped_devices: 0, scoped_counts_known: true, gateway_uplinks: [{ device_id: 1, name: devices[0].name, state: 'up' }],
   focused_devices: 0, quiesced_devices: 0, series_count: devices.reduce((sum, device) => sum + Object.values(catalog(device.id).series).reduce((n, keys) => n + keys.length, 0), 0),
   recent_events: events.filter((event) => event.Category !== 'audit').slice(0, 6), recent_alert_events: events.filter((event) => event.Severity === 'warning'),
   wan: { target: '203.0.113.1', probe: 'icmp', freshness: 'fresh', as_of: demoNow,

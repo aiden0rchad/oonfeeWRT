@@ -229,9 +229,77 @@ func TestOccupiedSpanFollowsTheBandsChannelisation(t *testing.T) {
 		{"2.4 GHz never wider than 40", 2437, w(80), 2417, 2457, true},
 		{"narrower than 20 is 20", 5180, w(10), 5170, 5190, false},
 	} {
-		got := OccupiedSpan(tc.mhz, tc.width)
+		got := OccupiedSpan(tc.mhz, tc.width, nil)
 		if got.FromMHz != tc.from || got.ToMHz != tc.to || got.PlacementEstimated != tc.estimated || got.WidthKnown != (tc.width != nil) {
 			t.Errorf("%s: span = %+v, want %d–%d estimated=%v", tc.name, got, tc.from, tc.to, tc.estimated)
+		}
+	}
+}
+
+func TestOccupiedSpanPlacesA24GHz40MHzNetworkOnItsReportedSide(t *testing.T) {
+	w := func(v int) *int { return &v }
+	for _, tc := range []struct {
+		name     string
+		mhz      int
+		width    *int
+		above    *bool
+		from, to int
+		wantEst  bool
+	}{
+		{"above", 2412, w(40), ptr(true), 2402, 2442, false},
+		{"below", 2462, w(40), ptr(false), 2432, 2472, false},
+		{"a reported 80 is held to 40 and still placed", 2437, w(80), ptr(true), 2427, 2467, false},
+		{"5 GHz ignores a side", 5180, w(80), ptr(true), 5170, 5250, false},
+		{"20 MHz ignores a side", 2437, w(20), ptr(true), 2427, 2447, false},
+	} {
+		got := OccupiedSpan(tc.mhz, tc.width, tc.above)
+		if got.FromMHz != tc.from || got.ToMHz != tc.to || got.PlacementEstimated != tc.wantEst {
+			t.Errorf("%s: span = %+v, want %d–%d estimated=%v", tc.name, got, tc.from, tc.to, tc.wantEst)
+		}
+	}
+}
+
+func TestDecodeScanKeepsTheHT40SecondarySideOnlyForA40MHzNetwork(t *testing.T) {
+	rows, err := DecodeScan([]byte(`{"results":[
+{"bssid":"02:00:00:00:00:01","mhz":2412,"channel":1,"ht_operation":{"secondary_channel_offset":"above"}},
+{"bssid":"02:00:00:00:00:02","mhz":2462,"channel":11,"ht_operation":{"secondary_channel_offset":"below"}},
+{"bssid":"02:00:00:00:00:03","mhz":2437,"channel":6,"ht_operation":{"secondary_channel_offset":"no secondary"}},
+{"bssid":"02:00:00:00:00:04","mhz":2442,"channel":7}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int]string{1: "above", 11: "below", 6: "nil", 7: "nil"}
+	for _, row := range rows {
+		got := "nil"
+		if row.SecondaryAbove != nil {
+			got = map[bool]string{true: "above", false: "below"}[*row.SecondaryAbove]
+		}
+		if got != want[row.Channel] {
+			t.Errorf("channel %d side = %s, want %s", row.Channel, got, want[row.Channel])
+		}
+	}
+}
+
+func TestHT40SecondarySideDeterminesOverlapAndSuggestion(t *testing.T) {
+	rows, err := DecodeScan([]byte(`{"results":[
+{"bssid":"02:00:00:00:00:01","mhz":2412,"channel":1,"signal":-50,"ht_operation":{"secondary_channel_offset":"above"}},
+{"bssid":"02:00:00:00:00:02","mhz":2462,"channel":11,"signal":-50,"ht_operation":{"secondary_channel_offset":"below"}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if got := overlapOf(2437, row); got != 0.75 {
+			t.Errorf("channel %d overlap with channel 6 = %v, want 0.75", row.Channel, got)
+		}
+	}
+	got := ScoreChannels([]Frequency{{MHz: 2412, Channel: 1}, {MHz: 2437, Channel: 6}, {MHz: 2462, Channel: 11}}, rows)
+	for _, suggestion := range got {
+		want := 50.0
+		if suggestion.Channel == 6 {
+			want = 40
+		}
+		if suggestion.Score != want {
+			t.Errorf("channel %d score = %v, want %v", suggestion.Channel, suggestion.Score, want)
 		}
 	}
 }

@@ -96,5 +96,8 @@ func verifyCurrentSchema(ctx context.Context, q schemaInspector) error {
 	if err := verifySchemaV42(ctx, q); err != nil {
 		return err
 	}
-	return verifySchemaV43(ctx, q)
+	if err := verifySchemaV43(ctx, q); err != nil {
+		return err
+	}
+	return verifySchemaV44(ctx, q)
 }

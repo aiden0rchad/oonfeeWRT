@@ -42,6 +42,7 @@ const dashboard = {
   active_devices: 3,
   upstream_devices: 0,
   unscoped_devices: 0,
+  scoped_counts_known: true,
   gateway_uplinks: [{ device_id: 1, name: 'Gateway', state: 'up' }],
   focused_devices: 0,
   quiesced_devices: 0,

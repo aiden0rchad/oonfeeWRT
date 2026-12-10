@@ -17,6 +17,7 @@ type Suggestion struct {
 const (
 	SuggestionBasis = "scan-v2: RSSI-weighted overlap of each neighbour's occupied span with the candidate's 20 MHz; " +
 		"a reported bonded width on 5 or 6 GHz is placed in the one standard channel block that holds its primary; " +
+		"a 2.4 GHz 40 MHz network is placed on the side of its primary that its secondary channel reports; " +
 		"an unknown width is conservatively 40 MHz centred on the primary; higher is better"
 	CongestionBasis = "scan-v2 congestion = 100 − the scan-v2 score: the same RSSI-weighted overlap of the networks one scan saw; " +
 		"0 means no weighted overlap (none seen, or too weak to count); it is not airtime and not a percentage"
@@ -37,10 +38,12 @@ const (
 // width on 5 or 6 GHz is placed in the standard block that holds the primary
 // as one of its 20 MHz channels, when exactly one does. Otherwise the span is
 // centred on the primary and PlacementEstimated is set: an unknown width
-// (assumed 40 MHz), a 2.4 GHz 40 MHz network (the scan does not say which
-// side its secondary is on), a 6 GHz 320 MHz network whose primary lies in
+// (assumed 40 MHz), a 2.4 GHz 40 MHz network whose secondary side was not
+// recorded (an older scan), a 6 GHz 320 MHz network whose primary lies in
 // both 320 MHz channelisations, a width no standard block allows on that
-// primary, and a primary off the 20 MHz channel grid.
+// primary, and a primary off the 20 MHz channel grid. A 2.4 GHz 40 MHz network
+// that reports its secondary side is placed exactly: primary-10 to primary+30
+// above, primary-30 to primary+10 below.
 type Span struct {
 	FromMHz            int  `json:"span_from_mhz"`
 	ToMHz              int  `json:"span_to_mhz"`
@@ -81,8 +84,9 @@ var bondedBlocks = func() map[string][]channelBlock {
 }()
 
 // OccupiedSpan places one observation. A width below 20 MHz is drawn and
-// scored as 20; 2.4 GHz is never wider than 40.
-func OccupiedSpan(mhz int, width *int) Span {
+// scored as 20; 2.4 GHz is never wider than 40. secondaryAbove is the side of
+// a 40 MHz network's second 20 MHz, nil when unknown.
+func OccupiedSpan(mhz int, width *int, secondaryAbove *bool) Span {
 	if width == nil {
 		return Span{FromMHz: mhz - unknownObservedWidthMHz/2, ToMHz: mhz + unknownObservedWidthMHz/2,
 			WidthMHz: unknownObservedWidthMHz, PlacementEstimated: true}
@@ -102,6 +106,14 @@ func OccupiedSpan(mhz int, width *int) Span {
 			span.FromMHz, span.ToMHz = block.from, block.from+block.width
 			found++
 		}
+	}
+	if band == "2g" && span.WidthMHz == 40 && secondaryAbove != nil {
+		// 2.4 GHz has no fixed 40 MHz blocks; the side fixes the span.
+		span.FromMHz, span.ToMHz = mhz-30, mhz+10
+		if *secondaryAbove {
+			span.FromMHz, span.ToMHz = mhz-10, mhz+30
+		}
+		return span
 	}
 	if found != 1 {
 		span.FromMHz, span.ToMHz = mhz-span.WidthMHz/2, mhz+span.WidthMHz/2
@@ -200,7 +212,7 @@ func AnalyseChannels(frequencies []Frequency, known bool, observations []ScanBSS
 			if bss.Width == nil {
 				row.UnknownWidth++
 			} else {
-				widths[OccupiedSpan(bss.MHz, bss.Width).WidthMHz]++
+				widths[OccupiedSpan(bss.MHz, bss.Width, bss.SecondaryAbove).WidthMHz]++
 			}
 		}
 		for mhz, count := range widths {
@@ -266,7 +278,7 @@ func penaltyOf(candidateMHz int, observations []ScanBSS) float64 {
 // overlapOf is the share of the candidate's 20 MHz that the observation's span
 // covers, 0..1.
 func overlapOf(candidateMHz int, observed ScanBSS) float64 {
-	span := OccupiedSpan(observed.MHz, observed.Width)
+	span := OccupiedSpan(observed.MHz, observed.Width, observed.SecondaryAbove)
 	low, high := max(candidateMHz-candidateWidthMHz/2, span.FromMHz), min(candidateMHz+candidateWidthMHz/2, span.ToMHz)
 	if high <= low {
 		return 0

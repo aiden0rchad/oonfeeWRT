@@ -387,6 +387,13 @@ describe('dashboard fleet summary', () => {
     expect(fleet.textContent).not.toMatch(/\d+(\.\d+)? clients?|NaN/)
   })
 
+  it('prints a client count the controller could not read as unknown, not as "No clients connected"', () => {
+    show({ data: dashboard({ active_devices: 0, known_devices: 0, scoped_counts_known: false }) })
+    const fleet = section('Fleet summary')
+    expect(within(fleet).getByRole('button', { name: 'Unknown: the controller did not report a client count' })).toBeTruthy()
+    expect(fleet.textContent).not.toMatch(/No clients connected/)
+  })
+
   it('labels the client count as the LAN count and names what it leaves out, saying nothing when it leaves nothing out', () => {
     const entry = () => within(section('Fleet summary')).getByRole('link', { name: '9 clients' }).closest('li') as HTMLElement
     const view = show({ data: dashboard({ active_devices: 9, upstream_devices: 3, unscoped_devices: 2 }) })

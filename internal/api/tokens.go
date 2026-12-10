@@ -79,8 +79,8 @@ const (
 // or expired, or whose account changed, after the request was admitted.
 var ErrTokenNotCurrent = errors.New("the API token was revoked or expired")
 
-func writeTokenTransportRequired(w http.ResponseWriter) {
-	writeCodedErr(w, http.StatusUpgradeRequired, "secure_transport_required",
+func writeTokenTransportRequired(w http.ResponseWriter, surface tokenSurface) {
+	writeTokenRefusal(w, surface, http.StatusUpgradeRequired, "secure_transport_required",
 		"API tokens require TLS, a trusted HTTPS proxy, or a direct loopback connection")
 }
 
@@ -144,9 +144,9 @@ func writeTokenRefused(w http.ResponseWriter) {
 		"this route needs a signed-in browser session; API tokens are not accepted")
 }
 
-func writeTokenInvalid(w http.ResponseWriter) {
+func writeTokenInvalid(w http.ResponseWriter, surface tokenSurface) {
 	w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-	writeCodedErr(w, http.StatusUnauthorized, "invalid_token",
+	writeTokenRefusal(w, surface, http.StatusUnauthorized, "invalid_token",
 		"API token is unknown, revoked or expired")
 }
 
@@ -177,13 +177,32 @@ const (
 	surfaceMCP
 )
 
+// writeTokenRefusal writes a refusal made by the token layer. The REST API
+// gets its usual {"code","error"} body; /mcp gets a JSON-RPC error with a null
+// id (the request has not been read yet), so an assistant client with a strict
+// JSON-RPC parser can show the message. Status codes are the same on both.
+func writeTokenRefusal(w http.ResponseWriter, surface tokenSurface, status int, code, msg string) {
+	if surface != surfaceMCP {
+		writeCodedErr(w, status, code, msg)
+		return
+	}
+	rpc := mcpErrForbidden
+	switch {
+	case status == http.StatusTooManyRequests:
+		rpc = mcpErrRateLimited
+	case status >= http.StatusInternalServerError:
+		rpc = rpcInternalError
+	}
+	writeRPCError(w, status, nil, rpc, msg, map[string]string{"code": code})
+}
+
 // serveTokenRequest authenticates one request by API token and runs next as
 // the token's principal.
 func (s *Server) serveTokenRequest(w http.ResponseWriter, r *http.Request, secret string,
 	surface tokenSurface, next http.Handler) {
 	if !s.secureTransport(r) {
 		s.auditInsecureTokenUse(r, secret)
-		writeTokenTransportRequired(w)
+		writeTokenTransportRequired(w, surface)
 		return
 	}
 	addr := clientAddr(r)
@@ -204,19 +223,19 @@ func (s *Server) serveTokenRequest(w http.ResponseWriter, r *http.Request, secre
 		// so no live token's call there is refused unrecorded.
 		if surface == surfaceREST {
 			if ok, wait := s.tokenRate.allow(knownID, now); !ok {
-				writeTokenRateLimited(w, wait)
+				writeTokenRateLimited(w, surface, wait)
 				return
 			}
 		}
 	} else if ok, wait := s.tokenFailures.allow(addr, now); !ok {
 		w.Header().Set("Retry-After", itoa(int(wait.Seconds())+1))
-		writeCodedErr(w, http.StatusTooManyRequests, "too_many_attempts",
+		writeTokenRefusal(w, surface, http.StatusTooManyRequests, "too_many_attempts",
 			"too many invalid API tokens from this address; try again shortly")
 		return
 	}
 	if !wellFormed {
 		s.tokenFailures.fail(addr, now)
-		writeTokenInvalid(w)
+		writeTokenInvalid(w, surface)
 		return
 	}
 	if !known {
@@ -227,7 +246,7 @@ func (s *Server) serveTokenRequest(w http.ResponseWriter, r *http.Request, secre
 		case s.tokenLookups <- struct{}{}:
 		default:
 			w.Header().Set("Retry-After", "1")
-			writeCodedErr(w, http.StatusTooManyRequests, "too_many_attempts",
+			writeTokenRefusal(w, surface, http.StatusTooManyRequests, "too_many_attempts",
 				"too many API token checks at once; try again shortly")
 			return
 		}
@@ -238,11 +257,11 @@ func (s *Server) serveTokenRequest(w http.ResponseWriter, r *http.Request, secre
 	}
 	if errors.Is(err, store.ErrAPITokenInvalid) {
 		s.tokenFailures.fail(addr, now)
-		writeTokenInvalid(w)
+		writeTokenInvalid(w, surface)
 		return
 	}
 	if err != nil {
-		writeCodedErr(w, http.StatusInternalServerError, "token_check_failed",
+		writeTokenRefusal(w, surface, http.StatusInternalServerError, "token_check_failed",
 			"could not check the API token")
 		return
 	}
@@ -280,13 +299,13 @@ func (s *Server) serveTokenRequest(w http.ResponseWriter, r *http.Request, secre
 	// A revocation that committed after admission has already closed sess.
 	select {
 	case <-sess.done:
-		refuse("token_revoked", writeTokenInvalid)
+		refuse("token_revoked", func(w http.ResponseWriter) { writeTokenInvalid(w, surface) })
 		return
 	default:
 	}
 	if !known && surface == surfaceREST {
 		if ok, wait := s.tokenRate.allow(sess.tokenID, sess.created); !ok {
-			writeTokenRateLimited(w, wait)
+			writeTokenRateLimited(w, surface, wait)
 			return
 		}
 	}
@@ -298,7 +317,7 @@ func (s *Server) serveTokenRequest(w http.ResponseWriter, r *http.Request, secre
 		if _, err := s.Store.MarkAPITokenFirstUse(bookCtx, sess.tokenID, sess.created,
 			addr, sess.forwardedFor); err != nil {
 			refuse("first_use_unrecorded", func(w http.ResponseWriter) {
-				writeCodedErr(w, http.StatusServiceUnavailable, "token_check_failed",
+				writeTokenRefusal(w, surface, http.StatusServiceUnavailable, "token_check_failed",
 					"could not record the API token's first use")
 			})
 			return
@@ -437,9 +456,9 @@ func (s *Server) admitToken(ctx context.Context, hash []byte, digest [sha256.Siz
 	return principal, sess, nil
 }
 
-func writeTokenRateLimited(w http.ResponseWriter, wait time.Duration) {
+func writeTokenRateLimited(w http.ResponseWriter, surface tokenSurface, wait time.Duration) {
 	w.Header().Set("Retry-After", itoa(int(math.Ceil(wait.Seconds()))))
-	writeCodedErr(w, http.StatusTooManyRequests, "rate_limited",
+	writeTokenRefusal(w, surface, http.StatusTooManyRequests, "rate_limited",
 		"too many requests with this API token; slow down")
 }
 
@@ -493,7 +512,7 @@ func IsRouterWriteRefusal(err error) bool {
 // writeRouterWriteRefusal reports a CheckRouterWrite failure.
 func writeRouterWriteRefusal(w http.ResponseWriter, err error) {
 	if errors.Is(err, ErrTokenNotCurrent) {
-		writeTokenInvalid(w)
+		writeTokenInvalid(w, surfaceREST)
 		return
 	}
 	writeCodedErr(w, http.StatusServiceUnavailable, "token_check_failed",
@@ -810,7 +829,7 @@ type createAPITokenRequest struct {
 // only its digest is stored.
 func (s *Server) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 	if !s.secureTransport(r) {
-		writeTokenTransportRequired(w)
+		writeTokenTransportRequired(w, surfaceREST)
 		return
 	}
 	var req createAPITokenRequest

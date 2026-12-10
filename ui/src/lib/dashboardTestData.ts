@@ -15,6 +15,7 @@ export const dashboard = (over: Partial<Dashboard> = {}): Dashboard => ({
   active_devices: 9,
   upstream_devices: 0,
   unscoped_devices: 0,
+  scoped_counts_known: true,
   gateway_uplinks: [],
   focused_devices: 0,
   quiesced_devices: 0,

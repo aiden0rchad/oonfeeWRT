@@ -73,6 +73,12 @@ export function validCount(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0
 }
 
+/** The client count is usable when the controller read it and it is a valid count. A payload without the flag is
+ *  taken as read: only an explicit false means the read failed. */
+export function clientCountKnown(data: Pick<Dashboard, 'active_devices'> & { scoped_counts_known?: boolean }): boolean {
+  return data.scoped_counts_known !== false && validCount(data.active_devices)
+}
+
 /** True when any state count (or the total) is invalid or the five states do
  *  not sum to the total — a distribution that must not be drawn or trusted. */
 export function deviceStateMismatch(devices: DeviceCounts): boolean {

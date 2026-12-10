@@ -298,6 +298,8 @@ describe('headline subline', () => {
     expect(latency.facts?.[2].text).toBe('internet answering')
     const noWifi = line({ data: dashboard({ wireless_clients: 0 }) })
     expect(noWifi.facts?.[1].text).toBe('9 clients')
+    const unread = line({ data: dashboard({ active_devices: 0, scoped_counts_known: false }) })
+    expect(unread.facts?.[1].text).toBe('client count unavailable')
     const empty = line({ data: dashboard({ devices: { total: 0, online: 0, offline: 0, pending: 0, paused: 0, unknown: 0 }, active_devices: 0, wireless_clients: 0 }) })
     expect(empty.facts?.map((fact) => fact.text).slice(0, 2)).toEqual(['no devices adopted yet', 'no clients connected'])
     for (const fact of [...(wifi.facts ?? []), ...(noWifi.facts ?? []), ...(empty.facts ?? [])]) {

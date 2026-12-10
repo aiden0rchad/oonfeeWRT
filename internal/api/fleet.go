@@ -1283,9 +1283,10 @@ type clientCounts struct {
 	UpstreamDevices int `json:"upstream_devices"`
 	UnscopedDevices int `json:"unscoped_devices"`
 	// ScopedKnown is false when the four counts above could not be read and
-	// are zeros standing in for unknown. The dashboard has always shown them
-	// best effort; the assistant endpoint reports them as null instead.
-	ScopedKnown bool `json:"-"`
+	// are zeros standing in for unknown. The dashboard sends it as
+	// scoped_counts_known so a failed read is not shown as "no clients
+	// connected"; the assistant endpoint reports the counts as null instead.
+	ScopedKnown bool `json:"scoped_counts_known"`
 }
 
 // countDevices counts the Devices list's statuses, and how many devices are

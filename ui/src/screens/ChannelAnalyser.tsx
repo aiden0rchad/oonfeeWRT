@@ -527,7 +527,7 @@ function widthText(row: RadioScanBSS) {
   const width = withUnit(row.span_width_mhz, 'MHz')
   if (!row.span_width_known) return `${width} assumed, not reported`
   if (!row.span_placement_estimated) return width
-  return row.mhz < 3000 ? `${width}, side not reported` : `${width}, position estimated`
+  return row.mhz < 3000 ? `${width}, side not recorded` : `${width}, position estimated`
 }
 
 function networkText(row: RadioScanBSS) {
