@@ -147,11 +147,11 @@ func (p *poller) poll(ctx context.Context, c *ubus.Client, target Target, tier T
 	p.mu.Unlock()
 	candidates := p.hostapdIfaces(ifaces)
 	listed := len(candidates) > 0 || p.everListedIfaces()
-	askedAPs := 0
+	// clientIfaces, not a bare servesClients count: it is the list buildCalls
+	// asks, so a WDS per-station netdev is neither asked nor expected to answer.
+	askedAPs := len(clientIfaces(candidates, modes))
 	for _, iface := range candidates {
-		if servesClients(modes, iface) {
-			askedAPs++
-		} else {
+		if !servesClients(modes, iface) {
 			snap.modeExcluded = true
 		}
 	}
@@ -651,12 +651,11 @@ func (p *poller) buildCalls(tier Tier, ifaces []string, modes map[string]string)
 	// Every BSS either discovery read last named, not only iwinfo's list: a new
 	// AP that iwinfo.devices omits would otherwise never be asked about, and
 	// the next polls' counts would be short of it with nothing saying so.
-	for _, iface := range p.hostapdIfaces(ifaces) {
-		// A mesh point's peers are other access points, not clients. Asking
-		// hostapd for its "clients" reports the backhaul as connected users.
-		if !servesClients(modes, iface) {
-			continue
-		}
+	//
+	// A mesh point's peers are other access points, not clients. Asking
+	// hostapd for its "clients" reports the backhaul as connected users.
+	// clientIfaces leaves those out, and WDS per-station netdevs with them.
+	for _, iface := range clientIfaces(p.hostapdIfaces(ifaces), modes) {
 		obj := "hostapd." + iface
 		calls = append(calls,
 			call{
@@ -1659,10 +1658,16 @@ func (s *Snapshot) apsMatchDiscovery() bool {
 	for _, ap := range s.APs {
 		asked[ap.Iface] = true
 	}
-	missing := func(iface string) bool { return servesClients(s.IfaceModes, iface) && !asked[iface] }
+	// A WDS per-station netdev (`<ap>.sta<N>` beside its AP) is not a BSS and
+	// the batch never asks it (clientIfaces), so its absence from the answers
+	// is not a gap. Without this exemption a single 4-address station would
+	// hold every count on the device unknown (#49).
+	missing := func(listed []string, iface string) bool {
+		return servesClients(s.IfaceModes, iface) && !asked[iface] && !isWDSStation(listed, iface)
+	}
 	if s.IfacesFresh {
 		for _, iface := range s.Ifaces {
-			if missing(iface) {
+			if missing(s.Ifaces, iface) {
 				return false
 			}
 		}
@@ -1672,7 +1677,7 @@ func (s *Snapshot) apsMatchDiscovery() bool {
 		// included: those map to no radio but are still BSSes this batch
 		// should have asked.
 		for _, iface := range s.wirelessIfaces {
-			if missing(iface) {
+			if missing(s.wirelessIfaces, iface) {
 				return false
 			}
 		}
@@ -2124,6 +2129,55 @@ func servesClients(modes map[string]string, iface string) bool {
 		return true
 	}
 	return m == "ap"
+}
+
+// clientIfaces is the subset of ifaces that has a hostapd object of its own to
+// ask for clients. poll counts it and buildCalls asks it, so APsFresh compares
+// the answers against exactly the questions that were put.
+//
+// Besides servesClients, it drops hostapd's WDS per-station interfaces. An AP
+// with `wds '1'` gets one `<ap>.sta<N>` netdev per 4-address station, and
+// iwinfo.devices lists it beside the AP it belongs to. It has no mode in
+// getWirelessDevices (no UCI section), so servesClients assumes AP, and no
+// `hostapd.<ap>.sta<N>` object exists: the two calls fail on every poll and
+// APsFresh never comes true, which withholds the device's client count and the
+// fleet total with it. The station itself is already in the parent's
+// get_clients. Only dropped when the parent is listed too, so an interface
+// that merely happens to be named like one is still asked.
+func clientIfaces(ifaces []string, modes map[string]string) []string {
+	var out []string
+	for _, iface := range ifaces {
+		if !servesClients(modes, iface) {
+			continue
+		}
+		if isWDSStation(ifaces, iface) {
+			continue
+		}
+		out = append(out, iface)
+	}
+	return out
+}
+
+// isWDSStation reports whether iface is a WDS per-station netdev of an AP in
+// the same list.
+func isWDSStation(ifaces []string, iface string) bool {
+	parent := wdsStationParent(iface)
+	return parent != "" && slices.Contains(ifaces, parent)
+}
+
+// wdsStationParent returns the AP interface a hostapd WDS per-station
+// interface (`<ap>.sta<N>`) hangs off, or "" when the name is not one.
+func wdsStationParent(iface string) string {
+	i := strings.LastIndex(iface, ".sta")
+	if i <= 0 || i+len(".sta") == len(iface) {
+		return ""
+	}
+	for _, r := range iface[i+len(".sta"):] {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return iface[:i]
 }
 
 // discoverIfaces lists the wireless interfaces in a single call.
