@@ -47,5 +47,6 @@ func TestForeignBearerKeepsSessionAndCSRF(t *testing.T) {
 	}
 	assertCodedError(t, request(http.MethodGet, "/api/v1/devices", "", false, true), http.StatusUnauthorized, "invalid_token")
 	h.setMCPAccess(true)
-	assertCodedError(t, request(http.MethodPost, "/mcp", h.csrf, true, true), http.StatusUnauthorized, "invalid_token")
+	// /mcp answers a refused token as JSON-RPC; the REST API keeps its coded body.
+	assertMCPTokenError(t, request(http.MethodPost, "/mcp", h.csrf, true, true), http.StatusUnauthorized, mcpErrForbidden)
 }

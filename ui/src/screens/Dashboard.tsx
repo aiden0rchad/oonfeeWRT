@@ -26,6 +26,7 @@ import type { Attention, AttentionItem } from '../lib/dashboardAttention'
 import { headline } from '../lib/dashboardHeadline'
 import type { Headline } from '../lib/dashboardHeadline'
 import {
+  clientCountKnown,
   deviceStateMismatch,
   eventText,
   lanExclusions,
@@ -426,12 +427,12 @@ function FleetSummary({ data, devices, devicesLoaded, onNavigate, onOpenDevice }
         <li>
           <ScreenLink to="clients" onNavigate={onNavigate} className="dash-fleet-entry">
             <FleetGlyph kind="clients" />
-            {!validCount(data.active_devices)
+            {!clientCountKnown(data)
               ? 'Clients'
               : data.active_devices === 0 ? 'No clients connected' : plural(data.active_devices, 'client')}
           </ScreenLink>
-          {!validCount(data.active_devices) && <Unknown why="the controller did not report a client count" />}
-          {validCount(data.active_devices) && !data.wireless_clients_complete && (
+          {!clientCountKnown(data) && <Unknown why="the controller did not report a client count" />}
+          {clientCountKnown(data) && !data.wireless_clients_complete && (
             <span className="dash-fleet-note">
               Wi-Fi count{' '}
               <Unknown why={`${(data.wireless_clients_unknown_on ?? []).join(', ') || 'one or more devices'} did not report their current station set`} />

@@ -74,6 +74,7 @@ function dashboard(seriesKey: string | null = 'wan-proof-key'): Dashboard {
     active_devices: 0,
     upstream_devices: 0,
     unscoped_devices: 0,
+    scoped_counts_known: true,
     gateway_uplinks: [{ device_id: 7, name: 'Office gateway', state: 'up' }],
     focused_devices: 0,
     quiesced_devices: 0,

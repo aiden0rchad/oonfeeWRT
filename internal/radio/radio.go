@@ -62,6 +62,10 @@ type ScanBSS struct {
 	Channel int    `json:"channel"`
 	Signal  *int   `json:"signal,omitempty"`
 	Width   *int   `json:"width,omitempty"`
+	// SecondaryAbove is which side of the primary the second 20 MHz of a 40 MHz
+	// network is on (true above, false below), from the HT operation element.
+	// Nil when the scan did not say, as for scans stored before it was kept.
+	SecondaryAbove *bool `json:"secondary_above,omitempty"`
 }
 
 // LiveState joins the slowly changing inventory with its independently cached
@@ -338,6 +342,14 @@ func DecodeScan(raw []byte) ([]ScanBSS, error) {
 		row := ScanBSS{BSSID: strings.ToLower(mac.String()), SSID: value.SSID,
 			MHz: value.MHz, Channel: value.Channel, Signal: value.Signal,
 			Width: scanWidth(value.HT, value.VHT, value.HE, value.EHT)}
+		if row.Width != nil && *row.Width == 40 && value.HT != nil {
+			switch value.HT.SecondaryChannelOffset {
+			case "above":
+				row.SecondaryAbove = ptr(true)
+			case "below":
+				row.SecondaryAbove = ptr(false)
+			}
+		}
 		id := row.BSSID + "/" + strconv.Itoa(row.MHz)
 		old, exists := byID[id]
 		if !exists || stronger(row.Signal, old.Signal) {

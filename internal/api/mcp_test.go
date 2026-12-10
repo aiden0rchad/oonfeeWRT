@@ -819,6 +819,7 @@ WHEN NEW.event='auth.api_token_first_used' BEGIN SELECT RAISE(ABORT, 'no room');
 		t.Fatal(err)
 	}
 	w := h.mcpCall(secret, 1, "tools/call", map[string]any{"name": "get_network_summary"})
+	assertMCPTokenError(t, w, http.StatusServiceUnavailable, rpcInternalError)
 	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "devices") {
 		t.Fatalf("first use unrecorded: %d %s", w.Code, w.Body.String())
 	}
@@ -828,6 +829,63 @@ WHEN NEW.event='auth.api_token_first_used' BEGIN SELECT RAISE(ABORT, 'no room');
 	if got := h.lastMCPOutcome(); got != "first_use_unrecorded" {
 		t.Fatalf("recorded as %q", got)
 	}
+}
+
+// assertMCPTokenError checks a refusal made by the token layer on /mcp: the
+// expected status, a JSON-RPC 2.0 error with an explicit null id and the
+// expected code, and no REST-shaped fields.
+func assertMCPTokenError(t *testing.T, w *httptest.ResponseRecorder, status, code int) {
+	t.Helper()
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("not JSON (%d): %s", w.Code, w.Body.String())
+	}
+	if w.Code != status || string(body["jsonrpc"]) != `"2.0"` || string(body["id"]) != "null" ||
+		body["result"] != nil || body["code"] != nil || rpcErrorCode(t, w) != code {
+		t.Fatalf("token refusal is not the expected JSON-RPC error (status %d, code %d): %d %s",
+			status, code, w.Code, w.Body.String())
+	}
+}
+
+// A refusal from the token layer on /mcp is a JSON-RPC error, so a strict
+// assistant client can show "unknown, revoked or expired" instead of a
+// parse failure. The REST API keeps its {"code","error"} body.
+func TestMCPTokenRefusalsAreJSONRPCAndRESTKeepsItsShape(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	h.setMCPAccess(true)
+	_, secret := h.createToken(map[string]any{"name": "assistant", "assistant": true})
+
+	w := h.mcpCall("oft_wrong", 1, "ping", nil)
+	assertMCPTokenError(t, w, http.StatusUnauthorized, mcpErrForbidden)
+	if w.Header().Get("WWW-Authenticate") != `Bearer error="invalid_token"` {
+		t.Fatalf("missing bearer challenge: %v", w.Header())
+	}
+	assertCodedError(t, h.bearer(http.MethodGet, "/api/v1/devices", "oft_wrong", nil),
+		http.StatusUnauthorized, "invalid_token")
+
+	// Plain HTTP from a non-loopback address.
+	body, headers := mcpRequest(1, "ping", nil)
+	blob, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(blob))
+	req.Host = testSetupHost
+	req.RemoteAddr = "192.0.2.31:4000"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+secret)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	plain := httptest.NewRecorder()
+	h.mux.ServeHTTP(plain, req)
+	assertMCPTokenError(t, plain, http.StatusUpgradeRequired, mcpErrForbidden)
+
+	// The bound on unrecognised-token lookups answers 429.
+	guess := apiTokenPrefix + strings.Repeat("A", apiTokenSecretLength-len(apiTokenPrefix))
+	for range apiTokenLookupSlots {
+		h.srv.tokenLookups <- struct{}{}
+	}
+	assertMCPTokenError(t, h.mcpCall(guess, 1, "ping", nil), http.StatusTooManyRequests, mcpErrRateLimited)
 }
 
 // Turning access on needs the password the owner confirmed to still be the

@@ -172,7 +172,7 @@ func (s *Server) handleRadios(w http.ResponseWriter, r *http.Request) {
 				view.LatestScan = &scan
 				for _, observation := range observations {
 					view.LatestObservations = append(view.LatestObservations,
-						observationView{RadioScanBSS: observation, Span: radio.OccupiedSpan(observation.MHz, observation.Width)})
+						observationView{RadioScanBSS: observation, Span: radio.OccupiedSpan(observation.MHz, observation.Width, observation.SecondaryAbove)})
 				}
 				if scan.Status == model.RadioScanCompleted && scan.FinishedAt != nil {
 					view.Analysis = &channelAnalysisView{ScanID: scan.ID, ObservedAt: *scan.FinishedAt,
@@ -300,7 +300,7 @@ func scanRows(rows []model.RadioScanBSS) []radio.ScanBSS {
 	out := make([]radio.ScanBSS, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, radio.ScanBSS{BSSID: row.BSSID, SSID: row.SSID, MHz: row.MHz,
-			Channel: row.Channel, Signal: row.Signal, Width: row.Width})
+			Channel: row.Channel, Signal: row.Signal, Width: row.Width, SecondaryAbove: row.SecondaryAbove})
 	}
 	return out
 }

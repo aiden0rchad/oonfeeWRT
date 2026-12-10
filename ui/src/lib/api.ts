@@ -979,6 +979,9 @@ export interface RadioScanBSS {
   channel: number
   signal?: number
   width?: number
+  /** For a 40 MHz network: true when its second 20 MHz is above the primary, false when below. Absent when the scan did
+   *  not record it (every scan stored before the side was kept). */
+  secondary_above?: boolean
   /** The span the scan-v2 score gives this network (internal/radio/score.go OccupiedSpan); a chart draws exactly what was scored. */
   span_from_mhz: number
   span_to_mhz: number
@@ -986,7 +989,7 @@ export interface RadioScanBSS {
   span_width_mhz: number
   span_width_known: boolean
   /** The scan does not establish where the span lies: an unknown width (40 MHz assumed), a 2.4 GHz 40 MHz network
-   *  (secondary side not reported), a 6 GHz 320 MHz network in both channelisations, or a width no standard block
+   *  whose secondary side was not recorded, a 6 GHz 320 MHz network in both channelisations, or a width no standard block
    *  allows on that primary. The span is then centred on the primary. */
   span_placement_estimated?: boolean
 }
@@ -1289,6 +1292,9 @@ export interface Dashboard {
   active_devices: number
   upstream_devices: number
   unscoped_devices: number
+  /** False when the controller could not read the four counts above; they are then zeros standing in for unknown,
+   *  not a count of nothing. */
+  scoped_counts_known: boolean
   /** Current default-route truth for each adopted gateway. `missing` is used
    * only after a fresh successful interface observation on an online device. */
   gateway_uplinks: Array<{

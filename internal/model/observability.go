@@ -103,4 +103,8 @@ type RadioScanBSS struct {
 	Channel int    `json:"channel"`
 	Signal  *int   `json:"signal,omitempty"`
 	Width   *int   `json:"width,omitempty"`
+	// SecondaryAbove is the side of the primary that a 40 MHz network's second
+	// 20 MHz is on (true above, false below). Nil when the scan did not say,
+	// as for every scan stored before the side was kept.
+	SecondaryAbove *bool `json:"secondary_above,omitempty"`
 }

@@ -570,6 +570,10 @@ CREATE TABLE IF NOT EXISTS radio_scan_bss (
   channel INTEGER NOT NULL,
   signal INTEGER,
   width INTEGER,
+  -- Which side of the primary a 40 MHz network's second 20 MHz is on (migration
+  -- v44): 1 above, 0 below, NULL not recorded (every scan stored before v44).
+  -- Keep in step with schema_v44.go.
+  secondary_above INTEGER CHECK (secondary_above IS NULL OR secondary_above IN (0,1)),
   PRIMARY KEY (scan_id, bssid, mhz)
 ) WITHOUT ROWID;
 

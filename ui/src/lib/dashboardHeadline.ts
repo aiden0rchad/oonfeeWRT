@@ -2,7 +2,7 @@ import type { AlertResponse } from './alerts'
 import type { Dashboard, Device } from './api'
 import { attention, weightOf } from './dashboardAttention'
 import type { Attention, AttentionItem } from './dashboardAttention'
-import { alertRows, deviceStateMismatch, reachability, validCount, validWANValue } from './dashboardFacts'
+import { alertRows, clientCountKnown, deviceStateMismatch, reachability, validCount, validWANValue } from './dashboardFacts'
 import { decimal, latency, timeOfDay } from './format'
 
 /**
@@ -85,7 +85,7 @@ function facts(data: Dashboard): HeadlineFact[] {
         : `${decimal(d.online)} of ${plural(d.total, 'device')} online${d.paused > 0 ? `, ${decimal(d.paused)} paused` : ''}`
 
   let clients: string
-  if (!validCount(data.active_devices)) {
+  if (!clientCountKnown(data)) {
     clients = 'client count unavailable'
   } else {
     clients = data.active_devices === 0 ? 'no clients connected' : plural(data.active_devices, 'client')

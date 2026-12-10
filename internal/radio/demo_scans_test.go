@@ -71,7 +71,7 @@ func TestDemoRadioScansMatchTheAnalysis(t *testing.T) {
 		rows := make([]ScanBSS, 0, len(scan.Observations))
 		for j := range scan.Observations {
 			observation := &scan.Observations[j]
-			observation.Span = OccupiedSpan(observation.MHz, observation.Width)
+			observation.Span = OccupiedSpan(observation.MHz, observation.Width, observation.SecondaryAbove)
 			rows = append(rows, observation.ScanBSS)
 		}
 		scan.Analysis = AnalyseChannels(frequencies, len(frequencies) > 0, rows)

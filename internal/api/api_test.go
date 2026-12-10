@@ -1169,6 +1169,24 @@ func TestDashboardWirelessTotalMatchesScopedClientRows(t *testing.T) {
 	}
 }
 
+// A failed client count is zeros standing in for unknown; the dashboard JSON
+// must say so, or the UI shows "No clients connected" for a count not read.
+func TestDashboardSaysWhetherTheClientCountWasRead(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		body, err := json.Marshal(clientCounts{ScopedKnown: known})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["scoped_counts_known"] != known || got["active_devices"] != float64(0) {
+			t.Errorf("known=%v: %s", known, body)
+		}
+	}
+}
+
 func TestDashboardGatewayUplinkRequiresFreshSuccessfulRouteEvidence(t *testing.T) {
 	h := newHarness(t)
 	h.setup()

@@ -89,8 +89,9 @@ or changes a channel.
   On 5 and 6 GHz a bonded network is placed in the
   standard channel block that holds its primary channel. A dashed outline means
   the position is estimated and drawn centred on the primary channel: the scan
-  gave no width (it is counted as 40 MHz), a 2.4 GHz 40 MHz network did not say
-  which side its second 20 MHz is on, the width fits more than one block (6 GHz
+  gave no width (it is counted as 40 MHz), a 2.4 GHz 40 MHz network was stored
+  without the side its second 20 MHz is on (scans taken before the controller
+  kept it; a 2.4 GHz 40 MHz network in a new scan is placed on its reported side), the width fits more than one block (6 GHz
   320 MHz) or no standard block, or the primary is off the channel grid. A
   hatched network had no signal reported. Every network that counts toward a
   channel's value is drawn in full; the chart widens to fit it.
