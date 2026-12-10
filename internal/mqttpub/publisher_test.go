@@ -612,6 +612,39 @@ func TestUnansweredPingEndsTheConnection(t *testing.T) {
 	}
 }
 
+func TestUnansweredPingEndsConnectionWhilePublishing(t *testing.T) {
+	f := newFixture(t, true)
+	f.broker.silentPing.Store(true)
+	f.p.PingEvery, f.p.IOTimeout = 200*time.Millisecond, 100*time.Millisecond
+	// Keep publish timestamps exact so the old last-publish shortcut always skips.
+	f.p.Now = func() time.Time { return time.Unix(1_800_000_000, 0) }
+	f.run(t)
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for i := 0; ; i++ {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				f.setStatus(1, []string{"online", "offline"}[i%2])
+				f.p.DevicePolled(1)
+			}
+		}
+	}()
+	defer func() { close(done); <-stopped }()
+	waitFor(t, "reconnect during steady publishes", 3*time.Second, func() bool {
+		_, connects, _, _ := f.broker.snapshot()
+		return len(connects) >= 2
+	})
+	if got := len(f.broker.topicMessages(testPrefix + "/devices/1/state")); got < 2 {
+		t.Fatalf("steady traffic sent %d state messages", got)
+	}
+}
+
 // Each PINGREQ allows one PINGRESP: a broker that answers twice loses the
 // connection, and the publisher connects again.
 func TestASecondPingAnswerEndsTheConnection(t *testing.T) {

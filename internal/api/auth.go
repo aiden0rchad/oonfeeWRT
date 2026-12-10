@@ -706,13 +706,16 @@ func requireSession(next http.Handler) http.Handler {
 }
 
 // requireAuth rejects anything without a live session, and anything mutating
-// without a matching CSRF token. A request carrying "Authorization: Bearer"
-// is authenticated by API token instead; see serveTokenRequest.
+// without a matching CSRF token. Controller bearer tokens use serveTokenRequest;
+// a proxy's foreign bearer header leaves browser session checks in place.
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if secret, ok := bearerSecret(r); ok {
-			s.serveTokenRequest(w, r, secret, surfaceREST, next)
-			return
+			_, cookieErr := r.Cookie(sessionCookie)
+			if strings.HasPrefix(secret, apiTokenPrefix) || cookieErr != nil {
+				s.serveTokenRequest(w, r, secret, surfaceREST, next)
+				return
+			}
 		}
 		c, err := r.Cookie(sessionCookie)
 		if err != nil {

@@ -249,7 +249,6 @@ func (c *Collector) Stop() {
 // target — the address or name may have changed — and keeps its schedule.
 func (c *Collector) Add(t Target) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if p, ok := c.pollers[t.DeviceID]; ok {
 		p.mu.Lock()
 		wirelessChanged := p.target.WiredOnly != t.WiredOnly
@@ -292,17 +291,19 @@ func (c *Collector) Add(t Target) {
 			// The endpoint/auth identity changed, or the caller could not prove it
 			// stayed the same. A cached token/socket is not portable across either.
 			p.closeClient()
-			// Wait out any emit already past its generation check, so nothing
-			// the old target produced is published after Add returns. The sink
-			// takes no collector lock, so holding c.mu here cannot deadlock.
-			p.emitMu.Lock()
-			p.emitMu.Unlock()
 		}
 		if scheduleChanged && c.started {
 			p.pokeSchedule()
 		}
 		if wirelessChanged && c.started {
 			p.poke()
+		}
+		c.mu.Unlock()
+		if changed {
+			// Drain the old target's emission before returning. The sink may
+			// wait on alert rules whose evaluation needs the collector lock.
+			p.emitMu.Lock()
+			p.emitMu.Unlock()
 		}
 		return
 	}
@@ -312,6 +313,7 @@ func (c *Collector) Add(t Target) {
 	if c.started {
 		c.launch(p)
 	}
+	c.mu.Unlock()
 }
 
 // RefreshAccess forces the next poll to authenticate again and retry every

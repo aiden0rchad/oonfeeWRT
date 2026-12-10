@@ -364,9 +364,9 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 		_, gateway = s.dashboardGatewayTopology(ctx, devices, now)
 		wan = s.dashboardWANTelemetry(ctx, gateway, now)
 	}
-	memory, memoryErr := s.shareReadings(ctx, rules, alerts.MemoryUse, telemetry.KindMemPct, 0, 100, now)
-	cpu, cpuErr := s.shareReadings(ctx, rules, alerts.CPUUse, telemetry.KindCPUPct, 0, 100, now)
-	temp, tempErr := s.shareReadings(ctx, rules, alerts.TemperatureHigh, telemetry.KindTempC, alerts.TemperatureMinC, alerts.TemperatureMaxC, now)
+	memory, memoryErr := s.shareReadings(ctx, rules, byID, alerts.MemoryUse, telemetry.KindMemPct, 0, 100, now)
+	cpu, cpuErr := s.shareReadings(ctx, rules, byID, alerts.CPUUse, telemetry.KindCPUPct, 0, 100, now)
+	temp, tempErr := s.shareReadings(ctx, rules, byID, alerts.TemperatureHigh, telemetry.KindTempC, alerts.TemperatureMinC, alerts.TemperatureMaxC, now)
 	roams, roamErr := s.roamRates(ctx, rules)
 	var speed *alerts.Evidence
 	names := s.clientNames(ctx, followed)
@@ -455,12 +455,9 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 				evidence.Reason = "No fresh, valid five-minute memory reading is stored for this device; existing incidents are not resolved"
 				break
 			}
-			// The same rule as WAN: consecutive five-minute buckets, so a
-			// missing bucket restarts a hold instead of being bridged, and a
-			// bucket counts while it is fresh under the Dashboard's rule, so
-			// the moment before the next one is published breaks nothing.
+			// Full polls can be slower than a bucket while a device is busy.
 			evidence.Known, evidence.Value, evidence.ObservedAt = true, reading.value, reading.asOf/1000
-			evidence.MaxGap, evidence.MaxAge = 300, int64(dashboardWANFreshness/time.Second)
+			evidence.MaxGap, evidence.MaxAge = reading.maxGap, reading.maxAge
 		case alerts.CPUUse:
 			if cpuErr != nil {
 				evidence.Reason = "Stored CPU readings could not be read; existing incidents are not resolved"
@@ -474,9 +471,8 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 				evidence.Reason = "No fresh, valid five-minute CPU reading is stored for this device (the router may not allow the read, or has just restarted); existing incidents are not resolved"
 				break
 			}
-			// Exactly the memory rule's evidence (above).
 			evidence.Known, evidence.Value, evidence.ObservedAt = true, reading.value, reading.asOf/1000
-			evidence.MaxGap, evidence.MaxAge = 300, int64(dashboardWANFreshness/time.Second)
+			evidence.MaxGap, evidence.MaxAge = reading.maxGap, reading.maxAge
 		case alerts.TemperatureHigh:
 			if tempErr != nil {
 				evidence.Reason = "Stored temperature readings could not be read; existing incidents are not resolved"
@@ -492,18 +488,22 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 			}
 			// Only a current measured poll lets a bucket count. With none since
 			// the controller started (a restart, or a first poll that failed),
-			// or none in the last ten minutes, the rule is unknown.
+			// or none within the full-poll freshness bound, the rule is unknown.
 			if s.Fleet == nil {
 				evidence.Reason = "Polling is not active, so there is no current temperature; existing incidents are not resolved"
 				break
 			}
+			_, maxAge := s.pollBucketBounds(device.ID, device.Paused(), telemetry.DefaultWindow, dashboardWANFreshness)
 			v, ok := s.Fleet.Vitals(device.ID)
 			gap := ""
 			switch {
 			case !ok:
 				gap = "No poll since the controller started has given a temperature yet"
-			case now.Sub(v.At) > 10*time.Minute:
+			case now.Sub(v.At) > maxAge:
 				gap = "The device's last temperature is more than ten minutes old"
+				if maxAge != dashboardWANFreshness {
+					gap = "The device's last temperature is too old for its current polling interval"
+				}
 			case v.Temp.State != collector.TempMeasured:
 				gap = "The newest poll has no temperature (" + v.Temp.Reason + ")"
 			}
@@ -518,9 +518,8 @@ func (s *Server) alertEvidence(ctx context.Context, rules []alerts.RuleRecord, n
 				evidence.Reason = "No fresh, valid five-minute temperature is stored for this device (it may have no sensor, or the router may not allow the read); existing incidents are not resolved"
 				break
 			}
-			// Exactly the memory rule's evidence (above).
 			evidence.Known, evidence.Value, evidence.ObservedAt = true, reading.value, reading.asOf/1000
-			evidence.MaxGap, evidence.MaxAge = 300, int64(dashboardWANFreshness/time.Second)
+			evidence.MaxGap, evidence.MaxAge = reading.maxGap, reading.maxAge
 		case alerts.RoamRate:
 			evidence.Reason, evidence.Known, evidence.Value, evidence.ObservedAt = roamRateEvidence(roams, roamErr, device.ID, byID)
 			// The router log is read about once a minute. A log read more
@@ -597,23 +596,57 @@ func roamRateEvidence(rates store.RoamEvidence, err error, deviceID int64,
 }
 
 type shareReading struct {
-	value float64
-	asOf  int64 // Unix milliseconds: the end of the bucket.
+	value          float64
+	asOf           int64 // Unix milliseconds: the end of the bucket.
+	maxGap, maxAge int64 // Seconds, following the device's full-poll cadence.
+}
+
+// pollBucketBounds allows a slow full poll to skip buckets without losing a
+// hold. One extra bucket covers completion and flush timing; missed polls still
+// expire. Paused devices and unknown intervals retain the original bounds.
+func (s *Server) pollBucketBounds(deviceID int64, paused bool, minGap, minAge time.Duration) (time.Duration, time.Duration) {
+	if paused || s.Fleet == nil {
+		return minGap, minAge
+	}
+	o, ok := s.Fleet.Overhead(deviceID)
+	if !ok {
+		return minGap, minAge
+	}
+	interval := o.Interval
+	if interval <= 0 && o.IntervalSeconds > 0 {
+		interval = time.Duration(o.IntervalSeconds * float64(time.Second))
+	}
+	return bucketBounds(interval, minGap, minAge)
+}
+
+func bucketBounds(interval, minGap, minAge time.Duration) (time.Duration, time.Duration) {
+	bucket := telemetry.DefaultWindow
+	if interval <= bucket {
+		return minGap, minAge
+	}
+	gap := max(minGap, ((interval-1)/bucket+1)*bucket+bucket)
+	return gap, max(minAge, gap+bucket)
 }
 
 // shareReadings is the newest complete five-minute bucket of a device-wide
 // gauge (sys_mem_pct for memory_use, sys_cpu_pct for cpu_use, sys_temp_c for
 // temperature_high) for each device a rule of that condition targets, ended
-// at most dashboardWANFreshness ago (the WAN rule). The newest bucket is
+// within the freshness bound for its full-poll cadence. The newest bucket is
 // chosen first and only then checked: when it holds no samples or a value
 // outside [lo, hi], the device is absent rather than answered by an older
 // bucket, and absence leaves its rules unknown. One store query serves every
 // rule of the condition.
-func (s *Server) shareReadings(ctx context.Context, rules []alerts.RuleRecord, condition string, kind telemetry.Kind, lo, hi float64, now time.Time) (map[int64]shareReading, error) {
+func (s *Server) shareReadings(ctx context.Context, rules []alerts.RuleRecord, devices map[int64]*store.Device, condition string, kind telemetry.Kind, lo, hi float64, now time.Time) (map[int64]shareReading, error) {
 	var ids []int64
+	bounds := map[int64][2]time.Duration{}
+	lookback := dashboardWANFreshness
 	for _, rule := range rules {
 		if rule.Condition == condition && !slices.Contains(ids, rule.DeviceID) {
 			ids = append(ids, rule.DeviceID)
+			device := devices[rule.DeviceID]
+			gap, age := s.pollBucketBounds(rule.DeviceID, device == nil || device.Paused(), telemetry.DefaultWindow, dashboardWANFreshness)
+			bounds[rule.DeviceID] = [2]time.Duration{gap, age}
+			lookback = max(lookback, age)
 		}
 	}
 	out := map[int64]shareReading{}
@@ -622,7 +655,7 @@ func (s *Server) shareReadings(ctx context.Context, rules []alerts.RuleRecord, c
 	}
 	// The bucket in progress is never read: To is the start of the current one.
 	to := now.Truncate(telemetry.DefaultWindow)
-	from := to.Add(-dashboardWANFreshness - telemetry.DefaultWindow)
+	from := to.Add(-lookback - telemetry.DefaultWindow)
 	key := ""
 	rows, _, bucketMS, err := s.Store.QueryObservabilityRollups(ctx, store.ObservabilityRollupQuery{
 		DeviceIDs: ids, Kinds: []string{string(kind)}, Key: &key,
@@ -637,7 +670,7 @@ func (s *Server) shareReadings(ctx context.Context, rules []alerts.RuleRecord, c
 	newest := map[int64]store.ObservabilityRollup{}
 	for _, row := range rows {
 		age := now.UnixMilli() - (row.TS + bucketMS)
-		if row.Kind != string(kind) || row.Key != "" || row.TS%bucketMS != 0 || age < 0 || age > dashboardWANFreshness.Milliseconds() {
+		if row.Kind != string(kind) || row.Key != "" || row.TS%bucketMS != 0 || age < 0 || age > bounds[row.DeviceID][1].Milliseconds() {
 			continue
 		}
 		if prior, ok := newest[row.DeviceID]; !ok || row.TS > prior.TS {
@@ -648,7 +681,8 @@ func (s *Server) shareReadings(ctx context.Context, rules []alerts.RuleRecord, c
 		if row.Cnt <= 0 || math.IsNaN(row.Avg) || math.IsInf(row.Avg, 0) || row.Avg < lo || row.Avg > hi {
 			continue
 		}
-		out[id] = shareReading{value: row.Avg, asOf: row.TS + bucketMS}
+		out[id] = shareReading{value: row.Avg, asOf: row.TS + bucketMS,
+			maxGap: int64(bounds[id][0] / time.Second), maxAge: int64(bounds[id][1] / time.Second)}
 	}
 	return out, nil
 }
@@ -724,6 +758,13 @@ func (s *Server) speedBelowPlanEvidence(ctx context.Context, now time.Time) (ale
 	}
 	down, downOK := speedtest.PlanPercent(job.DownloadMbps, job.ContractedDownloadMbps)
 	up, upOK := speedtest.PlanPercent(job.UploadMbps, job.ContractedUploadMbps)
+	// A short single stream can finish before TCP reaches the line rate.
+	// Every compared direction must be long enough to open or resolve a rule.
+	if downOK && (job.BytesDownloaded <= 0 || float64(job.BytesDownloaded)*8 < *job.DownloadMbps*1_000_000) ||
+		upOK && (job.BytesUploaded <= 0 || float64(job.BytesUploaded)*8 < *job.UploadMbps*1_000_000) {
+		e.Reason = "The latest completed Cloudflare test was too short to compare with the plan; each compared direction must transfer for at least one second. Existing incidents are not resolved"
+		return e, job.ID, nil
+	}
 	switch {
 	case downOK && upOK:
 		e.Value = float64(min(down, up))

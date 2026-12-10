@@ -118,7 +118,8 @@ type portJudgements struct {
 	Reason     string
 	FDBReason  string
 	// FDBAt is the forwarding table read the ghosts come from, Unix ms.
-	FDBAt int64
+	FDBAt          int64
+	maxGap, maxAge time.Duration
 }
 
 // judgePorts reads one device's ports. An error is a store failure; every
@@ -132,13 +133,20 @@ func (s *Server) judgePorts(ctx context.Context, deviceID int64, now time.Time, 
 	if err != nil {
 		return portJudgements{Reason: "The ports of this device are unavailable"}, nil
 	}
-	return s.judgeHeldPorts(ctx, held, now, fdb)
+	gap, age := s.pollBucketBounds(deviceID, held.Paused, 2*portBucket, portEvidenceMaxAge)
+	return s.judgeHeldPorts(ctx, held, now, fdb, gap, age)
 }
 
 // judgeHeldPorts judges the ports the daemon holds for one device.
-func (s *Server) judgeHeldPorts(ctx context.Context, held *SwitchPortsResult, now time.Time, fdb *fdbSnapshot) (portJudgements, error) {
+func (s *Server) judgeHeldPorts(ctx context.Context, held *SwitchPortsResult, now time.Time, fdb *fdbSnapshot, maxGap, maxAge time.Duration) (portJudgements, error) {
 	deviceID := held.DeviceID
 	out := portJudgements{DeviceName: held.DeviceName, Kind: held.Kind}
+	out.maxGap, out.maxAge = maxGap, maxAge
+	adjacent := portAdjacent
+	if maxGap > 2*portBucket {
+		// Slow full polls also skip buckets within a port's link history.
+		adjacent = maxGap
+	}
 	if len(held.Ports) == 0 {
 		out.Reason = "No ports have been read from this device"
 		if why := strings.TrimSuffix(strings.TrimSpace(held.Reason), "."); why != "" {
@@ -156,7 +164,7 @@ func (s *Server) judgeHeldPorts(ctx context.Context, held *SwitchPortsResult, no
 		DeviceIDs: []int64{deviceID},
 		Kinds: []string{string(telemetry.KindPortCarrier), string(telemetry.KindPortSpeed),
 			string(telemetry.KindPortRxErrors), string(telemetry.KindPortTxErrors)},
-		From: to.Add(-alerts.PortFlapWindow).UnixMilli(), To: to.UnixMilli(),
+		From: to.Add(-max(alerts.PortFlapWindow, out.maxAge+portBucket)).UnixMilli(), To: to.UnixMilli(),
 	})
 	if err != nil {
 		return out, err
@@ -215,12 +223,12 @@ func (s *Server) judgeHeldPorts(ctx context.Context, held *SwitchPortsResult, no
 			// judged, even with readings stored before, and since it was read
 			// in the last hour its fault could be hidden, so nothing clears.
 			p.Gap = true
-		case nowMS-(series[n-1].TS+bucketMS) > portEvidenceMaxAge.Milliseconds():
+		case nowMS-(series[n-1].TS+bucketMS) > out.maxAge.Milliseconds():
 			p.Gap = true
 		default:
 			newest := series[n-1]
-			p.Fresh, p.freshUntil = true, newest.TS+bucketMS+portEvidenceMaxAge.Milliseconds()
-			p.Transitions = countTransitions(series)
+			p.Fresh, p.freshUntil = true, newest.TS+bucketMS+out.maxAge.Milliseconds()
+			p.Transitions = countTransitions(series, adjacent)
 			p.Up, p.Down = newest.Min == 1, newest.Max == 0
 			// The oldest fresh port dates the evidence, so a healthy sibling
 			// read later cannot advance a hold on a port with no new reading.
@@ -234,13 +242,13 @@ func (s *Server) judgeHeldPorts(ctx context.Context, held *SwitchPortsResult, no
 			}
 			p.NoSpeed = p.Up && p.SpeedMbps == nil && p.ExpectedMbps != nil
 			if p.Down {
-				p.downSince = downSince(series, bucketMS)
+				p.downSince = downSince(series, bucketMS, adjacent)
 			}
 		}
 		out.Ports = append(out.Ports, p)
 	}
 	if out.ObservedAt == 0 {
-		out.Reason = "No port has a link reading from the last " + strconv.Itoa(int(portEvidenceMaxAge/time.Minute)) + " minutes"
+		out.Reason = "No port has a link reading from the last " + strconv.Itoa(int(out.maxAge/time.Minute)) + " minutes"
 	}
 	if out.Kind != "dsa" {
 		out.FDBReason = "A swconfig switch port has no interface of its own, so the forwarding table cannot place a MAC on it"
@@ -261,7 +269,7 @@ func (s *Server) judgeHeldPorts(ctx context.Context, held *SwitchPortsResult, no
 // a bucket that holds both states has at least one, and two consecutive
 // buckets that each hold one state, different, have one between them. A
 // change across a gap is not counted.
-func countTransitions(series []store.ObservabilityRollup) int {
+func countTransitions(series []store.ObservabilityRollup, adjacent time.Duration) int {
 	n := 0
 	for i, row := range series {
 		if row.Min != row.Max {
@@ -271,7 +279,7 @@ func countTransitions(series []store.ObservabilityRollup) int {
 			continue
 		}
 		prev := series[i-1]
-		if row.TS-prev.TS <= portAdjacent.Milliseconds() && prev.Min == prev.Max && row.Min == row.Max && prev.Min != row.Min {
+		if row.TS-prev.TS <= adjacent.Milliseconds() && prev.Min == prev.Max && row.Min == row.Max && prev.Min != row.Min {
 			n++
 		}
 	}
@@ -280,11 +288,11 @@ func countTransitions(series []store.ObservabilityRollup) int {
 
 // downSince is when the newest all-down run of buckets certainly began: the
 // end of its first bucket, since the change happened somewhere before it.
-func downSince(series []store.ObservabilityRollup, bucketMS int64) int64 {
+func downSince(series []store.ObservabilityRollup, bucketMS int64, adjacent time.Duration) int64 {
 	first := len(series) - 1
 	for first > 0 {
 		prev := series[first-1]
-		if prev.Max != 0 || series[first].TS-prev.TS > portAdjacent.Milliseconds() {
+		if prev.Max != 0 || series[first].TS-prev.TS > adjacent.Milliseconds() {
 			break
 		}
 		first--
@@ -566,6 +574,8 @@ func boundedList(items []string, sep, noun string, budget int) string {
 func portRuleEvidence(rule alerts.RuleRecord, j portJudgements) alerts.Evidence {
 	e := alerts.Evidence{DeviceName: j.DeviceName, MaxGap: int64(2 * portBucket / time.Second),
 		MaxAge: int64(portEvidenceMaxAge / time.Second)}
+	e.MaxGap = max(e.MaxGap, int64(j.maxGap/time.Second))
+	e.MaxAge = max(e.MaxAge, int64(j.maxAge/time.Second))
 	if j.Reason != "" {
 		e.Reason = truncate(j.Reason, portReasonMax-60) + "; existing incidents are not resolved"
 		return e
@@ -597,7 +607,7 @@ func portRuleEvidence(rule alerts.RuleRecord, j portJudgements) alerts.Evidence 
 	if breached {
 		tail := ""
 		if rule.Condition == alerts.PortFlapping {
-			tail = " in the last hour (counted between five-minute polls; changes between two polls are not seen)"
+			tail = " in the last hour (counted between consecutive polls; changes between two polls are not seen)"
 		}
 		parts := make([]string, len(found))
 		for i, f := range found {
@@ -706,7 +716,13 @@ func (s *Server) addPortAlerts(ctx context.Context, res *SwitchPortsResult, snap
 	if ghost {
 		fdb = snap
 	}
-	j, err := s.judgeHeldPorts(ctx, res, s.now(), fdb)
+	gap, age := 2*portBucket, portEvidenceMaxAge
+	if slices.ContainsFunc(rules, func(rule alerts.RuleView) bool { return rule.Enabled }) {
+		// Enabled rules use the same full-poll cadence as their evidence.
+		// With none, a cached rack check needs no Fleet read.
+		gap, age = s.pollBucketBounds(res.DeviceID, res.Paused, gap, age)
+	}
+	j, err := s.judgeHeldPorts(ctx, res, s.now(), fdb, gap, age)
 	if err != nil {
 		res.AlertsReason = "The stored port readings could not be read"
 		return

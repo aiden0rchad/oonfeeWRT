@@ -208,6 +208,9 @@ func (s *Stager) get(ctx context.Context, tag, name string) (*http.Response, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
+		if name == SignatureName && resp.StatusCode == http.StatusNotFound {
+			return nil, installErr("not_signed_yet", "This release has not been signed yet, so it cannot be installed from here until its signature is available.")
+		}
 		return nil, installErr("download_failed", fmt.Sprintf("The release server answered HTTP %d for %s.", resp.StatusCode, name))
 	}
 	return resp, nil

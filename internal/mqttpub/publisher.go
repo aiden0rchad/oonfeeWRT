@@ -1052,16 +1052,9 @@ func (p *Publisher) pingEvery() time.Duration {
 	return keepAlive * time.Second / 2
 }
 
-// ping keeps an idle session open and proves the broker still answers; a
-// session that published recently needs none unless force. An unanswered
-// PING ends the connection.
-func (p *Publisher) ping(ctx context.Context, l *link, client *mqtt.Client, force bool) error {
-	p.mu.Lock()
-	last := p.status.LastPublishAt
-	p.mu.Unlock()
-	if !force && last != nil && p.now().Sub(time.Unix(*last, 0)) < p.pingEvery() {
-		return nil
-	}
+// ping proves the broker still answers even while QoS 0 writes succeed into
+// a dead connection's socket buffer. An unanswered PING ends the connection.
+func (p *Publisher) ping(ctx context.Context, l *link, client *mqtt.Client, _ bool) error {
 	pctx, cancel := context.WithTimeout(ctx, p.IOTimeout)
 	defer cancel()
 	l.expectPing()

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_PLAN_PERCENT, planComparison, planShare } from './speedtest'
+import { MAX_PLAN_PERCENT, planComparison, planShare, SPEED_CAVEAT } from './speedtest'
+
+it('explains the short test limitation on fast connections', () => {
+  expect(SPEED_CAVEAT).toMatch(/fast connections.*short single-stream test reads low.*lower bound/)
+})
 
 // The same cases as TestPlanPercentIsABoundedWholePercentage in
 // internal/speedtest: every screen prints the share the below-plan rule compares.
