@@ -68,16 +68,18 @@ export function Firmware({ session }: { session: SessionInfo }) {
   const allColumns: Column<FirmwareDevice>[] = [
     { key: 'device', header: 'Device', required: true, width: wide ? undefined : 120, minWidth: wide ? undefined : 120, sortBy: (d) => (d.name || '').toLowerCase(),
       render: (d) => <span className="firmware-device-name" data-device-id={d.device_id}>{d.name || `Device ${d.device_id}`}</span> },
-    { key: 'state', header: 'State', kind: 'state', width: wide ? 136 : 132,
+    // Wider than the 132 px that fits "OpenWrt 24.10.1" in macOS's system font: the same text is wider in the
+    // fonts a Linux desktop falls back to and was cut to an ellipsis there. Below 1024 px, Device (120) plus two of 144 still fit 415 px; from 1024 px the 4 px comes from Board.
+    { key: 'state', header: 'State', kind: 'state', width: wide ? 136 : 144,
       render: (d) => {
         const result = results[d.device_id]
         if (checking === d.device_id) return 'Checking…'
         if (errors[d.device_id]) return 'Check failed'
         return result ? (shortStateNames[result.state] ?? 'Unrecognized') : NOT_CHECKED
       } },
-    { key: 'installed', header: 'Installed', width: wide ? 136 : 132, render: (d) => d.identity.release || 'Not reported' },
+    { key: 'installed', header: 'Installed', width: wide ? 140 : 144, render: (d) => d.identity.release || 'Not reported' },
     { key: 'latest', header: 'Latest available', width: 104, render: (d) => results[d.device_id]?.latest_version || NOT_CHECKED },
-    { key: 'board', header: 'Board', priority: 2, width: 152, render: (d) => d.identity.board_name || 'Not established' },
+    { key: 'board', header: 'Board', priority: 2, width: 148, render: (d) => d.identity.board_name || 'Not established' },
     { key: 'target', header: 'Target', priority: 3, width: 150, render: (d) => d.identity.target || 'Not established' },
   ]
   const columns = allColumns.filter((c) => wide || !['latest', 'board', 'target'].includes(c.key))

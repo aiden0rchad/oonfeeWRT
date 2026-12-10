@@ -319,6 +319,7 @@ async function backLinkGeometry(page: Page) {
       ringTop: rect.top - ring, ringBottom: rect.bottom + ring, ringLeft: rect.left - ring, ringRight: rect.right + ring,
       corners: [hit(rect.left + 1, rect.top + 1), hit(rect.right - 1, rect.top + 1), hit(rect.left + 1, rect.bottom - 1), hit(rect.right - 1, rect.bottom - 1)],
       titleCut: { width: h1.scrollWidth - h1.clientWidth, height: h1.scrollHeight - h1.clientHeight },
+      titleLines: Math.round(h1.getBoundingClientRect().height / parseFloat(getComputedStyle(h1).lineHeight)),
       viewport: { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight },
     }
   })
@@ -368,7 +369,11 @@ for (const width of [320, 390]) {
     await expect(page.locator('.app-topbar h1')).toHaveText('Studio gateway')
     const open = await backLinkGeometry(page)
     expectBackLinkOnScreen(open)
-    expect(open.barBottom).toBe(48)
+    // The bar is 48 px while the title fits on one line and grows only when it wraps. Whether "Studio gateway"
+    // fits 320 px depends on the system font (it wraps in the fonts a Linux runner has), so the height is held
+    // to 48 px only for a one-line title.
+    if (open.titleLines === 1) expect(open.barBottom).toBe(48)
+    else expect(open.barBottom).toBeGreaterThan(48)
     await page.mouse.click(open.left + 2, open.top + 2)
     await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toHaveCount(0)
     await expect(page.locator('.app-topbar h1')).toHaveText('Devices')

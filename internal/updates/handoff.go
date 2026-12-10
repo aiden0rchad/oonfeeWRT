@@ -164,7 +164,7 @@ func (h *Handoff) Run(ctx context.Context) Outcome {
 	if h.Running == nil {
 		return fail("executable_changed", "The controller couldn't identify its own executable, so the update didn't swap it.")
 	}
-	if info, err := os.Lstat(j.Executable); err != nil || !os.SameFile(info, h.Running) {
+	if info, err := os.Lstat(j.Executable); err != nil || !sameExecutable(info, h.Running) {
 		return fail("executable_changed", "The controller's executable was replaced by something else while it ran, so the update didn't swap it.")
 	}
 	fromSum, err := fileSHA256(j.Executable)
@@ -763,4 +763,13 @@ func (t *Trial) Watch(accept, gone func()) {
 		}
 		gone()
 	}()
+}
+
+// sameExecutable reports whether now is still the file running was taken from.
+// The inode alone does not say so: a filesystem hands a freed inode number to
+// the next file created, so an executable deleted and replaced can compare as
+// the same file (it did on Linux). Size and modification time must match too.
+func sameExecutable(now, running os.FileInfo) bool {
+	return os.SameFile(now, running) && now.Size() == running.Size() &&
+		now.ModTime().Equal(running.ModTime())
 }

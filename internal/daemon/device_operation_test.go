@@ -19,7 +19,9 @@ import (
 
 func waitForGateUsers(t *testing.T, g *deviceOperationGate, deviceID int64, want int) {
 	t.Helper()
-	deadline := time.NewTimer(2 * time.Second)
+	// Generous: it returns as soon as the count is reached, and a fleet apply on a
+	// loaded CI runner needs more than two seconds to reach its second device.
+	deadline := time.NewTimer(30 * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()

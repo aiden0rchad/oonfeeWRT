@@ -45,7 +45,7 @@ jobs:
   go-race:
     name: Go / race
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,7 +58,9 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
       - name: Test with race detector
-        run: go test -race -count=1 ./...
+        # The race detector slows the two largest packages past go test's default
+        # ten-minute limit on a hosted runner; the limit is per package.
+        run: go test -race -count=1 -timeout 30m ./...
 
   ui:
     name: UI / test, build, budget
