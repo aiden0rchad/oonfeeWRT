@@ -5,7 +5,9 @@ import { HOVER_DISMISS_GRACE_MS } from '../components/ui'
 import { ApiError } from '../lib/api'
 import type { Dashboard as DashboardData, DashboardAccessPoint, DashboardMetric, Device, WiFiQuality } from '../lib/api'
 import type { AlertResponse } from '../lib/alerts'
-import { alertResponse, dashboard, device, feedEvent, metric, rule, withWAN } from '../lib/dashboardTestData'
+import { alertResponse, dashboard, device, feedEvent as storedEvent, metric, rule, withWAN } from '../lib/dashboardTestData'
+
+const feedEvent = (...args: Parameters<typeof storedEvent>) => ({ ...storedEvent(...args), TS: Date.now() / 1000 })
 
 const mocks = vi.hoisted(() => ({
   alerts: vi.fn(), speedTests: vi.fn(), startSpeedTest: vi.fn(), cancelSpeedTest: vi.fn(),
@@ -40,6 +42,21 @@ const wholeText = (text: string, selector = '.quantity') =>
   (_content: string, node: Element | null) => node?.matches(selector) === true && node.textContent === text
 
 describe('dashboard headline', () => {
+  it('keeps old warnings in Recent activity without counting them as current attention', async () => {
+    const old = { ...feedEvent(1, 'warning'), TS: Date.now() / 1000 - 90 * 86400 }
+    show({ data: dashboard({ recent_alert_events: [old], recent_events: [old] }) })
+    await settled(allClear)
+    expect(screen.queryByRole('region', { name: /Needs attention/ })).toBeNull()
+    expect(within(section('Recent activity')).getByText('event-1')).toBeTruthy()
+  })
+
+  it('labels a stale failed internet check unknown in the fleet summary', async () => {
+    show({ data: withWAN({ reachable: metric({ value: 0, status: 'last_observed', as_of: Date.now() - 3600000 }) }) })
+    await settled('Nothing wrong in what could be checked.')
+    const fleet = section('Fleet summary')
+    expect(within(fleet).getByText('unknown')).toBeTruthy()
+    expect(within(fleet).queryByText('no reply')).toBeNull()
+  })
   it('shows nothing for the first 150 ms of the wait for the alert rules, then says it is checking', () => {
     vi.useFakeTimers()
     try {

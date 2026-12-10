@@ -8,7 +8,7 @@ import { PageTabs } from '../components/PageTabs'
 import { PanelSection, PropertyPanel, PropList, PropRow, usePanelMode } from '../components/PropertyPanel'
 import { useColumnPrefs, useUrlFilters } from '../components/gridHooks'
 import type { Column } from '../components/DataGrid'
-import { calendarDay, clockTime, dateTime, dateTimeMs, decimal, duration } from '../lib/format'
+import { calendarDay, clockTime, dateTime, dateTimeMs, decimal, duration, UNKNOWN } from '../lib/format'
 import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { StateLine } from './InsightsState'
 import './Insights.css'
@@ -82,7 +82,9 @@ function Severity({ value }: { value: string }) {
   return <span>{value}</span>
 }
 
-const isoTime = (ts: number) => new Date(ts * 1000).toISOString()
+// Router clocks can exceed JavaScript's date range; keep the rest of the log readable.
+const validTime = (ts: number) => Number.isFinite(new Date(ts * 1000).getTime())
+const isoTime = (ts: number) => validTime(ts) ? new Date(ts * 1000).toISOString() : UNKNOWN
 
 /**
  * Insights → Logs: General and Audit events as one table whose row is the
@@ -250,7 +252,7 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
       key: 'ts', header: 'Time', width: 96, required: true,
       // The date stands in the group row above; it is repeated here, visually hidden, because that row is not read out.
       render: (e) => <span className="logs-time" title={isoTime(e.TS)}>
-        {clockTime(e.TS)}<span className="dg-sr-only">, {calendarDay(e.TS)}</span>
+        {validTime(e.TS) ? <>{clockTime(e.TS)}<span className="dg-sr-only">, {calendarDay(e.TS)}</span></> : UNKNOWN}
       </span>,
       sortBy: (e) => e.TS,
     },
@@ -425,7 +427,7 @@ export function Logs({ onConfigureIPv6 }: { onConfigureIPv6?: () => void }) {
           onPrefsChange={setColPrefs}
           rowKey={(e) => `event-${e.ID}`}
           onRowClick={(e) => { openEvent(e.ID); setFocusRequest((n) => n + 1) }}
-          group={{ of: (e) => calendarDay(e.TS), label: (e) => calendarDay(e.TS), column: 'ts' }}
+          group={{ of: (e) => validTime(e.TS) ? calendarDay(e.TS) : UNKNOWN, label: (e) => validTime(e.TS) ? calendarDay(e.TS) : UNKNOWN, column: 'ts' }}
           filters={{
             counted: 'all',
             fields: [
@@ -526,7 +528,7 @@ function EventPanel({
 
   const endpoint = (ip: string, port: number | null) => ip && port != null ? `${ip}:${port}` : ip
   const facts: [string, string][] = event == null ? [] : ([
-    ['Time', dateTime(event.TS, { seconds: true })],
+    ['Time', validTime(event.TS) ? dateTime(event.TS, { seconds: true }) : UNKNOWN],
     ['ISO 8601 (UTC)', isoTime(event.TS)],
     ['Ingested', dateTimeMs(event.IngestedAt, { seconds: true })],
     ['Severity', event.Severity],

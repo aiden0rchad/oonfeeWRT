@@ -90,6 +90,8 @@ export function attention({ data, devices, devicesLoaded, alerts, alertsFailed, 
 }): Attention {
   const items: AttentionItem[] = []
   const feed = alertRows(data.recent_alert_events)
+  // The inventory, offline alerts and unreachable log describe the same outage.
+  const offlineIDs = new Set(devicesLoaded ? devices.filter((device) => device.status === 'offline').map((device) => device.id) : [])
 
   for (const gateway of missingWAN(data.gateway_uplinks)) {
     items.push({
@@ -132,6 +134,7 @@ export function attention({ data, devices, devicesLoaded, alerts, alertsFailed, 
   const onDevice = (name: string, device: string | undefined) =>
     device && !name.toLocaleLowerCase().includes(device.toLocaleLowerCase()) ? `${name} on ${device}` : name
   for (const rule of firingRules) {
+    if (rule.condition === 'device_offline' && offlineIDs.has(rule.device_id)) continue
     const rank = urgencyRank(rule.urgency)
     const state = alertState('firing', rule.urgency)
     if (rule.condition === 'speed_below_plan') {
@@ -158,6 +161,7 @@ export function attention({ data, devices, devicesLoaded, alerts, alertsFailed, 
   const rulesByID = new Map((alerts?.rules ?? []).map((rule) => [rule.id, rule]))
   for (const incident of openIncidents) {
     if (firingRuleIDs.has(incident.rule_id)) continue
+    if (incident.condition === 'device_offline' && offlineIDs.has(incident.device_id)) continue
     const where = incident.condition === 'speed_below_plan' ? `, ${vantage}` : ` on ${incident.device_name}`
     // A below-plan incident stays open while no test can confirm recovery; say
     // so, so it is not read as a current finding about the line. The row adds
@@ -215,6 +219,9 @@ export function attention({ data, devices, devicesLoaded, alerts, alertsFailed, 
     })
   }
   for (const event of feed.rows) {
+    // Event timestamps are epoch seconds. Older history stays in Recent activity and Logs.
+    if (now / 1000 - event.TS > 24 * 3600) continue
+    if (event.Event === 'device.unreachable' && event.DeviceID != null && offlineIDs.has(event.DeviceID)) continue
     const named = devices.find((device) => device.id === event.DeviceID)
     const condition = ipv6RACondition(event)
     items.push({

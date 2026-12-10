@@ -168,6 +168,56 @@ describe('the apply bar', () => {
 })
 
 describe('while an apply runs, and after it', () => {
+  it('requires Review for a silently refreshed plan, even when its token is unchanged', async () => {
+    api.preview.mockResolvedValueOnce(preview([device()])).mockResolvedValueOnce(preview([device({ changes: [change] })]))
+    api.applySite.mockResolvedValue({ aborted: true, aborted_after: 'Studio gateway', devices: [
+      { device_id: 1, name: 'Studio gateway', outcome: 'reverted', reason: 'health check failed', changes: 2 },
+    ] })
+    render(<Probe />)
+    fireEvent.click(screen.getByText('test: preview'))
+    await screen.findByText('Studio gateway')
+    fireEvent.click(within(sheet()!).getByRole('button', { name: 'Close' }))
+    fireEvent.click(apply())
+    await screen.findByText(/Stopped after Studio gateway/)
+    await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2))
+    fireEvent.click(within(bar()!).getByRole('button', { name: 'Dismiss' }))
+    expect(apply().disabled).toBe(true)
+    expect(within(bar()!).getByText('Open Review first: this plan has not been shown.')).toBeTruthy()
+    fireEvent.click(within(bar()!).getByRole('button', { name: 'Review' }))
+    await screen.findAllByText('Studio gateway')
+    fireEvent.click(within(sheet()!).getByRole('button', { name: 'Close' }))
+    expect(apply().disabled).toBe(false)
+  })
+
+  it('keeps successful results and per-device outcomes in an open Review beyond eight seconds', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    api.preview.mockResolvedValueOnce(preview([device()])).mockResolvedValueOnce(preview([device({ changes: [] })]))
+    api.applySite.mockResolvedValue({ aborted: false, devices: [
+      { device_id: 1, name: 'Studio gateway', outcome: 'applied', changes: 2 },
+    ] })
+    render(<Probe />)
+    fireEvent.click(screen.getByText('test: preview'))
+    await screen.findByText('Studio gateway')
+    fireEvent.click(apply())
+    await screen.findByText('2 changes applied to 1 device.')
+    await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2))
+    await act(async () => { vi.advanceTimersByTime(applyResultVisibleMs + 100) })
+    expect(within(sheet()!).getByText('2 changes applied to 1 device.')).toBeTruthy()
+    expect(within(sheet()!).getByRole('list', { name: 'Result per device' }).textContent).toMatch(/Studio gateway.*applied/)
+  })
+
+  it('reports a normal in-flight Apply as applying instead of waiting to start', async () => {
+    api.preview.mockResolvedValue(preview([device()]))
+    api.applySite.mockReturnValue(new Promise(() => {}))
+    render(<Probe />)
+    fireEvent.click(screen.getByText('test: preview'))
+    await screen.findByText('Studio gateway')
+    fireEvent.click(within(sheet()!).getByRole('button', { name: 'Close' }))
+    fireEvent.click(apply())
+    expect(await within(bar()!).findByText('Applying. Rollback armed.')).toBeTruthy()
+    expect(within(bar()!).queryByText(/Waiting for the controller to start/)).toBeNull()
+  })
+
   it('becomes a progress line that cannot be dismissed, naming the device and the armed rollback', async () => {
     localStorage.setItem('oonfee_last_apply_operation', 'op-1')
     api.applyOperation.mockResolvedValue({
@@ -938,7 +988,15 @@ describe('write state: no sequence of events shows a false line', () => {
       can: (h) => h.m.recovering && h.ops.length > 0,
       run: async (h) => { next(h.ops).reject(new ApiError(404, 'apply operation not found')); await flush(); h.m.recovering = false; h.m.unsettled = false; h.m.opKnown = true; h.m.opLive = false; h.m.unsent = h.m.unsent || h.m.unsentBefore },
     },
-    previewOk: { can: (h) => h.previews.length > 0, run: async (h) => { next(h.previews).resolve(preview([device()])); await flush() } },
+    previewOk: {
+      can: (h) => h.previews.length > 0,
+      run: async (h) => {
+        next(h.previews).resolve(preview([device()])); await flush()
+        // A held plan becomes eligible for Apply only after the operator has seen it.
+        await act(async () => h.flow!.openReview())
+        await act(async () => h.flow!.closeReview())
+      },
+    },
     previewFail: { can: (h) => h.previews.length > 0, run: async (h) => { next(h.previews).reject(new Error('preview offline')); await flush() } },
     applySubmit: {
       can: (h) => Boolean(h.flow!.preview) && !h.flow!.applyDisabled && !h.m.inflightApply && !h.m.recovering,

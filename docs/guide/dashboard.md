@@ -36,20 +36,26 @@ The Dashboard never shows a health score. The first rule that matches wins:
 | Order | When | The headline reads |
 |---|---|---|
 | 1 | A gateway has a fresh observation of no default route | “*Gateway* has no internet route.”, or “*N* gateways have no internet route.” |
-| 2 | The fixed-target ping gets no reply | “The internet is not answering.”, with “Last reply 14:05.” or “No reply observed since …” |
+| 2 | A fresh fixed-target ping gets no reply | “The internet is not answering.”, with “Last reply 14:05.” or “No reply observed since …” |
 | 3 | Devices are offline | “*Device* is offline.” or “*N* of *M* devices are offline.” |
 | 4 | An alert rule is firing or an incident is open | The most urgent one and its device, such as “High WAN latency on Studio gateway.”, or “*N* incidents are open.” The dot takes its [urgency](./alerts.md#category-and-urgency): red for critical, amber for warning, the accent colour for info |
 | 5 | A device has an invalid management configuration | “*Device*’s configuration is invalid; writes are blocked.” |
 | 6 | None of the above, and every check could be made | “No problems detected in current checks.” |
-| 7 | None of the above, but a check could not be made or warnings remain | “Nothing wrong in what could be checked.”, or “Recent warnings need review.” (errors, or both, when present) |
+| 7 | None of the above, but a check could not be made or warnings from the last 24 hours remain | “Nothing wrong in what could be checked.”, or “Recent warnings need review.” (errors, or both, when present) |
 
 A successful response is not proof of health, so rule 6 needs every check to
 hold: the ping is fresh and answering, the device counts agree with the
-inventory, the alert rules were evaluated recently, and the alert rules, the
-warning and error feed and the device inventory were all read with nothing
+inventory, no adopted device is waiting for its first poll, the alert rules
+were evaluated recently, and the alert rules, the warning and error feed and
+the device inventory were all read with nothing
 left to attend to. If any of them is missing, the headline is rule 7 and the
 line under it says which. Until the alert rules have answered once, the
 headline reads “Checking alert rules…”.
+
+A failed ping that is no longer current is reported as the last check, with
+no measurement since, rather than as a current outage. Warning and error events
+older than 24 hours stay in Recent activity and Logs but leave Needs attention.
+An offline device, its offline alert and its unreachable event count as one problem.
 
 The line under the headline is the evidence. With rule 6 it reads, for
 example, “4 devices online · 12 clients, 9 on Wi-Fi · internet answering in
