@@ -626,6 +626,43 @@ func TestHeldLLDPSampleIsTheLastCyclesSuccessfulRead(t *testing.T) {
 	}
 }
 
+// get hands a report a copy to read without the lock. put writes fdbSeen in place on every clean topology cycle,
+// so a copy that shares the map is iterated by the Ports view, the topology map, the cable check or an alert tick
+// while the poll sink writes it: a data race, and outside the race detector a runtime fatal ("concurrent map
+// iteration and map write") that ends the daemon. Any DSA switch with a learned address reaches it.
+func TestHeldPortsCopyDoesNotShareTheFDBSightings(t *testing.T) {
+	var m portsStore
+	seen := topology.BridgeObservation{Bridge: "br-lan", FDBRead: true,
+		STP:     &topology.STPState{Bridge: "br-lan", Ports: []topology.STPPort{{Name: "lan1", Port: 1}}},
+		Entries: []topology.FDBEntry{{Port: 1, MAC: "02:00:00:00:00:01"}}}
+	put := func(at time.Time) {
+		m.put(collector.Snapshot{DeviceID: 1, At: at, SwitchPorts: &collector.SwitchPortsRead{},
+			Topology: collector.TopologySnapshot{Cycle: true,
+				NetworkDevices: []topology.NetworkDevice{{Name: "br-lan", BridgeOf: []string{"lan1"}}},
+				Sources: []model.TopologySourceObservation{
+					{DeviceID: 1, Source: collector.TopologySourceNetworkDevices, State: model.TopologySourceObserved},
+					{DeviceID: 1, Source: topology.SourceBridgeFDB, State: model.TopologySourceObserved},
+					{DeviceID: 1, Source: collector.TopologySourceBridgeSTP, State: model.TopologySourceObserved},
+				},
+				Bridges: []topology.BridgeObservation{seen}}})
+	}
+	t0 := time.Unix(600_000, 0)
+	put(t0)
+	held, ok := m.get(1)
+	if !ok || !held.fdbSeen["lan1"].Equal(t0) {
+		t.Fatalf("lan1's sighting was not held: %v", held.fdbSeen)
+	}
+	// The next clean cycle writes the sighting in place. A copy taken before it must not move.
+	put(t0.Add(5 * time.Minute))
+	if !held.fdbSeen["lan1"].Equal(t0) {
+		t.Fatalf("a copy handed to a report changed under it: lan1 seen %v, want %v — it shares the live map",
+			held.fdbSeen["lan1"], t0)
+	}
+	if now, _ := m.get(1); !now.fdbSeen["lan1"].Equal(t0.Add(5 * time.Minute)) {
+		t.Fatalf("the store did not record the new sighting: %v", now.fdbSeen)
+	}
+}
+
 // The cable check trusts the day's link history only inside an unbroken run of topology cycles that read every
 // bridge's forwarding table with every address placed: an address the inference could not place (showstp failed
 // beside a working showmacs) never reaches that history, and the next clean read must not hide it. So does a cycle

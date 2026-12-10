@@ -482,7 +482,8 @@ const carrierLookBack = 24 * time.Hour
 
 // snapshot copies a device's held reads so the report is built unlocked.
 // put replaces status, stp, board and the slices whole, so sharing those is
-// safe; runningAt and switches are written in place, so they are copied.
+// safe; runningAt, fdbSeen and switches are written in place, so they are
+// copied. A shared fdbSeen was iterated by a report while a poll wrote it.
 func (m *portsStore) get(deviceID int64) (heldPorts, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -492,6 +493,7 @@ func (m *portsStore) get(deviceID int64) (heldPorts, bool) {
 	}
 	out := *h
 	out.runningAt = maps.Clone(h.runningAt)
+	out.fdbSeen = maps.Clone(h.fdbSeen)
 	if c := m.carriers[deviceID]; c != nil {
 		out.carrierAt = maps.Clone(c.at)
 	}
