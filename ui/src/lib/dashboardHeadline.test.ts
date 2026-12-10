@@ -170,8 +170,15 @@ describe('gates of rule 6: a successful response is not proof of health', () => 
   })
 
   it('wan.metrics.reachable must carry a usable value', () => {
-    expect(gate({ data: withWAN({ reachable: metric({ value: null, meaning: 'no ICMP evidence' }) }) }))
-      .toEqual(['Internet reachability is unknown: no ICMP evidence.'])
+    // The metric's meaning describes the figure; it is not the reason one is missing, and the API ends it with a
+    // full stop. A new install read "…is unknown: ICMP reachability from the selected gateway to 1.1.1.1 (1
+    // reachable, 0 unreachable).." here.
+    const described = metric({ value: null, meaning: 'ICMP reachability from the selected gateway to 1.1.1.1 (1 reachable, 0 unreachable).' })
+    expect(gate({ data: withWAN({ reachable: described }) }))
+      .toEqual(['Internet reachability is unknown: gw has no current ping result for 1.1.1.1.'])
+    const unselected = withWAN({ reachable: described })
+    expect(gate({ data: { ...unselected, wan: { ...unselected.wan, gateway: null } } }))
+      .toEqual(['Internet reachability is unknown: no managed gateway could be selected to ping from.'])
     const base = dashboard()
     expect(gate({ data: { ...base, wan: { ...base.wan, metrics: null } } as never }))
       .toEqual(['Internet reachability is unknown: no fixed-target ping evidence.'])

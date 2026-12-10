@@ -1387,6 +1387,11 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	if events, err := s.Store.QueryEventsKeyset(ctx,
 		store.EventQuery{Scope: "general", Limit: 20}); err == nil {
+		// A read that found nothing is `[]`. null stays the mark of a read that
+		// failed, which is what the dashboard words as an unavailable feed.
+		if events == nil {
+			events = []store.Event{}
+		}
 		d.Events = events
 	}
 	if alerts, err := s.Store.QueryRecentGeneralAlerts(ctx, 8); err == nil {

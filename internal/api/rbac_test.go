@@ -592,3 +592,22 @@ func loginAs(t *testing.T, h *harness, username string) {
 	}
 	h.csrf, _ = h.json(w)["csrf"].(string)
 }
+
+// A read that found nothing is an empty list; null is the mark of a read that
+// failed, which the dashboard words as "The event feed is unavailable". A new
+// install said exactly that about a feed that was only empty.
+func TestDashboardReportsNoEventsAsAnEmptyListNotAnUnavailableFeed(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	w := h.do(http.MethodGet, "/api/v1/dashboard", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(body["recent_events"]); got != "[]" {
+		t.Fatalf("recent_events = %s with no general events recorded, want []", got)
+	}
+}

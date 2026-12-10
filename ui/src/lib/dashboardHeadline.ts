@@ -110,7 +110,7 @@ function facts(data: Dashboard): HeadlineFact[] {
   const internet = state === 'no-reply'
     ? 'internet not answering'
     : state === 'unknown'
-      ? `internet reachability unknown: ${reachable?.meaning || 'no fixed-target ping evidence'}`
+      ? `internet reachability unknown: ${unknownReachability(data.wan)}`
       : delayValue != null ? `internet answering in ${latency(delayValue)}` : 'internet answering'
 
   return [
@@ -234,7 +234,7 @@ export function headline({ data, devices, devicesLoaded, alerts, alertsFailed, n
   // Gates that only decide between "no problems" and "nothing wrong in what could be checked".
   const gates: string[] = []
   if (reachability(reachable) !== 'reachable') {
-    gates.push(`Internet reachability is unknown: ${reachable?.meaning || 'no fixed-target ping evidence'}.`)
+    gates.push(`Internet reachability is unknown: ${unknownReachability(data.wan)}.`)
   } else if (reachable?.status !== 'fresh') {
     gates.push(reachable?.as_of
       ? `Internet reachability was last observed ${timeOfDay(reachable.as_of / 1000, now)}.`
@@ -277,4 +277,12 @@ export function headline({ data, devices, devicesLoaded, alerts, alertsFailed, n
     facts: null,
     attention: list,
   }
+}
+
+/** Why there is no reachability reading. A metric's `meaning` says what the figure is ("… (1 reachable, 0
+ *  unreachable)."), not why it is missing, so it cannot stand in for the reason. */
+function unknownReachability(wan: Dashboard['wan'] | null | undefined): string {
+  if (!wan?.metrics?.reachable) return 'no fixed-target ping evidence'
+  if (!wan.gateway) return 'no managed gateway could be selected to ping from'
+  return `${wan.gateway.name || 'the gateway'} has no current ping result${wan.target ? ` for ${wan.target}` : ''}`
 }
