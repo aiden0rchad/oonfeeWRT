@@ -293,11 +293,31 @@ func open(ctx context.Context, cfg Config, log *slog.Logger,
 		ln.Close()
 		return nil, err
 	}
+	// Migration is one-way, so copy an older database and its keyring aside
+	// first. A copy that cannot be made stops the start before anything changes.
+	preUpgrade, err := store.PreUpgradeCopy(ctx, driverName, cfg.DBPath(), secrets.DefaultPath(cfg.DataDir))
+	if err != nil {
+		d.Keys.Close()
+		ln.Close()
+		return nil, err
+	}
+	if preUpgrade != nil {
+		log.Info("copied the database and keyring aside before upgrading; to go back, restore them from this folder",
+			"path", preUpgrade.Dir, "from_schema", preUpgrade.From, "to_schema", preUpgrade.To)
+	}
 	db, err := store.Open(ctx, driverName, cfg.DBPath(), d.Keys)
 	if err != nil {
 		d.Keys.Close()
 		ln.Close()
 		return nil, err
+	}
+	if preUpgrade != nil {
+		_ = db.LogEvent(ctx, store.Event{
+			Category: "audit", Severity: "info", Event: "controller.pre_upgrade_copy",
+			Detail: map[string]any{
+				"path": preUpgrade.Dir, "from_schema": preUpgrade.From, "to_schema": preUpgrade.To,
+			},
+		})
 	}
 	// Recovery is daemon lifecycle policy, not a side effect of opening the
 	// database. Read-only diagnostic tools also open this store; letting one of

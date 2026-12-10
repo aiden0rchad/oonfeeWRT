@@ -53,7 +53,9 @@ clear ownership, edit the database, or re-adopt as recovery.
 This development branch is **unreleased after v0.1.8** and uses **schema 43**.
 The first start migrates schema 25 → 43; v0.1.8 cannot open it afterwards.
 Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
-and v0.1.8 binary/image before upgrading.
+and v0.1.8 binary/image before upgrading. The new version copies the database
+and keyring aside before it migrates; see
+[Upgrade from v0.1.8 or earlier](docs/installation/upgrades.md#upgrade-from-v018).
 
 v0.1.8 keeps database **schema 25**. Upgrades from v0.1.6 or v0.1.7 add no
 migration, router permission, package action, or automatic Apply. Older v0.1.5
@@ -268,7 +270,9 @@ persistence, upgrades, and rollback, follow the
 This development branch is **unreleased after v0.1.8** and uses **schema 43**.
 The first start migrates schema 25 → 43; v0.1.8 cannot open it afterwards.
 Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
-and v0.1.8 binary/image before upgrading.
+and v0.1.8 binary/image before upgrading. The new version copies the database
+and keyring aside before it migrates; see
+[Upgrade from v0.1.8 or earlier](docs/installation/upgrades.md#upgrade-from-v018).
 
 v0.1.6, v0.1.7, and v0.1.8 use **schema 25**. Upgrading from v0.1.6 or
 v0.1.7 adds no schema migration. Preserve a verified backup and matching
