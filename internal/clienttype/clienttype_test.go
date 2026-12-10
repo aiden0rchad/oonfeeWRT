@@ -138,7 +138,7 @@ func TestHostnameRulesTakeTheMoreSpecificMatchFirst(t *testing.T) {
 		"PC-LaserJet":       Printer,  // a model line outranks the word "pc"
 		"Desk-Phone":        Phone,
 		"Nintendo-Switch":   Console,
-		"Robin's iPhone":   Phone, // spaces read as hyphens
+		"Robin's iPhone":    Phone, // spaces read as hyphens
 		"BRW1C5A3E7F09B2":   Printer,
 		"esp32_4f2a1c":      SmartHome,
 		"Kindle-Paperwhite": Tablet,

@@ -56,7 +56,8 @@ const dashboard = {
   recent_events: [],
   recent_alert_events: [{
     ID: 4,
-    TS: 1_788_000_000,
+    // Recent on the real clock: a warning older than 24 hours no longer counts toward the headline.
+    TS: Math.floor(Date.now() / 1000) - 60,
     Severity: 'warning',
     Event: 'fixture.warning',
   }],
