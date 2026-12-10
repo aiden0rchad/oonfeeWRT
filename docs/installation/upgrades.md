@@ -255,15 +255,14 @@ Use a disposable data copy if evaluating first. A v0.1.5 binary cannot open
 schema 24 or 25. Changing only the executable or image tag is not a rollback.
 :::
 
-## Upgrading from v0.1.8 (unreleased)
+## What changes when upgrading from v0.1.8 (unreleased)
 
-The first start of this branch applies 18 ordered migrations, **25 → 43**.
-This is one-way: a v0.1.8 binary refuses the migrated database. A backup taken
-before upgrading is the way back. Keep the untouched schema-25 database,
-matching `keyring.json`, runtime passphrase, and v0.1.8 binary or image together.
-Use a verified portable backup or a consistent filesystem copy made while the
-controller is stopped. To return, stop the new controller and restore that
-matching recovery unit; do not edit schema metadata.
+The commands and the way back are in [Upgrade from v0.1.8 or earlier](#upgrade-from-v018)
+at the top of this page. The first start applies 19 ordered migrations,
+**25 → 44**. This is one-way: a v0.1.8 binary refuses the migrated database.
+The controller copies the schema-25 database and `keyring.json` aside before
+it migrates; keep your runtime passphrase and the v0.1.8 binary or image, which
+it cannot copy for you. Do not edit schema metadata.
 
 Speed-test retention rises from 3 to 500 finished tests. New managed and
 monitor-only adoption ACLs grant six distinct `/usr/bin/wg show` commands and

@@ -50,8 +50,8 @@ Apply outcome and current router state, re-probe the device, and review a fresh
 Preview for distinct radio targets before separately authorizing Apply. Do not
 clear ownership, edit the database, or re-adopt as recovery.
 
-This development branch is **unreleased after v0.1.8** and uses **schema 43**.
-The first start migrates schema 25 → 43; v0.1.8 cannot open it afterwards.
+This development branch is **unreleased after v0.1.8** and uses **schema 44**.
+The first start migrates schema 25 → 44; v0.1.8 cannot open it afterwards.
 Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
 and v0.1.8 binary/image before upgrading. The new version copies the database
 and keyring aside before it migrates; see
@@ -267,8 +267,8 @@ persistence, upgrades, and rollback, follow the
 
 ### Upgrade to v0.1.8
 
-This development branch is **unreleased after v0.1.8** and uses **schema 43**.
-The first start migrates schema 25 → 43; v0.1.8 cannot open it afterwards.
+This development branch is **unreleased after v0.1.8** and uses **schema 44**.
+The first start migrates schema 25 → 44; v0.1.8 cannot open it afterwards.
 Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
 and v0.1.8 binary/image before upgrading. The new version copies the database
 and keyring aside before it migrates; see

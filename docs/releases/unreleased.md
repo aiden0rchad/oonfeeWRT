@@ -1,6 +1,6 @@
 # Unreleased after v0.1.8
 
-This branch uses database schema **25 → 43**, with 18 ordered migrations on
+This branch uses database schema **25 → 44**, with 19 ordered migrations on
 first start. This is a one-way upgrade: v0.1.8 refuses the migrated database.
 Take and verify a pre-upgrade backup and retain the matching schema-25
 database, keyring, runtime passphrase, and v0.1.8 binary/image as a recovery unit.

@@ -5,8 +5,8 @@ oonfeeWRT state is not one interchangeable database file. `oonfeewrt.db` and its
 The recommended v0.1.8 workflow packages the consistent database snapshot and matching wrapped key material into one encrypted `.oowrtbak` file. Schema-25 backups include device management modes, named policy sets, alert state, and encrypted integration settings.
 
 ::: warning v0.1.8 backups are not v0.1.5 downgrade artifacts
-This development branch is **unreleased after v0.1.8** and uses **schema 43**.
-The first start migrates schema 25 → 43; v0.1.8 cannot open it afterwards.
+This development branch is **unreleased after v0.1.8** and uses **schema 44**.
+The first start migrates schema 25 → 44; v0.1.8 cannot open it afterwards.
 Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
 and v0.1.8 binary/image before upgrading.
 

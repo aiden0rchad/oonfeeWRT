@@ -32,7 +32,7 @@ serve it as static content.
 
 ### Schema 43 on the unreleased branch
 
-This branch migrates schema 25 → 43 on first start. A v0.1.8 binary refuses
+This branch migrates schema 25 → 44 on first start. A v0.1.8 binary refuses
 the migrated database; keep a matching pre-upgrade recovery unit. The following
 schema-25 history describes v0.1.8.
 

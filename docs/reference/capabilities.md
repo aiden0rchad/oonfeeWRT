@@ -90,7 +90,7 @@ product parity or a successful physical-network operation.
 | Linux container/Compose deployment | **Shipped** | amd64/arm64, non-root scratch image, read-only root filesystem, loopback publish by default; `OONFEE_HTTP_BIND` may deliberately select one management address |
 | Embedded web UI | **Shipped** | One process; no separate web server |
 | Local SQLite storage | **Shipped** | WAL mode; database and keyring must be backed up together |
-| Unreleased schema-43 upgrade | **Development branch** | First start migrates schema 25 → 43. v0.1.8 refuses the result; returning requires the matching pre-upgrade backup, keyring, runtime passphrase and v0.1.8 binary/image |
+| Unreleased schema-44 upgrade | **Development branch** | First start migrates schema 25 → 44. v0.1.8 refuses the result; returning requires the matching pre-upgrade backup, keyring, runtime passphrase and v0.1.8 binary/image |
 | Schema-25 upgrade | **Shipped** | v0.1.8 retains schema 25 from v0.1.6 and v0.1.7. Upgrading schema 23 applies the existing durable alert state/outbox and encrypted AdGuard migrations. Earlier supported databases run prior management-mode, policy-set, and source-relative provenance migrations first. No external integration or router helper is enabled automatically. v0.1.5 cannot open schema 25; rollback requires its matching pre-upgrade database, keyring, runtime passphrase, and binary/image |
 | Responsive light and dark controller UI | **Shipped** | Desktop/mobile browser coverage in both themes, a focus-managed mobile navigation drawer, and a separate Accounts workspace; the UI defaults to dark and persists the theme in the current browser |
 | Native controller TLS | **Unavailable** | Use a trusted reverse proxy or trusted isolated management LAN |

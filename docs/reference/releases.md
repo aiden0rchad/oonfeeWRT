@@ -1,7 +1,7 @@
 # Release notes
 
 The latest tagged version described here is v0.1.8. The development branch is
-**unreleased after v0.1.8** and uses **schema 43**. Its
+**unreleased after v0.1.8** and uses **schema 44**. Its
 [development notes](../releases/unreleased.md)
 and [upgrade boundary](../installation/upgrades.md#upgrading-from-v0-1-8-unreleased)
 apply to the new features in these guides. The release history below retains
@@ -379,7 +379,7 @@ these are different compatibility boundaries.
 | v0.1.4 → v0.1.5 | Migrates schema 20 → 21 → 22 → 23; existing devices become Managed, policy-set tables/references are added, then per-device client provenance, observation/global-client MAC indexes, and the hardened one-managed-Gateway index are added | Startup makes no router write or inferred provenance; selecting Monitor only later uses the reviewed ACL lifecycle to install the distinct read-only ACL |
 | v0.1.5 → v0.1.4 | Restore the matching pre-upgrade schema-20 database, keyring, and passphrase; v0.1.4 cannot open schema 23 | Controller rollback does not revert router configuration applied while v0.1.5 was running |
 | v0.1.5 → v0.1.6 | Schema 23 → 24 → 25; persistent alerts then encrypted integration settings | No automatic helper installation, DNS/VPN change, or firmware flash |
-| v0.1.8 → unreleased branch | Back up first; startup migrates schema 25 → 43 | One-way; v0.1.8 refuses schema 43. Restore the matching pre-upgrade schema-25 recovery unit to return |
+| v0.1.8 → unreleased branch | Back up first; startup migrates schema 25 → 44 | One-way; v0.1.8 refuses schema 44. Restore the matching pre-upgrade schema-25 recovery unit to return |
 | v0.1.6 → v0.1.5 | Restore the matching pre-upgrade schema-23 database, keyring, runtime passphrase, and released binary/image | A schema-24/25 database or newer portable backup cannot be opened by v0.1.5 |
 | v0.1.6 → v0.1.7 | Schema 25; no new migration; keep a verified pre-upgrade recovery unit | Presentation/navigation changes only; no re-adoption, automatic helper installation, or firmware execution |
 | v0.1.7 → v0.1.6 | Schema 25; no schema boundary crossed; retain the matching recovery unit and old binary/image | Replacing the controller does not undo router configuration applied while either version ran |

@@ -9,8 +9,8 @@ Use this checklist before installing or adopting a router with **oonfeeWRT
 v0.1.8**.
 
 ::: info v0.1.8 upgrade and optional-feature requirements
-This development branch is **unreleased after v0.1.8** and uses **schema 43**.
-The first start migrates schema 25 → 43; v0.1.8 cannot open it afterwards.
+This development branch is **unreleased after v0.1.8** and uses **schema 44**.
+The first start migrates schema 25 → 44; v0.1.8 cannot open it afterwards.
 Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
 and v0.1.8 binary/image before upgrading.
 
