@@ -98,7 +98,7 @@ func TestAssociationCorrelatorRepeatsAndLateFastTransition(t *testing.T) {
 		t.Fatalf("roam=%+v", roam)
 	}
 	ft, _ := line(2, 10_050, "hostapd: phy1-ap0: AP-STA-CONNECTED "+mac+" auth_alg=ft")
-	if !ft.Repeat || !ft.AmendFast || ft.To.AtMS != 10_000 || !ft.To.FastTransition {
+	if !ft.Repeat || !ft.AmendFast || ft.To.AtMS != 10_050 || ft.To.SinceMS != 10_000 || !ft.To.FastTransition {
 		t.Fatalf("ft=%+v", ft)
 	}
 	again, _ := line(2, 10_100, "hostapd: phy1-ap0: AP-STA-CONNECTED "+mac+" auth_alg=ft")
@@ -109,6 +109,26 @@ func TestAssociationCorrelatorRepeatsAndLateFastTransition(t *testing.T) {
 	echo, _ := line(2, 20_001, "hostapd: phy1-ap0: STA "+mac+" IEEE 802.11: disassociated due to inactivity")
 	if left.Action != WirelessDisconnect || left.Repeat || !echo.Repeat {
 		t.Fatalf("left=%+v echo=%+v", left, echo)
+	}
+}
+
+func TestAssociationCorrelatorRepeatOrdersABABounce(t *testing.T) {
+	c := NewAssociationCorrelator()
+	mac := "aa:bb:cc:11:22:33"
+	join := WirelessLog{Action: WirelessConnect, MAC: mac, Iface: "phy0-ap0"}
+	c.Observe(1, 1_000, join)
+	repeat, ok := c.Observe(1, 201_000, join)
+	if !ok || !repeat.Repeat || repeat.To.AtMS != 201_000 || repeat.To.SinceMS != 1_000 {
+		t.Fatalf("repeat=%+v, ok=%v", repeat, ok)
+	}
+	if late, ok := c.Observe(2, 101_000, join); ok || !late.Late {
+		t.Fatalf("older B join=%+v, ok=%v", late, ok)
+	}
+	if departure, ok := c.Observe(2, 401_000, WirelessLog{Action: WirelessDisconnect, MAC: mac, Iface: join.Iface}); ok || departure.IgnoredReason == "" {
+		t.Fatalf("B departure=%+v, ok=%v", departure, ok)
+	}
+	if current := c.current[mac]; current.DeviceID != 1 || !current.Connected || current.SinceMS != 1_000 {
+		t.Fatalf("current=%+v", current)
 	}
 }
 

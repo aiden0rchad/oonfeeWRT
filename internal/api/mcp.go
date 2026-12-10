@@ -104,7 +104,7 @@ const (
 		"An assistant token can read only the following, and cannot change anything, start a speed test or reach a router."
 	mcpDisclosureCaveat = "No tool returns the MAC, IP address or hostname of a router, access point or client, " +
 		"and clients appear only as counts; WAN health names the public address it measures toward, such as 1.1.1.1. " +
-		"Stored text is sent as stored: device names (yours, or a router's reported model name), alert rule names " +
+		"Stored text has non-printing characters removed and is limited to 120 characters for names and 96 for firmware: device names (yours, or a router's reported model name), alert rule names " +
 		"and the firmware description each router reports, so any of them that names a person or a place, " +
 		"or contains an address, still does."
 )
@@ -123,7 +123,7 @@ func mcpDisclosureText() string {
 // mcpInstructions is the server's guidance for the assistant.
 var mcpInstructions = "Read-only view of one oonfeeWRT network controller. " +
 	"Values are what the controller last observed; null means unknown, never zero. " +
-	"Client devices are available only as counts. " + mcpDisclosureText()
+	"Client devices are available only as counts. " + mcpUntrustedText + " " + mcpDisclosureText()
 
 // ---- the owner's setting ----
 
@@ -444,7 +444,7 @@ type rpcError struct {
 
 type rpcResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
+	ID      json.RawMessage `json:"id"`
 	Result  any             `json:"result,omitempty"`
 	Error   *rpcError       `json:"error,omitempty"`
 }

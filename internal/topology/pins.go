@@ -116,7 +116,8 @@ func ApplyPins(edges []model.TopologyEdge, pins []model.TopologyPin,
 	for _, edge := range edges {
 		outcome := byChild[edge.ChildNode]
 		switch {
-		case outcome == nil:
+		// Internet uplinks are separate from the LAN placement a pin decides.
+		case outcome == nil || edge.ParentNode == InternetNode:
 			out = append(out, edge)
 		case reported != nil && !reported(edge):
 			outcome.Stale = append(outcome.Stale, edge)

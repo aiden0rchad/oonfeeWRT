@@ -67,6 +67,14 @@ func (l *logIngestor) record(ctx context.Context, deviceID int64, ingestedAt tim
 	if deviceID <= 0 || epoch.BootID == "" || epoch.PID <= 0 {
 		return errors.New("log ingest: device and producer epoch are required")
 	}
+	// Like undecodable log.read rows, an unusable timestamp rejects the page.
+	// Keeping the cursor unchanged leaves any lost interval unproven.
+	latest := uint64(ingestedAt.Add(24 * time.Hour).UnixMilli())
+	for i, row := range rows {
+		if row.TimeMS > latest {
+			return fmt.Errorf("log ingest: row %d timestamp is more than one day ahead of the controller", i)
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if err := l.restore(ctx); err != nil {
@@ -377,7 +385,7 @@ func logStoreEvent(deviceID, ingestedAt int64, sourceBoot string,
 		// repeat that first says the attachment was a fast transition amends
 		// the row that recorded it.
 		if transition.AmendFast && transition.To != nil {
-			return event, &store.AssociationRecord{AtMS: int64(transition.To.AtMS), ClientMAC: wireless.MAC,
+			return event, &store.AssociationRecord{AtMS: int64(transition.To.SinceMS), ClientMAC: wireless.MAC,
 				Action: string(observability.WirelessConnect), DeviceID: deviceID, Iface: wireless.Iface, AmendFast: true}
 		}
 		return event, nil

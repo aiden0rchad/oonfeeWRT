@@ -571,7 +571,7 @@ func (sc *signalContext) judge(mac string) StickyView {
 			v.Reason = "A stored reading of this client is dated later than the controller's clock now (was the clock set back?), so it is not judged."
 			return v
 		}
-		v.Reason = "No stored signal for this client from its access point in the last two complete five-minute periods, so it is not judged. " +
+		v.Reason = "No complete stored signal bucket for this client's current stay is recent enough to judge. Buckets may begin up to fifteen minutes ago to allow for storage delay. " +
 			"The signal is stored only while a screen is watching the access point; a gap is unknown, not weak."
 		return v
 	case roaming.StickyNotWeak:

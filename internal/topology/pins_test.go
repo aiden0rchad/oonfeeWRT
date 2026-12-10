@@ -20,6 +20,27 @@ const (
 	phoneNode  = "client:02:00:00:00:00:10"
 )
 
+func TestApplyPinsPreservesPinnedDevicesInternetUplink(t *testing.T) {
+	edges, outcomes := ApplyPins([]model.TopologyEdge{
+		observedEdge(1, InternetNode, gwNode, "wan", "measured", "default_route"),
+		observedEdge(2, InternetNode, apNode, "wan", "measured", "default_route"),
+		observedEdge(3, gwNode, apNode, "lan2", "inferred", "bridge_fdb"),
+	}, []model.TopologyPin{{ID: 1, ChildNode: apNode, ParentNode: gwNode, ParentPort: "lan2"}}, nil)
+	got := outcomeFor(t, outcomes, apNode)
+	if got.State != PinAgrees || len(got.Contradicting) != 0 || len(got.Agreeing) != 1 || len(edges) != 3 {
+		t.Fatalf("edges=%+v outcome=%+v", edges, got)
+	}
+	uplinks := 0
+	for _, edge := range edges {
+		if edge.ParentNode == InternetNode {
+			uplinks++
+		}
+	}
+	if uplinks != 2 {
+		t.Fatalf("uplinks=%d, want 2", uplinks)
+	}
+}
+
 func outcomeFor(t *testing.T, outcomes []PinOutcome, child string) PinOutcome {
 	t.Helper()
 	for _, outcome := range outcomes {

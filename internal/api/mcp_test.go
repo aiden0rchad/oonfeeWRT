@@ -92,6 +92,68 @@ func rpcErrorCode(t *testing.T, w *httptest.ResponseRecorder) int {
 	return resp.Error.Code
 }
 
+func TestMCPBoundsUntrustedDeviceTextInBothContents(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	h.setMCPAccess(true)
+	d := h.seedDevice("hall-ap", true, nil)
+	d.Name = "Hall\n\t\x00" + strings.Repeat("界", 140)
+	if err := h.db.UpsertDevice(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.SetFirmware(context.Background(), d.ID, "OpenWrt\r\n\x1b"+strings.Repeat("界", 3000)); err != nil {
+		t.Fatal(err)
+	}
+	_, secret := h.createToken(map[string]any{"name": "assistant", "assistant": true})
+	w := h.mcpCall(secret, 1, "tools/call", map[string]any{"name": "list_network_devices", "arguments": map[string]any{}})
+	var response struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			StructuredContent struct {
+				Devices []mcpDevice `json:"devices"`
+			} `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || len(response.Result.StructuredContent.Devices) != 1 || len(response.Result.Content) != 1 {
+		t.Fatalf("device result: %d %s", w.Code, w.Body.String())
+	}
+	var textContent struct {
+		Devices []mcpDevice `json:"devices"`
+	}
+	if err := json.Unmarshal([]byte(response.Result.Content[0].Text), &textContent); err != nil || len(textContent.Devices) != 1 {
+		t.Fatalf("text content=%+v err=%v", textContent, err)
+	}
+	for _, device := range []mcpDevice{response.Result.StructuredContent.Devices[0], textContent.Devices[0]} {
+		if device.Name != "Hall"+strings.Repeat("界", 116) || device.Firmware != "OpenWrt"+strings.Repeat("界", 89) {
+			t.Fatalf("unbounded or unsanitized device: %+v", device)
+		}
+	}
+	if got := mcpRuleName(1, "Rule\n\u2028\x00"+strings.Repeat("界", 140), "device"); got != "Rule"+strings.Repeat("界", 116) {
+		t.Fatalf("rule name=%q", got)
+	}
+	if !strings.Contains(mcpInstructions, "untrusted") {
+		t.Fatal("server instructions do not mark free text as untrusted")
+	}
+	for _, tool := range mcpTools {
+		if !strings.Contains(tool.Description, "untrusted") {
+			t.Errorf("%s does not mark free text as untrusted", tool.Name)
+		}
+	}
+}
+
+func TestMCPUnknownResponseIDIsExplicitNull(t *testing.T) {
+	w := httptest.NewRecorder()
+	writeRPCError(w, http.StatusBadRequest, nil, rpcParseError, "invalid JSON", nil)
+	for _, body := range [][]byte{w.Body.Bytes(), rpcFail(nil, http.StatusBadRequest, "invalid_request", rpcInvalidRequest, "invalid id", nil).body} {
+		var response map[string]json.RawMessage
+		if err := json.Unmarshal(body, &response); err != nil || string(response["id"]) != "null" {
+			t.Errorf("error has no null id: %s", body)
+		}
+	}
+}
+
 func TestMCPAnswersNothingUntilTheOwnerTurnsItOn(t *testing.T) {
 	h := newHarness(t)
 	h.setup()
