@@ -3586,7 +3586,11 @@ test.describe('shared table', () => {
         if (rows.length === 0) return { bands: 0, painted: 0 }
         const first = rows[0]
         const last = rows[rows.length - 1]
-        const shot = await rasterAt(page, { x: first.left, y: first.top, width: first.width, height: last.top + last.height - first.top })
+        // A strip over the leading cells is enough to tell a painted band from a blank one. The full 1360 px
+        // width comes back from the page as 1.5 million numbers, which takes longer than this poll allows
+        // whenever the suite runs in parallel, so the check timed out on a screen that had not changed.
+        const strip = Math.min(first.width, 360)
+        const shot = await rasterAt(page, { x: first.left, y: first.top, width: strip, height: last.top + last.height - first.top })
         let withPaint = 0
         for (const band of rows) {
           const top = band.top - first.top
