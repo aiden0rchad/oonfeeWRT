@@ -18,7 +18,7 @@ describe('Firmware', () => {
   it('lists devices in a table and keeps the installation notice word for word', async () => {
     render(<Firmware session={{ role: 'owner' } as SessionInfo} />)
     const table = await screen.findByRole('table', { name: 'Installed firmware' })
-    for (const header of ['Device', 'State', 'Installed', 'Latest available']) expect(within(table).getByText(header)).toBeTruthy()
+    for (const header of ['Device', 'State', 'Installed', 'Latest']) expect(within(table).getByText(header)).toBeTruthy()
     expect(within(table).getAllByText('Not checked')).toHaveLength(2)
     expect(screen.getByText(/Installation is not enabled in this build; these checks remain required\./)).toBeTruthy()
     expect(screen.getByText('No automatic upgrades')).toBeTruthy()

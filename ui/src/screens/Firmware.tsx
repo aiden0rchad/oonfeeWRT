@@ -78,7 +78,9 @@ export function Firmware({ session }: { session: SessionInfo }) {
         return result ? (shortStateNames[result.state] ?? 'Unrecognized') : NOT_CHECKED
       } },
     { key: 'installed', header: 'Installed', width: wide ? 140 : 144, render: (d) => d.identity.release || 'Not reported' },
-    { key: 'latest', header: 'Latest available', width: 104, render: (d) => results[d.device_id]?.latest_version || NOT_CHECKED },
+    // "Latest", not "Latest available": the longer heading was wider than its 104 px column and, in wider fonts,
+    // pushed the table 3 px past the 720 px content column at a 1024 px window.
+    { key: 'latest', header: 'Latest', width: 104, render: (d) => results[d.device_id]?.latest_version || NOT_CHECKED },
     { key: 'board', header: 'Board', priority: 2, width: 148, render: (d) => d.identity.board_name || 'Not established' },
     { key: 'target', header: 'Target', priority: 3, width: 150, render: (d) => d.identity.target || 'Not established' },
   ]
