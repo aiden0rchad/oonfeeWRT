@@ -50,6 +50,11 @@ type stableDevice struct {
 	Class               string
 	Capabilities        string
 	Firmware            string
+	// PausedAt binds the operator's pause: a fleet apply leaves a paused
+	// device out, so pausing or resuming one after preview changes what the
+	// apply would touch. A device paused while its apply waits in the queue
+	// then fails the pre-connect fleet check instead of being contacted.
+	PausedAt *int64
 }
 
 type ownedConfig struct {
@@ -87,7 +92,7 @@ func stableDeviceState(dev *store.Device) stableDevice {
 		FunctionError: dev.FunctionError, AdoptedAt: dev.AdoptedAt,
 		ManagementMode: dev.ManagementMode, ManagementModeError: dev.ManagementModeError,
 		Credential: append([]byte(nil), dev.CredEnc...), Class: dev.Class,
-		Capabilities: dev.CapsJSON, Firmware: dev.FWRelease,
+		Capabilities: dev.CapsJSON, Firmware: dev.FWRelease, PausedAt: dev.PausedAt,
 	}
 }
 

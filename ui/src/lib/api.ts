@@ -10,11 +10,10 @@
 //    session and lets the app fall back to the sign-in screen rather than
 //    leaving a logged-out page showing stale data.
 
-import type { AlertDelivery, AlertResponse, AlertRule, AlertRuleInput } from './alerts'
+import type { AlertChannel, AlertChannelInput, AlertDelivery, AlertResponse, AlertRule, AlertRuleInput, PrivateNtfy, PushSubscriptionInput } from './alerts'
 import type { FirmwareInventory, FirmwareResult } from './firmware'
-import type { AdGuardConfig, AdGuardResult, WireGuardResult } from './integrations'
-
-export const isDemo = false
+import type { AdGuardConfig, AdGuardHistory, AdGuardHistoryRange, AdGuardResult, MQTTBrokerInput, MQTTSetting, MQTTTestResult, WireGuardResult } from './integrations'
+import { notifyInvalidated, notifyStaged } from './stagedChanges'
 
 export class ApiError extends Error {
   status: number
@@ -43,6 +42,9 @@ export const onUnauthorized = new Set<() => void>()
 /** Fires when an API response comes from a different daemon process. */
 export const onControllerRestart = new Set<() => void>()
 let controllerInstance = ''
+
+/** The controller instance that answered the last API response ('' before any). */
+export function currentControllerInstance() { return controllerInstance }
 
 function csrfToken(): string {
   const m = document.cookie.match(/(?:^|;\s*)oonfee_csrf=([^;]*)/)
@@ -129,6 +131,8 @@ const postRaw = <T>(path: string, body: BodyInit, contentType: string) =>
   request<T>(path, { method: 'POST', body, headers: { 'Content-Type': contentType } })
 const patch = <T>(path: string, body: unknown) =>
   request<T>(path, { method: 'PATCH', body: JSON.stringify(body) })
+const put = <T>(path: string, body: unknown) =>
+  request<T>(path, { method: 'PUT', body: JSON.stringify(body) })
 const del = <T>(path: string) => request<T>(path, { method: 'DELETE' })
 
 async function download(
@@ -206,9 +210,114 @@ export interface Device {
   /** null means never polled — NOT the epoch. */
   last_seen: number | null
   poll_state: string
-  status: 'online' | 'offline' | 'pending' | 'unknown'
+  /** 'paused' is an operator's choice, not an observation: the controller holds
+   *  no poller for the device, so it is neither online nor offline. */
+  status: 'online' | 'offline' | 'pending' | 'paused' | 'unknown'
+  /** Unix seconds when an operator paused polling; null when it is polled.
+   *  Absent on older servers. */
+  paused_at?: number | null
+  /** Whether the device has a Ports view and how its ports are read: 'dsa', 'swconfig', or 'unknown' when the
+   *  capability probe could not tell. Absent when the device is not given the switch function or the probe found no
+   *  switch: such a device has no Ports tab. */
+  switch_ports?: 'dsa' | 'swconfig' | 'unknown'
   tier?: string
   quiesced?: boolean
+  /** What the device's newest SUCCESSFUL poll measured, held in controller
+   *  memory. `null` means no poll has succeeded since the controller started.
+   *  Absent on older servers. A failed poll does not clear it: `as_of` says
+   *  how old it is, and an offline device keeps its last values. */
+  vitals?: DeviceVitals | null
+}
+
+export interface DeviceVitals {
+  /** Unix SECONDS of the poll these values come from. */
+  as_of: number
+  /** `null` when system.info gave no uptime: unknown, never 0. A real 0 is a number. */
+  uptime_s: number | null
+  /** 1-minute load average, already unscaled. No core count is known. `null`
+   *  when system.info gave no 1-minute load: unknown, never 0. */
+  load1: number | null
+  /** `null` when the device reported no memory total: unknown, not 0. */
+  mem_pct: number | null
+  /** CPU busy over total between this poll's /proc/stat reading and the
+   *  previous one, in percent. Set only when `cpu_state` is 'measured'. */
+  cpu_pct?: number | null
+  /** 'settling' after a first reading (start, restart, counter reset, gap);
+   *  'unavailable' when the read was refused, missing or unreadable. Absent
+   *  when this controller or poll did not read CPU: the load average stands in. */
+  cpu_state?: CPUState
+  /** Why there is no figure, for 'settling' and 'unavailable'. */
+  cpu_reason?: string
+  /** The hottest valid thermal zone of this poll, in °C. Set only when
+   *  `temp_state` is 'measured'; never 0 for "no sensor". */
+  temp_c?: number | null
+  /** The zone's type name (for example "cpu-thermal") the figure came from. */
+  temp_sensor?: string
+  /** 'waiting' when the zones were listed on this poll and the first reading
+   *  follows on the next; 'unavailable' for no sensor, a refused or failed
+   *  read, or no usable value. Absent when this poll or controller did not
+   *  read temperature. */
+  temp_state?: TempState
+  /** Why there is no figure, for 'waiting' and 'unavailable'. */
+  temp_reason?: string
+  /** `null` when the poll could not count associated stations: unknown, never
+   *  0. A device with no wireless interfaces answers a known 0. */
+  clients: number | null
+  /** Stations per radio under the stable UCI radio key, all or nothing: `null`
+   *  when the poll could not attribute every station to a radio, `[]` for a
+   *  device with no BSS. Absent from controllers older than Phase 27. */
+  radio_clients?: RadioClientCount[] | null
+}
+
+/** One radio's station count at the last poll. `band` is absent when it could not be established. */
+export interface RadioClientCount {
+  radio_key: string
+  band?: '2g' | '5g' | '6g'
+  clients: number
+}
+
+export type CPUState = 'measured' | 'settling' | 'unavailable'
+export type TempState = 'measured' | 'waiting' | 'unavailable'
+
+/** One device's 24 h series for the Devices table. A device with no suitable
+ *  series has `kind: null`, no values and a `reason` to show instead. */
+export interface DeviceTrend {
+  device_id: number
+  /** `iface_rx_bps` (gateway, on its proven WAN interface) or `device_clients`
+   *  (access point: its station total, recorded only when every BSS was counted). */
+  kind: 'iface_rx_bps' | 'device_clients' | null
+  /** The interface a gateway trend is keyed by; `null` for a device-wide series. */
+  key: string | null
+  unit?: string
+  meaning?: string
+  /** Present when `kind` is null: why there is nothing to draw. */
+  reason?: string
+  /** One value per 5-minute bucket from `DeviceTrends.from`; `null` is a gap
+   *  (nothing stored): break the line, never interpolate or draw 0. Empty when
+   *  `kind` is null. */
+  values: Array<number | null>
+  /** Unix MILLISECONDS at the end of the newest bucket holding a value. */
+  as_of: number | null
+  /** An access point's stations per radio over the same buckets, one line per
+   *  stable UCI radio key. History is by radio, not band: a radio retuned to
+   *  another band keeps one line. Absent without a radio series. */
+  radios?: RadioTrend[]
+}
+
+/** One radio's mean associated-station count per 5-minute bucket. */
+export interface RadioTrend {
+  radio_key: string
+  values: Array<number | null>
+  as_of: number | null
+}
+
+export interface DeviceTrends {
+  /** Unix milliseconds; `values[i]` starts at `from + i * bucket_ms`. */
+  from: number
+  to: number
+  bucket_ms: number
+  resolution: '5m'
+  devices: DeviceTrend[]
 }
 
 /** One call the last poll could not use, its failure domain, and what that
@@ -323,10 +432,45 @@ export interface Client {
   /** Current evidence contains competing managed devices or BSSes, so AP/RF
    *  fields are withheld rather than selected by response order. */
   association_ambiguous?: boolean
+  /** The radio band of the client's one current association: the reporting
+   *  BSS's interface joined to its radio in the inventory. Absent when the
+   *  association is ambiguous, when only a rollup says the client is wireless,
+   *  or when the join could not establish a band. Never guessed. */
+  band?: '2g' | '5g' | '6g'
+  /** Why an online client has no band, from the controller's evidence: no
+   *  current association, more than one, one that could not be tied to a
+   *  radio band, or a band whose radio details have expired. Absent when
+   *  `band` is present or the client is offline. */
+  band_unknown?: 'no_live_association' | 'incomplete_read' | 'ambiguous' | 'unjoined' | 'expired'
   /** Which side of the router: a client of this network, a neighbour on its
    *  uplink, or not established. "unknown" is a real answer — a host with no
    *  observed address has not been shown to be either. */
   scope: 'local' | 'upstream' | 'unknown'
+  /** A guess at what kind of device this is, with its evidence; never identity.
+   *  Absent from controllers older than Phase 11. */
+  inferred_type?: InferredType
+}
+
+export type ClientKind = 'phone' | 'tablet' | 'computer' | 'tv' | 'speaker' | 'printer' | 'camera' | 'console' | 'smart_home'
+
+/** The controller's guess at a client's type (internal/clienttype). Every
+ *  guess names its evidence: a hostname rule, or the vendor its MAC prefix is
+ *  registered to. "unknown" is an answer with a reason, not a missing guess. */
+export interface InferredType {
+  kind: ClientKind | 'unknown'
+  evidence: 'hostname_rule' | 'oui_vendor' | 'none'
+  /** The hostname rule that matched, in words: `name contains "iphone"`. */
+  rule?: string
+  /** Why the reported name was not used although rules matched it: `name has the accessory word "charger"`. */
+  name_ignored?: string
+  /** The vendor match: prefix "AA:BB:CC", the IEEE organisation, and why it suggests the kind. */
+  oui?: string
+  vendor?: string
+  vendor_note?: string
+  unknown_reason?: 'locally_administered' | 'no_match' | 'unreadable_mac' | 'conflict'
+  /** Set only for a conflict: what each source suggested. */
+  rule_kind?: ClientKind
+  vendor_kind?: ClientKind
 }
 
 export interface Point {
@@ -343,6 +487,133 @@ export interface Series {
   key: string
   resolution: '5m' | '1h'
   points: Point[]
+}
+
+/** One stored series over a report period (GET /reports/routers). Average and peak are null, never 0, when no
+ *  interval was observed; observed and expected count intervals of `interval_seconds`, the report's resolution. */
+export interface ReportFigure {
+  average: number | null
+  peak: number | null
+  observed: number
+  expected: number
+  samples: number
+  interval_seconds: number
+}
+
+/** The router's availability: the mean, five-minute window by window, of the share of that window's polls the router
+ *  answered, over the windows the controller polled it in. A window with no poll is not expected-and-missed downtime: it
+ *  lowers `observed` and leaves `value` alone. Observed and expected count five-minute windows at either resolution. */
+export interface ReportAvailability {
+  /** 0..1, each observed window weighted once; null when none was observed. */
+  value: number | null
+  observed: number
+  expected: number
+  interval_seconds: number
+  /** The raw tally beside it. */
+  polls: number
+  answered: number
+  /** Observed windows in which no poll was answered; null at the hourly resolution. */
+  silent: number | null
+}
+
+export interface RouterReportRow {
+  device_id: number
+  name: string
+  adopted_at: number
+  paused_at: number | null
+  availability: ReportAvailability
+  /** The controller-to-router poll round trip, in milliseconds. Never called latency. */
+  poll_round_trip_ms: ReportFigure
+  memory_pct: ReportFigure
+  /** Absent from controllers older than Phase 26. */
+  cpu_pct?: ReportFigure
+  /** One entry per interface with retained history, never summed (a bridge and its members carry the same bytes). */
+  interfaces: Array<{ key: string; rx_bps: ReportFigure; tx_bps: ReportFigure }>
+}
+
+export interface RouterReport {
+  from: number
+  to: number
+  resolution: '5m' | '1h'
+  bucket_seconds: number
+  /** Start of the earliest poll record still stored, the day recording began on a controller that has kept its
+   *  routers: availability and round trip begin here. Null when none is stored. */
+  history_start: number | null
+  routers: RouterReportRow[]
+}
+
+/** A client's presence over a report period (GET /reports/clients), in milliseconds of router-log time. Present is
+ *  associated to any access point, a roam included; absent is time after a disconnect while some access point's log was
+ *  read without a break; every other moment is a gap, counted in neither. `value` is present / observed, null when
+ *  nothing was observed. */
+export interface ClientAvailability {
+  value: number | null
+  present_ms: number
+  absent_ms: number
+  observed_ms: number
+  expected_ms: number
+}
+
+export interface ClientReportRow {
+  mac: string
+  name: string
+  /** "unknown" for a client with no retained Wi-Fi association line (wired, or behind a router whose log is not read):
+   *  never read as absent. */
+  state: 'measured' | 'unknown'
+  reason?: string
+  availability: ClientAvailability
+  roams: number
+  fast_roams: number
+  disconnects: number
+}
+
+export interface ClientReport {
+  from: number
+  to: number
+  /** Start of the earliest retained router-log coverage, null when none is stored; time before it is not expected. */
+  history_start_ms: number | null
+  /** The newest router time retention has deleted an association row from, null when it has deleted none. */
+  pruned_through_ms: number | null
+  /** Retention reaches into the period: time up to `pruned_through_ms` is a gap. */
+  truncated: boolean
+  /** More clients than one report holds; those with association history come first. */
+  clients_truncated: boolean
+  clients: ClientReportRow[]
+}
+
+export interface RoamRow {
+  at_ms: number
+  client_mac: string
+  client_name: string
+  from_device_id: number
+  from_name: string
+  from_iface: string
+  to_device_id: number
+  to_name: string
+  to_iface: string
+  fast_transition: boolean
+}
+
+export interface RoamPair {
+  from_device_id: number
+  from_name: string
+  to_device_id: number
+  to_name: string
+  roams: number
+  fast: number
+}
+
+/** GET /reports/roams: `roams` holds the newest `limit` of `total`; `pairs` counts every one of them. */
+export interface RoamReport {
+  from: number
+  to: number
+  history_start_ms: number | null
+  pruned_through_ms: number | null
+  truncated: boolean
+  total: number
+  limit: number
+  roams: RoamRow[]
+  pairs: RoamPair[]
 }
 
 export interface EventRow {
@@ -450,12 +721,24 @@ export interface TopologyEdge {
   parent_device_id?: number
   parent_port?: string
   medium: 'wired' | 'wireless' | 'mesh' | 'uplink' | 'unknown'
-  confidence: 'measured' | 'inferred' | 'ambiguous'
+  /** 'pinned' is an operator's statement (evidence kind 'manual'), never an observation. */
+  confidence: 'measured' | 'inferred' | 'ambiguous' | 'pinned'
   valid_from: number
   valid_to?: number
-  last_seen: number
+  /** Absent on a pinned link: a pin is stated, never seen. */
+  last_seen?: number
   evidence: TopologyEvidence[]
   ambiguities: string[]
+  /** Current map only: the ports view's reading of parent_port, when the parent's switch ports are read and
+   *  parent_port is one of them. */
+  parent_port_speed?: PortSpeed
+}
+
+export interface PortSpeed {
+  mbps: number | null
+  duplex: 'full' | 'half' | null
+  reason?: string
+  fresh_for_seconds?: number
 }
 
 export interface TopologySnapshot {
@@ -470,7 +753,205 @@ export interface TopologySnapshot {
   last_known_edges?: TopologyEdge[]
   /** Sorted sources the controller could not observe. */
   gaps: string[]
+  /** Operator pins, on the current map only. Each pinned child is drawn by its pin's edge alone. */
+  pins?: TopologyPin[]
+  /** Current map only: one per WireGuard peer of a router whose read is current. Never part of the tree, never
+   *  placement evidence: a peer relationship is configuration and runtime state, not a measured connection. */
+  tunnels?: TopologyTunnel[]
+  /** Current map only: each adopted router's WireGuard state, so a router whose tunnels cannot be drawn says why. */
+  wireguard?: TopologyWireGuardState[]
 }
+
+/** A WireGuard peer of one router (Phase 34). child_id is a device or client node when the far end was resolved by
+ *  evidence, else `tunnel:…`, a leaf no other part of the map names. */
+export interface TopologyTunnel {
+  id: string
+  child_id: string
+  child_name: string
+  parent_id: string
+  parent_device_id?: number
+  /** The router's WireGuard interface. */
+  parent_port: string
+  medium: 'tunnel'
+  /** 'inferred' for a resolved far end, 'ambiguous' for an unresolved leaf; never 'measured'. */
+  confidence: 'inferred' | 'ambiguous'
+  resolved: boolean
+  /** Why an unresolved far end is unresolved. */
+  reason?: string
+  /** Unix milliseconds of the WireGuard read. */
+  last_seen: number
+  evidence: TopologyEvidence[]
+  ambiguities: string[]
+}
+
+export interface TopologyWireGuardState {
+  device_id: number
+  /** As the device's WireGuard tab: peers | no_peers | absent | unavailable | not_read. */
+  state: string
+  reason?: string
+  /** Why the endpoints and allowed IPs are missing from an otherwise current read; its peers are then not drawn. */
+  routes_reason?: string
+  /** Why the interfaces' own public keys are missing from an otherwise current read; no other router's peer can then
+   *  be named as this router. */
+  keys_reason?: string
+  read_at?: number
+}
+
+/** 'agrees': the routers currently report the same parent (and port where both name one). 'contradicted': at least
+ *  one current observation names another parent or port, or would put the child above its pinned parent.
+ *  'unobserved': no router currently reports where the child is. */
+export type TopologyPinState = 'agrees' | 'contradicted' | 'unobserved'
+
+export interface TopologyPin {
+  id: number
+  child_id: string
+  parent_id: string
+  parent_port?: string
+  created_at: number
+  created_by: string
+  state: TopologyPinState
+  /** The pin names a port; the routers report the pinned parent but no port. */
+  port_unverified: boolean
+  /** The drawn link: confidence 'pinned', a negative id. */
+  edge_id: number
+  /** The child's current observed links the pin set aside, unchanged, split by whether they match it. */
+  agreeing: TopologyEdge[]
+  contradicting: TopologyEdge[]
+  /** Placements whose sources stopped answering: last reported, not current. */
+  stale: TopologyEdge[]
+  /** Observed links set aside because, with the pin, they would put the child beneath itself. */
+  loop: TopologyEdge[]
+}
+
+/** A pin as the write routes return it. */
+export type TopologyPinRecord = Pick<TopologyPin, 'id' | 'child_id' | 'parent_id' | 'parent_port' | 'created_at' | 'created_by'>
+
+export type TopologyLayoutMode = 'current' | 'history'
+
+/** The one shared arrangement of a mode for this site. Revision 0: never saved. */
+export interface TopologyLayout {
+  mode: TopologyLayoutMode
+  revision: number
+  positions: Record<string, { x: number; y: number }>
+  updated_at: number
+  updated_by: string
+}
+
+/** The 409 body of a layout save made over a revision someone else replaced. */
+export interface TopologyLayoutConflict {
+  code: 'layout_changed'
+  error: string
+  layout: TopologyLayout
+}
+
+/** One slot of the site's rack, as an operator entered it (Phase 39). `position_u` is the lowest U it takes (U1 is
+ *  the bottom of the rack). `label` is the device's name when the rack was last saved while it was adopted. */
+export interface RackSlot {
+  node_id: string
+  label: string
+  position_u: number
+  height_u: number
+}
+
+/** The rack an operator entered: nothing in it was read from a router. */
+export interface Rack {
+  name: string
+  height_u: number
+  slots: RackSlot[]
+}
+
+/** The site's one rack record. `rack` is null when none is entered; revision 0: never saved. */
+export interface RackLayout {
+  revision: number
+  rack: Rack | null
+  updated_at: number
+  updated_by: string
+}
+
+/** A slot as the editor sends it: the label is never sent, the controller takes it from the device. */
+export type RackSlotInput = Omit<RackSlot, 'label'>
+
+/** The 409 body of a rack save or removal made over a revision someone else replaced. */
+export interface RackLayoutConflict {
+  code: 'rack_changed'
+  error: string
+  layout: RackLayout
+}
+
+/** A port's VLAN membership as netifd is configured to apply it (network.device status), not an observed reading of
+ *  the switch. `unfiltered`: the bridge filters no VLAN, so all its ports carry the same traffic. */
+export interface PortVLANs {
+  known: boolean
+  reason?: string
+  bridge?: string
+  unfiltered: boolean
+  members: Array<{ id: number; tagged: boolean }>
+  /** The untagged VLAN (0: none). */
+  pvid: number
+}
+
+/** A suggested move of a faulty measured cable to another port of the same parent, with exactly the same configured
+ *  VLANs (Phase 41). Advice to try, never an observation: an empty-looking socket can hold a cable to a switched-off
+ *  device. */
+export interface CablingMove {
+  id: string
+  edge_id: number
+  child_id: string
+  parent_id: string
+  parent_device_id: number
+  from_port: string
+  to_port: string
+  reasons: string[]
+  /** The configured membership both ports share. */
+  vlans: PortVLANs
+  /** The parent's newest port read, Unix seconds. */
+  port_read_at: number | null
+  /** The read behind the destination port's link state, Unix seconds (0: not known). */
+  to_port_read_at: number
+}
+
+/** A measured cable in the rack with a port fault and no move, with why: its port's configured VLANs are not known,
+ *  whether the other ports are in use cannot be told, no free-looking port has the same VLANs, the only free-looking
+ *  ports would need a setting, or none looks free. `detail` says what could not be read. */
+export interface CablingLeftOut {
+  edge_id: number
+  child_id: string
+  parent_id: string
+  port: string
+  reasons: string[]
+  why: 'vlans_unknown' | 'usage_unknown' | 'vlans_differ' | 'needs_setting' | 'no_free_port'
+  detail?: string
+}
+
+/** A link between two racked devices that is not judged. */
+export interface CablingNotConsidered {
+  edge_id: number
+  child_id: string
+  parent_id: string
+  port?: string
+  confidence: string
+  why: 'inferred' | 'ambiguous' | 'pinned' | 'not_wired' | 'no_port' | 'shared_port' | 'not_recent' | 'lldp_unconfirmed' | 'ports_unread'
+}
+
+/** The cable check (Phase 40, off by default; moves since Phase 41), worked out by the controller only when the rack
+ *  is read with proposals, from measured links between racked devices and the held port reads. */
+export interface CablingProposals {
+  /** Unix milliseconds. */
+  at: number
+  /** When the oldest reading behind it stops being current, Unix milliseconds; equal to `at` when no cable was checked. */
+  valid_until: number
+  moves: CablingMove[]
+  left_out: CablingLeftOut[]
+  not_considered: CablingNotConsidered[]
+  /** Measured cables in the rack whose parent port was read and judged. */
+  checked: number
+  /** The link ids of those cables, faulty or not. */
+  checked_edges: number[]
+  /** Judged cables whose reading lacked some checks ("duplex", "speed", "expected speed", "port rules"). */
+  incomplete: Array<{ edge_id: number; child_id: string; parent_id: string; port: string; missing: string[] }>
+}
+
+export type RackLayoutWithProposals = RackLayout & { proposals: CablingProposals }
 
 export type ChannelPlanState = 'in-use' | 'enabled' | 'restricted' | 'unknown'
 
@@ -498,6 +979,47 @@ export interface RadioScanBSS {
   channel: number
   signal?: number
   width?: number
+  /** For a 40 MHz network: true when its second 20 MHz is above the primary, false when below. Absent when the scan did
+   *  not record it (every scan stored before the side was kept). */
+  secondary_above?: boolean
+  /** The span the scan-v2 score gives this network (internal/radio/score.go OccupiedSpan); a chart draws exactly what was scored. */
+  span_from_mhz: number
+  span_to_mhz: number
+  /** The width drawn and scored: the reported one, or 40 MHz when the scan does not report it. */
+  span_width_mhz: number
+  span_width_known: boolean
+  /** The scan does not establish where the span lies: an unknown width (40 MHz assumed), a 2.4 GHz 40 MHz network
+   *  whose secondary side was not recorded, a 6 GHz 320 MHz network in both channelisations, or a width no standard block
+   *  allows on that primary. The span is then centred on the primary. */
+  span_placement_estimated?: boolean
+}
+
+/** One channel of the radio's list against the latest completed scan. */
+export interface RadioChannelRollup {
+  band?: string
+  channel: number
+  mhz: number
+  availability: 'enabled' | 'restricted' | 'unknown'
+  /** Networks whose primary channel is this one. */
+  networks: number
+  /** Networks whose span covers any of this channel's 20 MHz, those on it included. */
+  overlapping: number
+  strongest_dbm?: number
+  unknown_signal: number
+  widths: { mhz: number; networks: number }[]
+  unknown_width: number
+  /** Scan congestion, 0–100, higher is busier. Only for an enabled channel; null otherwise. Not airtime, not a percentage. */
+  congestion: number | null
+}
+
+/** The per-channel roll-up of one stored scan: a snapshot dated `observed_at`, whatever its age. */
+export interface RadioChannelAnalysis {
+  basis: string
+  channels: RadioChannelRollup[]
+  /** Networks whose primary channel is not in the radio's channel list. */
+  unlisted: number
+  scan_id: number
+  observed_at: number
 }
 
 export interface RadioScan {
@@ -538,6 +1060,8 @@ export interface RadioView {
   scan_capability: 'present' | 'absent' | 'not-observable' | 'unknown'
   latest_scan?: RadioScan
   latest_observations: RadioScanBSS[]
+  /** Present when the latest scan completed. */
+  analysis?: RadioChannelAnalysis
   suggested?: RadioSuggestion
 }
 
@@ -734,7 +1258,8 @@ export interface ClientPage {
   total: number
   limit: number
   offset: number
-  facets: { presence: Facet[]; connection: Facet[]; scope: Facet[] }
+  /** `band` is absent from controllers older than Phase 27, `type` from those older than Phase 11. */
+  facets: { presence: Facet[]; connection: Facet[]; band?: Facet[]; scope: Facet[]; type?: Facet[] }
   note: string
   scope_note: string
 }
@@ -745,6 +1270,7 @@ export interface Dashboard {
     online: number
     offline: number
     pending: number
+    paused: number
     unknown: number
   }
   /** Online, local Client Devices rows whose current hostapd state or recent
@@ -766,6 +1292,9 @@ export interface Dashboard {
   active_devices: number
   upstream_devices: number
   unscoped_devices: number
+  /** False when the controller could not read the four counts above; they are then zeros standing in for unknown,
+   *  not a count of nothing. */
+  scoped_counts_known: boolean
   /** Current default-route truth for each adopted gateway. `missing` is used
    * only after a fresh successful interface observation on an online device. */
   gateway_uplinks: Array<{
@@ -790,6 +1319,158 @@ export interface Dashboard {
   /** Server-selected WAN evidence. Interface throughput is only present when
    * the observed default-route interface exactly matches a stored series key. */
   wan: DashboardWAN
+  /** Every adopted device with the access-point function, in device-list
+   * order, with its latest client count and airtime from stored series. */
+  access_points: DashboardAccessPoint[]
+}
+
+export interface DashboardAccessPoint {
+  device_id: number
+  /** The same name as the device list. */
+  name: string
+  /** Device status as in the device list. */
+  status: string
+  /** kind 'device_clients', unit 'stations': the total, recorded only when every BSS was counted. */
+  clients: DashboardMetric
+  /** kind 'ap_airtime_pct', unit '%': the busiest radio. */
+  airtime_pct: DashboardMetric
+  /** The same reading as GET /wifi-quality; absent on a controller from before it. */
+  wifi_quality?: WiFiQuality
+}
+
+/** A radio's part in its access point's reading. Only 'measured' carries a score; 'no_clients' and 'off' are
+ *  known states left out of the access point's reading; 'unavailable' is a missing input and makes it null. */
+export type WiFiRadioState = 'measured' | 'no_clients' | 'off' | 'unavailable'
+export type WiFiQualityInput = 'client_experience' | 'utilization' | 'retry'
+
+export interface WiFiQualityRadio {
+  /** The stable UCI radio key. */
+  radio_key: string
+  band?: string
+  state: WiFiRadioState
+  /** ap-wifi-v1, 0–100; null unless every input is present. */
+  score: number | null
+  missing: WiFiQualityInput[]
+  reason?: string
+  /** Mean wifi-v1 score of the clients placed on this radio in the bucket. */
+  client_experience: number | null
+  utilization_pct: number | null
+  retry_pct: number | null
+  /** Distinct clients with a wifi-v1 reading placed on this radio in the bucket. */
+  clients_covered: number
+  /** Distinct clients the stored associations place on this radio in the bucket; null when they cannot be placed. */
+  clients_associated: number | null
+}
+
+export interface WiFiQuality {
+  device_id: number
+  name: string
+  status: string
+  /** The lowest measured radio; null when any radio is missing an input, none has clients, or the inventory is unknown. */
+  score: number | null
+  freshness: DashboardMetricStatus
+  /** Start of the 5-minute bucket the reading was looked for in, Unix ms; null when no bucket in 6 hours qualifies. */
+  bucket_start: number | null
+  /** End of that bucket, Unix ms. Freshness describes the bucket, not the score: a null score keeps its bucket. */
+  as_of: number | null
+  /** Why the score is null. */
+  reason?: string
+  clients_covered: number
+  /** Distinct clients the stored associations show on the access point in the bucket; null when not read in full. */
+  clients_associated: number | null
+  /** Clients with a reading that could not be placed on one radio. */
+  clients_unattributed: number
+  radios: WiFiQualityRadio[]
+}
+
+/** The owner's sticky-client threshold (Phase 31). `rssi_dbm` null: detection off. */
+export interface StickySetting {
+  rssi_dbm: number | null
+  dwell_min: number
+  revision: number
+  changed_at: number | null
+  changed_by: string
+}
+
+export type StickyState =
+  | 'sticky' | 'weak_no_alternative' | 'weak_short' | 'not_weak' | 'no_recent_reading'
+  | 'off' | 'not_associated' | 'ambiguous' | 'incomplete_read' | 'no_neighbour_list' | 'bss_not_listed'
+
+export interface StickyCandidate {
+  bssid: string
+  ssid: string
+  device_id: number | null
+  device_name: string
+  iface: string
+  /** False: in the list, but not verified as another access point of the client's network that broadcasts now. */
+  counted: boolean
+  not_counted_why?: string
+  /** The newest stored reading from an earlier stay on that access point. */
+  reading_dbm: number | null
+  /** Bucket start, Unix ms. */
+  reading_at: number | null
+  reading_why?: string
+  ruled_out: boolean
+}
+
+/** One client's inferred verdict. `inferred` is always true. Times are Unix ms except `neighbour_run_at` (s). */
+export interface StickyView {
+  state: StickyState
+  inferred: boolean
+  reason: string
+  inputs: {
+    device_id: number | null
+    device_name: string
+    iface: string
+    bssid: string
+    ssid: string
+    threshold_dbm: number | null
+    min_dwell_s: number
+    latest_dbm: number | null
+    latest_at: number | null
+    weak_since: number | null
+    dwell_s: number
+    /** The run reaches back to the start of what was read, so it is at least `dwell_s`. */
+    dwell_capped: boolean
+    /** Bucket start (Unix ms) of the newest stored reading on any other access point; the run starts after it. */
+    elsewhere_at: number | null
+    neighbour_run_at: number | null
+    candidates: StickyCandidate[]
+  }
+}
+
+/** What one access point reported about one client. Only APs that reported it have a cell: a missing cell is unknown. */
+export interface SignalCell {
+  device_id: number
+  /** Listed as associated at the AP's last poll (hostapd). `live_partial`: that poll did not read the AP whole. */
+  live: boolean
+  live_dbm: number | null
+  live_partial: boolean
+  /** Newest stored five-minute average (iwinfo, focused polls only). */
+  last_dbm: number | null
+  /** Bucket start, Unix ms. */
+  last_at: number | null
+  buckets: number
+}
+
+export interface SignalMatrix {
+  from: number
+  to: number
+  bucket_s: number
+  setting: StickySetting
+  access_points: { device_id: number; name: string; live_read: boolean }[]
+  clients: { mac: string; cells: SignalCell[]; sticky: StickyView }[]
+  sources: { name: string; used: boolean; covers: string }[]
+}
+
+export interface WiFiQualityResponse {
+  generated_at: number
+  resolution: string
+  bucket_ms: number
+  from: number
+  to: number
+  formula: { name: string; client_formula: string; weights: Record<string, number>; missing_policy: string; aggregate: string; coverage: string }
+  access_points: WiFiQuality[]
 }
 
 export type DashboardWANFreshness = 'fresh' | 'last_observed' | 'unavailable'
@@ -850,6 +1531,8 @@ export interface SpeedTestJob {
   created_at: number
   started_at?: number | null
   finished_at?: number | null
+  /** The finish as the controller clock read it; finished_at is lifted to created_at after a clock step back. */
+  measured_finished_at?: number | null
   download_mbps?: number | null
   upload_mbps?: number | null
   idle_latency_ms?: number | null
@@ -859,6 +1542,37 @@ export interface SpeedTestJob {
   bytes_downloaded: number
   bytes_uploaded: number
   error?: string | null
+  /** The contracted plan in force when this test was created; null where no rate was set. */
+  contracted_download_mbps?: number | null
+  contracted_upload_mbps?: number | null
+  /** The plan's updated_at when this test was created, 0 where no rate was set. A different updated_at on the plan
+   *  in force means the plan changed since, even back to the same rates; the below-plan alert then waits for a new test. */
+  contracted_plan_revision?: number
+}
+
+/** The owner's internet plan in Mbit/s. Controller data only; never sent to a router. */
+export interface ContractedPlan {
+  download_mbps: number | null
+  upload_mbps: number | null
+  /** Unix milliseconds; 0 when the plan was never set. */
+  updated_at: number
+  updated_by: string
+}
+
+/** cloudflare: the default, at fixed endpoints. librespeed: a LibreSpeed server the Owner runs (Phase 23). */
+export type SpeedTestProviderID = 'cloudflare' | 'librespeed'
+
+/** The Owner's speed-test provider. No saved choice is Cloudflare with revision 0. */
+export interface SpeedTestProviderSetting {
+  provider: SpeedTestProviderID
+  /** The Owner's LibreSpeed server, normalised with a trailing slash; empty for Cloudflare. */
+  server_url: string
+  revision: number
+  /** Unix seconds; null until an Owner first chooses. */
+  changed_at: number | null
+  changed_by: string
+  /** Set when the saved choice cannot be used; no test can start until an Owner chooses again. */
+  error?: string
 }
 
 export interface SpeedTestCollection {
@@ -884,7 +1598,23 @@ export interface SpeedTestCollection {
     router_changes: boolean
     saturation_warning: string
     privacy: string
+    /** What to know about the chosen provider before a run; empty for Cloudflare. */
+    provider_note?: string
   }
+  /** The Owner's provider setting, which `test` describes. */
+  provider?: SpeedTestProviderSetting
+  /** The plan in force now. Each job carries the plan it ran under. */
+  contracted_plan: ContractedPlan
+  /** What the below-plan alert decides now, by the controller's clock and rules: whether the latest completed test is usable, and why not. */
+  below_plan_evidence: BelowPlanEvidence
+}
+
+export interface BelowPlanEvidence {
+  usable: boolean
+  /** The completed test the decision is about, usable or not; null when there is none. */
+  job_id: string | null
+  /** Why no test is usable; empty when one is. */
+  reason: string
 }
 
 /** What a device is for. A closed vocabulary — the API refuses anything else
@@ -1231,7 +1961,7 @@ export interface PolicyRow {
 }
 
 export interface PolicyCapability {
-  kind: 'firewall' | 'nat' | 'route' | 'fixed_ip' | 'policy_set' | 'qos' | 'rate_limit' | 'application' | 'priority'
+  kind: 'firewall' | 'nat' | 'route' | 'fixed_ip' | 'policy_set' | 'connection_state' | 'qos' | 'rate_limit' | 'application' | 'priority'
   available: boolean
   reason?: string
 }
@@ -1385,6 +2115,288 @@ export interface MeshHealthResult {
   note?: string
 }
 
+/** "on", "off" or "unknown"; an SSID's aggregate adds "mixed" where some radios
+ *  are on and others off. */
+export type RoamingFlag = 'on' | 'off' | 'unknown' | 'mixed'
+
+/** 802.11r, k and v. */
+export interface RoamingFlags {
+  r: RoamingFlag
+  k: RoamingFlag
+  v: RoamingFlag
+}
+
+/** Per letter, the radios showing the value the SSID row shows, out of `of`. An "on" short of `of` leaves the rest
+ *  unknown, not off. Zero for "mixed". */
+export interface RoamingTally {
+  r: number
+  k: number
+  v: number
+  of: number
+}
+
+/** Desired against read back only; runtime never takes part. */
+export type RoamingDrift = 'yes' | 'no' | 'unknown'
+
+/** One SSID on one radio of one access point. */
+export interface RoamingAP {
+  device_id: number
+  device_name: string
+  section: string
+  radio: string
+  band?: string
+  iface?: string
+  /** A section the controller recorded writing, still on the device, that the site settings no longer want on this
+   *  radio. Desired is all unknown. Drift is yes when the read back shows the ownership marker (an apply removes it)
+   *  and unknown when it does not. */
+  pending_removal?: boolean
+  /** What the site settings ask for. Whether an apply would write it is not checked here. */
+  desired: RoamingFlags
+  /** What the device's configuration holds: configuration evidence, not what
+   *  a running access point advertises. */
+  read_back: RoamingFlags
+  read_back_at: number | null
+  read_back_note?: string
+  /** What the running hostapd showed. Never "off": no runtime field proves it. */
+  runtime: RoamingFlags
+  /** Always present: what the runtime column rests on. */
+  runtime_note: string
+  runtime_at: number | null
+  /** hostapd's rrm.neighbor_report_tx, counted before the driver sends; null when the device does not report it. */
+  neighbour_reports_counted: number | null
+  /** The last observed rise of that counter: the poll before it and the poll that saw it; null when none was seen. */
+  neighbour_report_rose_from: number | null
+  neighbour_report_rose_at: number | null
+  /** Activity only: hostapd counts these whether or not v is on. */
+  transition: { queries_received: number; requests_sent: number; responses_received: number } | null
+  drift: RoamingDrift
+  drift_reason?: string
+}
+
+export interface RoamingSSID {
+  wlan_id: number
+  ssid: string
+  /** Folds the radios the settings want the SSID on; a radio pending removal takes no part. */
+  desired: RoamingFlags
+  desired_tally: RoamingTally
+  read_back: RoamingFlags
+  read_back_tally: RoamingTally
+  /** Never "off"; an "on" short of the tally's `of` leaves the rest unknown. */
+  runtime: RoamingFlags
+  runtime_tally: RoamingTally
+  desired_note?: string
+  /** Access points meant to carry, or still carrying, the SSID that took no part in the comparison, with why. */
+  not_compared?: RoamingSkip[]
+  drift: RoamingDrift
+  /** Radios that drift. */
+  drift_count: number
+  aps: RoamingAP[]
+}
+
+/** An access point the report could not cover, and why. */
+export interface RoamingSkip {
+  device_id: number
+  device_name: string
+  reason: string
+}
+
+export interface RoamingStatusResult {
+  ssids: RoamingSSID[]
+  skipped: RoamingSkip[]
+  note?: string
+}
+
+/** One access point as usteer reported it; values are usteer's, unconverted. */
+export interface SteeringNode {
+  /** usteer's node name: "hostapd.<iface>" locally, "<peer>#hostapd.<iface>" for a peer's. */
+  name: string
+  peer?: string
+  iface?: string
+  bssid: string
+  ssid: string
+  freq_mhz: number
+  /** "2g", "5g", "6g", or "" outside those bands. */
+  band: string
+  clients: number
+  /** Null when usteer reports 0: no limit configured. */
+  max_clients: number | null
+  /** Null when usteer reports 0: no survey yet. */
+  noise_dbm: number | null
+  /** Channel busy, percent; 0 until usteer has two surveys. */
+  load_pct: number
+  /** Peer nodes only (null locally): clients that came from that peer, and that left for it. usteer keeps them per
+   *  peer and frees them when it forgets the peer, so they cover only the peers it currently knows. */
+  roams_in: number | null
+  roams_out: number | null
+}
+
+export type SteeringState =
+  | 'running' | 'partial' | 'not_running' | 'unreadable' | 'waiting'
+  | 'access_needed' | 'monitor_only' | 'paused' | 'unknown'
+
+export interface SteeringDevice {
+  device_id: number
+  device_name: string
+  state: SteeringState
+  /** Always present: the controller's words for the state. */
+  reason: string
+  /** When the controller last checked; set for an answer and for a check that found no usteer. */
+  read_at: number | null
+  stale: boolean
+  /** Polling of this router is paused: any reading is the last one before the pause. */
+  paused: boolean
+  /** Null when that read did not answer; an empty list is an answer with no node. */
+  local: SteeringNode[] | null
+  remote: SteeringNode[] | null
+  /** Why that read has no answer ("no answer in time", "access denied", ...). */
+  local_note?: string
+  remote_note?: string
+}
+
+/** One switch port as the controller knows it (GET /devices/{id}/ports). */
+export interface SwitchPort {
+  /** The port in the owner's order: the interface on DSA, "<switch>:<number>" on swconfig. */
+  key: string
+  /** The label under the port. */
+  name: string
+  interface?: string
+  switch?: string
+  number?: number
+  /** 'disabled' is administratively down; 'unknown' is not reported, with link_reason saying why. */
+  link: 'up' | 'down' | 'disabled' | 'unknown'
+  link_reason?: string
+  /** For a known link: seconds it stays fresh as of this answer. Past that the screen shows the port as unknown. */
+  fresh_for_seconds?: number
+  /** Negotiated speed in Mb/s and duplex, from the reading behind an 'up' link; null when that reading lacked them
+   *  (speed_reason says which and why) and always null beside any other link state. They share fresh_for_seconds. */
+  speed_mbps: number | null
+  duplex: 'full' | 'half' | null
+  speed_reason?: string
+  wan: boolean
+  bridge?: string
+  rx_bytes: number | null
+  tx_bytes: number | null
+  /** Bytes per second, the newest five-minute average in the last fifteen minutes. */
+  rx_rate: number | null
+  tx_rate: number | null
+  /** 24 h of five-minute averages in bytes per second; empty when none is recorded. */
+  trend: Array<{ ts: number; rx: number | null; tx: number | null }>
+  rate_reason?: string
+  connected_to: Array<{ node: string; kind: 'device' | 'client' | 'other'; label: string; mac?: string; device_id?: number; confidence: string }>
+  connected_reason?: string
+  stp_state?: string
+  /** The port the device's default route leaves by (the topology's measured uplink). */
+  upstream?: boolean
+  /** The owner's alert settings for the port (Phase 29); revision 0 is never saved. Controller-side only. */
+  alert_setting: PortSetting
+  /** The speed a degraded-link rule expects: the owner's override ('owner'), else the highest stored in the last
+   *  seven days ('history'); null with neither. */
+  expected_speed_mbps: number | null
+  expected_speed_source?: 'owner' | 'history'
+  /** Link changes observed between consecutive reads in the last hour, a floor; null with no reading in that hour. */
+  transitions: number | null
+  /** The enabled port rules of the device this port is past now, in words. */
+  faults: PortFault[]
+}
+
+export interface PortSettingInput {
+  /** Overrides the expected speed in Mb/s; null keeps the default, the highest negotiated in the last seven days. */
+  speed_mbps: number | null
+  /** Nothing should be connected: a MAC held on the port is a ghost while its link is up too. */
+  expect_empty: boolean
+  /** Leaves the port out of every ghost rule on its device. */
+  ghost_opt_out: boolean
+}
+export interface PortSetting extends PortSettingInput {
+  /** When expect_empty last became true, Unix seconds; a ghost on an expected-empty port is judged from it. */
+  expect_empty_since?: number | null
+  revision: number
+  changed_at: number | null
+  /** Shown to admins and the owner only. */
+  changed_by?: string
+}
+export interface PortFault {
+  rule_id: number
+  rule_name: string
+  condition: 'port_flapping' | 'port_degraded' | 'port_ghost'
+  /** 'firing' once the rule's hold has passed, 'pending' before. */
+  rule_state: string
+  text: string
+}
+
+export interface SwitchPortsResult {
+  device_id: number
+  device_name: string
+  /** Sent back with an order edit, so an ID since given to another device is refused. */
+  device_mac: string
+  kind: 'dsa' | 'swconfig' | ''
+  state: 'ok' | 'partial' | 'unreadable' | 'stale' | 'waiting' | 'paused' | 'access_needed' | 'unknown' | 'no_switch' | 'no_switch_function'
+  reason: string
+  read_at: number | null
+  paused: boolean
+  interval_seconds: number
+  stale_after_seconds: number
+  /** In the owner's order when one is saved, else WAN first and then name order. */
+  ports: SwitchPort[]
+  order: { custom: boolean; revision: number; changed_at: number | null; changed_by?: string; missing: string[]; error?: string }
+  /** The device's port rules, enabled or not. */
+  port_alert_rules: Array<{ id: number; name: string; condition: PortFault['condition']; enabled: boolean; state: string }>
+  /** Why no port could be judged for the port rules, when none could. */
+  alerts_reason?: string
+  /** Why no ghost can be decided on this device. */
+  ghost_reason?: string
+}
+
+/** One device's last polled WireGuard read (Phase 33), from `wg show` through stock rpcd. Reading it contacts no router. */
+export interface WireGuardPeersResult {
+  device_id: number
+  device_name: string
+  /** Sent back with a threshold change, so an ID since given to another device is refused. */
+  device_mac: string
+  paused: boolean
+  /** `absent`: wg answered and lists no WireGuard interface. `no_peers`: interfaces, none with a peer. `unavailable`:
+   *  refused, wg not installed, a failed read, an unanswering router or a read too old; `reason` says which. */
+  state: 'not_read' | 'absent' | 'no_peers' | 'peers' | 'unavailable'
+  reason?: string
+  read_at: number | null
+  interval_s: number
+  stale_after_s: number
+  /** How much longer the read may be shown as current, counted by the controller when it answered; 0 unless the
+   *  state is peers, no_peers or absent. */
+  fresh_for_s: number
+  /** An enabled stale-handshake rule exists on this device; until one does, no peer alerts and no handshake event is written. */
+  rule_active: boolean
+  interfaces: WireGuardInterface[]
+}
+export interface WireGuardInterface { name: string; peers: WireGuardPeer[] }
+/** A peer as last read. Only its public key is read; no private or preshared key ever is. */
+export interface WireGuardPeer {
+  public_key: string
+  handshake_state: 'observed' | 'never' | 'unavailable'
+  /** The router's unix seconds; null for never and unavailable. */
+  last_handshake: number | null
+  /** The handshake's age when the poll read it, on the router's clock. */
+  handshake_age_s: number | null
+  rx_bytes: number | null
+  tx_bytes: number | null
+  /** The key of this peer's wg_peer_rx_bps and wg_peer_tx_bps series. */
+  series_key: string
+  /** The owner's stale threshold in minutes; null: off, never judged. */
+  stale_after_min: number | null
+  setting_revision: number
+  setting_changed_at: number | null
+  /** Shown to admins and the owner only. */
+  setting_changed_by?: string
+  judgement: 'off' | 'within' | 'past' | 'never' | 'unknown'
+  judgement_reason: string
+}
+
+export interface SteeringStatusResult {
+  devices: SteeringDevice[]
+  interval_s: number
+  note?: string
+}
+
 export interface Mesh {
   id: number
   mesh_id: string
@@ -1499,6 +2511,9 @@ export interface DevicePreview {
   touches_traversal?: boolean
   /** This device could not be planned. The others are still reported. */
   error?: string
+  /** Polling of this device is paused, so the preview did not contact it and
+   *  Apply leaves it out. Resuming it brings it back into the next preview. */
+  paused?: boolean
 }
 
 export interface PreviewResult {
@@ -1650,6 +2665,52 @@ export interface ControllerUpdateStatus {
   next_check_at?: string
   message: string
   error?: { code: string; message: string }
+  /** Present only for the owner of a standalone binary installation. */
+  install?: ControllerInstallPlan
+}
+
+export interface ControllerUpdateJob {
+  id: string
+  state: 'running' | 'failed' | 'cancelled' | 'restarting'
+  phase: 'downloading' | 'verifying' | 'backing_up' | 'restarting'
+  message: string
+  progress_percent: number
+  tag: string
+  started_at: number
+  finished_at?: number
+  error_code?: string
+  error?: string
+  /** A cancel was accepted; the job ends as cancelled, never as restarting. */
+  cancelling?: boolean
+}
+
+export interface ControllerUpdateLast {
+  id: string
+  state: 'staged' | 'swapping' | 'trial' | 'completed' | 'rolled_back' | 'failed' | 'interrupted'
+  from_version: string
+  to_tag: string
+  reason_code?: string
+  reason?: string
+  backup_file?: string
+  previous?: string
+  started_at: number
+  finished_at?: number
+}
+
+export interface ControllerInstallPlan {
+  ready: boolean
+  reason_code?: string
+  reason?: string
+  plan_id?: string
+  target_tag?: string
+  source: string
+  source_overridden: boolean
+  key_fingerprint?: string
+  executable?: string
+  health_timeout_seconds: number
+  min_export_passphrase_characters: number
+  job?: ControllerUpdateJob
+  last?: ControllerUpdateLast
 }
 
 export interface AccountsResponse {
@@ -1668,6 +2729,51 @@ export interface SessionMutationResponse {
   signed_out?: boolean
   revoked?: number
   revoked_sessions?: number
+}
+
+/** A token's role is a ceiling: the token never acts above the owner's own role, and owner is never one. */
+export type APITokenRole = 'viewer' | 'operator' | 'admin'
+
+export interface APIToken {
+  id: number
+  name: string
+  role: APITokenRole
+  role_label: string
+  owner_admin_id: number
+  owner_username: string
+  created_at: number
+  expires_at: number
+  last_used_at: number | null
+  /** For assistant access over MCP: read only, accepted on /mcp and refused by the REST API. */
+  assistant: boolean
+}
+
+/** The owner's assistant access (MCP) setting. Off by default; while off, /mcp answers as an unserved address. */
+export interface MCPAccess {
+  enabled: boolean
+  changed_at: number | null
+  changed_by: string
+  /** The path an assistant connects to, on this controller's own address. */
+  endpoint: string
+  /** The lead of what an assistant can read once access is on, in the controller's words. */
+  disclosure: string
+  /** What still identifies people or places: names typed by the owner, sent as typed. */
+  caveat: string
+  /** One line per tool: what it lets an assistant see. */
+  tools: { name: string; title: string; sees: string }[]
+}
+
+export interface APITokensResponse {
+  tokens: APIToken[]
+  max_per_account: number
+  default_days: number
+  max_days: number
+}
+
+/** The only response that ever carries the secret; the controller keeps a digest. */
+export interface APITokenCreated {
+  token: APIToken
+  secret: string
 }
 
 export type DiagnosticJobState =
@@ -1864,18 +2970,53 @@ export type RestoreSuppression =
 
 export const api = {
   adguard: () => get<AdGuardConfig>('/integrations/adguard'),
-  saveAdguard: (config: { url: string; username: string; password?: string; tls_fingerprint?: string }) => post<AdGuardConfig>('/integrations/adguard', config),
-  deleteAdguard: () => del<{ deleted: boolean }>('/integrations/adguard'),
+  /** Needs a recent `reauthenticate`; audited. `revision` is the connection's (or history's) as the form opened: a stale one is refused with 409 and changes nothing. */
+  saveAdguard: (config: { url: string; username: string; password?: string; tls_fingerprint?: string; revision: number }) => post<AdGuardConfig>('/integrations/adguard', config),
+  deleteAdguard: (revision: number) => del<{ deleted: boolean }>(`/integrations/adguard?revision=${revision}`),
   checkAdguard: () => post<AdGuardResult>('/integrations/adguard/check', {}),
+  /** Reads only the controller's database; never contacts AdGuard Home. */
+  adguardHistory: (range: AdGuardHistoryRange) => get<AdGuardHistory>(`/integrations/adguard/history?range=${range}`),
+  /** Needs a recent `reauthenticate`; audited, one record each for turning on, turning off and changing the interval. `revision` is the schedule's when the form opened: a stale one is refused with 409 and changes nothing. `changed` is false when nothing differed. */
+  setAdguardHistory: (enabled: boolean, intervalSeconds: number, revision: number) => request<AdGuardHistory & { changed: boolean }>('/integrations/adguard/history', { method: 'PUT', body: JSON.stringify({ enabled, interval_s: intervalSeconds, revision }) }),
   checkWireGuard: (id: number) => post<WireGuardResult>(`/devices/${id}/wireguard/check`, {}),
+  mqtt: () => get<MQTTSetting>('/integrations/mqtt'),
+  /** Needs a recent `reauthenticate`; audited. Saving publishes nothing and keeps publishing on or off as it was. `changed` is false when nothing differed. */
+  saveMqtt: (input: MQTTBrokerInput) => post<MQTTSetting & { changed: boolean }>('/integrations/mqtt', input),
+  /** Needs a recent `reauthenticate`; audited. Removing the broker also stops publishing. */
+  deleteMqtt: () => del<{ deleted: boolean }>('/integrations/mqtt'),
+  /** Needs a recent `reauthenticate`; audited. `changed` is false when publishing already had that value. Turning on needs the revision the confirmation was shown for: a stale one is refused with code `stale`. */
+  setMqttEnabled: (enabled: boolean, expectedRevision: number) => request<MQTTSetting & { changed: boolean }>('/integrations/mqtt/enabled', { method: 'PUT', body: JSON.stringify({ enabled, expected_revision: expectedRevision }) }),
+  /** Needs a recent `reauthenticate`; audited, one record per change (on, off, prefix). Turning on or changing the prefix needs the revision the confirmation was shown for: a stale one is refused with code `stale`. An empty prefix is the default. */
+  setMqttDiscovery: (enabled: boolean, prefix: string, expectedRevision: number) => request<MQTTSetting & { changed: boolean }>('/integrations/mqtt/discovery', { method: 'PUT', body: JSON.stringify({ enabled, prefix, expected_revision: expectedRevision }) }),
+  /** Connects to the saved broker; sends one test message only while publishing is on. A revision other than the saved one is refused with code `stale`, before any broker contact. */
+  testMqtt: (expectedRevision: number) => post<MQTTTestResult>('/integrations/mqtt/test', { expected_revision: expectedRevision }),
   firmware: () => get<FirmwareInventory>('/firmware'),
   checkFirmware: (id: number) => post<{ device_id: number; result: FirmwareResult }>(`/devices/${id}/firmware/check`, {}),
   alerts: (signal?: AbortSignal) => get<AlertResponse>('/alerts', { signal }),
   saveAlertRule: (rule: AlertRuleInput, id?: number) => id == null
     ? post<AlertRule>('/alerts/rules', rule)
     : request<AlertRule>(`/alerts/rules/${id}`, { method: 'PUT', body: JSON.stringify(rule) }),
+  /** Changes only Enabled, against the rule as the controller holds it, never writing back other settings. */
+  setAlertRuleEnabled: (id: number, enabled: boolean) =>
+    request<AlertRule>(`/alerts/rules/${id}/enabled`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
   deleteAlertRule: (id: number) => del<{ deleted: boolean }>(`/alerts/rules/${id}`),
   saveAlertDelivery: (settings: { enabled: boolean; url?: string; bearer_token?: string }) => post<AlertDelivery>('/alerts/delivery', settings),
+  /** Saving sends nothing; only `testAlertChannel` reaches the destination. */
+  saveAlertChannel: (id: number | null, input: AlertChannelInput) => id == null
+    ? post<AlertChannel>('/alerts/channels', input)
+    : request<AlertChannel>(`/alerts/channels/${id}`, { method: 'PUT', body: JSON.stringify(input) }),
+  deleteAlertChannel: (id: number) => del<AlertChannel>(`/alerts/channels/${id}`),
+  /** One explicit test send, enabled or not; never queued or retried, and it changes nothing about the channel. A
+   *  refused or failed send resolves with `sent: false` and the destination's answer; a controller fault rejects. */
+  testAlertChannel: (id: number) => post<{ sent: boolean; error: string }>(`/alerts/channels/${id}/test`, {}),
+  /** The controller's VAPID public key, created on first use. Nothing is sent. */
+  pushKey: () => post<{ public_key: string }>('/alerts/push/key', {}),
+  /** Stores this browser's subscription as a channel, on; the same endpoint again is the same channel. Nothing is sent.
+   *  Unsubscribing is `deleteAlertChannel`, which deletes the stored endpoint and keys. */
+  subscribePush: (input: PushSubscriptionInput) => post<AlertChannel>('/alerts/push/subscriptions', input),
+  /** Needs a recent `reauthenticate`; the change is audited. `changed` is false when the setting already had the
+   * requested value (another session set it), and then nothing was written or audited. */
+  setPrivateNtfy: (allowed: boolean) => request<PrivateNtfy & { changed: boolean }>('/alerts/private-ntfy', { method: 'PUT', body: JSON.stringify({ allowed }) }),
   setupState: () => get<{ needs_setup: boolean }>('/setup'),
   setup: (username: string, password: string) =>
     post<SessionInfo>('/setup', { username, password }),
@@ -1885,6 +3026,11 @@ export const api = {
   session: () => get<SessionInfo>('/session'),
   updates: (signal?: AbortSignal) => get<ControllerUpdateStatus>('/updates', { signal }),
   checkUpdates: () => post<ControllerUpdateStatus>('/updates/check'),
+  /** Owner only, binary installs only; needs a recent `reauthenticate`; audited. Verifies the signed release, takes a
+   *  portable backup, then restarts into the new version; the old one comes back on its own if it isn't healthy. */
+  installUpdate: (input: { plan_id: string; tag: string; acknowledge_restart: boolean; export_passphrase: string; confirm_export_passphrase: string }) =>
+    post<{ job: ControllerUpdateJob }>('/updates/install', input),
+  cancelUpdate: () => post<{ job: ControllerUpdateJob }>('/updates/install/cancel'),
   changePassword: (current_password: string, new_password: string) =>
     post<{ ok: boolean; message: string }>('/session/password', {
       current_password,
@@ -1913,6 +3059,12 @@ export const api = {
     del<SessionMutationResponse>(`/accounts/${id}/sessions/${encodeURIComponent(sessionID)}`),
   revokeManagedAccountSessions: (id: number) =>
     del<SessionMutationResponse>(`/accounts/${id}/sessions`),
+  apiTokens: () => get<APITokensResponse>('/tokens'),
+  createAPIToken: (name: string, role: APITokenRole, expires_in_days: number, assistant = false) =>
+    post<APITokenCreated>('/tokens', { name, role, expires_in_days, assistant }),
+  mcpAccess: () => get<MCPAccess>('/mcp'),
+  setMCPAccess: (enabled: boolean) => request<MCPAccess & { changed: boolean }>('/mcp', { method: 'PUT', body: JSON.stringify({ enabled }) }),
+  revokeAPIToken: (id: number) => del<{ token: APIToken }>(`/tokens/${id}`),
   diagnostics: () => get<DiagnosticDescriptor>('/diagnostics'),
   startDiagnostics: () => post<{ job: DiagnosticJob }>('/diagnostics'),
   diagnostic: (id: string) =>
@@ -1961,8 +3113,11 @@ export const api = {
     }),
 
   dashboard: (signal?: AbortSignal) => get<Dashboard>('/dashboard', { signal }),
-  speedTests: (limit = 3) =>
+  /** Up to 500 finished tests, newest first (D21), with the plan in force. */
+  speedTests: (limit = 500) =>
     get<SpeedTestCollection>(`/speedtests?limit=${encodeURIComponent(limit)}`),
+  setInternetPlan: (plan: { download_mbps: number | null; upload_mbps: number | null }) =>
+    post<ContractedPlan>('/site/internet-plan', plan),
   speedTest: (id: string) => get<SpeedTestJob>(`/speedtests/${encodeURIComponent(id)}`),
   startSpeedTest: (planID: string, acknowledgeDataUse: boolean) =>
     post<SpeedTestJob>('/speedtests', {
@@ -1971,7 +3126,15 @@ export const api = {
     }),
   cancelSpeedTest: (id: string) =>
     post<SpeedTestJob>(`/speedtests/${encodeURIComponent(id)}/cancel`, {}),
+  /** Owner only; needs a recent `reauthenticate`; audited. `revision` is the setting's when the form opened: a stale one
+   *  is refused with 409 and changes nothing. `changed` is false when nothing differed. Contacts no provider. */
+  setSpeedTestProvider: (provider: SpeedTestProviderID, serverURL: string, revision: number) =>
+    request<SpeedTestProviderSetting & { changed: boolean }>('/speedtests/provider', {
+      method: 'PUT', body: JSON.stringify({ provider, server_url: serverURL, revision }),
+    }),
   devices: (signal?: AbortSignal) => get<{ devices: Device[] }>('/devices', { signal }),
+  /** 24 h of 5-minute buckets for every adopted device, in one request. */
+  deviceTrends: (signal?: AbortSignal) => get<DeviceTrends>('/devices/trends', { signal }),
   /** Records a decision ABOUT a foreign section. Writes nothing to any device.
    *  An empty note clears it. */
   noteForeign: (deviceID: number, section: string, ssid: string, note: string) =>
@@ -1981,8 +3144,35 @@ export const api = {
     ),
   device: (id: number) => get<DeviceDetail>(`/devices/${id}`),
   overhead: (id: number) => get<OverheadReport>(`/devices/${id}/overhead`),
+  /** Reads no device: the port reads the polls already took, the owner's order, topology and stored rates. */
+  switchPorts: (id: number, signal?: AbortSignal) => get<SwitchPortsResult>(`/devices/${id}/ports`, { signal }),
+  /** Admin or owner. Saved on the controller only and audited; never sent to a router. An empty order returns to name
+   *  order. `revision` is the order's when the editor opened: a stale one is refused with 409 and changes nothing. */
+  setPortOrder: (id: number, order: string[], revision: number, device: string) =>
+    request<{ changed: boolean; order: string[]; revision: number }>(`/devices/${id}/ports/order`, {
+      method: 'PUT', body: JSON.stringify({ order, revision, device }),
+    }),
+  /** Owner only. One port's alert settings, saved on the controller and audited; never sent to a router. `revision` is
+   *  the setting's when the editor opened: a stale one is refused with 409 and changes nothing. */
+  setPortSetting: (id: number, key: string, setting: PortSettingInput, revision: number, device: string) =>
+    request<{ changed: boolean; setting: PortSetting }>(`/devices/${id}/ports/${encodeURIComponent(key)}/setting`, {
+      method: 'PUT', body: JSON.stringify({ ...setting, revision, device }),
+    }),
+  /** Reads no device: the WireGuard read the polls already took, each peer judged against its opt-in threshold. */
+  wireGuardPeers: (id: number, signal?: AbortSignal) => get<WireGuardPeersResult>(`/devices/${id}/wireguard`, { signal }),
+  /** Owner only. One peer's stale threshold in minutes (null turns it off), saved on the controller and audited; never
+   *  sent to a router. A stale `revision` is refused with 409 and changes nothing. */
+  setWireGuardPeerSetting: (id: number, iface: string, publicKey: string, staleAfterMin: number | null, revision: number, device: string) =>
+    request<{ changed: boolean; setting: { stale_after_min: number | null; revision: number; changed_at: number | null; changed_by?: string } }>(
+      `/devices/${id}/wireguard/peer-setting`, {
+        method: 'PUT', body: JSON.stringify({ interface: iface, public_key: publicKey, stale_after_min: staleAfterMin, revision, device }),
+      }),
   setPollInterval: (id: number, seconds: number) =>
     post<{ poll_interval_s: number }>(`/devices/${id}/poll-interval`, { seconds }),
+  /** Pause or resume polling. Writes nothing to any router: the controller
+   *  stops (or restarts) asking the device, and keeps its record and history. */
+  setDevicePaused: (id: number, paused: boolean) =>
+    post<{ paused_at: number | null; changed: boolean }>(`/devices/${id}/paused`, { paused }),
   /** Rename a device. An empty name restores the default the device reports
    *  for itself — its board model — which is what adoption chose. */
   renameDevice: (id: number, name: string) =>
@@ -2024,6 +3214,10 @@ export const api = {
       devices_failed?: number
     }>('/roaming/neighbours'),
   meshHealth: () => get<MeshHealthResult>('/site/mesh-health'),
+  /** Reads no device: the site model, stored records and the last poll. */
+  roamingStatus: () => get<RoamingStatusResult>('/site/roaming-status'),
+  /** Reads no device: the stored capability record and the last poll's usteer reads. */
+  steeringStatus: () => get<SteeringStatusResult>('/site/steering-status'),
   saveUplink: (u: Partial<Uplink> & { id?: number }) =>
     post<{ uplink: Uplink; note: string }>(
       u.id ? `/site/uplinks/${u.id}` : '/site/uplinks', u),
@@ -2036,16 +3230,23 @@ export const api = {
     offset?: number
     presence?: string
     connection?: string
+    band?: string
     scope?: string
+    type?: string
     all?: boolean
+    /** One client's own record, whatever page it would fall on. */
+    mac?: string
   } = {}) => {
     const p = new URLSearchParams()
     if (q.limit != null) p.set('limit', String(q.limit))
     if (q.offset) p.set('offset', String(q.offset))
     if (q.presence) p.set('presence', q.presence)
     if (q.connection) p.set('connection', q.connection)
+    if (q.band) p.set('band', q.band)
     if (q.scope) p.set('scope', q.scope)
+    if (q.type) p.set('type', q.type)
     if (q.all) p.set('all', '1')
+    if (q.mac) p.set('mac', q.mac)
     const qs = p.toString()
     return get<ClientPage>(`/clients${qs ? `?${qs}` : ''}`)
   },
@@ -2058,6 +3259,13 @@ export const api = {
       `/clients/${encodeURIComponent(mac)}/observability?${q}`,
     )
   },
+  /** The signal matrix and sticky-client inference. Reads no router. */
+  signalMatrix: (signal?: AbortSignal) => get<SignalMatrix>('/clients/signal', { signal }),
+  /** Owner; audited. A stale `revision` is refused with 409 and changes nothing. */
+  setStickyThreshold: (rssiDBm: number | null, dwellMin: number, revision: number) =>
+    request<StickySetting & { changed: boolean }>('/clients/sticky-threshold', {
+      method: 'PUT', body: JSON.stringify({ rssi_dbm: rssiDBm, dwell_min: dwellMin, revision }),
+    }),
   adopt: (req: {
     host: string
     name?: string
@@ -2161,8 +3369,29 @@ export const api = {
     })
     return get<TopologySnapshot>(`/topology/history?${q}`, { signal })
   },
+  topologyLayout: (mode: TopologyLayoutMode) =>
+    get<TopologyLayout>(`/topology/layout?mode=${mode}`),
+  /** Rejects with ApiError 409 and a TopologyLayoutConflict body when `revision` is no longer the stored one. */
+  saveTopologyLayout: (mode: TopologyLayoutMode, revision: number, positions: Record<string, { x: number; y: number }>) =>
+    put<TopologyLayout>('/topology/layout', { mode, revision, positions }),
+  setTopologyPin: (child_id: string, parent_id: string, parent_port: string) =>
+    post<{ pin: TopologyPinRecord; changed: boolean }>('/topology/pins', { child_id, parent_id, parent_port }),
+  /** `pinnedAt` is the pin's created_at as read: a pin re-pinned since is not removed (ApiError 409, pin_changed). */
+  removeTopologyPin: (id: number, pinnedAt: number) =>
+    del<{ removed: TopologyPinRecord }>(`/topology/pins/${id}?pinned_at=${Math.trunc(pinnedAt)}`),
+  rack: (signal?: AbortSignal) => get<RackLayout>('/topology/rack', { signal }),
+  /** The rack with the proposed cabling, worked out on this request only. */
+  rackWithProposals: (signal?: AbortSignal) => get<RackLayoutWithProposals>('/topology/rack?proposals=1', { signal }),
+  /** Rejects with ApiError 409 and a RackLayoutConflict body when `revision` is no longer the stored one, and 400
+   *  (code rack_invalid or rack_device_not_adopted) for a rack the controller refuses. */
+  saveRack: (revision: number, name: string, height_u: number, slots: RackSlotInput[]) =>
+    put<{ layout: RackLayout; changed: boolean }>('/topology/rack', { revision, name, height_u, slots }),
+  removeRack: (revision: number) =>
+    del<{ layout: RackLayout; changed: boolean }>(`/topology/rack?revision=${Math.trunc(revision)}`),
 
   radios: () => get<RadiosResponse>('/radios'),
+  wifiQuality: (deviceID: number, signal?: AbortSignal) =>
+    get<WiFiQualityResponse>(`/wifi-quality?device_id=${Math.trunc(deviceID)}`, { signal }),
   scanRadio: (deviceID: number, radioKey: string, acknowledgeDisruption: boolean) =>
     post<{ scan: RadioScan; observations: RadioScanBSS[] }>(
       `/devices/${deviceID}/radios/${encodeURIComponent(radioKey)}/scan`,
@@ -2193,9 +3422,61 @@ export const api = {
     return get<EventPage>(`/events?${q}`)
   },
   eventDetail: (id: number) => get<EventRow>(`/events/${id}`),
-  stats: (kind: string, deviceID: number, key: string, from: number, to: number) =>
+  routerReport: (from: number, to: number) => get<RouterReport>(`/reports/routers?from=${from}&to=${to}`),
+  clientReport: (from: number, to: number) => get<ClientReport>(`/reports/clients?from=${from}&to=${to}`),
+  roamReport: (from: number, to: number, client = '') =>
+    get<RoamReport>(`/reports/roams?from=${from}&to=${to}${client ? `&client=${encodeURIComponent(client)}` : ''}`),
+  /** `hourly` asks for hourly points over a range that would otherwise get 5-minute ones. */
+  stats: (kind: string, deviceID: number, key: string, from: number, to: number, hourly = false) =>
     get<Series>(
       `/stats/${kind}?device_id=${deviceID}&key=${encodeURIComponent(key)}` +
-        `&from=${from}&to=${to}`,
+        `&from=${from}&to=${to}${hourly ? '&resolution=1h' : ''}`,
     ),
+}
+
+// A successful write to desired state is announced, so the apply flow can drop
+// the preview computed before it and show the apply bar (see stagedChanges.ts).
+const desiredStateWrites = [
+  'setSiteName', 'saveWLAN', 'deleteWLAN', 'saveMesh', 'deleteMesh', 'saveGroup', 'deleteGroup',
+  'saveNetwork', 'deleteNetwork', 'saveZonePolicy', 'resetZonePolicy', 'savePolicy', 'deletePolicy',
+  'savePolicySet', 'deletePolicySet', 'saveClientPolicy', 'setOverride', 'saveUplink', 'deleteUplink',
+] as const
+for (const name of desiredStateWrites) {
+  const write = api[name] as (...args: unknown[]) => Promise<unknown>
+  ;(api as Record<string, unknown>)[name] = async (...args: unknown[]) => {
+    const result = await write(...args)
+    notifyStaged()
+    return result
+  }
+}
+
+// Writes that change the device set or what a plan would do invalidate a held
+// preview too, without showing the bar.
+const fleetWrites = [
+  'adopt', 'unadopt', 'confirmRestore', 'resumeRouterWrites', 'reprobe', 'refreshACL', 'renameDevice',
+] as const
+for (const name of fleetWrites) {
+  const write = api[name] as (...args: unknown[]) => Promise<unknown>
+  ;(api as Record<string, unknown>)[name] = async (...args: unknown[]) => {
+    try {
+      return await write(...args)
+    } finally {
+      // Even a partly failed un-adopt or restore may have changed the fleet.
+      notifyInvalidated()
+    }
+  }
+}
+
+// The LLDP capability endpoint is a read for `diagnose` and every `plan_*` action; only install, configure and remove
+// change the router, so only they invalidate a held preview.
+{
+  const write = api.changeLLDPCapability as (...args: unknown[]) => Promise<unknown>
+  ;(api as Record<string, unknown>).changeLLDPCapability = async (...args: unknown[]) => {
+    const action = (args[1] as { action?: string } | undefined)?.action
+    try {
+      return await write(...args)
+    } finally {
+      if (action === 'install' || action === 'configure' || action === 'remove') notifyInvalidated()
+    }
+  }
 }

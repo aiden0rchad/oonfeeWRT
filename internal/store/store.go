@@ -28,7 +28,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the migration level this build expects.
-const schemaVersion = 25
+const schemaVersion = 44
 
 // secretSchemaVersion is the one-time plaintext-to-ciphertext migration. Keep
 // it explicit: a future schema bump must never re-run it against already
@@ -43,6 +43,45 @@ const secretSchemaVersion = 14
 var migrations = map[int][]string{
 	24: {alertSchemaSQL},
 	25: {integrationSchemaSQL},
+	// API tokens: digest, owner, role ceiling, expiry and last use only.
+	27: apiTokenMigration,
+	// WLAN ids are never reused: AUTOINCREMENT, ids and rows kept.
+	28: wlanIDMigration,
+	// Five-minute rollups carry the span of polls that wrote them.
+	29: rollupPollMigration,
+	// The contracted internet plan and the plan each speed test ran under.
+	30: contractedPlanMigration,
+	// Headroom in the alert-state bound for categories and urgency.
+	31: alertStateHeadroomMigration,
+	// Association and roaming history kept for 30 days, with its log coverage.
+	32: associationHistoryMigration,
+	// The shared topology layout per site and mode, and operator pins.
+	33: topologyPinMigration,
+	// The owner's assistant-access (MCP) setting and which tokens are for it.
+	34: mcpMigration,
+	// The owner's MQTT broker connection and whether it publishes (D31).
+	35: mqttMigration,
+	// Home Assistant discovery: its switch, prefix, identifier and what is
+	// retained under it (D31, Phase 20).
+	36: mqttDiscoveryMigration,
+	// The owner's AdGuard Home history schedule and the hourly aggregate
+	// counts it reads (D32, Phase 21).
+	37: adguardHistoryMigration,
+	// The owner's speed-test provider (D33, Phase 23).
+	38: speedTestProviderMigration,
+	// The owner's correction of a switch's drawn port order (D17, Phase 28a).
+	39: devicePortOrderMigration,
+	// The owner's per-port alert settings (D35, Phase 29).
+	40: devicePortSettingMigration,
+	// The owner's sticky-client threshold (Phase 31).
+	41: stickyClientSettingMigration,
+	// The owner's per-peer WireGuard stale-handshake thresholds (Phase 33).
+	42: wireGuardPeerSettingMigration,
+	// The site's physical rack drawing as an operator entered it (D40, Phase 39).
+	43: rackLayoutMigration,
+	// Which side a 2.4 GHz 40 MHz neighbour's secondary channel is on, kept with
+	// each scanned network so its span is placed, not centred.
+	44: radioScanSecondarySideMigration,
 	2: {
 		// The address a client was last seen at, as observed. Distinct from
 		// fixed_ip, which is a reservation an operator asked for — conflating
@@ -511,6 +550,14 @@ var migrations = map[int][]string{
 		 ) WITHOUT ROWID`,
 		`CREATE INDEX IF NOT EXISTS client_observations_mac
 		   ON client_observations(mac)`,
+	},
+	26: {
+		// An operator's pause: the device keeps its record, history and
+		// configuration, and the collector registers no poller for it. NULL is
+		// "not paused"; the value is when the pause began, so a paused device
+		// can say since when it has not been polled. Every existing device is
+		// polled, so the column starts NULL for all of them.
+		`ALTER TABLE devices ADD COLUMN paused_at INTEGER`,
 	},
 }
 
@@ -994,7 +1041,19 @@ type Device struct {
 	// PollInterval is a per-device baseline interval in seconds; 0 uses the
 	// controller default. Only ever loosens the rate — see migration 4.
 	PollInterval int
+	// PausedAt is when an operator paused polling of this device, or nil
+	// when it is polled. A pause is not a reachability fact: a paused device
+	// is never offline, because nothing is asking it (migration 26).
+	PausedAt *int64
+	// DiscoveryToken tells this adoption from any other under the same
+	// number for Home Assistant discovery (migration 36). UpsertDevice makes
+	// it, at random, for an adopted device that has none and keeps it while
+	// the device stays adopted; it is empty while the device is pending.
+	DiscoveryToken string
 }
+
+// Paused reports whether an operator has paused polling of this device.
+func (d Device) Paused() bool { return d.PausedAt != nil }
 
 // Adopted reports whether adoption completed.
 func (d Device) Adopted() bool { return d.AdoptedAt != nil }
@@ -1065,11 +1124,23 @@ func (db *DB) UpsertDevice(ctx context.Context, d *Device) error {
 	if d.CapsJSON == "" {
 		d.CapsJSON = "{}"
 	}
+	// A pending row has no token. An adopted one gets a fresh candidate every
+	// time; the upsert keeps the stored token only while the row stays
+	// adopted, so a token loaded earlier can never come back after the row
+	// went pending and is adopted again.
+	var token any
+	if d.AdoptedAt != nil {
+		fresh, err := newDiscoveryToken()
+		if err != nil {
+			return err
+		}
+		token = fresh
+	}
 	res, err := db.sql.ExecContext(ctx, `
 INSERT INTO devices (mac, host, port, scheme, cert_fp, host_key_fp, name, role, functions_json, management_mode,
                      adopted_at, cred_enc, class, caps_json, fw_release,
-                     last_seen, poll_state)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     last_seen, poll_state, discovery_token)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(mac) DO UPDATE SET
   host=excluded.host, port=excluded.port, scheme=excluded.scheme,
   cert_fp=excluded.cert_fp, name=excluded.name, role=excluded.role,
@@ -1079,6 +1150,12 @@ ON CONFLICT(mac) DO UPDATE SET
   class=excluded.class, caps_json=excluded.caps_json,
   fw_release=excluded.fw_release, last_seen=excluded.last_seen,
   poll_state=excluded.poll_state,
+  -- One adoption keeps its discovery token across every later upsert, so a
+  -- rename or a re-adoption of the same router keeps its Home Assistant
+  -- entities; a pending row has none.
+  discovery_token=CASE WHEN excluded.adopted_at IS NULL THEN NULL
+    WHEN devices.adopted_at IS NOT NULL AND devices.discovery_token IS NOT NULL THEN devices.discovery_token
+    ELSE excluded.discovery_token END,
   -- The pin is set on INSERT and never replaced by an upsert. COALESCE on the
   -- stored value, not on the incoming one, so a caller that does not carry the
   -- field cannot blank it and a caller that carries a DIFFERENT one cannot
@@ -1090,7 +1167,7 @@ ON CONFLICT(mac) DO UPDATE SET
 		d.MAC, d.Host, d.Port, d.Scheme, nullString(d.CertFP),
 		nullString(d.HostKeyFP), d.Name, d.Role, string(functionsJSON), d.ManagementMode,
 		d.AdoptedAt, d.CredEnc, nullString(d.Class), d.CapsJSON,
-		nullString(d.FWRelease), d.LastSeen, d.PollState)
+		nullString(d.FWRelease), d.LastSeen, d.PollState, token)
 	if err != nil {
 		return fmt.Errorf("store: upsert device %s: %w", d.MAC, err)
 	}
@@ -1136,10 +1213,57 @@ func (db *DB) Devices(ctx context.Context) ([]*Device, error) {
 	return out, rows.Err()
 }
 
+// mqttDeviceCols reads an adopted device for the MQTT publisher: no
+// identity, no credential, no capability probe and no certificate or
+// host-key pin. MAC, host and name come back empty; the discovery token,
+// random per adoption, is the only identifier beside the number.
+const mqttDeviceCols = `SELECT id, '', '', 0, '', '', '', '', role, management_mode, adopted_at,
+ NULL, COALESCE(class,''), '', COALESCE(fw_release,''), last_seen, poll_state, COALESCE(poll_interval_s,0),
+ COALESCE(functions_json,''), paused_at, COALESCE(discovery_token,'') FROM devices WHERE adopted_at IS NOT NULL`
+
+// AdoptedDevicesAfter lists up to limit adopted devices with an ID above
+// afterID, in ID order, for the MQTT publisher's sweep (mqttDeviceCols). A
+// page is a short read, so the publisher never holds the database for a
+// whole fleet.
+func (db *DB) AdoptedDevicesAfter(ctx context.Context, afterID int64, limit int) ([]*Device, error) {
+	return db.mqttDevices(ctx, mqttDeviceCols+` AND id>? ORDER BY id LIMIT ?`, afterID, limit)
+}
+
+// AdoptedDevicesWithIDs reads the listed devices that are adopted, in ID
+// order, for the MQTT publisher's polled devices (mqttDeviceCols): one
+// indexed read of those rows only.
+func (db *DB) AdoptedDevicesWithIDs(ctx context.Context, ids []int64) ([]*Device, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	return db.mqttDevices(ctx, mqttDeviceCols+` AND id IN (SELECT value FROM json_each(?)) ORDER BY id`, string(list))
+}
+
+func (db *DB) mqttDevices(ctx context.Context, query string, args ...any) ([]*Device, error) {
+	rows, err := db.sql.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Device
+	for rows.Next() {
+		d, err := scanDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 const deviceCols = `SELECT id, mac, host, port, scheme, COALESCE(cert_fp,''),
  COALESCE(host_key_fp,''), name, role, management_mode, adopted_at, cred_enc,
  COALESCE(class,''), caps_json, COALESCE(fw_release,''), last_seen, poll_state,
- COALESCE(poll_interval_s,0), COALESCE(functions_json,'') FROM devices`
+ COALESCE(poll_interval_s,0), COALESCE(functions_json,''), paused_at, COALESCE(discovery_token,'') FROM devices`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -1149,7 +1273,7 @@ func scanDevice(s scanner) (*Device, error) {
 	err := s.Scan(&d.ID, &d.MAC, &d.Host, &d.Port, &d.Scheme, &d.CertFP,
 		&d.HostKeyFP, &d.Name, &d.Role, &d.ManagementMode, &d.AdoptedAt, &d.CredEnc, &d.Class,
 		&d.CapsJSON, &d.FWRelease, &d.LastSeen, &d.PollState, &d.PollInterval,
-		&functionsJSON)
+		&functionsJSON, &d.PausedAt, &d.DiscoveryToken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1210,6 +1334,38 @@ func (db *DB) SetPollInterval(ctx context.Context, id int64, seconds int) error 
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SetDevicePaused records an operator's pause (at is its time) or clears it
+// (at is nil), and reports whether the stored state changed. Pausing a paused
+// device keeps the original time: "paused since" must not move because a
+// second request arrived.
+//
+// A narrow write like SetPollInterval: the collector reads this column to
+// decide whether a device gets a poller, and nothing else about the row is the
+// pause's business.
+func (db *DB) SetDevicePaused(ctx context.Context, id int64, at *int64) (bool, error) {
+	query := `UPDATE devices SET paused_at=? WHERE id=? AND paused_at IS NULL`
+	args := []any{at, id}
+	if at == nil {
+		query = `UPDATE devices SET paused_at=NULL WHERE id=? AND paused_at IS NOT NULL`
+		args = []any{id}
+	}
+	res, err := db.sql.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, fmt.Errorf("store: set device %d paused: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return true, nil
+	}
+	var exists int
+	if err := db.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM devices WHERE id=?`, id).Scan(&exists); err != nil {
+		return false, fmt.Errorf("store: set device %d paused: %w", id, err)
+	}
+	if exists == 0 {
+		return false, ErrNotFound
+	}
+	return false, nil
 }
 
 // SetName renames a device.
@@ -1508,6 +1664,21 @@ func (db *DB) LogEvent(ctx context.Context, e Event) error {
 	return err
 }
 
+// LogEventOnce appends an audit event unless one with the same event name and
+// the same detail key value already exists, so an outcome recorded just before
+// a crash is not recorded again at the next start.
+func (db *DB) LogEventOnce(ctx context.Context, e Event, key, value string) (bool, error) {
+	var n int
+	if err := db.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE event=? AND category=?
+AND json_valid(detail_json) AND json_extract(detail_json, '$.'||?)=?`, e.Event, e.Category, key, value).Scan(&n); err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return false, nil
+	}
+	return db.AppendEvent(ctx, e)
+}
+
 // AppendEvent appends an event and reports whether it was new. Events carrying
 // a producer source_id are idempotent within (device, source, source_boot), so
 // reconnect/replay can safely submit the overlap around a durable cursor.
@@ -1621,6 +1792,14 @@ func eventInsertResult(res sql.Result) (bool, error) {
 // cursor never advances if validation or insertion of any event fails.
 func (db *DB) AppendEventsAndCursor(ctx context.Context, events []Event,
 	cursor IngestCursor) (inserted int, err error) {
+	return db.appendEventsAndCursor(ctx, events, cursor, nil)
+}
+
+// appendEventsAndCursor is AppendEventsAndCursor with a step run inside the
+// transaction before the cursor is saved; added[i] reports whether event i
+// was stored rather than ignored as replay or merged into a condition row.
+func (db *DB) appendEventsAndCursor(ctx context.Context, events []Event, cursor IngestCursor,
+	also func(context.Context, *sql.Tx, IngestCursor, []bool) error) (inserted int, err error) {
 	if len(events) > 512 {
 		return 0, errors.New("store: an ingest batch cannot exceed 512 events")
 	}
@@ -1655,6 +1834,7 @@ func (db *DB) AppendEventsAndCursor(ctx context.Context, events []Event,
 		return 0, err
 	}
 	defer stmt.Close()
+	stored := make([]bool, len(prepared))
 	for i, event := range prepared {
 		condition := event.event.Source == "openwrt-logd" && event.event.Severity == "warning" &&
 			event.event.Event == EventOpenWRTIPv6RANoDefaultRoute &&
@@ -1688,6 +1868,12 @@ func (db *DB) AppendEventsAndCursor(ctx context.Context, events []Event,
 		}
 		if added {
 			inserted++
+			stored[i] = true
+		}
+	}
+	if also != nil {
+		if err := also(ctx, tx, cursor, stored); err != nil {
+			return 0, err
 		}
 	}
 	if err := saveIngestCursorOn(ctx, tx, cursor); err != nil {
@@ -1732,35 +1918,6 @@ func (db *DB) DeviceEvents(ctx context.Context, deviceID int64, event string, li
 		  ORDER BY ts DESC, id DESC LIMIT ?`, deviceID, event, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: device events: %w", err)
-	}
-	return scanEvents(rows)
-}
-
-// LatestClientAssociationEvents returns the newest durable producer event for
-// every client that has an association-state transition. Disconnect rows are
-// deliberately returned: the restart seed must suppress a stale earlier
-// connect rather than resurrecting an association that has already ended.
-func (db *DB) LatestClientAssociationEvents(ctx context.Context) ([]Event, error) {
-	rows, err := db.sql.QueryContext(ctx, `SELECT `+eventColumns+`
-  FROM events AS current
- WHERE current.client_mac IS NOT NULL AND trim(current.client_mac) <> ''
-   AND current.source_id IS NOT NULL AND trim(current.source_id) <> ''
-   AND current.action IN ('connect','disconnect','roam')
-   AND NOT EXISTS (
-     SELECT 1 FROM ingest_cursors AS cursor
-      WHERE cursor.source = current.source
-        AND cursor.continuity_gap_at > COALESCE(current.ingested_at, current.ts * 1000)
-   )
-   AND current.id = (
-     SELECT candidate.id FROM events AS candidate
-      WHERE candidate.client_mac = current.client_mac
-        AND candidate.source_id IS NOT NULL AND trim(candidate.source_id) <> ''
-        AND candidate.action IN ('connect','disconnect','roam')
-      ORDER BY candidate.ts DESC, candidate.id DESC LIMIT 1
-   )
- ORDER BY current.client_mac, current.ts DESC, current.id DESC`)
-	if err != nil {
-		return nil, fmt.Errorf("store: latest client association events: %w", err)
 	}
 	return scanEvents(rows)
 }

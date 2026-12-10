@@ -172,7 +172,7 @@ func TestIntegrationUplink(t *testing.T) {
 	// The traversal gate must fire. Removing a device's only route is the
 	// hazard this whole feature carries, and a preview that does not say so is
 	// worse than no preview.
-	prev, err := d.Preview(ctx)
+	prev, err := d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,102 +4,94 @@
   min-width: 0;
 }
 
-.inventory-summary {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.inventory-summary-item {
-  display: grid;
-  gap: 4px;
-  padding: 12px 16px;
-  border: 0;
-  border-left: 1px solid var(--border);
-  border-radius: 0;
-  background: transparent;
-}
-
-.inventory-summary-item > span,
-.inventory-summary-item > small {
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
-.inventory-summary-item > strong {
-  font-size: 25px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.3;
-  letter-spacing: -.04em;
-}
-
-.inventory-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 12px;
-}
-
-.inventory-control {
-  display: grid;
-  gap: 6px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  min-width: 150px;
-}
-
-.inventory-search { flex: 1; }
-.inventory-control input,
-.inventory-control select { width: 100%; min-height: 39px; }
-.inventory-control input { padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--surface-0); color: var(--text-primary); font-size: 12px; }
-.inventory-control input:focus-visible { outline: 2px solid var(--selection-border); outline-offset: 2px; }
-.inventory-view-toggle { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); }
-.inventory-view-toggle button { display: flex; align-items: center; gap: 6px; min-height: 33px; padding: 6px 12px; border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); cursor: pointer; font: inherit; }
-.inventory-view-toggle button[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent-text); }
-.inventory-view-toggle button:focus-visible,
-.inventory-device-card:focus-visible,
-.inventory-identity:focus-visible { outline: 2px solid var(--selection-border); outline-offset: 3px; }
-
-.inventory-result-note { color: var(--text-secondary); font-size: 12px; padding: 12px 18px 0; }
-.inventory-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 285px), 1fr)); gap: 16px; padding: 18px; }
-.inventory-device-card { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-0); color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; transition: border-color 160ms ease; }
-.inventory-device-card:hover { border-color: var(--accent); }
-.inventory-card-top { display: flex; justify-content: space-between; align-items: start; gap: 12px; font-size: 12px; }
-.inventory-device-illustration { display: grid; place-items: center; width: 48px; height: 48px; color: var(--accent-text); }
-.inventory-device-illustration > svg { width: 44px; height: 44px; }
-.inventory-card-heading { display: grid; gap: 5px; min-width: 0; }
-.inventory-card-heading > strong { font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
-.inventory-card-heading > span { color: var(--text-secondary); font-size: 12px; }
-.inventory-card-facts { display: grid; grid-template-columns: 85px minmax(0, 1fr); gap: 9px 12px; font-size: 12px; }
-.inventory-card-facts > span:nth-child(odd) { color: var(--text-secondary); }
-.inventory-card-facts > span:nth-child(even) { overflow-wrap: anywhere; }
-.inventory-card-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 14px; border-top: 1px solid var(--border); font-size: 11px; color: var(--text-secondary); }
-.inventory-card-footer > span:last-child { color: var(--accent-text); }
-.inventory-empty { display: grid; justify-items: center; gap: 12px; padding: 42px 20px; color: var(--text-secondary); text-align: center; }
-.inventory-empty > svg { color: var(--text-muted); }
-.inventory-identity { display: inline-flex; align-items: center; gap: 10px; min-width: 0; max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.inventory-identity-glyph { flex: 0 0 auto; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 10px; color: var(--accent-text); background: var(--surface-2); }
-.inventory-identity-copy { display: grid; gap: 2px; min-width: 0; }
-.inventory-identity-copy > strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.inventory-identity-copy > small { font-size: 10px; color: var(--text-secondary); }
-.inventory-client-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* ---- Devices: the face of a device in a table row (design direction 4.5) ---- */
+.device-face { display: flex; align-items: center; gap: var(--space-3); min-width: 0; height: 100%; }
+.device-face-dot { flex: none; }
+.device-face-glyph { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--text-secondary); }
+.device-face-glyph svg { width: 16px; height: 16px; }
+.device-face-name { min-width: 0; overflow: hidden; font-weight: var(--weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+.device-face-flag { flex: none; color: var(--critical); font-size: var(--text-xs); font-weight: var(--weight-medium); white-space: nowrap; }
+/* The state word follows the name while the device is not online (the dot beside the glyph is
+ * decoration). The list row has its own state slot at the right of line one: the word and the dot
+ * there are the state, so the face drops its own. Rows have one fixed height, so when the cell
+ * cannot hold both (a docked list at 200 % text) the state gives way first, to an ellipsis, and
+ * the name keeps what is left: the name says which row it is, the panel repeats the state. */
+.device-face-state { flex: 0 1000 auto; min-width: 0; overflow: hidden; font-size: var(--text-xs); font-weight: var(--weight-regular); }
+.device-face-state .ui-status-word { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dg[data-mode='list'] .device-face-dot,
+.dg[data-mode='list'] .device-face-state { display: none; }
+.device-face-mode { flex: none; color: var(--text-secondary); font-size: var(--text-xs); white-space: nowrap; }
+.device-stale { color: var(--text-muted); }
+.device-warn { color: var(--warning); }
+/* CPU with no figure: the state word, then the load average that stands in, muted. One line, as every grid cell. */
+.device-cpu-gap { display: inline-flex; align-items: baseline; gap: var(--space-2); white-space: nowrap; }
+.device-cpu-load { color: var(--text-secondary); white-space: nowrap; }
+.device-trend-none { display: block; width: 100%; height: 100%; }
+/* Clients by band: the band name in secondary text, the count in the value colour, so the eye lands on the numbers.
+ * One line, like every grid cell (rows have one fixed height, virtualized or not); the column is sized for a
+ * tri-band split and the panel lists each band on its own row.
+ * Figures from an old poll are muted throughout, names included. */
+.band-counts { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.band-count { white-space: nowrap; }
+.band-count-band, .band-count-sep, .band-count-radios { color: var(--text-secondary); }
+.device-stale .band-count-band, .device-stale .band-count-sep { color: inherit; }
+/* The panel's split says which poll it is from, at full contrast. */
+.band-breakdown-age { margin: 0 0 6px; color: var(--text-secondary); font-size: var(--text-xs); }
+/* Clients per radio: the radio key beside each sparkline, which carries the full description for assistive technology. */
+.radio-trends { display: inline-flex; flex-wrap: nowrap; gap: 10px; align-items: center; }
+.radio-trend { display: inline-flex; align-items: center; gap: 4px; }
+.radio-trend-key { color: var(--text-secondary); font-size: var(--text-xs); }
+.radio-trend-line { width: 64px; }
+/* Signal: four neutral bars and the dBm figure. No colour judges the reading (design direction 4.2);
+ * a client no managed access point reports has no bars at all, only the unknown mark. */
 .inventory-signal { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
-.inventory-signal-bars { display: flex; align-items: end; gap: 2px; height: 16px; }
+.inventory-signal-bars { display: flex; align-items: end; gap: 2px; height: 16px; color: var(--text-secondary); }
 .inventory-signal-bars > i { width: 3px; border-radius: 1px; background: var(--text-muted); opacity: .3; }
 .inventory-signal-bars > i[data-active='true'] { background: currentColor; opacity: 1; }
 
-@media (max-width: 760px) {
-  .inventory-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .inventory-client-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .inventory-summary-item { padding: 14px; }
-  .inventory-summary-item > strong { font-size: 24px; }
-  .inventory-summary-item > small { font-size: 11px; }
-  .inventory-control { min-width: 0; flex: 1 1 130px; }
-  .inventory-search { flex-basis: 100%; }
-  .inventory-card-grid { padding: 12px; }
-}
+/* The inferred type: glyph, "Likely …", then the evidence in a quieter word, so the kind never stands alone.
+ * Unknown takes the glyph's place with the hollow unknown mark. In the panel the full evidence sentence follows. */
+.client-type { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; white-space: nowrap; }
+.client-type-glyph { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--text-secondary); }
+.client-type-glyph svg { width: 16px; height: 16px; }
+.client-type-hollow { width: 8px; height: 8px; border: 1.5px solid currentColor; border-radius: 50%; }
+/* In a tight cell (200% text in a fixed-width column) the evidence word gives way before "Likely …", so the
+ * qualifier is the last thing cut; the evidence stays in the accessible name and one focus or tap away. */
+.client-type-kind { flex: 0 1 auto; min-width: 7ch; overflow: hidden; text-overflow: ellipsis; }
+.client-type-evidence { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); font-size: var(--text-xs); }
+.client-type[data-evidence='none'] .client-type-kind { color: var(--text-secondary); }
 
-@media (prefers-reduced-motion: reduce) {
-  .inventory-device-card { transition: none; }
+/* In the table the value opens its explanation like an unknown's reason. A guess keeps the primary text and is
+ * underlined dashed, the inferred line of design direction 1.3; the unknown keeps the muted dotted one. */
+.unknown-value:has(> .unknown-value-trigger > .client-type) { min-width: 0; max-width: 100%; }
+.unknown-value-trigger:has(> .client-type) { display: inline-flex; min-width: 0; max-width: 100%; padding: 0; text-decoration: none; }
+.unknown-value[data-inferred] { color: var(--text-primary); }
+.unknown-value[data-inferred] .client-type-kind { text-decoration: underline dashed var(--text-muted); text-underline-offset: 3px; }
+.unknown-value:not([data-inferred]) .client-type-kind { text-decoration: underline dotted; text-underline-offset: 3px; }
+
+/* The panel wraps by word, never by letter (the row's dd breaks anywhere), and the glyph stays on the first word's
+ * line: the face flows as inline text rather than as flex items that wrap one by one. */
+.client-type-detail { display: grid; gap: var(--space-1); justify-items: start; overflow-wrap: break-word; }
+.client-type-detail .client-type { display: block; white-space: normal; }
+.client-type-detail .client-type-glyph { display: inline-grid; margin-right: 6px; vertical-align: -3px; }
+.client-type-detail .client-type-kind { overflow: visible; }
+.client-type-detail .client-type-evidence { margin-left: 6px; white-space: nowrap; }
+.client-type-detail .client-type[data-evidence='none'] .client-type-kind { color: var(--text-primary); font-weight: var(--weight-medium); }
+
+/* The client panel's Overview: the retention sentence, in flow below First seen and Last seen. */
+.client-prop-note { margin: var(--space-2) 0 0; color: var(--text-secondary); font-size: var(--text-xs); }
+.client-saved { display: grid; gap: var(--space-3); justify-items: start; }
+.client-panel-actions { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
+
+/* Help under the Devices grid: what each 24 h trend counts. The trigger reads as a quiet link. */
+.inventory-foot { font-size: var(--text-sm); }
+/* The help explains the trend column, so it goes when the grid drops that column (priority 3, or a list). */
+.dg[data-tight] ~ .inventory-foot,
+.dg[data-mode='list'] ~ .inventory-foot { display: none; }
+.inventory-foot .details-popover-trigger { padding: 0; color: var(--accent-text); font-weight: var(--weight-medium); }
+.inventory-foot-terms { display: grid; gap: 6px; margin: 0 0 var(--space-3); }
+.inventory-foot-terms dt { color: var(--text-muted); }
+.inventory-foot-terms dd { margin: 0; }
+@media (pointer: coarse) {
+  .inventory-foot .details-popover-trigger { min-height: 44px; }
 }

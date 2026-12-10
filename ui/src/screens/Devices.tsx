@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { api } from '../lib/api'
+import { isDemo } from '../lib/mode'
 import type {
   Broadcast,
   CapEffect,
@@ -7,18 +9,33 @@ import type {
   Device,
   DeviceDetail,
   OverheadReport,
-  Point,
   ReprobeResult,
   Series,
   DeviceFunction,
+  DeviceTrend,
+  DeviceTrends,
   ManagementMode,
   LLDPCapabilityResult,
+  RadioClientCount,
 } from '../lib/api'
-import { Card, DataGrid, SlideOver, Status, Prop, Unknown, Banner, Button, Notice, PageHeader, useColumnPrefs } from '../components/ui'
-import type { Column } from '../components/ui'
-import { TimeChart, fmt, ago, duration } from '../components/Chart'
+import { Status, Unknown, Banner, Button, Notice, DetailsPopover } from '../components/ui'
+import { PanelSection, PropertyPanel, PropList, PropRow, usePanelMode } from '../components/PropertyPanel'
+import { DataGrid } from '../components/DataGrid'
+import { useColumnPrefs, useUrlFilters } from '../components/gridHooks'
+import type { Column } from '../components/DataGrid'
+import { Trend } from '../components/Trend'
+import { WiFiQualityPanel } from '../components/WiFiQuality'
+import { TimeChart, alignChartPoints } from '../components/Chart'
+import { average, bandName, decimal, duration, loadAverage, percent, rate, rateFromBytes, axisPercent, temperature, volume, withUnit } from '../lib/format'
+import { Age, Quantity } from '../components/Quantity'
+import { REFRESH_MS } from '../lib/dashboardEvidence'
+import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
 import { live } from '../lib/live'
 import { Unadopt } from './Unadopt'
+import { Adopt } from './Adopt'
+import { DeviceOverrides } from './DeviceOverrides'
+import { SwitchPortsView } from './SwitchPorts'
+import { WireGuardPeersView } from './WireGuardPeers'
 import type { LiveStats } from '../lib/live'
 import { DeviceGlyph } from '../components/DeviceGlyph'
 import './Inventory.css'
@@ -28,200 +45,416 @@ export function Devices({
   devicesLoaded = true,
   devicesError = '',
   onAdopt,
+  adoptOpen = false,
+  onAdoptClose,
   onChanged,
+  openDeviceID = null,
+  onOpenDeviceHandled,
+  devicesLoadedAt,
+  canOrderPorts = false,
+  canSetPortAlerts = false,
+  canSetPeerThresholds = false,
+  onOpenPorts,
 }: {
   devices: Device[]
   devicesLoaded?: boolean
   devicesError?: string
+  /** Unix seconds of the last successful inventory refresh (the unit DataGrid's `GridStatus.loadedAt` takes). */
+  devicesLoadedAt?: number
   onAdopt?: () => void
+  /** The adoption sheet is open over the list (the path is /adopt). */
+  adoptOpen?: boolean
+  onAdoptClose?: () => void
   onChanged?: () => void
+  /** A request from outside (the command palette) to open one device's panel. */
+  openDeviceID?: number | null
+  /** Called once when `openDeviceID` has been taken, so the caller can clear it. */
+  onOpenDeviceHandled?: () => void
+  /** Admin or owner: may correct a switch's port order (saved on the controller only). */
+  canOrderPorts?: boolean
+  /** The owner: may set a port's alert settings (saved on the controller only). */
+  canSetPortAlerts?: boolean
+  /** The owner: may set a WireGuard peer's stale threshold (saved on the controller only). */
+  canSetPeerThresholds?: boolean
+  /** Opens a device's ports full width (/devices/<id>/ports). */
+  onOpenPorts?: (id: number) => void
 }) {
   const [colPrefs, setColPrefs] = useColumnPrefs('devices')
-  const [openID, setOpenID] = useState<number | null>(null)
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('')
-  const [view, setView] = useState<'cards' | 'list'>(() => {
-    try { return localStorage.getItem('oonfeewrt:devices:view') === 'list' ? 'list' : 'cards' }
-    catch { return 'cards' }
-  })
-  const selectView = (next: 'cards' | 'list') => {
-    setView(next)
-    try { localStorage.setItem('oonfeewrt:devices:view', next) } catch { /* Session-only preference. */ }
+  // The open device and its tab live in the URL (`/devices?open=3&tab=insights`),
+  // so a panel can be linked and reloaded; like the filters, a change replaces
+  // the history entry.
+  const [{ status, open, tab }, setQuery] = useUrlFilters({ status: '', open: '', tab: '' })
+  const requestedAtMount = useRef(typeof openDeviceID === 'number' ? openDeviceID : null)
+  const openID = /^\d+$/.test(open) ? Number(open) : requestedAtMount.current
+  const panelTab: DeviceTab = isDeviceTab(tab) ? tab : 'overview'
+  const mode = usePanelMode()
+  const unreachableSince = useRef<UnreachableSince>(new Map()).current
+  const pageRef = useRef<HTMLDivElement>(null)
+  const takenRequest = useRef<number | null>(null)
+  const handled = useRef(onOpenDeviceHandled)
+  handled.current = onOpenDeviceHandled
+  // The device shown last, kept after closing: focus goes back to its row.
+  const shown = useRef(openID)
+  if (openID !== null) shown.current = openID
+  const panelOpen = useRef(false)
+  panelOpen.current = openID !== null
+  // A change moves focus to the panel's heading: a row chosen with Enter or a click.
+  const [focusRequest, setFocusRequest] = useState(0)
+  // While the removal form is open the panel keeps its subject against the
+  // arrow keys and previous/next: its report is the last record of what a
+  // removal left on the device.
+  const pinned = useRef(false)
+  const show = useCallback((id: number | null, nextTab: DeviceTab | '' = '') => {
+    requestedAtMount.current = null
+    setQuery({ open: id === null ? '' : String(id), tab: id === null || nextTab === 'overview' ? '' : nextTab })
+  }, [setQuery])
+  // The panel is already present on the first render when the request is set
+  // at mount; this takes a request once, including a later change, and reports it.
+  useEffect(() => {
+    if (typeof openDeviceID !== 'number') { takenRequest.current = null; return }
+    if (takenRequest.current === openDeviceID) return
+    takenRequest.current = openDeviceID
+    show(openDeviceID)
+    handled.current?.()
+  }, [openDeviceID, show])
+  // Focus goes back to the open device's row (see focusSubjectRow for a device with no row).
+  const focusRow = useCallback(() => {
+    const page = pageRef.current
+    if (!page) return false
+    const own = page.querySelector(`[data-device="${shown.current}"]`)?.closest<HTMLElement>('tr[data-row]')
+    return focusSubjectRow(page, own ?? null, panelOpen.current)
+  }, [])
+  const [order, setOrder] = useState<number[]>([])
+  const onOrder = useCallback((rows: Device[]) => setOrder(rows.map((device) => device.id)), [])
+  const at = openID === null ? -1 : order.indexOf(openID)
+  const step = (delta: -1 | 1) => {
+    const target = order[at + delta]
+    return at < 0 || target === undefined ? undefined : () => { if (!pinned.current) show(target, panelTab) }
   }
+  const [search, setSearch] = useState('')
+  const [trends, setTrends] = useState<DeviceTrends | null>(null)
+  const [trendsError, setTrendsError] = useState('')
+  // One request for every device, every five minutes (the bucket): a series
+  // cannot change faster. A failed refresh keeps what is drawn and says why only
+  // while there is nothing to draw.
+  useEffect(() => {
+    let controller: AbortController | null = null
+    const load = async () => {
+      controller?.abort()
+      const mine = new AbortController()
+      controller = mine
+      try {
+        const next = await api.deviceTrends(mine.signal)
+        if (mine.signal.aborted) return
+        setTrends(next)
+        setTrendsError('')
+      } catch (error) {
+        if (mine.signal.aborted) return
+        setTrendsError(error instanceof Error ? error.message : String(error))
+      }
+    }
+    void load()
+    const timer = setInterval(() => void load(), TREND_REFRESH_MS)
+    return () => {
+      clearInterval(timer)
+      controller?.abort()
+    }
+  }, [])
+  const trendOf = useMemo(() => new Map((trends?.devices ?? []).map((trend) => [trend.device_id, trend])), [trends])
+  // What each kind of 24 h trend counts, once per kind, for the help under the grid.
+  const trendMeanings = useMemo(() => {
+    const byKind = new Map<string, string>()
+    for (const trend of trends?.devices ?? []) {
+      if (trend.kind && trend.meaning && !byKind.has(trend.kind)) byKind.set(trend.kind, trend.meaning)
+    }
+    return [...byKind].sort(([a], [b]) => a.localeCompare(b))
+  }, [trends])
+  // The opt-in columns' floors: the widest split and the widest row of sparklines as drawn, plus the cell's
+  // padding, so a saved narrower width is clamped up to what the data needs, whatever the counts or the radio keys
+  // (and the font) are. Before any is drawn (the column hidden, nothing loaded) the defaults below hold: three
+  // bands and "Band unknown" with two-digit counts, and three sparklines. A fleet over the grid's windowing limit
+  // draws rows as it scrolls, without re-rendering this screen, so the grid asks for a measurement too
+  // (onRowsDrawn); and the widest seen is kept for as long as the data is the same, so scrolling a wide row away
+  // does not narrow the column under the rows still on screen.
+  const [drawnFloor, setDrawnFloor] = useState({ bands: 0, radioTrends: 0 })
+  const measuredFor = useRef<{ devices: Device[]; trends: DeviceTrends | null } | null>(null)
+  const measureFloors = useCallback(() => {
+    const widest = (selector: string) => Math.max(0, ...Array.from(document.querySelectorAll<HTMLElement>(selector), (content) => {
+      const cell = content.closest('td')
+      const style = cell ? getComputedStyle(cell) : null
+      // Unset (no stylesheet) reads as NaN, which would never compare equal and re-measure forever.
+      const padding = style ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) : 0
+      // An inline split's box is its content; the sparklines' inline-flex box can be held to the cell and overflow it.
+      return Math.ceil(Math.max(content.getBoundingClientRect().width, content.scrollWidth) + padding + 2)
+    }))
+    const drawn = { bands: widest('.dg-table .band-counts'), radioTrends: widest('.dg-table .radio-trends') }
+    const same = measuredFor.current?.devices === devices && measuredFor.current?.trends === trends
+    measuredFor.current = { devices, trends }
+    setDrawnFloor((current) => {
+      const next = same
+        ? { bands: Math.max(current.bands, drawn.bands), radioTrends: Math.max(current.radioTrends, drawn.radioTrends) }
+        : drawn
+      return current.bands === next.bands && current.radioTrends === next.radioTrends ? current : next
+    })
+  }, [devices, trends])
+  useLayoutEffect(measureFloors)
+  const bandsWidth = Math.max(352, drawnFloor.bands)
+  const radioTrendsWidth = Math.max(448, drawnFloor.radioTrends)
+
   const term = search.trim().toLocaleLowerCase()
-  const filtered = devices.filter((device) => (!status || device.status === status)
-    && (!term || [device.name, device.mac, device.host, device.firmware, functionNames(deviceFunctions(device)), managementModeName(device.management_mode)]
-      .some((value) => value.toLocaleLowerCase().includes(term))))
-  const hasFilters = term !== '' || status !== ''
-  const count = devicesLoaded
-    ? devices.length.toLocaleString()
-    : devicesError
-      ? 'Unavailable'
-      : '…'
-  const empty = !devicesLoaded
-    ? devicesError
-      ? 'Device inventory is unavailable. Retry when the controller is reachable.'
-      : 'Loading devices…'
-    : devicesError
-      ? 'No devices were present in the last successful inventory.'
-      : 'No devices yet. Adopt one to get started.'
+  const filtered = devices.filter((device) => (!status || device.status === status) && (!term || matchesSearch(device, term)))
+  // Facet counts describe the devices the search matches, so an option's number
+  // is what choosing it would leave on screen.
+  const searched = term ? devices.filter((device) => matchesSearch(device, term)) : devices
+  const facet = DEVICE_STATES
+    .map((value) => ({ value, count: searched.filter((device) => device.status === value).length }))
+    .filter((option) => option.count > 0)
 
   const columns: Column<Device>[] = [
     {
-      key: 'status',
-      header: 'Status',
-      width: 110,
-      render: (d) => <Status value={d.status} />,
-      sortBy: (d) => d.status,
-    },
-    {
       key: 'name',
       header: 'Name',
-      render: (d) => <button type="button" className="inventory-identity" aria-label={`Open device ${d.name || d.mac}`}
-        onClick={(event) => { event.stopPropagation(); setOpenID(d.id) }}>
-        <span className="inventory-identity-glyph"><DeviceGlyph kind={deviceGlyph(d)} size={25} /></span>
-        <span className="inventory-identity-copy"><strong>{d.name || d.mac}</strong></span>
-      </button>,
-      sortBy: (d) => d.name,
+      render: (d) => (
+        <span className="device-face" data-device={d.id}>
+          <span className="ui-status device-face-dot" data-tone={faceTone(d.status)}><span className="ui-status-dot" aria-hidden /></span>
+          <span className="device-face-glyph"><DeviceGlyph kind={deviceGlyph(d)} size={16} /></span>
+          <strong className="device-face-name">{d.name || d.mac}</strong>
+          {/* The dot is decoration: the state is a word, shown while the device is not online and read out always. */}
+          {d.status === 'online'
+            ? <span className="dg-sr-only device-face-state">online</span>
+            : <span className="ui-status device-face-state" data-tone={faceTone(d.status)}><span className="ui-status-word">{d.status}</span></span>}
+          {d.management_mode_error
+            ? <span className="device-face-flag" title={d.management_mode_error}>Blocked · invalid mode</span>
+            : d.management_mode === 'monitor_only' && <span className="device-face-mode" title="Observed only: excluded from configuration">Monitor only</span>}
+        </span>
+      ),
+      sortBy: (d) => (d.name || d.mac).toLocaleLowerCase(),
     },
     {
       key: 'functions',
-      header: 'Functions',
+      header: 'Role',
+      width: 224,
       render: (d) => functionNames(deviceFunctions(d)),
       sortBy: (d) => deviceFunctions(d).join(','),
     },
     {
-      key: 'management',
-      header: 'Management',
-      width: 120,
-      render: (d) => d.management_mode_error ? (
-        <span title={d.management_mode_error} style={{ color: 'var(--critical)', fontWeight: 600 }}>
-          Blocked · invalid mode
-        </span>
-      ) : managementModeName(d.management_mode),
-      sortBy: (d) => d.management_mode_error ? `!${d.management_mode_error}` : d.management_mode ?? 'managed',
+      key: 'clients',
+      header: 'Clients',
+      kind: 'number',
+      render: (d) => {
+        const clients = d.vitals?.clients
+        if (typeof clients !== 'number') return vitalGap(d, 'the poll could not count associated stations')
+        return <Stale device={d}>{decimal(clients)}</Stale>
+      },
+      sortBy: (d) => d.vitals?.clients ?? -1,
     },
     {
-      key: 'host',
-      header: 'Address',
-      render: (d) => d.host,
-      sortBy: (d) => d.host,
+      // Opt-in from Columns: in a dense row the split reads slower than the panel's aligned rows, and Clients already
+      // carries the total. As wide as the longest split drawn, on one line; an opt-in column is never hidden by
+      // width, and a saved narrower width is clamped up to this, so the grid scrolls to show the whole split
+      // instead of cutting it.
+      key: 'bands',
+      header: 'Clients by band',
+      width: bandsWidth,
+      minWidth: bandsWidth,
+      defaultHidden: true,
+      render: (d) => <BandCounts device={d} />,
     },
     {
-      key: 'class',
-      header: 'Class',
-      render: (d) => (d.class ? d.class : <Unknown why="the capability probe has not classified this device" />),
-      sortBy: (d) => d.class ?? '',
+      // D16 settled by Phase 26: CPU on the face. Where a device has no CPU figure the cell says why and keeps
+      // its load average beside it, so nothing the face showed before is lost.
+      key: 'cpu',
+      header: 'CPU',
+      kind: 'number',
+      priority: 2,
+      width: 168,
+      render: (d) => <CPUCell device={d} />,
+      sortBy: (d) => d.vitals?.cpu_state === 'measured' && typeof d.vitals.cpu_pct === 'number' ? d.vitals.cpu_pct : -1,
+    },
+    {
+      // Phase 32: the hottest valid thermal zone. No colour: what is hot depends on the chip, so a temperature
+      // alert rule (Alerts) carries the owner's own limit rather than the face guessing one. Kept, like CPU, while
+      // the table is narrow; the sparkline gives way first.
+      key: 'temp',
+      header: 'Temp',
+      kind: 'number',
+      priority: 2,
+      width: 104,
+      render: (d) => <TempCell device={d} />,
+      sortBy: (d) => d.vitals?.temp_state === 'measured' && typeof d.vitals.temp_c === 'number' ? d.vitals.temp_c : -Infinity,
+      // No figure sorts after every reading either way: a temperature can be below zero, so no sentinel value works.
+      sortLast: (d) => !(d.vitals?.temp_state === 'measured' && typeof d.vitals.temp_c === 'number'),
+    },
+    {
+      key: 'load',
+      header: 'Load',
+      kind: 'number',
+      defaultHidden: true,
+      render: (d) => {
+        const load = d.vitals?.load1
+        if (typeof load !== 'number') return vitalGap(d, 'the device did not report its load average')
+        return <Stale device={d}>{loadAverage(load)}</Stale>
+      },
+      sortBy: (d) => d.vitals?.load1 ?? -1,
+    },
+    {
+      key: 'memory',
+      header: 'Memory',
+      kind: 'number',
+      render: (d) => {
+        const used = d.vitals?.mem_pct
+        if (typeof used !== 'number') return vitalGap(d, 'the device did not report its memory total')
+        return <Stale device={d}>{used >= MEMORY_WARN ? <span className="device-warn">{percent(used)}</span> : percent(used)}</Stale>
+      },
+      sortBy: (d) => d.vitals?.mem_pct ?? -1,
+    },
+    {
+      key: 'uptime',
+      header: 'Uptime',
+      kind: 'age',
+      width: 112,
+      priority: 2,
+      render: (d) => {
+        if (!d.vitals) return vitalGap(d, '')
+        // Everything this row shows is the last successful poll: when the
+        // device is not online, say how old that is instead of an uptime.
+        if (d.status !== 'online') return <Age seconds={d.vitals.as_of} prefix="polled " />
+        if (typeof d.vitals.uptime_s !== 'number') return vitalGap(d, 'the device did not report its uptime')
+        return duration(d.vitals.uptime_s)
+      },
+      sortBy: (d) => d.vitals?.uptime_s ?? -1,
+    },
+    {
+      key: 'trend',
+      header: 'Trend, 24 h',
+      // The first to give way on a narrow table: the panel's Insights tab draws the same series at full size.
+      priority: 3,
+      width: 128,
+      minWidth: 120,
+      render: (d) => <DeviceTrendCell device={d} trend={trendOf.get(d.id)} loaded={trends !== null} error={trendsError} />,
+    },
+    {
+      // Opt-in beside the total's trend: one line per radio under its stable key, never relabelled by band.
+      // As wide as the device with the most radios draws them, and never narrower, saved widths included; the
+      // panel's Insights tab draws every radio at full size.
+      key: 'radioTrends',
+      header: 'Clients per radio, 24 h',
+      width: radioTrendsWidth,
+      minWidth: radioTrendsWidth,
+      defaultHidden: true,
+      render: (d) => <RadioTrendsCell device={d} trend={trendOf.get(d.id)} loaded={trends !== null} error={trendsError} />,
     },
     {
       key: 'fw',
       header: 'Firmware',
+      defaultHidden: true,
       render: (d) => d.firmware || <Unknown why="not read yet" />,
       sortBy: (d) => d.firmware,
     },
     {
-      key: 'tier',
-      header: 'Poll',
-      render: (d) => (
-        <span style={{ color: d.tier === 'focused' ? 'var(--accent-text)' : undefined }}>
-          {d.quiesced ? 'paused (applying)' : (d.tier ?? d.poll_state)}
-        </span>
-      ),
-      sortBy: (d) => d.tier ?? '',
+      key: 'host',
+      header: 'Address',
+      kind: 'ip',
+      defaultHidden: true,
+      render: (d) => d.host || <Unknown why="the device has not reported an address" />,
+      sortBy: (d) => d.host,
     },
     {
       key: 'seen',
       header: 'Last seen',
-      numeric: true,
+      kind: 'age',
+      defaultHidden: true,
       render: (d) =>
-        d.last_seen ? ago(d.last_seen) : <Unknown why="this device has never been polled successfully" />,
+        d.last_seen ? <Age seconds={d.last_seen} /> : <Unknown why="this device has never been polled successfully" />,
       sortBy: (d) => d.last_seen ?? 0,
     },
   ]
 
+  const listed = openID === null ? undefined : devices.find((device) => device.id === openID)
+  const openKey = listed?.mac ?? null
+
   return (
-    <div className="inventory-page">
-      <PageHeader
-        title="Devices"
-        purpose="Managed OpenWrt inventory, adoption status, and live device details."
-        actions={onAdopt && <Button onClick={onAdopt}>Adopt a device</Button>}
+    <div ref={pageRef} className="inventory-page">
+      <DataGrid
+        tableLabel="Managed devices"
+        noun="devices"
+        count={devicesLoaded ? inventorySummary(filtered, devices.length) : undefined}
+        totalRows={devicesLoaded ? filtered.length : undefined}
+        rows={filtered}
+        columns={columns}
+        rowKey={(d) => d.mac}
+        onRowClick={(d) => {
+          if (pinned.current && d.id !== openID) return
+          show(d.id, d.id === openID ? panelTab : '')
+          setFocusRequest((n) => n + 1)
+        }}
+        prefs={colPrefs}
+        onPrefsChange={setColPrefs}
+        onRowsDrawn={measureFloors}
+        search={{ value: search, onChange: setSearch, label: 'Search devices' }}
+        // Counts are over the whole inventory, narrowed by the search box only.
+        filters={{
+          counted: 'all',
+          fields: [{ key: 'status', label: 'Status', options: facet, selected: status, onChange: (value) => setQuery({ status: value }) }],
+        }}
+        status={{
+          loading: !devicesLoaded && !devicesError,
+          error: devicesError || undefined,
+          onRetry: () => onChanged?.(),
+          loadedAt: devicesLoaded ? devicesLoadedAt : undefined,
+          staleAfter: 2 * REFRESH_MS / 1000,
+        }}
+        // One Adopt button, always in the toolbar: the same element before the
+        // inventory arrives and after, so focus placed on it is not lost.
+        action={onAdopt ? <Button onClick={onAdopt}>Adopt a device</Button> : undefined}
+        empty="No devices have been adopted."
+        list={{
+          state: { header: 'State', render: (d) => <Status value={d.status} /> },
+          facts: [{ header: 'Clients, CPU and functions', render: phoneFacts, wide: true }],
+        }}
+        panel={{
+          key: adoptOpen ? null : openKey,
+          docked: mode === 'docked',
+          onFollow: (d) => { if (!pinned.current) show(d.id, panelTab) },
+          onClose: () => show(null),
+          onOrder,
+        }}
       />
-      <div className="inventory-summary" aria-label="Device inventory summary">
-        {[
-          ['Inventory', devices.length, 'All inventory records'],
-          ['Online now', devices.filter((d) => d.status === 'online').length, 'Responding to the controller'],
-          ['Offline', devices.filter((d) => d.status === 'offline').length, 'Not currently reachable'],
-          ['Observation only', devices.filter((d) => d.management_mode === 'monitor_only' && !d.management_mode_error).length, 'Excluded from configuration'],
-        ].map(([label, value, note]) => <div key={label} className="inventory-summary-item">
-          <span>{label}</span><strong>{devicesLoaded ? value : '—'}</strong><small>{devicesLoaded ? note : devicesError ? 'Inventory unavailable' : 'Waiting for inventory'}</small>
-        </div>)}
-      </div>
-      {devicesError && devicesLoaded && <Banner tone="warning">Showing the last successful inventory. {devicesError}</Banner>}
-      <div className="inventory-toolbar">
-        <label className="inventory-control inventory-search">Search devices
-          <input type="search" value={search} placeholder="Name, address, firmware, or function…" onChange={(event) => setSearch(event.target.value)} />
-        </label>
-        <label className="inventory-control">Status
-          <select value={status} onChange={(event) => setStatus(event.target.value)}>
-            <option value="">All statuses</option><option value="online">Online</option><option value="offline">Offline</option>
-            <option value="pending">Pending</option><option value="unknown">Unknown</option>
-          </select>
-        </label>
-        <div className="inventory-view-toggle" role="group" aria-label="Device presentation">
-          <button type="button" aria-pressed={view === 'cards'} onClick={() => selectView('cards')}>
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" aria-hidden="true"><rect x="1" y="1" width="4" height="4" rx="1" /><rect x="9" y="1" width="4" height="4" rx="1" /><rect x="1" y="9" width="4" height="4" rx="1" /><rect x="9" y="9" width="4" height="4" rx="1" /></svg>Cards
-          </button>
-          <button type="button" aria-pressed={view === 'list'} onClick={() => selectView('list')}>
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" aria-hidden="true"><path d="M1 2h12M1 7h12M1 12h12" /></svg>List
-          </button>
+      {trendMeanings.length > 0 && !colPrefs.hidden.includes('trend') && (
+        <div className="inventory-foot">
+          <DetailsPopover triggerLabel="How are the trends counted?" title="How the 24 h trends are counted">
+            <dl className="inventory-foot-terms">
+              {trendMeanings.map(([kind, meaning]) => (
+                <div key={kind}><dt>{kind === 'device_clients' ? 'Access points' : 'Gateways'}</dt><dd>{meaning}</dd></div>
+              ))}
+            </dl>
+            <p>Each point is a five-minute average. A period without a complete count is left empty; it is never drawn as zero.</p>
+          </DetailsPopover>
         </div>
-      </div>
-      <Card
-        title={`Managed devices (${count})`}
-        pad={false}
-      >
-        {hasFilters && devicesLoaded && <div className="inventory-result-note" role="status">Showing {filtered.length} of {devices.length} devices</div>}
-        {filtered.length === 0 ? <div className="inventory-empty">
-          <DeviceGlyph kind="gateway" size={46} />
-          <span>{hasFilters && devicesLoaded ? 'No devices match your search and status filters.' : empty}</span>
-          {hasFilters && <Button onClick={() => { setSearch(''); setStatus('') }}>Clear filters</Button>}
-        </div> : view === 'cards' ? <div className="inventory-card-grid">
-          {filtered.map((device) => <button type="button" key={device.id} className="inventory-device-card"
-            aria-label={`Open device ${device.name || device.mac}`} onClick={() => setOpenID(device.id)}>
-            <span className="inventory-card-top">
-              <span className="inventory-device-illustration"><DeviceGlyph kind={deviceGlyph(device)} size={64} /></span>
-              <Status value={device.status ?? 'unknown'} />
-            </span>
-            <span className="inventory-card-heading"><strong>{device.name || device.mac}</strong><span>{functionNames(deviceFunctions(device))}</span></span>
-            <span className="inventory-card-facts">
-              <span>Address</span><span>{device.host || 'Not reported'}</span>
-              <span>Firmware</span><span>{device.firmware || 'Not read yet'}</span>
-              <span>Management</span><span>{device.management_mode_error
-                ? <span title={device.management_mode_error} style={{ color: 'var(--critical)', fontWeight: 600 }}>Blocked · invalid mode</span>
-                : managementModeName(device.management_mode)}</span>
-              <span>Polling</span><span>{device.quiesced ? 'Paused while applying' : device.tier || device.poll_state || 'Unknown'}</span>
-            </span>
-            <span className="inventory-card-footer"><span>{device.last_seen ? `Seen ${ago(device.last_seen)}` : 'Not polled yet'}</span><span>View details →</span></span>
-          </button>)}
-        </div> : <DataGrid
-          tableLabel="Managed devices"
-          totalRows={devicesLoaded ? filtered.length : undefined}
-          rows={filtered}
-          columns={columns}
-          rowKey={(d) => d.mac}
-          onRowClick={(d) => setOpenID(d.id)}
-          prefs={colPrefs}
-          onPrefsChange={setColPrefs}
-          empty={empty}
-        />}
-      </Card>
-      {openID !== null && (
+      )}
+      {adoptOpen && <Adopt onAdopted={() => onChanged?.()} onClose={() => onAdoptClose?.()} />}
+      {openID !== null && !adoptOpen && (
         <DeviceDetailPanel
+          unreachableSince={unreachableSince}
+          key="device-panel"
           id={openID}
-          onClose={() => setOpenID(null)}
+          listed={listed}
+          tab={panelTab}
+          canOrderPorts={canOrderPorts}
+          canSetPortAlerts={canSetPortAlerts}
+          canSetPeerThresholds={canSetPeerThresholds}
+          onOpenPorts={onOpenPorts && (() => onOpenPorts(openID))}
+          onTab={(next) => show(openID, next)}
+          onPrevious={step(-1)}
+          onNext={step(1)}
+          onPinned={(value) => { pinned.current = value }}
+          focusRow={focusRow}
+          focusRequest={focusRequest}
+          onClose={() => show(null)}
           onChanged={() => onChanged?.()}
           onRemoved={() => {
-            setOpenID(null)
+            pinned.current = false
+            show(null)
             onChanged?.()
           }}
         />
@@ -230,41 +463,426 @@ export function Devices({
   )
 }
 
-function deviceGlyph(device: Device): 'gateway' | 'ap' | 'switch' | 'unknown' {
+export type DeviceTab = 'overview' | 'insights' | 'ports' | 'wireguard' | 'manage'
+/** Ports is listed only for a device with a switch the controller can read (`switch_ports`). WireGuard is listed for
+ *  every device, since "no WireGuard on this router" is itself a reading. */
+const DEVICE_TABS: { id: DeviceTab; label: string }[] = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'insights', label: 'Insights' },
+  { id: 'ports', label: 'Ports' },
+  { id: 'wireguard', label: 'WireGuard' },
+  { id: 'manage', label: 'Manage' },
+]
+function isDeviceTab(value: string): value is DeviceTab {
+  return DEVICE_TABS.some((tab) => tab.id === value)
+}
+
+const DEVICE_STATES: Device['status'][] = ['online', 'offline', 'pending', 'paused', 'unknown']
+/** Memory use at or above this share is drawn in the warning colour. */
+const MEMORY_WARN = 90
+/** CPU use at or above this share is drawn in the warning colour. */
+const CPU_WARN = 90
+
+const CPU_WORD = { settling: 'next poll', unavailable: 'unavailable' } as const
+
+/** A CPU share, in the warning colour from CPU_WARN. */
+function cpuShare(pct: number) {
+  return pct >= CPU_WARN ? <span className="device-warn">{percent(pct)}</span> : percent(pct)
+}
+
+/**
+ * The CPU state word for a reading with no figure, its reason behind it: "next poll" while the first reading
+ * after a start, restart or gap waits for a second, "unavailable" when the router refused or lacks the read.
+ * Never 0.
+ */
+function CPUGap({ state, reason }: { state: 'settling' | 'unavailable'; reason?: string }) {
+  const why = reason || (state === 'settling'
+    ? 'CPU use is the change between two readings; it follows on the next poll'
+    : 'the router could not read /proc/stat')
+  return <Unknown label={CPU_WORD[state]} why={why} />
+}
+
+/** The face's CPU cell: the share when measured, else why not, with the load average beside it. */
+function CPUCell({ device }: { device: Device }) {
+  const v = device.vitals
+  if (!v) return vitalGap(device, 'the device did not report CPU use')
+  if (v.cpu_state === 'measured' && typeof v.cpu_pct === 'number') return <Stale device={device}>{cpuShare(v.cpu_pct)}</Stale>
+  const load = typeof v.load1 === 'number'
+    ? <span className="device-cpu-load" title="One-minute load average, shown while there is no CPU figure">load {loadAverage(v.load1)}</span>
+    : null
+  if (v.cpu_state === 'settling' || v.cpu_state === 'unavailable') {
+    return <Stale device={device}><span className="device-cpu-gap"><CPUGap state={v.cpu_state} reason={v.cpu_reason} />{load}</span></Stale>
+  }
+  // Not read by this poll or this controller: the load average alone, as before Phase 26.
+  return load ? <Stale device={device}>{load}</Stale> : vitalGap(device, 'the device reported neither CPU use nor its load average')
+}
+
+const TEMP_WORD = { waiting: 'next poll', unavailable: 'unavailable' } as const
+
+/** The temperature word for a reading with no figure, its reason behind it. Never 0. */
+function TempGap({ state, reason }: { state: 'waiting' | 'unavailable'; reason?: string }) {
+  const why = reason || (state === 'waiting'
+    ? 'the thermal zones were listed on this poll; the first reading follows on the next'
+    : 'the router gave no usable temperature')
+  return <Unknown label={TEMP_WORD[state]} why={why} />
+}
+
+/** "54 °C", titled with the zone it came from. */
+function tempFigure(celsius: number, sensor?: string) {
+  return sensor ? <span title={`Hottest thermal zone: ${sensor}`}>{temperature(celsius)}</span> : temperature(celsius)
+}
+
+/** The face's temperature cell: the hottest zone when measured, else why not. */
+function TempCell({ device }: { device: Device }) {
+  const v = device.vitals
+  if (!v) return vitalGap(device, 'the device did not report a temperature')
+  if (v.temp_state === 'measured' && typeof v.temp_c === 'number') return <Stale device={device}>{tempFigure(v.temp_c, v.temp_sensor)}</Stale>
+  if (v.temp_state === 'waiting' || v.temp_state === 'unavailable') return <Stale device={device}><TempGap state={v.temp_state} reason={v.temp_reason} /></Stale>
+  return vitalGap(device, 'this controller or poll did not read the temperature')
+}
+/** The trend series are 5-minute buckets, so asking more often returns the same data. */
+const TREND_REFRESH_MS = 5 * 60_000
+
+/**
+ * "7 devices · 5 online · 1 offline": the total, then only the states that have
+ * devices. While a search or filter narrows the list it says how many match out
+ * of the whole ("1 of 4 devices · 1 offline"), and the states are those of the
+ * matching rows.
+ */
+function inventorySummary(shown: Device[], total: number): string {
+  const noun = total === 1 ? 'device' : 'devices'
+  const parts = [shown.length === total
+    ? `${decimal(total)} ${noun}`
+    : `${decimal(shown.length)} of ${decimal(total)} ${noun}`]
+  for (const state of DEVICE_STATES) {
+    const n = shown.filter((device) => device.status === state).length
+    if (n > 0) parts.push(`${decimal(n)} ${state}`)
+  }
+  return parts.join(' · ')
+}
+
+function matchesSearch(device: Device, term: string): boolean {
+  // The function keys ("ap") are searchable next to their labels ("Access point").
+  return [device.name, device.mac, device.host, device.firmware, functionNames(deviceFunctions(device)), deviceFunctions(device).join(' '), managementModeName(device.management_mode)]
+    .some((value) => value.toLocaleLowerCase().includes(term))
+}
+
+function faceTone(status: Device['status']): 'neutral' | 'warning' | 'critical' | 'paused' | 'unknown' {
+  return status === 'online' ? 'neutral' : status === 'offline' ? 'critical' : status === 'pending' ? 'warning' : status === 'paused' ? 'paused' : 'unknown'
+}
+
+/** A vital the row cannot show, with the reason that fits the case. Never 0, never a bare dash. */
+function vitalGap(device: Device, missing: string) {
+  if (device.vitals === undefined) return <Unknown why="this controller version does not report device vitals" />
+  if (device.vitals === null) {
+    return <Unknown why={device.status === 'paused'
+      ? 'polling of this device is paused, so it has not been polled since the controller started'
+      : 'this device has not been polled successfully since the controller started'} />
+  }
+  return <Unknown why={missing || 'the device did not report this'} />
+}
+
+/**
+ * A value from the last successful poll. While the device is not online it is
+ * old, so it is muted, and it says how old: in the tooltip and, for assistive
+ * technology, in text that follows the value.
+ */
+function Stale({ device, children }: { device: Device; children: ReactNode }) {
+  if (device.status === 'online') return <>{children}</>
+  return (
+    <span className="device-stale" title={device.status === 'paused' ? 'From the last successful poll; polling of this device is paused.' : 'From the last successful poll; the device is not online now.'}>
+      {children}
+      {device.vitals && <span className="dg-sr-only">, <Age seconds={device.vitals.as_of} prefix="last polled " /></span>}
+    </span>
+  )
+}
+
+/**
+ * Line two of a phone row, given the whole width: the client count, CPU use, then the functions. CPU is the share
+ * when measured; otherwise the CPU state word (the trigger for its reason) with the load average beside it, so a
+ * refused read never looks like a device that was never asked; or the load average alone where CPU was not read.
+ * The functions come last because they are the fact the line may cut; the panel names them too. While the device
+ * is not online the line says how old its figures are instead.
+ */
+function phoneFacts(device: Device) {
+  const sep = <span aria-hidden="true"> · </span>
+  const functions = functionNames(deviceFunctions(device))
+  if (device.status !== 'online') {
+    return <span className="phone-facts">{device.vitals ? <Age seconds={device.vitals.as_of} prefix="polled " /> : vitalGap(device, '')}{sep}<span>{functions}</span></span>
+  }
+  const v = device.vitals
+  const clients = v?.clients
+  const count = typeof clients !== 'number'
+    ? <span className="unknown-fact">{vitalGap(device, 'the poll could not count associated stations')} clients</span>
+    : `${decimal(clients)} ${clients === 1 ? 'client' : 'clients'}`
+  const load = v && typeof v.load1 === 'number'
+    ? <span title="One-minute load average, shown while there is no CPU figure">load {loadAverage(v.load1)}</span>
+    : null
+  let cpu: ReactNode = load
+  if (v?.cpu_state === 'measured' && typeof v.cpu_pct === 'number') cpu = <span>CPU {cpuShare(v.cpu_pct)}</span>
+  else if (v?.cpu_state === 'settling' || v?.cpu_state === 'unavailable') {
+    cpu = <><span>CPU <CPUGap state={v.cpu_state} reason={v.cpu_reason} /></span>{load && <>{sep}{load}</>}</>
+  }
+  const temp = v?.temp_state === 'measured' && typeof v.temp_c === 'number' ? <span>{temperature(v.temp_c)}</span> : null
+  return <span className="phone-facts"><span>{count}</span>{cpu && <>{sep}{cpu}</>}{temp && <>{sep}{temp}</>}{sep}<span>{functions}</span></span>
+}
+
+const BAND_ORDER = ['2g', '5g', '6g', '']
+
+/** Stations per band, summed over radios that share one, in frequency order; a radio whose band is not established counts under ''. */
+function bandTotals(radios: RadioClientCount[]) {
+  const totals = new Map<string, { clients: number; keys: string[] }>()
+  for (const radio of radios) {
+    const band = radio.band ?? ''
+    const total = totals.get(band) ?? { clients: 0, keys: [] }
+    total.clients += radio.clients
+    total.keys.push(radio.radio_key)
+    totals.set(band, total)
+  }
+  return BAND_ORDER.filter((band) => totals.has(band)).map((band) => ({ band, ...totals.get(band)! }))
+}
+
+const NO_SPLIT = "The last check couldn't count or assign clients to radios across all Wi‑Fi networks."
+const BAND_NOT_ESTABLISHED = "The radio's band couldn't be established from its settings or its reported frequency."
+
+/** The reason a device has no per-band split, or null when it has one. */
+function bandGap(device: Device | undefined, inline = false) {
+  if (!device) return <Unknown inline={inline} why="No poll of this device has been listed yet." />
+  const vitals = device.vitals
+  if (!vitals) return inline ? <Unknown inline why="No poll of this device has succeeded since the controller started." /> : vitalGap(device, '')
+  if (vitals.radio_clients === undefined) return <Unknown inline={inline} why="This controller version does not report clients per band." />
+  if (vitals.radio_clients === null) return inline ? <Unknown inline why={NO_SPLIT} /> : vitalGap(device, NO_SPLIT)
+  if (vitals.radio_clients.length === 0) return <Unknown inline={inline} why="No access point interface was broadcasting at the last poll." />
+  return null
+}
+
+/** The face's per-band counts: "2.4 GHz: 2 · 5 GHz: 3", from the last poll. Access points only. */
+function BandCounts({ device }: { device: Device }) {
+  if (!deviceFunctions(device).includes('ap')) return null
+  const gap = bandGap(device)
+  if (gap) return gap
+  const totals = bandTotals(device.vitals!.radio_clients!)
+  return (
+    <Stale device={device}>
+      <span className="band-counts">
+        {totals.map(({ band, clients }, index) => (
+          <span key={band} className="band-count">
+            {index > 0 && <span className="band-count-sep"> · </span>}
+            <span className="band-count-band">{bandName(band) ?? <Unknown label="Band unknown" why={BAND_NOT_ESTABLISHED} />}:</span>{' '}
+            <span className="band-count-n">{decimal(clients)}</span>
+          </span>
+        ))}
+      </span>
+    </Stale>
+  )
+}
+
+/**
+ * The panel's per-band counts, one row per band, naming the radios behind each. Headed by the time of the poll
+ * they come from: the panel's live client total can be newer, so the two must not read as one reading. Old counts
+ * keep full contrast; their age is printed, not implied by muting.
+ */
+function BandBreakdown({ listed }: { listed?: Device }) {
+  const gap = bandGap(listed, true)
+  if (gap) return <PropList><PropRow label="Bands">{gap}</PropRow></PropList>
+  return (
+    <>
+      <p className="band-breakdown-age"><Age seconds={listed!.vitals!.as_of} prefix="Last polled " /></p>
+      <PropList>
+        {bandTotals(listed!.vitals!.radio_clients!).map(({ band, clients, keys }) => (
+          <PropRow key={band} label={bandName(band) ?? 'Band unknown'}>
+            {decimal(clients)} {clients === 1 ? 'client' : 'clients'}
+            <span className="band-count-radios"> · {keys.join(', ')}</span>
+            {!band && <div><Unknown inline why={BAND_NOT_ESTABLISHED} /></div>}
+          </PropRow>
+        ))}
+      </PropList>
+    </>
+  )
+}
+
+/** The last band a radio reported, for a note beside its history; null when none was established. */
+function lastReportedBand(key: string, radios: RadioClientCount[] | null | undefined) {
+  return bandName(radios?.find((radio) => radio.radio_key === key)?.band) ?? null
+}
+
+/** Stations per radio over 24 h, one sparkline per stable radio key. Access points only. */
+function RadioTrendsCell({ device, trend, loaded, error }: { device: Device; trend: DeviceTrend | undefined; loaded: boolean; error: string }) {
+  if (!deviceFunctions(device).includes('ap')) return null
+  if (!trend) {
+    if (error) return <Unknown why={`the 24 h trends could not be loaded: ${error}`} />
+    if (!loaded) return null
+    return <Unknown why="the trends response has no entry for this device yet; it refreshes every five minutes" />
+  }
+  if (!trend.radios?.length) return <Unknown why="no per-radio client counts were stored in the last 24 hours" />
+  const name = device.name || device.mac
+  return (
+    <span className="radio-trends">
+      {trend.radios.map((radio) => {
+        const band = lastReportedBand(radio.radio_key, device.vitals?.radio_clients)
+        return (
+          <span key={radio.radio_key} className="radio-trend">
+            <span className="radio-trend-key" aria-hidden="true">{radio.radio_key}</span>
+            <Trend
+              className="radio-trend-line"
+              values={radio.values}
+              empty={<Unknown why={`no samples for ${radio.radio_key} in the last 24 hours`} />}
+              label={({ min, max, count }) => `Average clients on ${radio.radio_key} of ${name}${band ? ` (last reported band ${band})` : ''}, last 24 hours in five-minute averages: between ${average(min)} and ${average(max)} over ${decimal(count)} ${count === 1 ? 'sample' : 'samples'}`}
+            />
+          </span>
+        )
+      })}
+    </span>
+  )
+}
+
+function DeviceTrendCell({ device, trend, loaded, error }: { device: Device; trend: DeviceTrend | undefined; loaded: boolean; error: string }) {
+  const name = device.name || device.mac
+  if (!trend) {
+    if (error) return <Unknown why={`the 24 h trends could not be loaded: ${error}`} />
+    if (!loaded) return null
+    return <Unknown why="the trends response has no entry for this device yet; it refreshes every five minutes" />
+  }
+  if (trend.kind === null) {
+    const reason = trend.reason || 'this device has no trend'
+    return <span className="device-trend-none" title={reason}><span className="dg-sr-only">No trend: {reason}</span></span>
+  }
+  const gateway = trend.kind === 'iface_rx_bps'
+  const figure = (value: number) => gateway ? rate(value, trend.unit === 'bytes/s' ? 'B/s' : trend.unit) : average(value)
+  return (
+    <Trend
+      values={trend.values}
+      empty={<Unknown why="no samples in the last 24 hours" />}
+      label={({ min, max, count }) => `${gateway ? `Download rate on the WAN of ${name}` : `Average clients on ${name}`}, last 24 hours in five-minute averages: between ${figure(min)} and ${figure(max)} over ${decimal(count)} ${count === 1 ? 'sample' : 'samples'}${trend.meaning ? `. ${trend.meaning}` : ''}`}
+    />
+  )
+}
+
+export function deviceGlyph(device: Pick<Device, 'functions' | 'role'>): 'gateway' | 'ap' | 'switch' | 'unknown' {
   const functions = deviceFunctions(device)
   return functions.includes('gateway') ? 'gateway' : functions.includes('ap') ? 'ap' : functions.includes('switch') ? 'switch' : 'unknown'
 }
 
+type ChartRange = 1 | 24 | 168
+const rangeLabel = (value: ChartRange) => (value === 1 ? '1 hour' : value === 24 ? '1 day' : '1 week')
+
+/** The newest failed poll the live channel reported, per device. The screen that lists the devices holds it, so it
+ *  outlives the panel: compared with the list row's own poll time, an old entry stops mattering once the list has a
+ *  newer poll. */
+export type UnreachableSince = Map<number, number>
+
 /**
- * The device slide-over.
+ * The device panel (design direction 4.3): Overview, Insights and Manage in a
+ * property panel. Docked beside the list from 1280 px, a modal overlay or a
+ * full-screen sheet below that.
  *
  * While it is open it holds a FOCUS on the device, re-posted on a timer. That
  * is what raises the poll rate from 60 s to 5-10 s, and it is deliberately a
  * lease rather than an acquire/release pair: a closed laptop lid never runs
  * cleanup, and a focus that had to be explicitly released would pin a router at
  * the fast rate forever.
+ *
+ * One panel instance follows a changing `id` (previous, next, the arrow keys),
+ * so focus and the live region stay with it; everything about the device is
+ * reloaded for the new id.
  */
 export function DeviceDetailPanel({
   id,
+  listed,
+  tab: tabProp,
+  onTab,
+  onPrevious,
+  onNext,
+  onPinned,
+  focusRow,
+  focusRequest,
   onClose,
   onChanged,
   onRemoved,
+  unreachableSince,
+  extra,
+  canOrderPorts = false,
+  canSetPortAlerts = false,
+  canSetPeerThresholds = false,
+  onOpenPorts,
+  watch = true,
 }: {
   id: number
+  /** The device's row in the list, if there is one: its name heads the panel while the detail loads. */
+  listed?: Device
+  /** The open tab. Without it the panel keeps its own (Topology). */
+  tab?: DeviceTab
+  onTab?: (tab: DeviceTab) => void
+  /** Previous and next device in the list; missing at either end, or where there is no list. */
+  onPrevious?: () => void
+  onNext?: () => void
+  /** True while the removal form is open: the panel must keep its subject. */
+  onPinned?: (pinned: boolean) => void
+  focusRow?: () => boolean
+  focusRequest?: number
   onClose: () => void
   onChanged: () => void
   onRemoved: () => void
+  /** Failed polls seen while any panel of this list was open: see `UnreachableSince`. */
+  unreachableSince: UnreachableSince
+  /** A screen's own section for this device, at the foot of Overview (Topology: where it connects). */
+  extra?: ReactNode
+  /** Admin or owner: the Ports tab offers to correct the port order. */
+  canOrderPorts?: boolean
+  /** The owner: the Ports tab offers a port's alert settings. */
+  canSetPortAlerts?: boolean
+  /** The owner: the WireGuard tab offers a peer's stale threshold. */
+  canSetPeerThresholds?: boolean
+  /** Opens this device's ports full width; without it the Ports tab has no such link (Topology). */
+  onOpenPorts?: () => void
+  /** False: read the stored detail only, never subscribe, so opening the panel cannot raise the device's poll rate (the rack). */
+  watch?: boolean
 }) {
+  const [ownTab, setOwnTab] = useState<DeviceTab>('overview')
+  const requestedTab = tabProp ?? ownTab
+  const selectTab = (next: string) => {
+    if (!isDeviceTab(next)) return
+    if (onTab) onTab(next)
+    else setOwnTab(next)
+  }
+  const [range, setRange] = useState<ChartRange>(1)
   const [removing, setRemoving] = useState(false)
   const [detail, setDetail] = useState<DeviceDetail | null>(null)
   const [series, setSeries] = useState<Record<string, string[]>>({})
   const [overhead, setOverhead] = useState<OverheadReport | null>(null)
   const [stats, setStats] = useState<LiveStats | null>(null)
+  // Unix seconds of the newest failed poll the live channel reported, so the
+  // list's counts from before it are not shown as current (see `polled`).
+  // Kept per device beyond the panel (`unreachableSince`): closing and
+  // reopening before the list refreshes must not bring the counts back.
+  const [unreachableAt, setUnreachableAt] = useState<number | null>(() => unreachableSince.get(id) ?? null)
   const [err, setErr] = useState('')
   const [seriesErr, setSeriesErr] = useState('')
   const loadGeneration = useRef(0)
   const activeDeviceID = useRef(id)
   activeDeviceID.current = id
+  // The top bar names the open device ("Devices / <name>") and links back, which closes this.
+  const reportOpen = useContext(OpenPanelContext)
+  const closePanel = useRef(onClose)
+  closePanel.current = onClose
+  useEffect(() => {
+    reportOpen({ device: id, close: () => closePanel.current() })
+    return () => reportOpen(null)
+  }, [id, reportOpen])
+
+  // A removal belongs to one device: a new subject (a palette request) drops it.
+  useEffect(() => setRemoving(false), [id])
+  // A running router action pins the subject too: moving to another device
+  // would unmount the action and lose its receipt or error.
+  const [running, setRunning] = useState(0)
+  const onBusy = useCallback((busy: boolean) => setRunning((n) => Math.max(0, n + (busy ? 1 : -1))), [])
+  const pin = useRef(onPinned)
+  pin.current = onPinned
+  useEffect(() => {
+    pin.current?.(removing || running > 0)
+  }, [removing, running])
+  // Closed mid-removal (or mid-action) must not leave the list pinned to nothing.
+  useEffect(() => () => pin.current?.(false), [])
 
   // Provenance per INTERFACE, not per SSID.
   //
@@ -278,6 +896,10 @@ export function DeviceDetailPanel({
   // rewrites the capability record, and leaving the panel showing the previous
   // one is how "I pressed re-probe and nothing happened" happens.
   const load = useCallback(async () => {
+    // A re-probe, rename or ACL step that finishes after the subject changed
+    // calls the old device's load: it must neither show that device nor
+    // discard the new device's load.
+    if (activeDeviceID.current !== id) return
     const generation = ++loadGeneration.current
     const [detailResult, seriesResult] = await Promise.allSettled([api.device(id), api.deviceSeries(id)])
     if (generation !== loadGeneration.current) return
@@ -291,7 +913,11 @@ export function DeviceDetailPanel({
         .then((report) => {
           if (generation === loadGeneration.current) setOverhead(report)
         })
-        .catch(() => {})
+        // A device with no poller (paused, or not polled yet) has no overhead:
+        // the section goes rather than showing the cost of a poller that is gone.
+        .catch(() => {
+          if (generation === loadGeneration.current) setOverhead(null)
+        })
     } else {
       setErr(detailResult.reason instanceof Error ? detailResult.reason.message : String(detailResult.reason))
     }
@@ -315,6 +941,7 @@ export function DeviceDetailPanel({
     setSeries({})
     setOverhead(null)
     setStats(null)
+    setUnreachableAt(unreachableSince.get(id) ?? null)
     setErr('')
     setSeriesErr('')
     load()
@@ -323,11 +950,20 @@ export function DeviceDetailPanel({
     // subscription, so closing this panel — or closing the tab, or losing the
     // network — releases it exactly. The renewal timer this replaced could only
     // ever approximate that.
-    const unwatch = live.watch(id)
+    // The rack view passes watch={false}: its panel reads stored state only and never focuses the device.
+    const unwatch = watch ? live.watch(id) : () => {}
     const off = live.on((msg) => {
       if (!alive) return
       if (msg.type === 'stats' && (msg as LiveStats).device_id === id) {
         setStats(msg as LiveStats)
+      }
+      // A failed poll ends the last frame's claims at once, rather than at
+      // the end of its 30 s window.
+      if (msg.type === 'device.unreachable' && msg.device_id === id && typeof msg.ts === 'number') {
+        const ts = msg.ts
+        setStats((current) => (current && current.ts > ts ? current : null))
+        unreachableSince.set(id, Math.max(unreachableSince.get(id) ?? 0, ts))
+        setUnreachableAt(unreachableSince.get(id)!)
       }
     })
     // The slower things — the series index and the overhead totals — still come
@@ -341,7 +977,7 @@ export function DeviceDetailPanel({
       clearInterval(refresh)
       loadGeneration.current++
     }
-  }, [id, load])
+  }, [id, load, watch])
 
   // A WebSocket frame is a timestamped observation, not a permanent lease on
   // the word "live". If the socket or controller disappears, fall back to the
@@ -360,24 +996,78 @@ export function DeviceDetailPanel({
     return () => window.clearTimeout(timer)
   }, [stats])
 
+  // The row's name heads the panel while the detail loads, so the subject is
+  // never "Device" when the list already knows what it is.
+  const row = listed?.id === id ? listed : undefined
+  // The list's client total, band split and CPU figure, unless a failed poll
+  // reported since is newer than the poll they come from: the server has
+  // withdrawn them, and the list on screen may not have been refreshed yet.
+  const withdrawn = row?.vitals && unreachableAt !== null && row.vitals.as_of <= unreachableAt
+  const polled = withdrawn && row?.vitals
+    ? { ...row, vitals: { ...row.vitals, clients: null, radio_clients: null,
+        ...(row.vitals.cpu_state === 'measured' ? { cpu_pct: null, cpu_state: 'settling' as const,
+          cpu_reason: 'the router did not answer the last poll, so there is no current CPU reading; the figure follows two answered polls later' } : {}),
+        ...(row.vitals.temp_state === 'measured' ? { temp_c: null, temp_state: 'unavailable' as const,
+          temp_reason: 'the router did not answer the last poll, so there is no current temperature' } : {}) } }
+    : row
+  const face = detail ?? row
+  const name = face ? face.name || face.mac : 'Device'
+  // A paused device has no poller, so a live frame that is still in its 30 s
+  // window describes the time before the pause, not now.
+  const status = detail ? (detail.status === 'paused' ? 'paused' : stats ? 'online' : detail.status) : face?.status
+  const meta = face && <>
+    {status && <Status value={status} />}
+    <span>{functionNames(deviceFunctions(face))}</span>
+  </>
+  // Removing, or a router action still running: the subject stays put.
+  const held = removing || running > 0
+  const panelProps = {
+    name,
+    glyph: face ? <DeviceGlyph kind={deviceGlyph(face)} size={20} /> : undefined,
+    meta,
+    stepper: { noun: 'device', onPrevious: held ? undefined : onPrevious, onNext: held ? undefined : onNext },
+    onClose,
+    focusRow,
+    focusRequest,
+  }
+  // A device with no readable switch has no Ports tab; a link to it lands on Overview.
+  const hasPorts = Boolean(face?.switch_ports)
+  const tab: DeviceTab = requestedTab === 'ports' && !hasPorts ? 'overview' : requestedTab
+  const tabs = DEVICE_TABS.filter((t) => t.id !== 'ports' || hasPorts)
+    .map((t) => ({ ...t, href: `/devices?open=${id}${t.id === 'overview' ? '' : `&tab=${t.id}`}` }))
+
   // Only when there is nothing to show. A panel that has loaded keeps its
   // content and carries the error above it — the rule App, Logs and Clients all
   // state: keep the last good data on screen, because blanking it on one
   // dropped request is its own kind of lie.
   if (err && !detail) {
     return (
-      <SlideOver title="Device" onClose={onClose}>
+      <PropertyPanel {...panelProps}>
         <div role="alert">
           <Banner tone="critical">{err}</Banner>
         </div>
-      </SlideOver>
+      </PropertyPanel>
     )
   }
   if (!detail) {
     return (
-      <SlideOver title="Device" onClose={onClose}>
-        <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Loading…</div>
-      </SlideOver>
+      <PropertyPanel {...panelProps}>
+        <div role="status" className="panel-vitals-note">Loading…</div>
+      </PropertyPanel>
+    )
+  }
+
+  if (removing) {
+    return (
+      // Titled "Remove <name>" as the removal dialog was before the panel.
+      <PropertyPanel {...panelProps} name={`Remove ${detail.name || detail.mac}`}>
+        <Unadopt
+          deviceID={id}
+          deviceName={detail.name || detail.mac}
+          onDone={onRemoved}
+          onCancel={() => setRemoving(false)}
+        />
+      </PropertyPanel>
     )
   }
 
@@ -411,22 +1101,491 @@ export function DeviceDetailPanel({
         detail.interfaces.find((i) => i.startsWith('eth')) ??
         detail.interfaces[0]
       : detail.wan_interface ?? undefined
+  const foreign = stats ? stats.aps.filter((ap) => originOf.get(ap.iface)?.origin === 'foreign') : []
+  // Nothing is recorded while a device is paused, so the shared "telemetry is
+  // written every five minutes" would tell the operator to wait for nothing.
+  const pausedEmpty = detail.status === 'paused'
+    ? 'Nothing in this window — polling of this device is paused, so nothing is recorded until it is resumed'
+    : undefined
 
-  if (removing) {
-    return (
-      <SlideOver title={`Remove ${detail.name || detail.mac}`} onClose={onClose}>
-        <Unadopt
+  const overview = <>
+    <PanelSection><PanelVitals stats={detail.status === 'paused' ? null : stats} listed={polled} /></PanelSection>
+    {deviceFunctions(detail).includes('ap') && (
+      <PanelSection title="Clients by band">
+        <BandBreakdown listed={polled} />
+      </PanelSection>
+    )}
+    {deviceFunctions(detail).includes('ap') && (
+      <PanelSection title="Wi-Fi quality">
+        <WiFiQualityPanel deviceID={id} />
+      </PanelSection>
+    )}
+    <PanelSection title="Properties">
+      <PropList>
+        <PropRow label="Address" copy={!!detail.host}>{detail.host}</PropRow>
+        <PropRow label="MAC" copy>{detail.mac}</PropRow>
+        <PropRow label="Model">{detail.capabilities?.Board?.Model || <Unknown why="the board has not reported a model" />}</PropRow>
+        <PropRow label="Firmware">{detail.firmware || <Unknown why="not read yet" />}</PropRow>
+        <PropRow label="Class">
+          <DeviceClass cls={detail.class} target={detail.capabilities?.Board?.Target} />
+        </PropRow>
+        <PropRow label="Functions">
+          {functionNames(deviceFunctions(detail))}
+          {!detail.functions && <span title="derived from this older row's legacy role"> · legacy</span>}
+        </PropRow>
+        <PropRow label="Management mode">
+          {detail.management_mode_error ? 'Invalid — writes blocked' : managementModeName(detail.management_mode)}
+        </PropRow>
+        <PropRow label="Poll rate">
+          {/* The live frame wins: `detail` comes from a REST refresh every 30 s
+              and would show the tier this panel had before it subscribed. */}
+          {detail.status === 'paused'
+            ? 'not polled (paused)'
+            : detail.quiesced ? 'suspended during an apply' : (stats?.tier ?? detail.tier ?? detail.poll_state)}
+        </PropRow>
+        <PropRow label="Last seen">
+          {stats && detail.status !== 'paused'
+            ? 'just now (live)'
+            : detail.last_seen
+              ? <><Age seconds={detail.last_seen} />{detail.status === 'unknown' && ' · waiting for its first poll'}</>
+              : <Unknown why="never polled" />}
+        </PropRow>
+        {stats && detail.status !== 'paused' && <PropRow label="Poll time">{stats.poll_ms} ms</PropRow>}
+      </PropList>
+      {detail.status === 'paused' ? (
+        <div className="panel-vitals-note">
+          Polling is paused, so opening this panel does not poll the device. The values above are from the last poll
+          before the pause. Resume polling on the Manage tab.
+        </div>
+      ) : !stats && (
+        <div className="panel-vitals-note">
+          {isDemo
+            ? 'In the demo these are fixed sample values: no device is polled, so nothing here changes.'
+            : watch
+              ? 'Opening this panel subscribes to this device, which raises its poll rate. Live values appear on the next poll — a few seconds.'
+              : 'Opened from the rack, this panel shows the last stored poll and does not subscribe, so the device is polled at its usual rate. Open it from the map or Devices for live values.'}
+        </div>
+      )}
+    </PanelSection>
+
+    {detail.management_mode === 'monitor_only' && (
+      <Notice
+        tone="accent"
+        component="Monitor-only device"
+        summary="This device contributes health, inventory and topology evidence but is excluded from desired-state Preview and Apply."
+        details="Monitoring requires the controller to reach this management address directly. Multi-site and NAT traversal are not provided, and direct configuration attempts fail closed."
+      />
+    )}
+
+    {wanKey && (
+      <PanelSection>
+        <ChartBlock
+          title={`Throughput — ${wanKey}`}
           deviceID={id}
-          deviceName={detail.name || detail.mac}
-          onDone={onRemoved}
-          onCancel={() => setRemoving(false)}
+          kind="iface_rx_bps"
+          seriesKey={wanKey}
+          format={rateFromBytes}
+          floor="zero"
+          colour="var(--series-1)"
+          range={24}
+          height={96}
+          emptyNote={pausedEmpty}
         />
-      </SlideOver>
-    )
-  }
+      </PanelSection>
+    )}
+
+    {stats && stats.aps.length > 0 && (
+      <PanelSection title="Reported enabled BSSs">
+        {/* One row per BSS, not per radio.
+
+            This said "Radios" and listed `stats.aps`, which is one entry per
+            broadcasting interface. On a two-radio AP carrying two SSIDs that
+            rendered four "radios"; two of them had the same SSID on different
+            bands and were told apart only by a channel number; and the
+            airtime figure appeared twice per radio, which reads as two
+            measurements of one quantity rather than one channel's occupancy
+            reported by each BSS sitting on it. */}
+        <div className="panel-vitals-note">Current hostapd/interface state—not an independent on-air scan.</div>
+        <div style={{ display: 'grid', gap: 6 }}>
+          {stats.aps.map((ap) => (
+            <div key={ap.iface} style={{ fontSize: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+                <span>
+                  {ap.ssid || ap.iface}{' '}
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    {ap.iface} · ch {ap.channel}
+                  </span>
+                  {originOf.get(ap.iface)?.origin === 'foreign' && (
+                    <span style={{ color: 'var(--warning)', marginLeft: 6 }}>unmanaged</span>
+                  )}
+                  {/* No entry is the SAME answer as origin "unknown": the
+                      controller has not been told who owns this BSS. It used
+                      to fall through to nothing, which renders identically to
+                      "ours" — and that is reachable without any device quirk.
+                      This list is painted from the live frame while
+                      provenance comes from the REST detail refreshed every
+                      30s, so on a freshly adopted device, or for 30s after a
+                      restart, every foreign SSID read as one we manage. */}
+                  {(originOf.get(ap.iface)?.origin ?? 'unknown') === 'unknown' && (
+                    <Unknown why="the controller has not been told which config section created this interface, so who owns it is not established. That is not the same as it being managed here." />
+                  )}
+                </span>
+                <span className="num">
+                  {ap.clients === null ? (
+                    <Unknown why="this interface did not report a client count" />
+                  ) : (
+                    `${ap.clients} client${ap.clients === 1 ? '' : 's'}`
+                  )}
+                </span>
+              </div>
+              {ap.airtime_pct !== undefined && (
+                <div style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
+                  channel {ap.channel} is {percent(ap.airtime_pct)} busy
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </PanelSection>
+    )}
+
+    {stats && stats.stations.length > 0 && (
+      <PanelSection title="Associated now">
+        <div style={{ display: 'grid', gap: 4 }}>
+          {stats.stations.map((st) => (
+            <div key={st.mac} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 11 }}>
+              <span className="prop-mono" style={{ color: 'var(--text-secondary)' }}>{st.mac}</span>
+              <span className="num">
+                {st.signal === null ? <Unknown why="this station did not report signal" /> : `${st.signal} dBm`}
+              </span>
+            </div>
+          ))}
+        </div>
+      </PanelSection>
+    )}
+
+    {degradations.length > 0 && (
+      <PanelSection title="What the controller cannot read here">
+        {standingDegradations.length > 0 && (
+          <div style={{ display: 'grid', gap: 6 }}>
+            <div style={{ fontSize: 11, fontWeight: 600 }}>Permission or device limits</div>
+            {standingDegradations.map(degradationRow)}
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              These are standing limits: retrying the same call will not fix an ACL refusal or an operation the
+              firmware or driver does not provide. Each line says what remains unavailable.
+            </div>
+          </div>
+        )}
+        {currentPollFailures.length > 0 && (
+          <div style={{ display: 'grid', gap: 6, marginTop: standingDegradations.length ? 10 : 0 }}>
+            <div style={{ fontSize: 11, fontWeight: 600 }}>Current poll failures</div>
+            {currentPollFailures.map(degradationRow)}
+            <div role="note" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              These failures describe the latest poll, not a confirmed hardware or permission limit. The controller
+              will try again; do not treat the missing values as proof that the device lacks the feature.
+            </div>
+          </div>
+        )}
+      </PanelSection>
+    )}
+
+    {quirks.length > 0 && (
+      <PanelSection title="Driver quirks">
+        <div style={{ display: 'grid', gap: 6 }}>
+          {quirks.map((q, i) => (
+            <div
+              key={i}
+              style={{
+                fontSize: 11,
+                color: 'var(--text-secondary)',
+                borderLeft: '2px solid var(--warning)',
+                paddingLeft: 8,
+              }}
+            >
+              <code style={{ color: 'var(--text-primary)' }}>
+                {q.Source}.{q.Field}
+              </code>
+              <br />
+              {q.Reason}
+            </div>
+          ))}
+        </div>
+        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+          Metrics derived from these fields are not rendered anywhere. A field that is present and wrong is worse than
+          one that is missing.
+        </div>
+      </PanelSection>
+    )}
+    {extra}
+  </>
+
+  const insights = <>
+    {seriesErr && (
+      <Banner tone="warning">
+        Metric catalog refresh failed ({seriesErr}). Core device facts remain available; charts use the last catalog
+        that loaded successfully.
+      </Banner>
+    )}
+    {/* One range for every chart on the tab (4.3). */}
+    <div className="panel-range">
+      <span className="panel-range-label" id={`device-${id}-range`}>Time range</span>
+      <span role="group" aria-labelledby={`device-${id}-range`} className="panel-options">
+        {([1, 24, 168] as const).map((h) => (
+          <button key={h} type="button" aria-pressed={range === h} onClick={() => setRange(h)}>
+            {h === 1 ? '1h' : h === 24 ? '1D' : '1W'}
+          </button>
+        ))}
+      </span>
+    </div>
+    {wanKey && (
+      <PanelSection>
+        <ChartBlock
+          title={`Throughput — ${wanKey}`}
+          deviceID={id}
+          kind="iface_rx_bps"
+          seriesKey={wanKey}
+          format={rateFromBytes}
+          floor="zero"
+          colour="var(--series-1)"
+          range={range}
+          emptyNote={pausedEmpty}
+        />
+      </PanelSection>
+    )}
+    {/* Two utilization charts per radio, from two sources, because they are
+        two measurements and only one of them has history.
+
+        BSS load comes from hostapd.get_status, which runs on EVERY poll, so
+        it is the one with a continuous line — and it is the figure hostapd
+        advertises in its beacons, so it is what clients actually act on when
+        deciding whether to roam. It was recorded on every poll and charted
+        nowhere: 189 buckets sitting unused while the panel showed a live
+        percentage from the same field in the card above.
+
+        The survey figure is the driver's own channel occupancy and is finer,
+        but iwinfo.survey is focused-tier only, so it is recorded while this
+        panel is open and not otherwise. Measured on the reference device: 31
+        buckets against 189, and the newest an hour old with the panel shut.
+        Its empty message has to say that — the shared one ("telemetry is
+        written every five minutes") told the operator to wait, and waiting
+        means closing the panel, which is the one thing that guarantees it
+        stays empty. Confirmed by opening the panel and watching a bucket
+        appear.
+
+        They agree closely but are NOT interchangeable — measured over paired
+        buckets on both devices, the means are within 1.6 points while single
+        buckets diverge by up to 16 on a busy 2.4 GHz radio. Neither is
+        therefore a substitute for the other, which is why both are drawn.
+
+        One chart per RADIO, not per BSS. Both quantities are properties of
+        the radio, and both sources report them per interface, so a device
+        with two SSIDs on a radio produced two identical series and the panel
+        drew the same chart twice — four charts on the Archer C6, two of them
+        duplicates to the decimal. */}
+    {oneKeyPerRadio(series['ap_airtime_pct']).map((iface) => (
+      <PanelSection key={`bss-${iface}`}>
+        <ChartBlock
+          title={`Channel utilization — ${radioOf(iface)}`}
+          deviceID={id}
+          kind="ap_airtime_pct"
+          seriesKey={iface}
+          format={axisPercent}
+          floor="zero"
+          ceiling={100}
+          colour="var(--series-3)"
+          minSpan={1}
+          note="BSS load, as hostapd advertises it to clients"
+          range={range}
+          emptyNote={pausedEmpty}
+        />
+      </PanelSection>
+    ))}
+    {/* Stations per radio, one chart each, under the stable radio key the
+        controller stores them by: a renamed interface does not split the line. */}
+    {(series['radio_clients'] ?? []).map((key) => {
+      const band = lastReportedBand(key, row?.vitals?.radio_clients)
+      return (
+        <PanelSection key={`clients-${key}`}>
+          {/* Titled by the radio, not its band: the line is stored by radio key, and a radio retuned to another band
+              keeps one line whose earlier samples were on the old band. */}
+          <ChartBlock
+            title={`Clients on ${key}`}
+            deviceID={id}
+            kind="radio_clients"
+            seriesKey={key}
+            format={average}
+            floor="zero"
+            colour="var(--accent)"
+            minSpan={1}
+            note={`${band ? `Last reported band · ${band}. ` : 'No band established at the last poll. '}The line is the mean number of associated stations in each interval`}
+            range={range}
+            emptyNote={pausedEmpty}
+          />
+        </PanelSection>
+      )
+    })}
+    {oneKeyPerRadio(series['chan_busy_pct']).map((iface) => (
+      <PanelSection key={`survey-${iface}`}>
+        <ChartBlock
+          title={`Channel occupancy (survey) — ${radioOf(iface)}`}
+          deviceID={id}
+          kind="chan_busy_pct"
+          seriesKey={iface}
+          format={axisPercent}
+          floor="zero"
+          ceiling={100}
+          colour="var(--series-5)"
+          minSpan={1}
+          note="the driver's own busy/active ratio, read only while this panel is open"
+          emptyNote={pausedEmpty ??
+            'Nothing in this window. The survey this comes from is too ' +
+            'expensive for the idle budget, so it is recorded only while this ' +
+            'panel is open. Leave it open — waiting with it closed will not ' +
+            'fill this in. The chart above is recorded continuously.'
+          }
+          range={range}
+        />
+      </PanelSection>
+    ))}
+    <PanelSection>
+      <ChartBlock
+        title="CPU in use"
+        deviceID={id}
+        kind="sys_cpu_pct"
+        seriesKey=""
+        format={axisPercent}
+        floor="zero"
+        ceiling={100}
+        minSpan={1}
+        colour="var(--accent)"
+        note="busy over total across all cores, between two /proc/stat readings"
+        emptyNote={pausedEmpty ?? (listed?.vitals?.cpu_state === 'unavailable'
+          ? `Nothing recorded: ${listed.vitals.cpu_reason || 'the router could not read /proc/stat'}. Current load is on Overview.`
+          : 'Nothing in this window. A point needs two readings in a row, so the first poll after a start, a restart or a gap adds none.')}
+        range={range}
+      />
+    </PanelSection>
+    <PanelSection>
+      <ChartBlock
+        title="Temperature"
+        deviceID={id}
+        kind="sys_temp_c"
+        seriesKey=""
+        format={(value) => temperature(value)}
+        floor="break"
+        minSpan={2}
+        colour="var(--accent)"
+        note="the hottest valid thermal zone of each poll, averaged per bucket"
+        emptyNote={pausedEmpty ?? (listed?.vitals?.temp_state === 'unavailable'
+          ? `Nothing recorded. The latest poll says: ${listed.vitals.temp_reason || 'the router gave no usable temperature'}.`
+          : listed?.vitals?.temp_state === 'waiting'
+            ? 'Nothing recorded yet: the thermal zones were just listed, and the first reading follows on the next poll.'
+            : 'Nothing in this window. A poll with no usable temperature adds no point.')}
+        range={range}
+      />
+    </PanelSection>
+    <PanelSection>
+      <ChartBlock
+        title="Load average"
+        deviceID={id}
+        kind="sys_load1"
+        seriesKey=""
+        format={loadAverage}
+        colour="var(--series-4)"
+        range={range}
+        emptyNote={pausedEmpty}
+      />
+    </PanelSection>
+  </>
+
+  const manage = <>
+    <PanelSection title="Name">
+      <DeviceName detail={detail} onRenamed={refresh} />
+    </PanelSection>
+
+    {detail.adopted && (
+      <PausePolling
+        key={id}
+        deviceID={id}
+        pausedAt={detail.paused_at ?? null}
+        onChanged={async () => {
+          setStats(null)
+          await refresh()
+        }}
+      />
+    )}
+
+    {overhead && detail.status !== 'paused' && (
+      <ManagementOverhead
+        report={overhead}
+        deviceID={id}
+        onChanged={() => {
+          if (activeDeviceID.current !== id) return
+          const generation = loadGeneration.current
+          api
+            .overhead(id)
+            .then((report) => {
+              if (generation === loadGeneration.current) setOverhead(report)
+            })
+            .catch(() => {})
+        }}
+      />
+    )}
+
+    <Reprobe deviceID={id} onProbed={refresh} onBusy={onBusy} />
+    <ACLRefresh
+      deviceID={id}
+      managementMode={detail.management_mode}
+      managementModeError={detail.management_mode_error}
+      onUpdated={refresh}
+      onBusy={onBusy}
+    />
+    <LLDPCapability
+      deviceID={id}
+      managementMode={detail.management_mode}
+      managementModeError={detail.management_mode_error}
+      onUpdated={refresh}
+      onBusy={onBusy}
+    />
+
+    <DeviceOverrides
+      deviceID={id}
+      managed={(detail.management_mode ?? 'managed') === 'managed'}
+      active={tab === 'manage'}
+    />
+
+    {/* Spelled out rather than hidden in a hover title. A tooltip is
+        unreachable on a touch device and invisible to anyone not already
+        suspicious, and this is the sentence that explains why a button to
+        change it does not exist. Shown for the same BSSs as before: those in
+        the live frame whose interface the controller records as foreign. */}
+    {foreign.length > 0 && (
+      <PanelSection title="Takeover briefs">
+        {foreign.map((ap) => (
+          <div key={ap.iface} style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+            <span>
+              {ap.ssid || ap.iface}{' '}
+              <span style={{ color: 'var(--text-muted)' }}>{ap.iface} · ch {ap.channel}</span>
+            </span>
+            <TakeoverBriefBlock deviceID={id} b={originOf.get(ap.iface)!} onNoted={load} />
+          </div>
+        ))}
+      </PanelSection>
+    )}
+
+    <PanelSection title="Remove" className="panel-section-apart">
+      <div>
+        <Button onClick={() => setRemoving(true)} disabled={running > 0}>Remove from controller</Button>
+      </div>
+      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+        Hands the device's configuration back and deletes the controller's login and ACL file.
+        {running > 0 && ' Available once the action running above finishes.'}
+      </div>
+    </PanelSection>
+  </>
 
   return (
-    <SlideOver title={detail.name || detail.mac} onClose={onClose}>
+    <PropertyPanel {...panelProps} tabs={tabs} tab={tab} onTab={selectTab} tabsLabel="Device sections">
       {detail.management_mode_error && (
         <div role="alert">
           <Banner tone="critical">
@@ -443,352 +1602,133 @@ export function DeviceDetailPanel({
           The last refresh failed ({err}). The readings below are from the last one that worked.
         </Banner>
       )}
-      {seriesErr && (
-        <Banner tone="warning">
-          Metric catalog refresh failed ({seriesErr}). Core device facts remain available; charts use the last catalog
-          that loaded successfully.
-        </Banner>
-      )}
-      <div style={{ display: 'grid', gap: 6 }}>
-        <Prop label="Status">
-          <Status value={stats ? 'online' : detail.status} />
-        </Prop>
-        <Prop label="Name">
-          <DeviceName detail={detail} onRenamed={refresh} />
-        </Prop>
-        <Prop label="Address">{detail.host}</Prop>
-        <Prop label="MAC">{detail.mac}</Prop>
-        <Prop label="Firmware">{detail.firmware || <Unknown why="not read yet" />}</Prop>
-        <Prop label="Class">
-          <DeviceClass cls={detail.class} target={detail.capabilities?.Board?.Target} />
-        </Prop>
-        <Prop label="Functions">
-          {functionNames(deviceFunctions(detail))}
-          {!detail.functions && <span title="derived from this older row's legacy role"> · legacy</span>}
-        </Prop>
-        <Prop label="Management mode">
-          {detail.management_mode_error ? 'Invalid — writes blocked' : managementModeName(detail.management_mode)}
-        </Prop>
-        <Prop label="Poll rate">
-          {/* The live frame wins: `detail` comes from a REST refresh every 30 s
-              and would show the tier this panel had before it subscribed. */}
-          {detail.quiesced ? 'paused for an apply' : (stats?.tier ?? detail.tier ?? detail.poll_state)}
-        </Prop>
-        <Prop label="Last seen">
-          {stats ? 'just now (live)' : detail.last_seen ? ago(detail.last_seen) : <Unknown why="never polled" />}
-        </Prop>
-        {stats && (
-          <>
-            <Prop label="Load average">{stats.load1.toFixed(2)}</Prop>
-            {stats.mem_pct !== undefined && <Prop label="Memory">{stats.mem_pct.toFixed(0)}%</Prop>}
-            <Prop label="Clients">
-              {stats.clients === null ? (
-                <Unknown why="an access point could not report its client count" />
-              ) : (
-                stats.clients
-              )}
-            </Prop>
-            <Prop label="Poll time">{stats.poll_ms} ms</Prop>
-          </>
-        )}
-      </div>
-
-      {detail.management_mode === 'monitor_only' && (
-        <Notice
-          tone="accent"
-          component="Monitor-only device"
-          summary="This device contributes health, inventory and topology evidence but is excluded from desired-state Preview and Apply."
-          details="Monitoring requires the controller to reach this management address directly. Multi-site and NAT traversal are not provided, and direct configuration attempts fail closed."
-        />
-      )}
-
-      {stats && stats.aps.length > 0 && (
-        <div>
-          {/* One row per BSS, not per radio.
-              
-              This said "Radios" and listed `stats.aps`, which is one entry per
-              broadcasting interface. On a two-radio AP carrying two SSIDs that
-              rendered four "radios"; two of them had the same SSID on different
-              bands and were told apart only by a channel number; and the
-              airtime figure appeared twice per radio, which reads as two
-              measurements of one quantity rather than one channel's occupancy
-              reported by each BSS sitting on it. */}
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Reported enabled BSSs</div>
-          <div
-            style={{
-              color: 'var(--text-muted)',
-              fontSize: 11,
-              marginBottom: 6,
-            }}
-          >
-            Current hostapd/interface state—not an independent on-air scan.
-          </div>
-          <div style={{ display: 'grid', gap: 6 }}>
-            {stats.aps.map((ap) => (
-              <div key={ap.iface} style={{ fontSize: 12 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>
-                    {ap.ssid || ap.iface}{' '}
-                    <span style={{ color: 'var(--text-muted)' }}>
-                      {ap.iface} · ch {ap.channel}
-                    </span>
-                    {originOf.get(ap.iface)?.origin === 'foreign' && (
-                      <span style={{ color: 'var(--warning)', marginLeft: 6 }}>unmanaged</span>
-                    )}
-                    {/* No entry is the SAME answer as origin "unknown": the
-                        controller has not been told who owns this BSS. It used
-                        to fall through to nothing, which renders identically to
-                        "ours" — and that is reachable without any device quirk.
-                        This list is painted from the live frame while
-                        provenance comes from the REST detail refreshed every
-                        30s, so on a freshly adopted device, or for 30s after a
-                        restart, every foreign SSID read as one we manage. */}
-                    {(originOf.get(ap.iface)?.origin ?? 'unknown') === 'unknown' && (
-                      <Unknown why="the controller has not been told which config section created this interface, so who owns it is not established. That is not the same as it being managed here." />
-                    )}
-                  </span>
-                  <span className="num">
-                    {ap.clients === null ? (
-                      <Unknown why="this interface did not report a client count" />
-                    ) : (
-                      `${ap.clients} client${ap.clients === 1 ? '' : 's'}`
-                    )}
-                  </span>
-                </div>
-                {ap.airtime_pct !== undefined && (
-                  <div style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
-                    channel {ap.channel} is {ap.airtime_pct.toFixed(1)}% busy
-                  </div>
-                )}
-                {/* Spelled out rather than hidden in a hover title. A tooltip
-                    is unreachable on a touch device and invisible to anyone
-                    not already suspicious, and this is the sentence that
-                    explains why a button to change it does not exist. */}
-                {originOf.get(ap.iface)?.origin === 'foreign' && (
-                  <TakeoverBriefBlock deviceID={id} b={originOf.get(ap.iface)!} onNoted={load} />
-                )}
-              </div>
-            ))}
-          </div>
+      {/* Keyed on the device: an acknowledgement ticked for one device never shows, even for a frame, on the next. */}
+      <Fragment key={id}>
+        {tab === 'overview' ? overview : tab === 'insights' ? insights
+          : tab === 'ports' ? <SwitchPortsView deviceID={id} canOrder={canOrderPorts && !isDemo} canSetAlerts={canSetPortAlerts && !isDemo} onOpenFull={onOpenPorts} />
+          : tab === 'wireguard' ? <WireGuardPeersView deviceID={id} canSet={canSetPeerThresholds && !isDemo} /> : null}
+        {/* Mounted while hidden: an ACL refresh, LLDP step or re-probe keeps its receipt across tab switches. */}
+        <div hidden={tab !== 'manage'}>
+          {isDemo && <p className="panel-vitals-note">Sample controls: the demo cannot rename, pause, refresh, inspect or remove a device, so every control here is off.</p>}
+          {/* A disabled fieldset switches off every input and button inside it while keeping the layout to judge. */}
+          <fieldset disabled={isDemo} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>{manage}</fieldset>
         </div>
-      )}
-
-      {stats && stats.stations.length > 0 && (
-        <div>
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Associated now</div>
-          <div style={{ display: 'grid', gap: 4 }}>
-            {stats.stations.map((st) => (
-              <div
-                key={st.mac}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  fontSize: 11,
-                }}
-              >
-                <span style={{ color: 'var(--text-secondary)' }}>{st.mac}</span>
-                <span className="num">
-                  {st.signal === null ? <Unknown why="this station did not report signal" /> : `${st.signal} dBm`}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {!stats && (
-        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-          Opening this panel subscribes to this device, which raises its poll rate. Live values appear on the next poll
-          — a few seconds.
-        </div>
-      )}
-
-      {wanKey && (
-        <ChartBlock
-          title={`Throughput — ${wanKey}`}
-          deviceID={id}
-          kind="iface_rx_bps"
-          seriesKey={wanKey}
-          format={fmt.bytesPerSec}
-          colour="var(--series-1)"
-        />
-      )}
-      {/* Two utilization charts per radio, from two sources, because they are
-          two measurements and only one of them has history.
-
-          BSS load comes from hostapd.get_status, which runs on EVERY poll, so
-          it is the one with a continuous line — and it is the figure hostapd
-          advertises in its beacons, so it is what clients actually act on when
-          deciding whether to roam. It was recorded on every poll and charted
-          nowhere: 189 buckets sitting unused while the panel showed a live
-          percentage from the same field in the card above.
-
-          The survey figure is the driver's own channel occupancy and is finer,
-          but iwinfo.survey is focused-tier only, so it is recorded while this
-          panel is open and not otherwise. Measured on the reference device: 31
-          buckets against 189, and the newest an hour old with the panel shut.
-          Its empty message has to say that — the shared one ("telemetry is
-          written every five minutes") told the operator to wait, and waiting
-          means closing the panel, which is the one thing that guarantees it
-          stays empty. Confirmed by opening the panel and watching a bucket
-          appear.
-
-          They agree closely but are NOT interchangeable — measured over paired
-          buckets on both devices, the means are within 1.6 points while single
-          buckets diverge by up to 16 on a busy 2.4 GHz radio. Neither is
-          therefore a substitute for the other, which is why both are drawn.
-
-          One chart per RADIO, not per BSS. Both quantities are properties of
-          the radio, and both sources report them per interface, so a device
-          with two SSIDs on a radio produced two identical series and the panel
-          drew the same chart twice — four charts on the Archer C6, two of them
-          duplicates to the decimal. */}
-      {oneKeyPerRadio(series['ap_airtime_pct']).map((iface) => (
-        <ChartBlock
-          key={`bss-${iface}`}
-          title={`Channel utilization — ${radioOf(iface)}`}
-          deviceID={id}
-          kind="ap_airtime_pct"
-          seriesKey={iface}
-          format={fmt.percent}
-          colour="var(--series-3)"
-          minSpan={1}
-          note="BSS load, as hostapd advertises it to clients"
-        />
-      ))}
-      {oneKeyPerRadio(series['chan_busy_pct']).map((iface) => (
-        <ChartBlock
-          key={`survey-${iface}`}
-          title={`Channel occupancy (survey) — ${radioOf(iface)}`}
-          deviceID={id}
-          kind="chan_busy_pct"
-          seriesKey={iface}
-          format={fmt.percent}
-          colour="var(--series-5)"
-          minSpan={1}
-          note="the driver's own busy/active ratio, read only while this panel is open"
-          emptyNote={
-            'Nothing in this window. The survey this comes from is too ' +
-            'expensive for the idle budget, so it is recorded only while this ' +
-            'panel is open. Leave it open — waiting with it closed will not ' +
-            'fill this in. The chart above is recorded continuously.'
-          }
-        />
-      ))}
-      <ChartBlock
-        title="Load average"
-        deviceID={id}
-        kind="sys_load1"
-        seriesKey=""
-        format={fmt.plain}
-        colour="var(--series-4)"
-      />
-
-      {overhead && (
-        <ManagementOverhead
-          report={overhead}
-          deviceID={id}
-          onChanged={() => {
-            if (activeDeviceID.current !== id) return
-            const generation = loadGeneration.current
-            api
-              .overhead(id)
-              .then((report) => {
-                if (generation === loadGeneration.current) setOverhead(report)
-              })
-              .catch(() => {})
-          }}
-        />
-      )}
-
-      {degradations.length > 0 && (
-        <div>
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>What the controller cannot read here</div>
-          {standingDegradations.length > 0 && (
-            <div style={{ display: 'grid', gap: 6 }}>
-              <div style={{ fontSize: 11, fontWeight: 600 }}>Permission or device limits</div>
-              {standingDegradations.map(degradationRow)}
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                These are standing limits: retrying the same call will not fix an ACL refusal or an operation the
-                firmware or driver does not provide. Each line says what remains unavailable.
-              </div>
-            </div>
-          )}
-          {currentPollFailures.length > 0 && (
-            <div
-              style={{
-                display: 'grid',
-                gap: 6,
-                marginTop: standingDegradations.length ? 10 : 0,
-              }}
-            >
-              <div style={{ fontSize: 11, fontWeight: 600 }}>Current poll failures</div>
-              {currentPollFailures.map(degradationRow)}
-              <div role="note" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                These failures describe the latest poll, not a confirmed hardware or permission limit. The controller
-                will try again; do not treat the missing values as proof that the device lacks the feature.
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      <ACLRefresh
-        deviceID={id}
-        managementMode={detail.management_mode}
-        managementModeError={detail.management_mode_error}
-        onUpdated={refresh}
-      />
-      <LLDPCapability
-        deviceID={id}
-        managementMode={detail.management_mode}
-        managementModeError={detail.management_mode_error}
-        onUpdated={refresh}
-      />
-      <Reprobe deviceID={id} onProbed={refresh} />
-
-      <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-        <Button onClick={() => setRemoving(true)}>Remove from controller</Button>
-        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
-          Hands the device's configuration back and deletes the controller's login and ACL file.
-        </div>
-      </div>
-
-      {quirks.length > 0 && (
-        <div>
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Driver quirks</div>
-          <div style={{ display: 'grid', gap: 6 }}>
-            {quirks.map((q, i) => (
-              <div
-                key={i}
-                style={{
-                  fontSize: 11,
-                  color: 'var(--text-secondary)',
-                  borderLeft: '2px solid var(--warning)',
-                  paddingLeft: 8,
-                }}
-              >
-                <code style={{ color: 'var(--text-primary)' }}>
-                  {q.Source}.{q.Field}
-                </code>
-                <br />
-                {q.Reason}
-              </div>
-            ))}
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
-            Metrics derived from these fields are not rendered anywhere. A field that is present and wrong is worse than
-            one that is missing.
-          </div>
-        </div>
-      )}
-    </SlideOver>
+      </Fragment>
+    </PropertyPanel>
   )
+}
+
+/** Reports a router action's running state once per run, and its end on unmount. */
+function useBusyReport(busy: boolean, onBusy?: (busy: boolean) => void) {
+  const report = useRef(onBusy)
+  report.current = onBusy
+  useEffect(() => {
+    if (!busy) return
+    const tell = report.current
+    tell?.(true)
+    return () => tell?.(false)
+  }, [busy])
+}
+
+/**
+ * The four vitals of 4.5 as a strip under the tabs. The live frame wins; until
+ * it arrives the list's last poll stands in, muted and dated while the device
+ * is not online. Unknown is a dash with its reason, never 0.
+ */
+function PanelVitals({ stats, listed }: { stats: LiveStats | null; listed?: Device }) {
+  const cell = (
+    live: number | null | undefined,
+    polled: number | null | undefined,
+    why: string,
+    show: (value: number) => ReactNode,
+  ) => {
+    if (stats) return typeof live === 'number' ? show(live) : <Unknown why={why} />
+    if (!listed) return <Unknown why="no live reading yet; it appears on the next poll" />
+    if (typeof polled !== 'number') return vitalGap(listed, why)
+    return <Stale device={listed}>{show(polled)}</Stale>
+  }
+  const memory = (used: number) => (used >= MEMORY_WARN ? <span className="device-warn">{percent(used)}</span> : percent(used))
+  return (
+    <dl className="panel-vitals">
+      <div>
+        <dt>Clients</dt>
+        <dd>{cell(stats?.clients, listed?.vitals?.clients, stats ? 'an access point could not report its client count' : 'the poll could not count associated stations', decimal)}</dd>
+      </div>
+      <div>
+        <dt>CPU</dt>
+        <dd><PanelCPU stats={stats} listed={listed} /></dd>
+      </div>
+      <div>
+        <dt>Temperature</dt>
+        <dd><PanelTemp stats={stats} listed={listed} /></dd>
+      </div>
+      <div>
+        <dt>Load</dt>
+        <dd>{cell(stats?.load1, listed?.vitals?.load1, 'the device did not report its load average', loadAverage)}</dd>
+      </div>
+      <div>
+        <dt>Memory</dt>
+        <dd>{cell(stats?.mem_pct, listed?.vitals?.mem_pct, 'the device did not report its memory total', memory)}</dd>
+      </div>
+      <div>
+        <dt>Uptime</dt>
+        {/* An uptime from an old poll is not today's uptime: it stands in only while the device is online. */}
+        <dd>{cell(stats?.uptime, listed?.status === 'online' ? listed.vitals?.uptime_s : null, listed?.status === 'online' ? 'the device did not report its uptime' : listed?.status === 'paused' ? 'polling is paused, so its last uptime is not current' : 'the device is not online, so its last uptime is not current', duration)}</dd>
+      </div>
+      <PanelCores stats={stats} />
+    </dl>
+  )
+}
+
+/** Per-core CPU, a full-width row under the vitals so the overall share keeps its cell's weight. Live frames only. */
+function PanelCores({ stats }: { stats: LiveStats | null }) {
+  const cores = stats?.cpu_state === 'measured' && typeof stats.cpu_pct === 'number' ? stats.cpu_cores ?? [] : []
+  if (cores.length < 2) return null
+  return (
+    <div className="panel-vitals-wide">
+      <dt>Per-core CPU</dt>
+      <dd className="panel-vitals-cores">
+        {cores.map((core) => <span key={core.name}>{core.name.replace(/^cpu/, 'core ')} {core.pct == null
+          ? <Unknown why="this core was not in the previous reading, so it has no share yet" />
+          : percent(core.pct)}</span>)}
+      </dd>
+    </div>
+  )
+}
+
+/** The panel's CPU vital: the live frame first, then the list's last poll. */
+function PanelCPU({ stats, listed }: { stats: LiveStats | null; listed?: Device }) {
+  if (stats && stats.cpu_state !== undefined) {
+    if (stats.cpu_state === 'measured' && typeof stats.cpu_pct === 'number') return cpuShare(stats.cpu_pct)
+    if (stats.cpu_state === 'settling' || stats.cpu_state === 'unavailable') return <CPUGap state={stats.cpu_state} reason={stats.cpu_reason} />
+    return <Unknown why="this poll did not read CPU use; see the load average" />
+  }
+  if (!listed) return <Unknown why="no live reading yet; it appears on the next poll" />
+  const v = listed.vitals
+  if (!v) return vitalGap(listed, 'the device did not report CPU use')
+  if (v.cpu_state === 'measured' && typeof v.cpu_pct === 'number') return <Stale device={listed}>{cpuShare(v.cpu_pct)}</Stale>
+  if (v.cpu_state === 'settling' || v.cpu_state === 'unavailable') return <CPUGap state={v.cpu_state} reason={v.cpu_reason} />
+  return <Unknown why="CPU use is not read on this device; see the load average" />
+}
+
+/** The panel's temperature vital: the live frame first, then the list's last poll. */
+function PanelTemp({ stats, listed }: { stats: LiveStats | null; listed?: Device }) {
+  if (stats && stats.temp_state !== undefined) {
+    if (stats.temp_state === 'measured' && typeof stats.temp_c === 'number') return tempFigure(stats.temp_c, stats.temp_sensor)
+    if (stats.temp_state === 'waiting' || stats.temp_state === 'unavailable') return <TempGap state={stats.temp_state} reason={stats.temp_reason} />
+    return <Unknown why="this poll did not read the temperature" />
+  }
+  if (!listed) return <Unknown why="no live reading yet; it appears on the next poll" />
+  const v = listed.vitals
+  if (!v) return vitalGap(listed, 'the device did not report a temperature')
+  if (v.temp_state === 'measured' && typeof v.temp_c === 'number') return <Stale device={listed}>{tempFigure(v.temp_c, v.temp_sensor)}</Stale>
+  if (v.temp_state === 'waiting' || v.temp_state === 'unavailable') return <TempGap state={v.temp_state} reason={v.temp_reason} />
+  return <Unknown why="this controller did not read the temperature on its last poll" />
 }
 
 /** Older inventory rows carry one role. Preserve their historical behavior
  * while presenting the same additive model as newly adopted devices. */
-function deviceFunctions(device: Pick<Device, 'functions' | 'role'>): DeviceFunction[] {
+export function deviceFunctions(device: Pick<Device, 'functions' | 'role'>): DeviceFunction[] {
   if (device.functions !== undefined) return device.functions
   if (device.role === 'gateway') return ['gateway', 'ap', 'switch']
   if (device.role === 'ap') return ['ap', 'switch']
@@ -796,11 +1736,11 @@ function deviceFunctions(device: Pick<Device, 'functions' | 'role'>): DeviceFunc
   return []
 }
 
-function functionNames(functions: DeviceFunction[]): string {
+export function functionNames(functions: DeviceFunction[]): string {
   if (functions.length === 0) return 'None — invalid record'
   const labels: Record<DeviceFunction, string> = {
     gateway: 'Gateway',
-    ap: 'AP',
+    ap: 'Access point',
     switch: 'Switch',
   }
   return functions.map((item) => labels[item]).join(' · ')
@@ -857,45 +1797,44 @@ function ManagementOverhead({
   }
 
   return (
-    <div>
-      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Management overhead</div>
-      <div style={{ display: 'grid', gap: 6 }}>
-        <Prop label="Poll interval">
-          {o.quiesced ? 'paused for an apply' : `${o.interval_seconds.toFixed(0)}s (${o.tier})`}
-        </Prop>
-        <Prop label="Scheduled poll rate">
-          <span style={{ color: overBudget ? 'var(--warning)' : undefined }}>{o.polls_per_minute.toFixed(2)}/min</span>
-        </Prop>
-        <Prop label="HTTP request rate">{o.requests_per_minute.toFixed(2)}/min</Prop>
-        <Prop label="Device CPU used">
+    <PanelSection title="Management overhead">
+      <PropList>
+        <PropRow label="Poll interval">
+          {o.quiesced ? 'suspended during an apply' : <><Quantity text={withUnit(o.interval_seconds, 's')} /> ({o.tier})</>}
+        </PropRow>
+        <PropRow label="Scheduled poll rate">
+          <span style={{ color: overBudget ? 'var(--warning)' : undefined }}>{decimal(o.polls_per_minute, 2)}/min</span>
+        </PropRow>
+        <PropRow label="HTTP request rate">{decimal(o.requests_per_minute, 2)}/min</PropRow>
+        <PropRow label="Device CPU used">
           {o.cpu_percent_of_core != null ? (
             <span title={o.cpu_basis}>
-              {o.cpu_percent_of_core < 0.01 ? '<0.01' : o.cpu_percent_of_core.toFixed(2)}% of one core
-              <span style={{ color: 'var(--text-muted)' }}> ({o.cpu_ms_per_poll?.toFixed(1)} ms/poll, derived)</span>
+              {o.cpu_percent_of_core < 0.01 ? '<0.01%' : percent(o.cpu_percent_of_core, 2)} of one core
+              <span style={{ color: 'var(--text-muted)' }}> ({withUnit(o.cpu_ms_per_poll, 'ms', 1)}/poll, derived)</span>
             </span>
           ) : (
             <Unknown why={o.cpu_basis} />
           )}
-        </Prop>
+        </PropRow>
         {/* Not "packages installed" — this is what the CONTROLLER installed,
             which is always nothing, and is reported so that claim can be
             checked rather than believed. Under the old label the value read as
             a statement about the device, which for any real router is plainly
             false and made the field look broken. */}
-        <Prop label="Packages we installed">
+        <PropRow label="Packages we installed">
           {report.packages.length === 0 ? <span title={report.packages_note}>none</span> : report.packages.join(', ')}
-        </Prop>
-        <Prop label="Data sent">{formatBytes(o.bytes_out)}</Prop>
-        <Prop label="Polls">
-          {o.polls}
-          {o.failed_polls > 0 && <span style={{ color: 'var(--warning)' }}> ({o.failed_polls} failed)</span>}
-        </Prop>
-      </div>
+        </PropRow>
+        <PropRow label="Data sent"><Quantity text={volume(o.bytes_out)} /></PropRow>
+        <PropRow label="Polls">
+          {decimal(o.polls)}
+          {o.failed_polls > 0 && <span style={{ color: 'var(--warning)' }}> ({decimal(o.failed_polls)} failed)</span>}
+        </PropRow>
+      </PropList>
 
       {/* The control DEVICE-BUDGET §7 asks for. It only loosens: every option
           is at or above the default, because a knob that could raise the rate
           would turn the budget into a suggestion no test measures. */}
-      <div style={{ marginTop: 10 }}>
+      <div style={{ display: 'grid', gap: 4 }}>
         <div
           style={{
             fontSize: 11,
@@ -905,11 +1844,7 @@ function ManagementOverhead({
         >
           Poll this device less often
         </div>
-        <div
-          role="group"
-          aria-label="Poll this device less often"
-          style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}
-        >
+        <div role="group" aria-label="Poll this device less often" className="panel-options">
           {[
             { label: 'Default (60s)', s: 0 },
             { label: '2 min', s: 120 },
@@ -918,18 +1853,10 @@ function ManagementOverhead({
           ].map((opt) => (
             <button
               key={opt.s}
+              type="button"
               disabled={saving}
               aria-pressed={report.poll_interval_s === opt.s}
               onClick={() => setInterval(opt.s)}
-              style={{
-                fontSize: 11,
-                padding: '2px 8px',
-                borderRadius: 4,
-                cursor: saving ? 'default' : 'pointer',
-                border: '1px solid var(--border-strong)',
-                background: report.poll_interval_s === opt.s ? 'var(--accent-soft)' : 'transparent',
-                color: 'var(--text-primary)',
-              }}
             >
               {opt.label}
             </button>
@@ -946,30 +1873,79 @@ function ManagementOverhead({
         </div>
       </div>
 
-      <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 8 }}>
+      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
         Budget is one request per minute idle, one per 10 seconds while this panel is open. Opening it raises the rate;
         closing it lowers it within 30 seconds.
         {o.non_poll_requests > 5 && (
           <>
             {' '}
             <strong style={{ color: 'var(--warning)' }}>{o.non_poll_requests} requests were not polls</strong> — this
-            includes session setup and explicit actions such as discovery, capability probes, and RF scans; it is not
+            includes session setup and explicit actions such as discovery, capability probes, and RF scans, and the
+            usteer reads on a router that runs usteer; it is not
             evidence of unexpected logins by itself.
           </>
         )}
       </div>
-    </div>
+    </PanelSection>
   )
 }
 
-function formatBytes(n: number): string {
-  const u = ['B', 'kB', 'MB', 'GB']
-  let i = 0
-  while (n >= 1000 && i < u.length - 1) {
-    n /= 1000
-    i++
+/**
+ * Pause and resume, beside the poll interval they suspend. A pause writes
+ * nothing to the router: the controller stops asking the device and keeps its
+ * record, configuration and history. Persisted, so a restart does not resume it.
+ */
+function PausePolling({ deviceID, pausedAt, onChanged }: {
+  deviceID: number
+  pausedAt: number | null
+  onChanged: () => Promise<void>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const paused = pausedAt !== null
+
+  async function change(next: boolean) {
+    if (busy) return
+    setBusy(true)
+    setErr('')
+    try {
+      await api.setDevicePaused(deviceID, next)
+      await onChanged()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
   }
-  return `${n.toFixed(i === 0 ? 0 : 1)} ${u[i]}`
+
+  return (
+    <PanelSection title="Polling">
+      <PropList>
+        <PropRow label="State">
+          {paused
+            ? <span className="panel-state"><Status value="paused" /><Age seconds={pausedAt} /></span>
+            : 'Polled by the controller'}
+        </PropRow>
+      </PropList>
+      <div>
+        {/* aria-disabled, not disabled: a disabled button drops keyboard focus to the page, and the person who
+            pressed it would have to find their place again once the change lands. */}
+        <Button onClick={() => void change(!paused)} aria-disabled={busy}>
+          {busy ? (paused ? 'Resuming…' : 'Pausing…') : paused ? 'Resume polling' : 'Pause polling'}
+        </Button>
+      </div>
+      {err && (
+        <div role="alert">
+          <Banner tone="critical">Polling was not {paused ? 'resumed' : 'paused'}: {err}</Banner>
+        </div>
+      )}
+      <p className="panel-note">
+        {paused
+          ? 'Nothing asks this device while it is paused. It is shown as paused, not offline, and it can neither raise nor clear an offline alert. Its record and history are kept. Explicit actions below still contact it.'
+          : 'Stops the controller asking this device, without removing it. Nothing is sent to the router; its record, configuration and history are kept, and the pause survives a controller restart.'}
+      </p>
+    </PanelSection>
+  )
 }
 
 /** The radio an AP interface belongs to: "phy0-ap1" → "phy0". */
@@ -1011,6 +1987,10 @@ function ChartBlock({
   note,
   emptyNote,
   minSpan,
+  floor,
+  ceiling,
+  range,
+  height = 120,
 }: {
   title: string
   deviceID: number
@@ -1023,13 +2003,18 @@ function ChartBlock({
   note?: string
   emptyNote?: string
   minSpan?: number
+  /** 'zero' for rates and shares, as on Statistics. */
+  floor?: 'zero' | 'break'
+  ceiling?: number
+  /** Hours shown; the Insights tab sets one range for all its charts. */
+  range: ChartRange
+  height?: number
 }) {
   const [loaded, setLoaded] = useState<{
     data: Series
-    range: 1 | 24 | 168
+    range: ChartRange
     window: [number, number]
   } | null>(null)
-  const [range, setRange] = useState<1 | 24 | 168>(1)
   const [loadErr, setLoadErr] = useState('')
   const [loading, setLoading] = useState(false)
   const loadGeneration = useRef(0)
@@ -1062,50 +2047,16 @@ function ChartBlock({
     }
   }, [load])
 
-  const points: Point[] = loaded?.data.points ?? []
-  const rangeLabel = (value: 1 | 24 | 168) => (value === 1 ? '1 hour' : value === 24 ? '1 day' : '1 week')
+  // On the bucket grid, so an interval with no stored sample (a withheld per-radio split, a missed poll) is a gap.
+  const points = loaded ? alignChartPoints(loaded.data.points, loaded.window, loaded.data.resolution) : []
   return (
     <div>
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          marginBottom: 6,
-        }}
-      >
-        {/* Title alone on this row. The note went here first and wrapped mid
-            phrase into the 1h/1D/1W buttons — this is a flex row with
-            space-between, so a sentence in it squeezes them. It belongs with
-            the resolution footnote, which is the same kind of fact about the
-            series. */}
-        <span style={{ fontSize: 12, fontWeight: 600 }}>{title}</span>
-        <span role="group" aria-label={`${title} time range`} style={{ display: 'flex', gap: 4 }}>
-          {([1, 24, 168] as const).map((h) => (
-            <button
-              key={h}
-              aria-pressed={range === h}
-              onClick={() => setRange(h)}
-              style={{
-                fontSize: 11,
-                padding: '2px 7px',
-                borderRadius: 4,
-                cursor: 'pointer',
-                border: '1px solid var(--border-strong)',
-                background: range === h ? 'var(--accent-soft)' : 'transparent',
-                color: 'var(--text-primary)',
-              }}
-            >
-              {h === 1 ? '1h' : h === 24 ? '1D' : '1W'}
-            </button>
-          ))}
-        </span>
-      </div>
+      <div style={{ marginBottom: 6, fontSize: 12, fontWeight: 600 }}>{title}</div>
       {(loading || loadErr) && (
         <div
           role={loadErr ? 'alert' : 'status'}
           style={{
-            fontSize: 11,
+            fontSize: 'var(--text-xs)',
             color: loadErr ? 'var(--warning)' : 'var(--text-muted)',
             marginBottom: 5,
           }}
@@ -1120,24 +2071,27 @@ function ChartBlock({
         label={title}
         format={format}
         colour={colour}
-        height={140}
+        height={height}
         resolution={loaded?.data.resolution}
         window={loaded?.window}
         note={note}
         emptyNote={emptyNote}
         minSpan={minSpan}
+        floor={floor}
+        ceiling={ceiling}
       />
     </div>
   )
 }
 
-export { duration, Button }
+export { Button }
 
-function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated }: {
+function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated, onBusy }: {
   deviceID: number
   managementMode?: ManagementMode
   managementModeError?: string
   onUpdated: () => void
+  onBusy?: (busy: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
   const [username, setUsername] = useState('root')
@@ -1145,6 +2099,7 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated }
   const [privateKey, setPrivateKey] = useState('')
   const [acknowledged, setAcknowledged] = useState(false)
   const [busy, setBusy] = useState(false)
+  useBusyReport(busy, onBusy)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const monitorOnly = managementMode === 'monitor_only'
@@ -1176,7 +2131,7 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated }
   }
 
   return (
-    <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+    <PanelSection title="Controller access"><div>
       <Button
         disabled={!!managementModeError}
         onClick={() => {
@@ -1204,24 +2159,45 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated }
           </Banner>
         </div>
       ) : (
-        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
           {monitorOnly ? (
             <>
               This default-off action restores the read-only <code>oonfeewrt-monitor</code> observation ACL in{' '}
               <code>/usr/share/rpcd/acl.d/oonfeewrt.json</code>. It can replace that one rpcd ACL file and verify
               supported observations, but grants no UCI writes, Apply access, package changes, client steering,
-              or controller configuration ownership.
+              or controller configuration ownership. It includes the read-only temperature and WireGuard reads listed below.
             </>
           ) : (
             <>
               This default-off action installs the payload if missing or replaces its one rpcd ACL JSON file on the router:{' '}
-              <code>/usr/share/rpcd/acl.d/oonfeewrt.json</code>. It adds controller access to supported observations and
-              permits later acknowledged Apply operations for controller-owned network, wireless, firewall and DHCP sections,
-              plus managed 802.11k neighbour-list updates. It cannot disconnect or steer clients and installs no package,
-              binary, daemon, service, or firmware. Leave it off or cancel to keep the router unchanged; blocked observations
-              remain explicit gaps.
+              <code>/usr/share/rpcd/acl.d/oonfeewrt.json</code>. It grants reads of supported observations (including
+              usteer&rsquo;s two node lists, never its settings, and the temperature and WireGuard reads below) and permits
+              later acknowledged Apply operations for controller-owned network, wireless, firewall and DHCP sections and
+              802.11k neighbour lists. It cannot disconnect or steer clients and installs no package, binary, daemon,
+              service, or firmware. Leave it off or cancel to keep the router unchanged; blocked observations remain
+              explicit gaps.
             </>
           )}
+          <div style={{ marginTop: 8, overflowWrap: 'anywhere' }}>
+            <strong style={{ color: 'var(--text-primary)' }}>Temperature reads</strong>
+            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+              <li>list <code>/sys/devices/virtual/thermal</code></li>
+              <li>read <code>temp</code> and <code>type</code> in <code>/sys/devices/virtual/thermal/thermal_zoneN/</code>, for zones 0 to 99</li>
+            </ul>
+            Read only, and nothing else under <code>/sys</code> is added.
+            <strong style={{ color: 'var(--text-primary)', display: 'block', marginTop: 8 }}>WireGuard reads</strong>
+            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+              <li><code>/usr/bin/wg show interfaces</code></li>
+              <li><code>/usr/bin/wg show all latest-handshakes</code></li>
+              <li><code>/usr/bin/wg show all transfer</code></li>
+              <li><code>/usr/bin/wg show all endpoints</code></li>
+              <li><code>/usr/bin/wg show all allowed-ips</code></li>
+            </ul>
+            Exactly these five command lines, and no other <code>wg</code> command: they print interface names,
+            peer public keys, handshake times, byte counts, each peer&rsquo;s endpoint address and the address ranges
+            it routes, never a private or preshared key. Nothing is installed: a router without
+            the <code>wireguard-tools</code> package reports WireGuard as unavailable.
+          </div>
           <p>
             This action also registers the ACL in <code>/etc/sysupgrade.conf</code> so firmware upgrades
             that keep settings preserve controller access. It can restore access lost after an upgrade
@@ -1241,6 +2217,7 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated }
               type="password"
               value={password}
               autoComplete="off"
+              disabled={isDemo}
               onChange={(event) => setPassword(event.target.value)}
             />
           </label>
@@ -1248,6 +2225,7 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated }
             SSH private key (optional)
             <textarea
               value={privateKey}
+              disabled={isDemo}
               autoComplete="off"
               spellCheck={false}
               rows={4}
@@ -1295,15 +2273,16 @@ function ACLRefresh({ deviceID, managementMode, managementModeError, onUpdated }
           <Banner tone="accent">{message}</Banner>
         </div>
       )}
-    </div>
+    </div></PanelSection>
   )
 }
 
-function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdated }: {
+function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdated, onBusy }: {
   deviceID: number
   managementMode?: ManagementMode
   managementModeError?: string
   onUpdated: () => void
+  onBusy?: (busy: boolean) => void
 }) {
   const [status, setStatus] = useState<LLDPCapabilityResult | null>(null)
   const [open, setOpen] = useState(false)
@@ -1318,6 +2297,7 @@ function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdat
   const [configPlan, setConfigPlan] = useState<LLDPCapabilityResult | null>(null)
   const [plan, setPlan] = useState<LLDPCapabilityResult | null>(null)
   const [busy, setBusy] = useState(false)
+  useBusyReport(busy, onBusy)
   const [error, setError] = useState('')
 
   const load = useCallback(() => {
@@ -1464,7 +2444,7 @@ function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdat
   }
 
   return (
-    <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+    <PanelSection title="LLDP"><div>
       {managementModeError && (
         <div role="alert" style={{ marginBottom: 8 }}>
           <Banner tone="critical">
@@ -1575,6 +2555,7 @@ function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdat
               type="password"
               value={password}
               autoComplete="off"
+              disabled={isDemo}
               onChange={(event) => setPassword(event.target.value)}
             />
           </label>
@@ -1582,6 +2563,7 @@ function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdat
             SSH private key (optional)
             <textarea
               value={privateKey}
+              disabled={isDemo}
               autoComplete="off"
               spellCheck={false}
               rows={4}
@@ -1820,7 +2802,7 @@ function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdat
           <Banner tone="critical">{error}</Banner>
         </div>
       )}
-    </div>
+    </div></PanelSection>
   )
 }
 
@@ -1838,8 +2820,9 @@ function LLDPCapability({ deviceID, managementMode, managementModeError, onUpdat
  * same colour would recreate, in the UI, exactly the bug the three-state
  * capability model exists to prevent.
  */
-function Reprobe({ deviceID, onProbed }: { deviceID: number; onProbed: () => void }) {
+function Reprobe({ deviceID, onProbed, onBusy }: { deviceID: number; onProbed: () => void; onBusy?: (busy: boolean) => void }) {
   const [busy, setBusy] = useState(false)
+  useBusyReport(busy, onBusy)
   const [res, setRes] = useState<ReprobeResult | null>(null)
   const [err, setErr] = useState('')
 
@@ -1860,13 +2843,13 @@ function Reprobe({ deviceID, onProbed }: { deviceID: number; onProbed: () => voi
   const changes = res?.changes ?? []
 
   return (
-    <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+    <PanelSection title="Capabilities"><div>
       <Button onClick={run} disabled={busy}>
         {busy ? 'Probing…' : 'Re-probe capabilities'}
       </Button>
       <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
         Re-reads what this device can do. Runs automatically after a firmware change; do it by hand after installing a
-        package or widening the ACL. It is a burst of reads, so polling pauses while it runs.
+        package or widening the ACL. It is a burst of reads, so routine polling is suspended while it runs.
       </div>
 
       {err && (
@@ -1916,7 +2899,7 @@ function Reprobe({ deviceID, onProbed }: { deviceID: number; onProbed: () => voi
           )}
         </div>
       )}
-    </div>
+    </div></PanelSection>
   )
 }
 
@@ -2055,7 +3038,7 @@ function TakeoverBriefBlock({ deviceID, b, onNoted }: { deviceID: number; b: Bro
                   margin: 0,
                   padding: 8,
                   overflowX: 'auto',
-                  background: 'var(--bg-inset, rgba(127,127,127,0.12))',
+                  background: 'var(--surface-2)',
                   color: 'var(--text-primary)',
                 }}
               >

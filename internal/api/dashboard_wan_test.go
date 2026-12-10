@@ -98,7 +98,7 @@ func TestDashboardWANUsesObservedGatewayAndReturnsBoundedNullSafeSeries(t *testi
 		t.Fatalf("WAN range = resolution %q bucket %d [%d,%d)",
 			wan.Resolution, wan.BucketMS, wan.From, wan.To)
 	}
-	for name, metric := range map[string]dashboardWANMetric{
+	for name, metric := range map[string]dashboardMetric{
 		"download": wan.Metrics.Download, "upload": wan.Metrics.Upload,
 		"latency": wan.Metrics.Latency, "loss": wan.Metrics.Loss,
 		"reachable": wan.Metrics.Reachable,

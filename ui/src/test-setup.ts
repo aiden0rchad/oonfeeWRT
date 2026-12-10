@@ -75,8 +75,12 @@ if (typeof HTMLDialogElement !== 'undefined') {
 
 // Registered FIRST so it runs LAST — see the hook-order note above. Clearing
 // state before unmounting would tear the store out from under a component
-// mid-teardown.
-afterEach(() => storage.clear())
+// mid-teardown. The URL is state too: list filters and the open panel live in
+// the query, and a test must not open the previous test's device.
+afterEach(() => {
+  storage.clear()
+  window.history.replaceState(null, '', '/')
+})
 
 // Unmount between tests. Without it a component that registers a window
 // listener or an interval keeps running under the next test, and the failure

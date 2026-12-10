@@ -183,16 +183,24 @@ func (db *DB) ClearOverride(ctx context.Context, deviceID int64, path string) er
 // mobility domain that changes when someone renames a controller is worse than
 // one that means nothing to a human.
 func (db *DB) createSite(ctx context.Context) (model.Site, error) {
-	var buf [16]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return model.Site{}, fmt.Errorf("store: generate site UUID: %w", err)
+	uuid, err := newSiteUUID()
+	if err != nil {
+		return model.Site{}, err
 	}
-	s := model.Site{UUID: hex.EncodeToString(buf[:]), Name: "Site"}
+	s := model.Site{UUID: uuid, Name: "Site"}
 	if _, err := db.sql.ExecContext(ctx,
 		`INSERT INTO site (id, uuid, name) VALUES (1, ?, ?)`, s.UUID, s.Name); err != nil {
 		return model.Site{}, fmt.Errorf("store: create site: %w", err)
 	}
 	return s, nil
+}
+
+func newSiteUUID() (string, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", fmt.Errorf("store: generate site UUID: %w", err)
+	}
+	return hex.EncodeToString(buf[:]), nil
 }
 
 // SetSiteName renames the site. The UUID is deliberately not settable.
@@ -788,6 +796,9 @@ func (db *DB) wlansOn(ctx context.Context, q siteReader, revealSecrets bool) ([]
 	return out, rows.Err()
 }
 
+// maxWLANID is the largest WLAN id a browser holds exactly (2^53-1).
+const maxWLANID = 1<<53 - 1
+
 // SaveWLAN inserts or updates a WLAN.
 //
 // An empty Security.Key on an UPDATE means "leave the key alone", not "clear
@@ -835,6 +846,12 @@ func (db *DB) SaveWLAN(ctx context.Context, w *model.WLAN) error {
 			return fmt.Errorf("store: create WLAN: %w", err)
 		}
 		id, _ := res.LastInsertId()
+		// The API carries WLAN ids as JSON numbers: past 2^53-1 two ids are one
+		// number to the browser, which would open, link and key the wrong WLAN.
+		// The sequence never goes back, so nothing is created past it.
+		if id > maxWLANID {
+			return fmt.Errorf("store: create WLAN: id %d is beyond the largest the browser holds exactly (%d)", id, int64(maxWLANID))
+		}
 		w.ID = int(id)
 		if w.Security.Key != "" {
 			sealed, err := db.sealText(w.Security.Key, wlanKeyAAD(w.ID))

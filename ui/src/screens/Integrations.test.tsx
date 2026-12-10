@@ -1,15 +1,18 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Integrations } from './Integrations'
+import { ApiError } from '../lib/api'
 import type { Device, SessionInfo } from '../lib/api'
 
-const mocks = vi.hoisted(() => ({ adguard: vi.fn(), saveAdguard: vi.fn(), deleteAdguard: vi.fn(), reauthenticate: vi.fn(), checkAdguard: vi.fn(), checkWireGuard: vi.fn() }))
-vi.mock('../lib/api', () => ({ api: mocks, isDemo: false }))
+const mocks = vi.hoisted(() => ({ adguard: vi.fn(), saveAdguard: vi.fn(), deleteAdguard: vi.fn(), reauthenticate: vi.fn(), checkAdguard: vi.fn(), checkWireGuard: vi.fn(), mqtt: vi.fn(), adguardHistory: vi.fn(), setAdguardHistory: vi.fn() }))
+vi.mock('../lib/api', async (original) => ({ ...(await original<typeof import('../lib/api')>()), api: mocks }))
+// jsdom has no canvas: only uPlot is replaced, so the history charts render with their text alternatives.
+vi.mock('uplot', () => ({ default: class { setSize() {} destroy() {} } }))
 const devices = [{ id: 7, name: 'Gateway', adopted: true }, { id: 8, name: 'Office', adopted: true }] as Device[]
-const config = { configured: true, url: 'https://dns.example', username: 'service', has_password: true, tls_fingerprint: '' }
+const config = { configured: true, url: 'https://dns.example', username: 'service', has_password: true, tls_fingerprint: '', revision: 3 }
 
 describe('Integrations', () => {
-  beforeEach(() => { vi.clearAllMocks(); mocks.adguard.mockResolvedValue(config); mocks.reauthenticate.mockResolvedValue({}); mocks.saveAdguard.mockResolvedValue(config) })
+  beforeEach(() => { vi.clearAllMocks(); mocks.adguard.mockResolvedValue(config); mocks.reauthenticate.mockResolvedValue({}); mocks.saveAdguard.mockResolvedValue(config); mocks.mqtt.mockReturnValue(new Promise(() => {})); mocks.adguardHistory.mockReturnValue(new Promise(() => {})) })
   it('loads only saved configuration and does not auto-contact services or routers', async () => {
     render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
     await screen.findByText('https://dns.example')
@@ -23,8 +26,11 @@ describe('Integrations', () => {
     expect(screen.queryByRole('button', { name: 'Check AdGuard' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Check WireGuard' })).toBeNull()
   })
-  it('lets an owner remove unreadable saved settings only after reauthentication', async () => {
-    mocks.adguard.mockRejectedValueOnce(new Error('Saved connection cannot be decrypted'))
+  it('removes an unreadable connection only against the revision its failed read came with, after reauthentication', async () => {
+    mocks.adguard.mockRejectedValueOnce(new ApiError(503, 'Saved connection cannot be decrypted', { error: 'Saved connection cannot be decrypted', revision: 6 }))
+    // History has since moved on (another Owner replaced the server): its revision must not be the one removal sends.
+    mocks.adguardHistory.mockResolvedValue({ enabled: true, interval_s: 3600, revision: 9, changed_at: null, changed_by: '', last_attempt_at: null, last_success_at: null,
+      last_outcome: '', bucket_s: 3600, retention_days: 90, range: '24h', from: 0, to: 86_400_000, points: [] })
     mocks.deleteAdguard.mockResolvedValue({})
     render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Remove saved connection' }))
@@ -32,9 +38,58 @@ describe('Integrations', () => {
     expect(screen.queryByRole('button', { name: 'Connect AdGuard' })).toBeNull()
     fireEvent.change(screen.getByLabelText('Your controller password'), { target: { value: 'fixture-reauth' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }))
-    await waitFor(() => expect(mocks.deleteAdguard).toHaveBeenCalledOnce())
+    await waitFor(() => expect(mocks.deleteAdguard).toHaveBeenCalledWith(6))
     expect(mocks.reauthenticate).toHaveBeenCalledWith('fixture-reauth')
     expect(mocks.saveAdguard).not.toHaveBeenCalled()
+  })
+  it('offers no removal of an unreadable connection whose failed read gave no revision', async () => {
+    mocks.adguard.mockRejectedValueOnce(new ApiError(0, 'network down'))
+    render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
+    expect(await screen.findByRole('button', { name: 'Remove saved connection' })).toHaveProperty('disabled', true)
+  })
+  it('shows nothing of the previous server once it is replaced, even when the next history read fails', async () => {
+    mocks.adguardHistory.mockResolvedValueOnce({ enabled: true, interval_s: 3600, revision: 3, changed_at: 1, changed_by: 'owner', last_attempt_at: 86_000_000, last_success_at: 86_000_000,
+      last_outcome: 'ok', bucket_s: 3600, retention_days: 90, range: '24h', from: 0, to: 86_400_000, points: [{ hour: 82_800_000, queries: 120, blocked: 12 }] })
+      .mockRejectedValue(new Error('timed out'))
+    mocks.saveAdguard.mockResolvedValue({ ...config, url: 'https://other.example', revision: 4 })
+    mocks.adguard.mockResolvedValueOnce(config).mockResolvedValue({ ...config, url: 'https://other.example', revision: 4 })
+    render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
+    await screen.findByText(/^Latest stored hour/)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit connection' }))
+    fireEvent.change(screen.getByLabelText('AdGuard HTTPS origin'), { target: { value: 'https://other.example' } })
+    fireEvent.click(screen.getByLabelText('Replace the saved AdGuard password'))
+    fireEvent.change(screen.getByLabelText('Your controller password'), { target: { value: 'fixture-reauth' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save connection' }))
+    await screen.findByText('https://other.example')
+    await screen.findByText(/could not be loaded: timed out/)
+    expect(screen.queryByText(/^Latest stored hour/)).toBeNull()
+    expect(screen.queryByText(/120 queries/)).toBeNull()
+  })
+  it('warns that history is deleted only when the typed origin is a different server', async () => {
+    render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit connection' }))
+    const origin = screen.getByLabelText('AdGuard HTTPS origin')
+    for (const same of ['https://DNS.example:443/', 'https://dns.example:0443']) {
+      fireEvent.change(origin, { target: { value: same } })
+      expect(screen.queryByText(/Saving a different server deletes/)).toBeNull()
+    }
+    fireEvent.change(origin, { target: { value: 'https://dns.example:3000' } })
+    expect(screen.getByText(/Saving a different server deletes/)).toBeTruthy()
+  })
+  it('keeps a connection edit valid after the Owner changed the history interval on the same page', async () => {
+    mocks.adguardHistory.mockResolvedValue({ enabled: true, interval_s: 3600, revision: 3, changed_at: 1, changed_by: 'owner', last_attempt_at: 86_000_000, last_success_at: null,
+      last_outcome: 'ok', bucket_s: 3600, retention_days: 90, range: '24h', from: 0, to: 86_400_000, points: [] })
+    mocks.setAdguardHistory.mockResolvedValue({ enabled: true, interval_s: 900, revision: 4, changed: true, changed_at: 2, changed_by: 'owner', last_attempt_at: 86_000_000, last_success_at: null, last_outcome: 'ok' })
+    render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Change interval' }))
+    fireEvent.change(screen.getByLabelText('Poll interval'), { target: { value: '900' } })
+    fireEvent.change(screen.getByLabelText('Your controller password'), { target: { value: 'fixture-reauth' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save interval' }))
+    await screen.findByText(/Poll interval changed/)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit connection' }))
+    fireEvent.change(screen.getByLabelText('Your controller password'), { target: { value: 'fixture-reauth' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save connection' }))
+    await waitFor(() => expect(mocks.saveAdguard).toHaveBeenCalledWith({ url: 'https://dns.example', username: 'service', tls_fingerprint: '', revision: 4 }))
   })
   it('allows viewers to retry unreadable settings but never remove them', async () => {
     mocks.adguard.mockRejectedValueOnce(new Error('Settings unavailable'))
@@ -49,9 +104,20 @@ describe('Integrations', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit connection' }))
     fireEvent.change(screen.getByLabelText('Your controller password'), { target: { value: 'fixture-reauth' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save connection' }))
-    await waitFor(() => expect(mocks.saveAdguard).toHaveBeenCalledWith({ url: 'https://dns.example', username: 'service', tls_fingerprint: '' }))
+    await waitFor(() => expect(mocks.saveAdguard).toHaveBeenCalledWith({ url: 'https://dns.example', username: 'service', tls_fingerprint: '', revision: 3 }))
     expect(mocks.reauthenticate).toHaveBeenCalledWith('fixture-reauth')
     expect(mocks.checkAdguard).not.toHaveBeenCalled()
+  })
+  it('closes a stale form, says nothing was changed and shows the connection as it is now', async () => {
+    mocks.adguard.mockResolvedValueOnce(config).mockResolvedValue({ ...config, url: 'https://other.example', revision: 4 })
+    mocks.saveAdguard.mockRejectedValue(new ApiError(409, 'the AdGuard Home settings were changed since this form was opened'))
+    render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit connection' }))
+    fireEvent.change(screen.getByLabelText('Your controller password'), { target: { value: 'fixture-reauth' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save connection' }))
+    expect((await screen.findByText(/^Nothing was changed:/)).getAttribute('role')).toBe('alert')
+    await screen.findByText('https://other.example')
+    expect(screen.queryByRole('button', { name: 'Save connection' })).toBeNull()
   })
   it('does not save after unsuccessful reauthentication', async () => {
     mocks.reauthenticate.mockRejectedValue(new Error('Password not accepted'))
@@ -71,6 +137,52 @@ describe('Integrations', () => {
     fireEvent.change(screen.getByLabelText('Router'), { target: { value: '8' } })
     await act(async () => { resolve({ device_id: 7, state: 'observed', checked_at: Date.now(), interfaces: [], notes: [] }) })
     expect(screen.queryByRole('region', { name: 'WireGuard observations' })).toBeNull()
+  })
+  it('round 2: says configured, not connected, until a check, and reports an unavailable check truthfully', async () => {
+    mocks.checkAdguard.mockResolvedValue({ state: 'unavailable', checked_at: Date.now(), source_url: config.url, running: null, protection_enabled: null, dns_queries: null, blocked_filtering: null, avg_processing_ms: null, notes: [] })
+    render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
+    await screen.findByText('Configured endpoint, not checked')
+    expect(screen.queryByText('Connected')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check AdGuard' }))
+    await screen.findByText('Last check: service unavailable')
+    expect(screen.queryByText('Configured endpoint, not checked')).toBeNull()
+  })
+  it('round 3 (B): the two disclosures have different visible summaries and no overriding label', async () => {
+    render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
+    await screen.findByText('https://dns.example')
+    const summaries = screen.getAllByText(/^What this reads: /)
+    expect(summaries.map((node) => node.textContent)).toEqual(['What this reads: AdGuard Home', 'What this reads: WireGuard'])
+    for (const node of summaries) expect(node.getAttribute('aria-label')).toBeNull()
+  })
+  it('round 3 (A): a failed save is a save error, not "Last check failed"; a check says so while running and when it fails', async () => {
+    mocks.reauthenticate.mockRejectedValueOnce(new Error('Password not accepted'))
+    render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit connection' }))
+    fireEvent.change(screen.getByLabelText('Your controller password'), { target: { value: 'bad' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save connection' }))
+    await screen.findByText('Password not accepted')
+    expect(screen.queryByText('Last check failed')).toBeNull()
+    expect(screen.getByText('Configured endpoint, not checked')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByText('Password not accepted')).toBeNull()
+    let fail!: (reason: Error) => void
+    mocks.checkAdguard.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    fireEvent.click(screen.getByRole('button', { name: 'Check AdGuard' }))
+    expect(screen.getByText('Checking…', { selector: 'strong' })).toBeTruthy()
+    await act(async () => { fail(new Error('timeout')) })
+    await screen.findByText('Last check failed')
+  })
+  it('round 4: a failed check keeps its reason through Edit and Cancel while the state says Last check failed', async () => {
+    mocks.checkAdguard.mockRejectedValueOnce(new Error('upstream refused the connection'))
+    render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Check AdGuard' }))
+    await screen.findByText('upstream refused the connection')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit connection' }))
+    expect(screen.getByText('upstream refused the connection')).toBeTruthy()
+    expect(screen.getByText('Last check failed')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByText('upstream refused the connection')).toBeTruthy()
+    expect(screen.getByText('Last check failed')).toBeTruthy()
   })
   it('distinguishes observed empty data, disabled protection, and unavailable values', async () => {
     mocks.checkAdguard.mockResolvedValue({ state: 'partial', checked_at: Date.now(), source_url: config.url, running: true, protection_enabled: false, dns_queries: 0, blocked_filtering: null, avg_processing_ms: null, notes: ['Statistics partial'] })

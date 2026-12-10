@@ -534,6 +534,76 @@ acknowledgement and rollback boundary as controller-owned sections.
   role/state/delete and password mutations share a transaction with their audit
   event. Role-bearing sessions, declarative REST/live authorization, My Account
   and owner-only account/session administration are implemented on this store.
+- **Schema 28 WLAN ids:** `wlans.id` is `AUTOINCREMENT`, so a deleted WLAN's id
+  is never given to a new one (its `oowrt_wlan<id>_*` sections may still be on an
+  access point). The migration keeps every id (sealed passphrases are bound to
+  it) and starts the sequence above both the highest id and the highest WLAN id
+  the ownership ledger still names. A WLAN id past 2^53-1, which the browser
+  cannot hold exactly, is refused at creation.
+- **Schema 29 rollup poll spans:** each `rollup_5m` row stores the lowest and
+  highest identity of the polls whose readings it aggregates (`poll_first`,
+  `poll_last`; NULL for rows written before v29 or holding a reading from no
+  poll). An
+  identity is a durable generation (`poll_generation`, raised once per daemon
+  start) above a per-process sequence, and a flush drains a poll's readings
+  all at once, so a later flush's rows for one window come from later polls,
+  even across a restart or a clock step. `WriteRollups` merges a row whose
+  polls all follow the stored span (counts summed, averages weighted, extremes
+  widened, spans joined), leaves the stored row alone when the incoming span
+  lies inside it (a replay, even after later flushes were merged), and
+  otherwise replaces it with no span (an overlap, an earlier span, a malformed
+  or unknown one on either side). The Wi-Fi quality score reads only the rows
+  whose span lies inside the bucket's `poll_radio_split` record, and needs its
+  inputs to count as many polls as the record does. A poll reaches the
+  database whole or not at all: one that lost a reading to a full in-memory
+  ring is dropped from every series at the flush, and a flush whose write
+  failed is kept and written again ahead of newer rows at the next tick (in
+  the same transaction, so rows arrive in drain order), for up to 12 attempts,
+  then dropped whole. Polls lost whole (dropped, or still unwritten when the
+  daemon stops) are missing from the record and the inputs alike, as polls
+  that never ran. Rows waiting to be written hold nothing back: a late row in
+  an hour the hourly fold has passed is folded again in the transaction that
+  writes it, and one in an hour whose 5-minute rows were pruned is dropped
+  with every row of that hour in the batch (the hourly row is then the only
+  copy). A failed fold holds back only the 5-minute pruning. A new series
+  first deletes any rollups left under its reused id. A device's removal
+  deletes its rollups in the inventory transaction and its waiting rows with
+  it. Hourly rows carry no span.
+- **Poll outcome and round trip (two telemetry kinds, no schema change):** every poll the collector
+  put to the router, full or auxiliary, writes one `poll_answered` point: 1
+  when the router returned the batch (even if calls inside it were refused
+  or unreadable), 0 when it did not (no connection, TLS or login failure,
+  timeout). A full answered poll also writes `poll_round_trip_ms`, the
+  batch's controller-to-router round trip, less the WAN probe's ping spacing
+  and the midpoint of its fastest and slowest reply when the probe rode in
+  the batch, decoded, lost nothing and its replies lay within 2 ms of each
+  other; otherwise none. It is never called latency: that word is the
+  gateway WAN probe's alone. A poll the controller never made writes nothing:
+  one it could not prepare (a database read or a credential that would not
+  unseal, marked `collector.NotAsked`) or cut short itself (its poller's
+  context cancelled by shutdown, pause or removal, judged when the poll
+  failed). So a window with no `poll_answered` row is one in which the
+  controller made no poll: a gap, never router downtime. Each flush also
+  writes `poll_window_answered`, one row per window holding that window's
+  answered share, so the hourly fold averages windows, not polls. The final
+  flush at shutdown also writes the open window's `poll_answered`, which the
+  next process's row for that window merges with by poll span. A device's
+  first window in a process (`RunStart`, per device, so another router's
+  earlier outcome cannot hide it) is kept only to merge into the previous
+  run's row; after a crash, which lost the earlier polls, the window stays a
+  gap rather than being scored on the polls after the crash alone.
+  `GET /api/v1/reports/routers` reads availability in five-minute windows at
+  either resolution, only from windows that have a row, each weighted once
+  (backoff polls an unanswering router less often, and poll weighting would
+  shrink its outage), and expects windows only from the router's adoption,
+  up to the controller's clock, and from `history_start`
+  (`store.PollHistoryStart`): the earliest poll outcome window still stored
+  for any device, the day the kind shipped on a controller that has kept its
+  routers. It is read from the rollups, so it needs no schema change: to the
+  minute while the five-minute row is retained (14 days), then the hour that
+  held it, which counts that hour's earlier windows as unpolled. Removing
+  every router polled on the first day moves it to the earliest window of a
+  router still adopted.
 - **Time series**: a dedicated rollup schema in the same SQLite file for v1
   (see §5). Graduate to VictoriaMetrics only if you exceed ~50 devices.
 - **Secrets**: Argon2id derives a key-encryption key from the operator
@@ -797,7 +867,10 @@ and are never resumed after controller restart.
 | Per-interface throughput | `network.device` status counters, or `/proc/net/dev` | Delta between polls. |
 | Per-port switch stats | native `network.device`/`luci-rpc` on DSA; stock `swconfig dev … show` on legacy switches; `ethtool -S` only as enrichment | Read/config on DSA, read-only on measured swconfig hardware. |
 | PoE control/state | Hardware-specific ubus objects on the few supported PoE switches | **Mostly unavailable.** See RISKS. |
-| CPU / memory / temperature | `system.info`, `/sys/class/thermal` | |
+| CPU / memory / temperature | `system.info`, `/proc/stat`, `/sys/devices/virtual/thermal/thermal_zoneN/{temp,type}` (rpcd `file.list`/`file.read`, Phase 32) | Temperature is the hottest valid thermal zone, every listed zone 0 to 99 read. The zones' real directory is read, not the `/sys/class/thermal` symlinks, so no symlink is followed on any rpcd release and only that directory is granted. A board that lists a zone numbered 100 or above reports temperature unavailable rather than a partial maximum. hwmon is not read: the pinned sources give it no single narrow, board-independent path to grant. A board with no thermal zone reports temperature unavailable. |
+| WireGuard peers | rpcd `file.exec` of `/usr/bin/wg show interfaces`, `/usr/bin/wg show all latest-handshakes`, `/usr/bin/wg show all transfer` (exact ACL lines, Phase 33), every 5 minutes inside the poll batch, the interface list read again last and the kernel boot ID on both sides | rpcd matches an exec ACL entry against the executable and its arguments joined by spaces with an fnmatch in which `*` crosses spaces, so only exact lines are granted; `dump`, `showconf` and key selectors are not. Only public keys, handshake times and byte counters are kept. No interface, no peers and unavailable are separate states; a handshake age is never read as connectivity, and a peer is judged only against an owner-set, audited per-peer threshold. Path verified against OpenWrt's `wireguard-tools` Makefile 23.05 to main, not on hardware. |
+| WireGuard tunnels | Three more exact rpcd `file.exec` lines in the same WireGuard step and batch, `/usr/bin/wg show all endpoints` and `/usr/bin/wg show all allowed-ips` (Phase 34) and `/usr/bin/wg show all public-key` (Phase 41: each interface's own public key, nothing else), matched against the other routers' reads, netifd's interface addresses (`network.interface dump`, IPv4) and each router's `ip neigh` table, both kept from the newest complete read whether or not it carried WireGuard and aged at report time (25 minutes; a failed poll drops the neighbour table), and the address each router is polled at | A tunnel is a WireGuard peer on the current topology, beside the tree and never placement evidence. Its far end is an adopted router only by key: the peer's public key is the own key of exactly one other router's interface in that router's current read (a key two routers hold, or the router's own key, names no one). The endpoint, a host-length allowed IP at that interface's address and the far router listing this router's key back are evidence on a key-bound edge, never a binding alone; without a key match an endpoint or allowed IP pointing at a router leaves the peer unresolved with the reason (key not that router's, or its keys not read). Vetoes (an endpoint two routers hold, an endpoint of a router with no WireGuard, a link-local endpoint, the router's own address, a tunnel address an unread or paused router also holds) apply before any clue. Never a LAN host (Phase 41): when no router clue points anywhere, the endpoint is in exactly one of the router's own LAN subnets and no router holds it, the peer shook hands within 5 minutes, and the router's neighbour table has exactly one REACHABLE entry there on that interface (static entries, hints and leases never match), that entry is evidence on the unresolved leaf, since it names the host that held the address and no read binds a key to a host. Every peer without a key match is a leaf marked unresolved with the reason. Confidence is inferred (or ambiguous for a leaf), never measured. Formats verified against wireguard-tools `src/show.c` v1.0.20210914 and v1.0.20260223 and netifd's wireguard proto, not on hardware. |
+| Port VLAN membership (cable check) | netifd's `network.device status`, already read by the port and topology polls: a bridge's `bridge-attributes.vlan_filtering` and `bridge-vlans` (Phase 41, no new read or ACL line) | Configured membership, what netifd is set to apply, not the kernel's VLAN table: labelled "configured, not observed". A move is suggested only within a bridge netifd reports as filtering no VLAN with none configured: `bridge-vlans` leaves out VLANs set on a port's own device section and those added while running (`bridge.c` `bridge_member_add_extra_vlans`, `bridge_hotplug_set_member_vlans`), so on a filtering bridge equal entries do not prove equal ports. Unknown on swconfig, for a port in no bridge, when the status was not read on the last poll, when netifd does not report the bridge, its members, its filtering or the port as up, when an 802.1q device sits on the port itself (LuCI `parent`, else the name) or 802.1X is set on it, when a port is listed twice in one VLAN, and when the PVID cannot be told. Format checked against netifd `bridge.c` at the openwrt-23.05, 24.10 and 25.12 pins, not on hardware. |
 | WAN latency / loss / reachability | Gateway-vantage `file.exec` of stock `/bin/ping`: exactly 3 ICMP packets to fixed target `1.1.1.1`, at most once/minute | This is one fixed reachability vantage, not HTTP validation, ISP uptime, DNS health or a configurable multi-target SLA. Missing/refused/malformed output is unknown; zero replies is measured 100% loss. |
 | Topology adjacency | stock `brctl showmacs` + STP port mapping + ARP + wireless assoc; optional `lldpd` (`lldpcli show neighbors -f json`) | FDB gives the no-install baseline. Fresh source-aware FDB/LLDP and direct-placement evidence can prove a transitive managed path across multiple hops; the current graph hides only the redundant candidate while the complete proof is fresh, and raw intervals remain stored. Clean FDB-only physical paths are inferred. Missing BusyBox VLAN provenance is neutral unavailable metadata; other ambiguity stays explicit. `bridge -j fdb` is ACL-allowed but not yet collected. |
 | DNS queries | dnsmasq query log, tailed via `file.read` with an offset | Optional; privacy-sensitive, off by default. |
@@ -888,6 +961,51 @@ It is **all-or-null**. RSSI, retry delta and TX-failure delta must come from one
 portable station sample; missing/reset/roamed/zero-packet inputs produce no
 score, and weights are never renormalized. Only the rollup is persisted. Show
 the three components and missing-input reason in the UI.
+
+Per access point and radio, `ap-wifi-v1` is read from stored rollups only
+(`internal/api/wifi_quality.go`); nothing is collected for it:
+
+```
+ap-wifi-v1 (radio) = 0.50·client_experience + 0.25·(100 − utilisation_pct)
+                   + 0.25·(100 − retry_delta_pct)
+```
+
+`client_experience` is the mean `wifi-v1` of the clients placed on the radio
+in one five-minute bucket. A client is placed only when one measured wireless
+association spans the whole bucket (a complete station read saw it at or
+before the bucket began and again at or after it ended), only when every poll
+in the bucket counted that radio's clients (a poll without a per-radio split
+may have seen the client on another radio), and only when inventory reads
+before the bucket began and after it ended gave every radio the same
+interface names (`radio.LiveState.InterfacesSince` to `InventoryObservedAt`),
+so the stored interface name still names the radio. That span restarts for
+every radio after a failed inventory read and whenever a radio is added or
+removed. Polls are counted from the most any series of the device counted in
+the bucket: load, memory, the radio series and each client's `wifi-v1`. A
+client on two radios, on an interface the inventory does not name, seen
+through a truncated association read, or present for only part of the bucket
+is placed nowhere. Each access point's bucket is its newest one with a
+utilisation or retry rate inside that confirmed span, else its newest one,
+whose clients then cannot be placed. The radio score is all-or-null like
+`wifi-v1`. The access point's score is its lowest measured radio; it is null
+when any radio that should be measured is missing an input, when a client was
+associated on an interface no current radio has, or when the radio inventory
+is unknown or stale. A radio is left out by name only on the bucket's own
+evidence, and only when every client of the access point is accounted for on
+one radio (no unplaced reading, no unresolved interface): `off` when the
+inventory says disabled or down, every poll in the bucket produced a
+per-radio client split without it (it had no network), and nothing else was
+recorded for it; `no_clients` when every poll in the bucket counted zero
+clients on it, no retry rate was recorded and no association places a client
+there. Anything less, or contradicting it, is `unavailable` and nulls the
+access point. Coverage is one population: `clients_covered` distinct clients
+with a placed reading, of `clients_associated` distinct clients the
+associations show in the same bucket; `clients_unattributed` counts the
+readings the final placements did not keep. Utilisation, retries and
+per-client `wifi-v1` are recorded only by focused polls, so a reading exists
+only for buckets in which someone had the access point open;
+`bucket_start`/`as_of` and `freshness` describe that bucket, not the score. A
+store read failure is an HTTP 500, never a reading with every input missing.
 
 ---
 
@@ -1226,16 +1344,26 @@ history, radios, scans and joined client timelines are REST; there is no
 `events` WebSocket topic.
 
 ```
-GET    /api/v1/devices                     ?status=&type=
+GET    /api/v1/devices                     ?status=&type=  ← each row carries `vitals` (last successful poll: as_of, uptime_s|null, load1|null, mem_pct|null, clients|null, radio_clients|null; null means the device did not report it, never 0; plus `cpu_state` "measured"|"settling"|"unavailable" with `cpu_pct` only when measured and `cpu_reason` otherwise — busy over total between two `/proc/stat` readings read inside the poll's batch, settling for the first reading after a start, restart, counter reset or gap, unavailable when the read is refused, missing or unreadable, all three absent when the poll did not read CPU; history is the `sys_cpu_pct` kind; plus `temp_state` "measured"|"waiting"|"unavailable" with `temp_c` (°C) and `temp_sensor` (the zone's `type`) only when measured and `temp_reason` otherwise — the hottest valid zone of `/sys/devices/virtual/thermal/thermal_zoneN/temp` (millidegrees, kept only within −40 to 150 °C), every listed zone 0 to 99 read, listed every few polls and read inside the poll's batch, waiting on the poll that first lists the zones, unavailable for no `/sys/devices/virtual/thermal`, no zone, a zone numbered 100 or above (not covered by the grant, so no partial maximum), a refused read (held, not asked again every poll; a device whose stored probe found the grant missing is not asked at all until access is refreshed) or no valid value, all four absent when the poll did not read temperature; a failed poll or a pause withdraws a measured temperature to unavailable; history is the `sys_temp_c` kind) or null before the first poll since controller start. `clients` and `radio_clients` are live evidence, not last-known values: a failed poll or a pause withdraws both to null until the next successful full poll, while uptime, load and memory stay as last reported. `clients` counts distinct stations hostapd flags as associated (a client mid-roam that two BSSes list is one); a station listed without the flag, or a discovery read that has not answered since it last failed, leaves the total null. `radio_clients` is `[{radio_key, band?, clients}]` under the stable UCI radio key, all or nothing (null when any BSS could not be counted or tied to a radio, or one station is listed on two radios; `[]` with no BSS); its history is the `radio_clients` telemetry kind
+GET    /api/v1/devices/trends              ← 24 h, 5 min buckets, one series per adopted device (WAN rx for a proven gateway, the `device_clients` total for an AP — recorded only from polls where every BSS was counted, so a BSS that did not answer is a gap, never a smaller total; per-BSS `ap_clients` are never summed — else kind:null + reason); an AP also carries `radios: [{radio_key, values, as_of}]`, one `radio_clients` line per stable UCI radio key on the same buckets (never merged or relabelled by band); null values are gaps. The dashboard's access point `clients` metric reads the same `device_clients` series
 GET    /api/v1/devices/:id
+GET    /api/v1/devices/:id/ports           ← viewer; reads no router: the held port reads (DSA from `luci-rpc getNetworkDevices` with `network.device status` carrier when strictly newer; swconfig from `swconfig dev <switch> show` and board.json roles, every 5 min in the poll batch). `state` ok|partial|unreadable|stale|waiting|paused|access_needed|unknown|no_switch|no_switch_function; each port `link` up|down|disabled|unknown with `link_reason`, and `fresh_for_seconds` for a known link; `speed_mbps` and `duplex` full|half from the reading behind an `up` link only (LuCI's sysfs `link.speed`/`link.duplex`, netifd's `"%d%c"` `speed`, whose `F` covers full and unknown and so gives no duplex, or the swconfig link line, which names only 10/100/1000), else null, with `speed_reason` for an up port lacking either; `device_mac` binds an order edit. Per-port series (Phase 28b), keyed by the port's `key`, listed by `/devices/:id/series` and read through `/stats/{kind}` (which takes `resolution=1h` to ask for hourly points over a range that would otherwise get 5-minute ones; the ports view does for 7 and 30 days): `port_carrier` (1 link, 0 none), `port_speed_mbps` (only beside link), `port_rx_errors`/`port_tx_errors` (DSA only: the increase since the port's previous reading, nothing after a reset or reboot or across more than two port-read intervals (10 min), and a LuCI 0 is a failed read that neither records nor sets a baseline; netifd's counter is preferred in a poll carrying both; a port that leaves the answered list, or a re-probe, drops its baselines; resolution=1h answers only hours ending by `to`)
+GET    /api/v1/devices/:id/wireguard       ← viewer; reads no router: the last polled WireGuard read (Phase 33). `state` peers|no_peers|absent|unavailable|not_read with `reason`, `read_at`, `fresh_for_s` (life the read has left), `rule_active`; per interface its peers: `public_key` (no other key material is read or stored), `handshake_state` observed|never, `last_handshake` and `handshake_age_s` on the router's clock, `rx_bytes`/`tx_bytes` (null when not read, never 0), `series_key`, the owner's `stale_after_min` with `setting_revision`, and `judgement` off|within|past|never|unknown with `judgement_reason`. History is the `wg_peer_rx_bps`/`wg_peer_tx_bps` kinds keyed by `series_key`
+PUT    /api/v1/devices/:id/wireguard/peer-setting ← owner; {interface, public_key, stale_after_min|null, revision, device}; controller-side only, audited as `device.wireguard_peer.update` with `router_changed: false`; 409 on a stale revision or a replaced device
+PUT    /api/v1/devices/:id/ports/order     ← admin; {order, revision, device}; controller-side only, audited as `device.port_order.update` with `router_changed: false`; 409 on a stale revision or a replaced device; an empty order returns to name order
 POST   /api/v1/devices/inspect             ← authenticated ubus-only evidence; no writes
 POST   /api/v1/devices/adopt               ← explicit functions[]; legacy role accepted
 POST   /api/v1/devices/:id/unadopt
 POST   /api/v1/devices/:id/refresh-acl      ← operator SSH credential is one-request-only
 GET    /api/v1/devices/:id/capabilities/lldp ← durable install/configuration state
 POST   /api/v1/devices/:id/capabilities/lldp ← plan, diagnose, install, configure or remove under action-specific acknowledgements
-GET    /api/v1/clients                     ?connection=&network=&ap=
+GET    /api/v1/clients                     ?presence=&connection=&band=2g|5g|6g|unknown&scope=&type=<kind>|unknown&mac=  ← each wireless row may carry `band`: the one BSS reporting it in the current poll, joined interface → radio inventory; when an online client has none, `band_unknown` says why (`no_live_association`, `incomplete_read`, `ambiguous`, `unjoined`, `expired`); facets include `band`. Every row carries `inferred_type` (`internal/clienttype`), computed on read from the stored name and MAC: `kind` (`phone`, `tablet`, `computer`, `tv`, `speaker`, `printer`, `camera`, `console`, `smart_home` or `unknown`), `evidence` (`hostname_rule`, `oui_vendor`, `none`), the matched `rule` or the `oui`/`vendor`/`vendor_note`, and for unknown an `unknown_reason` (`locally_administered`, `no_match`, `unreadable_mac`, `conflict` with `rule_kind`/`vendor_kind`); `type` filters on it before paging and facets include `type`; any other `type` value is a 400. `mac` scopes rows, facets and total to that one client (any other value than a 48-bit MAC is a 400)
 GET    /api/v1/clients/:mac/observability  ?from=<ms>&to=<ms>
+GET    /api/v1/clients/signal              ← viewer; reads no router. Signal matrix and sticky-client inference (Phase 31): `access_points` (adopted wireless devices; `live_read` false when the last association read was missing or incomplete); per client `cells` only for APs that reported it (hostapd get_clients: `live`/`live_dbm` from the last poll, `last_dbm`/`last_at`/`buckets` from 24 h of stored `sta_rssi` five-minute rollups). A missing cell is unknown, never weak. `sources` says hostapd is used and usteer is not (its granted local_info/remote_info dumps carry no clients). `sticky` always has `inferred: true`, a `state` (`sticky`, `weak_no_alternative`, `weak_short`, `not_weak`, `no_recent_reading`, `off`, `not_associated`, `ambiguous`, `incomplete_read`, `no_neighbour_list`, `bss_not_listed`), a `reason`, and every `input`: AP and BSS, threshold and dwell, the unbroken run of below-threshold buckets ending at the latest (cut by a stored stay on another AP; a bucket stored later than the clock withholds the verdict), and the candidates from the last 802.11k cycle's computed neighbour list for that BSS. A candidate is `counted` only if its AP is not paused, answered within its offline window, its latest poll succeeded and read the BSS inventory (`Fleet.BroadcastingNow`), it broadcasts that BSSID alone, on the client's SSID and band; otherwise `not_counted_why` says which. A paused, silent or failed AP also contributes no associations. Each counted candidate carries the client's stored reading on that AP when there is one (`ruled_out` when that reading is also below the threshold)
+PUT    /api/v1/clients/sticky-threshold    ← owner; {rssi_dbm: -95..-50 | null (off), dwell_min: 5..240 step 5, revision}; controller-side only (schema 41), audited as `clients.sticky_threshold.update` with `router_changed: false`; 409 on a stale revision
+GET    /api/v1/reports/routers             ?from=<s>&to=<s>  ← per adopted router over complete intervals up to the controller's clock: availability (mean answered share of the five-minute windows the controller polled it in, at either resolution, with the raw poll tally beside it), poll round trip, memory and per-interface traffic (every interface with history retained from before the period's end), each with observed/expected intervals and their length; `history_start` = earliest poll outcome window still stored (`store.PollHistoryStart`). Unpolled windows lower coverage, never availability
+GET    /api/v1/reports/clients             ?from=<s>&to=<s>  ← availability per client from the retained association history (schema 32): `present_ms`/`absent_ms`/`observed_ms`/`expected_ms` and `value` = present / observed (null when nothing was observed). Present from a connect or roam while that access point's log was read without a break (`association_coverage`); absent after a disconnect only while every read router's log was unbroken; a roam is never time away; anything else is a gap. A client with no retained association line is `state: "unknown"`, never absent. `history_start_ms`, `pruned_through_ms` and `truncated` (retention reaches into the period) as in Reports; at most 2,000 clients, `clients_truncated` past that
+GET    /api/v1/reports/roams               ?from=<s>&to=<s>&client=<mac>&device=<id>&limit=1..1000  ← newest `limit` (200) roams, `total` matching, and every access-point `pairs` count among them, with the same retention marks
 GET    /api/v1/site                        ← desired state + effective zones[]
 POST   /api/v1/site/networks[/{id}]        ← desired state only
 POST   /api/v1/site/zones/{name}           ← {"forward_to":[...]}; desired state only
@@ -1245,14 +1373,23 @@ POST   /api/v1/site/apply                  ← bound, preflighted batched apply
 GET    /api/v1/site/apply/:operation_id    ← durable parent/per-device status/result
 GET    /api/v1/events                      ← keyset REST pages + General/Audit coverage
 GET    /api/v1/events/:id                  ← exact durable detail
-GET    /api/v1/topology[?at=<ms>]          ← current or historical instant
+GET    /api/v1/topology[?at=<ms>]          ← current or historical instant; on the current map a link whose parent is a DSA switch port the ports view lists carries `parent_port_speed` {mbps, duplex, reason, fresh_for_seconds}, from the held port reads only (no router call); the current map also carries `tunnels` (one per WireGuard peer of a router whose read is current: `id`, `child_id` (an adopted router's device node, resolved only when that router's own public key, from its `wg show all public-key` read (Phase 41), is the peer's key; or `tunnel:…` for an unresolved leaf), `child_name`, `parent_id`, `parent_port` (the WireGuard interface), `medium` tunnel, `confidence` inferred|ambiguous, `resolved`, `reason`, `evidence`, `ambiguities`) and `wireguard` (each adopted router's WireGuard `state`, `reason`, `routes_reason`, `keys_reason` (why its own keys were not read, Phase 41), `read_at`), from the held reads only; never on `?at=` or history
 GET    /api/v1/topology/history            ?from=<ms>&to=<ms>
+GET    /api/v1/topology/layout             ?mode=current|history ← the one shared arrangement per site
+PUT    /api/v1/topology/layout             ← {mode,revision,positions}; 409 + current layout if revised since
+POST   /api/v1/topology/pins               ← operator-stated parent/port; audited; drawing only
+DELETE /api/v1/topology/pins/{id}          ?pinned_at=<created_at ms, as read> ← audited; 409 if re-pinned since; routers' placement drawn again
+GET    /api/v1/topology/rack               ← viewer; reads no router: the site's one rack as entered (Phase 39): `revision` (0: never saved), `rack` null or {`name`, `height_u`, `slots`: [{`node_id` device:<mac>, `label`, `position_u` (lowest U, U1 at the bottom), `height_u`}]}, `updated_at` ms, `updated_by`. `?proposals=1` (Phases 40 and 41, D40; any other value, a repeat or a malformed query 400; 503 `topology_busy` while a topology read holds the lock) adds `proposals`: {`at` ms, `valid_until` ms (when the oldest reading behind it stops being current; `at` only when no cable was checked), `moves` [{`id`, `edge_id`, `child_id`, `parent_id`, `parent_device_id`, `from_port`, `to_port`, `reasons`, `vlans` (the configured membership both ports share: configured, not observed), `port_read_at` s, `to_port_read_at` s}], `left_out` [{`edge_id`, `child_id`, `parent_id`, `port`, `reasons`, `why` vlans_unknown/usage_unknown/vlans_differ/needs_setting/no_free_port, `detail`}], `not_considered` [{`edge_id`, `child_id`, `parent_id`, `port`, `confidence`, `why` inferred/ambiguous/pinned/not_wired/no_port/shared_port/not_recent/lldp_unconfirmed/ports_unread}], `checked`, `checked_edges` (ids of the judged cables), `incomplete` [{`edge_id`, `child_id`, `parent_id`, `port`, `missing` duplex/speed/expected speed/port rules}]}: worked out on that request from measured links between racked devices confirmed by the parent's latest LLDP read on that port, pins, held port reads, netifd's held `network.device status` (VLAN membership as configured), the held forwarding-table run and sightings, and 24 hours of stored links. A move is proposed only to a port of the same bridge, one that filters no VLAN, that reads as free (no forwarding-table sighting in an unbroken 24-hour run of complete cycles, so none in the first day after a start or a broken cycle; no LLDP neighbour, no link or carrier in 24 hours, switched on with no carrier) and is not already another move's destination. Nothing stored, audited or sent to a router
+PUT    /api/v1/topology/rack               ← operator; {revision,name,height_u,slots:[{node_id,position_u,height_u}]}; no label is accepted (it is the device's name); 400 `rack_invalid` for an overlap, a slot past the top or below U1, a device twice, a bad name or height; 400 `rack_device_not_adopted` for a new slot whose device is not adopted (a stored slot whose device was removed may stay); 409 `rack_changed` + current rack if revised since; audited `topology_rack.save` with the rack before and after; no router call
+DELETE /api/v1/topology/rack               ?revision=<as read> ← operator; removes the rack (the row stays, so revisions never repeat); 409 as above; audited `topology_rack.remove`
 GET    /api/v1/radios                      ← last-known state + freshness/gaps
+GET    /api/v1/wifi-quality                ?device_id=<id> ← ap-wifi-v1 per AP and radio, with components and coverage
 POST   /api/v1/devices/:id/radios/:radio/scan
 GET    /api/v1/speedtests                  ← descriptor, bounded history and active job
 POST   /api/v1/speedtests                  ← acknowledgement + current descriptor plan_id; start
 GET    /api/v1/speedtests/:id              ← durable status/result
 POST   /api/v1/speedtests/:id/cancel       ← request cancellation
+PUT    /api/v1/speedtests/provider         ← Owner + recent reauth; Cloudflare or the Owner's LibreSpeed server; audited
 POST   /api/v1/session/reauth               ← five-minute owner step-up; per-session throttle
 GET    /api/v1/account                      ← current account and role
 GET    /api/v1/account/sessions             ← own in-memory sessions
@@ -1266,6 +1403,12 @@ POST   /api/v1/accounts/:id/password        ← owner-only password reset
 GET    /api/v1/accounts/:id/sessions        ← owner-only target sessions
 DELETE /api/v1/accounts/:id/sessions/:session_id ← owner-only target-session revoke
 DELETE /api/v1/accounts/:id/sessions        ← owner-only revoke all target sessions
+GET    /api/v1/tokens                       ← owner-only token list; never returns a secret
+POST   /api/v1/tokens                       ← owner-only create; recent reauth; secret returned once
+DELETE /api/v1/tokens/:id                   ← owner-only revoke; recent reauth; cancels in-flight requests
+GET    /api/v1/mcp                          ← owner-only assistant access setting and its disclosure
+PUT    /api/v1/mcp                          ← owner-only on/off; recent reauth; audited
+POST   /mcp                                 ← read-only MCP endpoint; unserved while off; assistant tokens only
 GET    /api/v1/diagnostics                  ← stored-only disclosure + bounded jobs
 POST   /api/v1/diagnostics                  ← start one stored-evidence ZIP job
 GET    /api/v1/diagnostics/:id              ← job status
@@ -1293,12 +1436,142 @@ and upload endpoints from the controller host, with a 10 MiB download, 5 MiB
 upload, five idle-latency probes, one active job and a 30-second hard bound.
 The GET descriptor includes a deterministic `plan_id`; Start requires both
 `acknowledge_data_use:true` and that exact current ID, and rejects a changed
-plan with 409 before creating a job. Terminal history retains the three newest
-attempts separately from the active job. It rejects redirects and has no
-Fleet/router dependency. Loaded latency/jitter remain null because the
-single-stream method does not probe them under load.
+plan with 409 before creating a job. Terminal history retains the 500 newest
+attempts (schema 30, D21; three before) separately from the active job. Schema
+30 adds the single-row `internet_plan` (contracted download/upload Mbit/s,
+audited as `internet_plan.update`, Admin write) and `speed_test_contracts`,
+which copies the plan in force onto each job when it is created and is pruned
+with it, so a later plan change never rewrites an old comparison, and
+`speed_test_attempts`, which numbers attempts in creation order and keeps each
+one's measured finish: history, pruning and the below-plan alert order attempts
+by it, never by `created_at`, so a clock step or two tests in one second cannot
+reorder them. `speed_tests.finished_at` may not precede `created_at`, so a clock
+stepped back during a test lifts it; the measured finish is what the UI shows
+and what the alert ages the result from. Open and restore fail closed unless
+every test has exactly one attempt row with a unique sequence. An operator's
+cancellation, once stored, wins over a runner that finishes meanwhile: the
+attempt ends failed as cancelled and is never a completed result. The
+below-plan alert reads the latest completed attempt in one query (a failed,
+cancelled or running attempt after it is skipped, not taken as its
+replacement), compares it as a whole percentage of the plan it ran under
+(`speedtest.PlanPercent`, bounded at 1,000 %), and every write that
+evidence depends on (a test created or finished, a plan saved) runs under the
+alert manager's `Exclusive`, so it never commits between a tick's read and the
+transition it saves. The persisted queue entry of each firing notice records
+the test ID, sequence, plan revision and freshness deadline it rests on (the
+webhook body itself carries only the notification); the notice is re-checked
+against the evidence immediately before every attempt, the clock is read again
+after the claim is saved, and the request's timeout runs from that exact
+reading to the result's first stale millisecond; an in-flight send is withdrawn when such a
+write or a rule change commits. A response is reconciled only against the
+queue entry still holding that attempt's claim token, and a notice once claimed
+is never changed (a newer confirming test queues a new one); a notice never
+claimed, and its open incident, take the share verified at the send. Webhook
+I/O runs outside the alert lock, so rule, plan and delivery writes never wait on a
+network call. It rejects redirects and has no Fleet/router dependency. Loaded
+latency/jitter
+remain null because the single-stream method does not probe them under load.
 No public-provider speed test has run; current evidence is source and local-test
 coverage only.
+
+Schema 31 rebuilds `controller_alert_state` with its bound raised from 2 MiB to
+2 MiB plus 64 KiB, keeping its one row. Alert rules, incidents and queued
+notices gained a category and an urgency (Phase 6); state stored before then is
+given its condition's class on load and restore, which adds at most 43 bytes a
+record, so any state the old bound admitted still saves. Nothing is pruned to
+fit: a state over the bound fails to save, as it did before. Ordinary saves stop
+8 KiB short of the table bound; that reserve is for the rewrite a portable
+restore makes (delivery paused, queue cancelled, every rule back to awaiting
+evidence with a longer reason), so a state the controller saved always fits once
+restored. Restore preview applies the same rewrite and refuses a backup whose
+rewritten state would not fit, so preview never accepts what preparation then
+rejects.
+
+Phase 7 adds up to four ntfy or Telegram channels beside the webhook, in the
+same `controller_alert_state` row (no schema change). Each channel and the
+webhook is its own outbox: its own queue (50 for a channel, 100 for the
+webhook), claim, cooldown clock and below-plan marker, drained side by side
+each tick, so a dead or slow one delays only itself. A channel's server URL,
+topic, tokens and chat ID are sealed by the controller keyring under a context
+bound to its ID and kind; the API returns only the host and an opaque revision
+that changes with the destination. The webhook's event IDs, its three attempts
+five minutes apart, its 30-minute expiry, and its reconciliation under the
+tick's context are unchanged; a channel's outcome is recorded under its own
+bounded context, and a channel send withdrawn by a write that then fails keeps
+its lease. Both kinds use the webhook's pinned, no-proxy, no-redirect
+transport and public-destination check; ntfy also refuses the IPv4-compatible
+and -translated IPv6 forms, site-local, 6bone, 3fff::/20, the 6to4 relay range
+and the AWS IPv6 metadata address. Owner decision D24: an Owner setting, off by
+default, step-up confirmed and audited both ways, opens RFC 1918, fc00::/7 and
+`.local` names to ntfy alone; it is checked again at the dispatch gate between
+resolution and connection, and turning it off withdraws a private send in
+flight. Near the save limit, channel notices (from the longest channel queue
+first), then channel outcomes, then channel errors are shed so each outbox
+keeps room for its claims; a new or changed channel is refused when that room
+is not free. Portable restore turns every channel off, cancels its queue and
+blocks private ntfy servers again.
+
+Phase 8 adds Web Push (RFC 8030) in the same row. Each browser's subscription
+is a channel of kind `webpush`, at most eight beside the four other channels,
+with its own outbox, so a dead push endpoint delays only itself. The endpoint
+and keys are sealed like any channel destination; the API returns only the
+push service's host and `endpoint_id`, the first 16 hex digits of the
+endpoint's SHA-256, so a browser can find its own card. Encryption (RFC 8291,
+aes128gcm, padded to one 1024-byte record) and the VAPID signature (RFC 8292)
+come from `github.com/SherClockHolmes/webpush-go` (owner decision D25), whose
+one request is sent through the webhook's pinned, no-redirect client, only to
+the endpoint's host and only to addresses ntfy's stricter public rule admits
+(no site-local, reserved or zoned IPv6). The VAPID audience is the endpoint's
+HTTPS origin, an explicit `:443` dropped. The VAPID key pair is created on
+first use, only while every outbox's claim reserve stays free; the private key
+is sealed under a context naming the public key and checked against it on
+load. The payload is `{v, title, body, incident, at}`: urgency and condition,
+device name, incident number and the time the notice was queued; the
+`Urgency` header (high, normal, low) is the one plain-text signal of urgency.
+A 404 or 410 removes the subscription and its queue instead of retrying, also
+after a test whose caller has gone, and the newest four removals are kept for
+the Delivery tab. When notices must be shed for space, a queue whose oldest
+notice has already failed goes before an equally long healthy one. A portable
+restore removes every push subscription. The service worker shows a push as a
+notification timed at `at`, and on a click focuses a window already at
+`/alerts?incident=N` or opens a new one, never navigating an open window; the
+handler stores and fetches nothing (the browser may load the app icon). Turning
+push on always makes a fresh browser subscription, and the browser ends only
+the subscription the controller deleted. The demo build replaces
+`src/lib/push.ts` and never registers the worker.
+
+Schema 32 adds the association history of Phase 13 (owner decision D21):
+`association_events` keeps hostapd connect, disconnect and roam transitions
+(router log time, client, access point and interface, the access point left
+and whether hostapd logged 802.11r) for 30 days and at most 200,000 rows,
+pruned oldest router time first, apart from the 24-hour router-log rows they
+are copied from and in the same transaction as those rows, so a replayed page
+adds nothing twice. `association_readers` holds each router log the controller
+has read: its device, the controller time of its first read, whether it has
+ever carried a Wi-Fi association line, and when its device was removed, so a
+removed router keeps the part it played in past periods and a device later
+given the same ID starts a new reader. `association_coverage` holds, per
+reader, the stretches of controller time over which its log was read without
+a break: a page that joins the last one extends the newest span (a page
+delivered again, recognised by the committed cursor, too), a ring gap,
+producer restart or clock step starts a new one, and an empty ring extends
+nothing. Retention keeps each current reader's newest span however old, so a
+later page never joins two spans across a gap. `association_retention` records
+the newest router time retention deleted a row from, so a report reaching back
+to it is marked truncated and treats the time up to it as a gap, and the
+newest controller time such a row was read, which the alert uses. Each
+event names its log through its span's reader, and a roam the log it left
+(`from_reader_id`), so reports never depend on device IDs. A connect or
+disconnect from one access point stamped before the client's newer lines from
+another, on a page read later, is stored as logged rather than dropped, and the
+report reads all lines in time order; rows logged before a clock step on their
+page carry no span and place nothing. The `roam_rate` alert counts the roams to
+or from one access point whose page was read in the last hour every Wi-Fi
+router's log was read, and is unknown unless that hour lies inside each such
+router's newest span, after the controller-time retention mark, with no Wi-Fi
+router removed inside it, on a device that has logged a station line. After a
+controller restart the correlator is rebuilt by replaying each client's newest
+stored transitions in stored order, leaving out rows with no span.
 
 Schema 19 implements account storage, atomic audited mutations, role-bearing
 sessions, exhaustive route/live authorization, My Account and owner account/
@@ -1315,11 +1588,115 @@ trust boundaries are not optional:
   channel. Only health, setup/bootstrap and login are intentionally anonymous;
   `owner`, `admin`, `operator` and `viewer` are distinct, and the last enabled
   owner is not removable;
+- API tokens (schema 27) are a second way in. `Authorization: Bearer` skips
+  the cookie and CSRF path but still runs every route's role check, at the
+  lower of the token's ceiling (viewer, operator or admin, never owner) and the
+  owning account's current role. Step-up routes and the routes acting on the
+  browser session refuse tokens outright. Tokens are created and accepted only
+  over TLS or direct loopback. The controller stores only a SHA-256 digest and
+  looks it up on every request; revocation, expiry and account changes take
+  effect on the next request and cancel running ones, and a site write, fleet
+  apply or neighbour push rechecks its token before its first router write;
+- assistant access (schema 34, D29) is a read-only MCP endpoint on `POST /mcp`,
+  off by default; while off (or when the setting cannot be read) it is answered
+  by the web app's handler before any credential is read, exactly as an
+  unserved address. It accepts only assistant tokens (an API token marked in
+  `mcp_tokens`, ceiling viewer), which the REST API refuses in turn; a token
+  with a higher ceiling is refused even if marked. Five tools read through the
+  same store calls as the Dashboard, Devices, Alerts and speed-test handlers
+  and omit every MAC, address, client identity, pending device and speed-test
+  error text; a stored name that is a MAC or an address is replaced by the
+  device number, and only an open incident names its device, while the number
+  still names the adopted device its rule was saved for; internet rules (WAN
+  latency and loss included) carry no device number. At most 16 requests are
+  past the setting check at once. Each call's record is written as soon as
+  `serveTokenRequest` identifies the token, before the revocation and
+  first-use checks (refused unless exactly one row is written), and completed
+  with the status and length actually sent, or marked undelivered if the flush
+  failed. Once access was seen on, every answer, refusals included, goes
+  through `mcpGate`, which reads the setting again under `mcpFence` before the
+  first byte and holds it until the answer is flushed; answers with data are
+  also decided and flushed under `tokenFence`, and expiry is checked again
+  after the tool runs, so nothing is answered once access is off or the token
+  is revoked or expired. Turning access on rechecks the owner's confirmation
+  window and password hash inside the setting transaction. Token lifecycle
+  and setting writes and their audit rows must each change exactly the rows
+  expected. Calls are rate limited per token, at most four run at once, a
+  request has a 10 s read deadline from admission, requests are capped at
+  64 KiB and every answer at 128 KiB, written within 10 s (an answer with data
+  also within the token's remaining life).
+  While the server shuts down, `/mcp` with access off still answers as an
+  unserved address. It is standard library only and makes no router call;
+- MQTT publishing (schema 35, D31, `internal/mqttpub`) is off by default and
+  publish only: it subscribes to nothing and closes a connection on which the
+  broker sends any PUBLISH, unread and unacknowledged. It holds no router
+  reference; device state comes from a paged store read without identity,
+  credential or pin columns, and the internet state from stored telemetry.
+  Payloads carry numbers and fixed labels only: no client, router name, MAC,
+  address or rule name, and firmware only as a validated OpenWrt version. The
+  poll sink and alert manager only mark or queue (bounded: 4,096 devices, 256
+  alerts, 30 minutes) under a mutex no network call holds. Every committed
+  change to the setting calls `Revoke` before it is answered, which moves the
+  generation and aborts every connection, session and test, opened under the
+  old one; `CloseAdmission` calls `Close`, which does the same for shutdown.
+  Retained device topics are recorded in `retained_json` so a router removed
+  while the broker was away is still cleared. Portable restore pauses it and
+  makes a new client identifier; `-revoke-all-api-tokens` pauses it offline.
+  Home Assistant discovery (schema 36, Phase 20, `internal/mqttpub/discovery.go`)
+  is a second switch, off by default: retained device discovery messages under
+  `<prefix>/device/oonfeewrt_<node>_{controller,router_<id>_<token>}/config`,
+  keyed by a random per-controller node, the device ID and a random token made
+  per adoption (`devices.discovery_token`, so a replacement under a reused
+  number gets new entities), never a name, describing only
+  the topics above. They are sent on every connection and after adoption, and
+  cleared with empty retained messages after un-adoption, a prefix change or
+  discovery turned off; `discovery_retained_json` records what is retained so
+  the clears survive a restart. Portable restore turns discovery off and
+  empties the node.
+  It has been checked only against an in-process MQTT 3.1.1 fake broker;
+- AdGuard Home history (schema 37, D32, `internal/integrations/adguard_history.go`)
+  is an Owner switch, off by default, with one audit row per on, off and interval
+  change. While on, a poller with no Fleet reference reads
+  `GET /control/stats/config` and `GET /control/stats?recent=` (at most 24 h)
+  on the Owner's interval, decodes only `time_units`, `dns_queries` and
+  `blocked_filtering`, places the per-hour series with the answer's `Date`
+  header, drops the hour in progress and stores completed hours in
+  `adguard_history` (first reading kept, 90-day retention). Top lists are never
+  decoded. Removing the connection, a portable restore or `-revoke-all-api-tokens`
+  turns it off, and turning it off answers only once a poll in progress has
+  stopped. Connection saves and removals and schedule changes share one
+  revision, so a stale form changes nothing and an in-flight poll stores
+  nothing; hours carry the connection's opaque source id, and another origin
+  clears them with the last poll's status. Checked only against a fake AdGuard Home built from the OpenAPI file;
 - controller speed tests are explicitly started, bounded and cancellable and
   make no router management/API/SSH call or write/install. Their traffic follows
   the controller host's normal route and may saturate its gateway/
   WAN. Gateway execution will be a separate optional official-feed capability
-  with its own package-index, plan, install, run and rollback acknowledgements;
+  with its own package-index, plan, install, run and rollback acknowledgements.
+  The provider (schema 38, D33, `internal/speedtest/provider.go`) is an Owner
+  setting with one audit row (`speedtest.provider.update`, previous and new
+  choice) per change; no row means Cloudflare. The other choice is a LibreSpeed
+  server the Owner runs, at a normalised http(s) base address with no
+  credentials, query, fragment, dot segments or escapes, re-checked on every
+  read; a setting that fails the check is never shown and its address never
+  audited (`previous_setting_invalid`). The runner dials through
+  `internal/netguard` (shared with AdGuard Home and MQTT): loopback,
+  link-local, cloud-metadata, shared and documentation addresses are refused,
+  a name is resolved once and an already checked address dialled, and no
+  proxy is used. It calls `backend/garbage.php` and `backend/empty.php` under
+  the base with the same byte, latency and time bounds, never following
+  redirects. The setting and the descriptor are read under the lock a change
+  is written under, and `plan_id` is built from the saved provider, so a Run
+  pressed under the old disclosure is refused; the change runs under the
+  speed-test service's Exclusive, and an active test keeps its provider. Each
+  job stores its provider and endpoint (for LibreSpeed the full base address);
+  the UI never combines or charts two sources as one series, and only a
+  Cloudflare result recorded against `https://speed.cloudflare.com` is
+  compared with the internet plan or used by the below-plan alert
+  (`speedtest.ComparesWithPlan`, `LatestComparableSpeedTest`). Public LibreSpeed servers, Ookla and M-Lab NDT7
+  are not offered (no published third-party terms, a separate client, and a
+  WebSocket protocol with publication terms, respectively). Checked only
+  against a local fake LibreSpeed backend;
 - diagnostics uses stored evidence only and makes zero router management/API/SSH
   calls or router changes. No live refresh exists; any future refresh must be a
   separately selected, named read-only operation and must not install, restart,

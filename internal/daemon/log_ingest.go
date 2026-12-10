@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -19,8 +18,8 @@ const (
 
 type logIngestStore interface {
 	LoadIngestCursor(context.Context, int64, string) (store.IngestCursor, error)
-	AppendEventsAndCursor(context.Context, []store.Event, store.IngestCursor) (int, error)
-	LatestClientAssociationEvents(context.Context) ([]store.Event, error)
+	AppendLogPage(context.Context, store.LogPage) (int, error)
+	AssociationSeed(context.Context) ([]store.AssociationEvent, error)
 }
 
 // logIngestor serialises pages because roaming is correlated across devices.
@@ -68,6 +67,14 @@ func (l *logIngestor) record(ctx context.Context, deviceID int64, ingestedAt tim
 	if deviceID <= 0 || epoch.BootID == "" || epoch.PID <= 0 {
 		return errors.New("log ingest: device and producer epoch are required")
 	}
+	// Like undecodable log.read rows, an unusable timestamp rejects the page.
+	// Keeping the cursor unchanged leaves any lost interval unproven.
+	latest := uint64(ingestedAt.Add(24 * time.Hour).UnixMilli())
+	for i, row := range rows {
+		if row.TimeMS > latest {
+			return fmt.Errorf("log ingest: row %d timestamp is more than one day ahead of the controller", i)
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if err := l.restore(ctx); err != nil {
@@ -100,7 +107,10 @@ func (l *logIngestor) record(ctx context.Context, deviceID int64, ingestedAt tim
 			BootID: nextCursor.SourceBoot(), Cursor: emptyLogCursorPosition,
 			UpdatedAt: ingestedAt.UnixMilli(), ContinuityGapAt: gapAt,
 		}
-		if _, err := l.store.AppendEventsAndCursor(ctx, nil, next); err != nil {
+		// An empty ring proves nothing about the time since the last read, so
+		// it extends no log coverage; a router first read empty still joins
+		// the routers whose silence a disconnect needs.
+		if _, err := l.store.AppendLogPage(ctx, store.LogPage{Cursor: next, Coverage: store.CoverageJoin}); err != nil {
 			return fmt.Errorf("log ingest: persist empty observation: %w", err)
 		}
 		if discontinuous {
@@ -122,24 +132,52 @@ func (l *logIngestor) record(ctx context.Context, deviceID int64, ingestedAt tim
 			BootID: cursor.SourceBoot(), Cursor: cursor.Position(),
 			UpdatedAt: ingestedAt.UnixMilli(), ContinuityGapAt: gapAt,
 		}
-		if _, err := l.store.AppendEventsAndCursor(ctx, nil, next); err != nil {
+		// The same newest row again proves the log ran on without a gap.
+		coverage := store.CoverageNone
+		if cursor.Valid && advance.Cursor.Valid {
+			coverage = store.CoverageExtend
+		}
+		if _, err := l.store.AppendLogPage(ctx, store.LogPage{Cursor: next, Coverage: coverage}); err != nil {
 			return fmt.Errorf("log ingest: persist observed overlap: %w", err)
 		}
 		l.loaded[deviceID] = true
 		return nil
 	}
-	if advance.Gap || advance.Reset {
+	breaks := advance.Gap || advance.Reset || advance.ClockRegressed
+	if breaks {
 		gapAt = ingestedAt.UnixMilli()
 	}
 
-	correlator := l.associations.Clone()
-	if advance.Reset || advance.Gap || advance.ClockRegressed {
-		correlator = observability.NewAssociationCorrelator()
+	// Correlation starts over where ordering stops being trustworthy: at the
+	// page's first row after a ring gap, a producer restart or a step back
+	// from the last row read, and at every row where the router's clock
+	// steps back within the page. Rows before the last step inside the page
+	// are kept out of the coverage span the page starts: nothing places them
+	// in it.
+	entries := advance.Entries
+	stepsBack := func(i int) bool { return i > 0 && entries[i].TimeMS < entries[i-1].TimeMS }
+	lastStep := 0
+	for i := range entries {
+		if stepsBack(i) {
+			lastStep = i
+		}
 	}
-	events := make([]store.Event, 0, len(advance.Entries))
-	for i, row := range advance.Entries {
-		event := logStoreEvent(deviceID, ingestedAt.UnixMilli(), advance.Cursor.SourceBoot(), row, correlator)
-		if i == 0 && (advance.Gap || advance.Reset || advance.ClockRegressed) {
+	pageBreak := advance.Gap || advance.Reset || (cursor.Valid && len(entries) > 0 && entries[0].TimeMS < cursor.LastTimeMS)
+	correlator := l.associations.Clone()
+	events := make([]store.Event, 0, len(entries))
+	var associations []store.AssociationRecord
+	station := false
+	// The last late line kept per client on this page: hostapd logs each
+	// association and departure twice, and a late repeat adds nothing.
+	lastLate := map[string]store.AssociationRecord{}
+	for i, row := range entries {
+		reset := (pageBreak && i == 0) || stepsBack(i)
+		if reset {
+			correlator = observability.NewAssociationCorrelator()
+		}
+		event, association := logStoreEvent(deviceID, ingestedAt.UnixMilli(), advance.Cursor.SourceBoot(), row, correlator)
+		station = station || event.Category == "client"
+		if reset {
 			detail, _ := event.Detail.(map[string]any)
 			detail["ingest_gap"] = advance.Gap
 			detail["producer_reset"] = advance.Reset
@@ -148,7 +186,29 @@ func (l *logIngestor) record(ctx context.Context, deviceID int64, ingestedAt tim
 			detail["continuity_reason"] = advance.Reason
 			event.Detail = detail
 		}
+		if association != nil {
+			mac := association.ClientMAC
+			if previous, ok := lastLate[mac]; ok && association.Late && previous.Action == association.Action &&
+				previous.Iface == association.Iface {
+				association = nil
+			} else if association.Late {
+				lastLate[mac] = *association
+			} else {
+				delete(lastLate, mac)
+			}
+		}
+		if association != nil {
+			association.Event = len(events)
+			association.Uncovered = i < lastStep
+			associations = append(associations, *association)
+		}
 		events = append(events, event)
+	}
+	// A page whose correlation had to start over begins a new coverage span:
+	// whatever happened between the last span and this page is a gap.
+	coverage := store.CoverageExtend
+	if breaks {
+		coverage = store.CoverageRestart
 	}
 
 	next := store.IngestCursor{
@@ -159,7 +219,9 @@ func (l *logIngestor) record(ctx context.Context, deviceID int64, ingestedAt tim
 		UpdatedAt:       ingestedAt.UnixMilli(),
 		ContinuityGapAt: gapAt,
 	}
-	if _, err := l.store.AppendEventsAndCursor(ctx, events, next); err != nil {
+	if _, err := l.store.AppendLogPage(ctx, store.LogPage{
+		Events: events, Associations: associations, Cursor: next, Coverage: coverage, Wireless: station,
+	}); err != nil {
 		return fmt.Errorf("log ingest: persist page: %w", err)
 	}
 	l.cursors[deviceID] = advance.Cursor
@@ -170,25 +232,31 @@ func (l *logIngestor) record(ctx context.Context, deviceID int64, ingestedAt tim
 	return nil
 }
 
+// restore rebuilds the correlator, once per process, by replaying each
+// client's newest retained transitions in the order they were stored: it ends
+// where the live correlator ended, a reconciled make-before-break roam and a
+// departure's attachment start included, so a join elsewhere within the roam
+// window after a restart is still the roam it ended.
 func (l *logIngestor) restore(ctx context.Context) error {
 	if l.restored {
 		return nil
 	}
-	events, err := l.store.LatestClientAssociationEvents(ctx)
+	rows, err := l.store.AssociationSeed(ctx)
 	if err != nil {
 		return fmt.Errorf("log ingest: restore associations: %w", err)
 	}
-	for _, event := range events {
-		if event.ClientMAC == "" || event.DeviceID == nil ||
-			(event.Action != string(observability.WirelessConnect) &&
-				event.Action != string(observability.WirelessRoam)) {
-			continue
+	seed := observability.NewAssociationCorrelator()
+	for _, row := range rows {
+		action := observability.WirelessConnect
+		if row.Action == string(observability.WirelessDisconnect) {
+			action = observability.WirelessDisconnect
 		}
-		l.associations.Restore(event.ClientMAC, observability.Association{
-			DeviceID: *event.DeviceID, Iface: event.InIface,
-			AtMS: associationSourceTimeMS(event), Connected: true,
+		seed.Observe(row.DeviceID, uint64(row.AtMS), observability.WirelessLog{
+			Action: action, MAC: row.ClientMAC, Iface: row.Iface, FastTransition: row.FastTransition,
 		})
 	}
+	seed.MarkRestored()
+	l.associations = seed
 	l.restored = true
 	return nil
 }
@@ -227,8 +295,15 @@ func (l *logIngestor) cursor(ctx context.Context, deviceID int64) (observability
 	return cursor, nil
 }
 
+// logStoreEvent is the router-log event for row and, when the row is a
+// connect, disconnect or roam the correlator accepted, the association
+// transition to keep beside it for 30 days. A connect or disconnect from
+// another access point stamped before the client's current evidence is kept
+// too, as it was logged (Late): the correlator cannot redo the transitions
+// it already made, but a report reads both routers' lines in time order.
+// A hostapd station line makes the event's category "client".
 func logStoreEvent(deviceID, ingestedAt int64, sourceBoot string,
-	row observability.LogEntry, correlator *observability.AssociationCorrelator) store.Event {
+	row observability.LogEntry, correlator *observability.AssociationCorrelator) (store.Event, *store.AssociationRecord) {
 	message := observability.SanitizeLogMessage(row.Message)
 	detail := map[string]any{
 		"message":        message,
@@ -259,11 +334,11 @@ func logStoreEvent(deviceID, ingestedAt int64, sourceBoot string,
 		detail["last_source_id"] = row.SourceID()
 		detail["address_family"] = "ipv6"
 		detail["router_advertisement_lifetime"] = 0
-		return event
+		return event, nil
 	}
 	wireless, ok := observability.ParseWirelessLog(row.Message)
 	if !ok {
-		return event
+		return event, nil
 	}
 	event.Category = "client"
 	event.ClientMAC = wireless.MAC
@@ -278,35 +353,44 @@ func logStoreEvent(deviceID, ingestedAt int64, sourceBoot string,
 			detail["association_correlation"] = "ignored"
 			detail["association_correlation_reason"] = transition.IgnoredReason
 		}
-		return event
+		if transition.Late {
+			detail["association_correlation"] = "late"
+			return event, &store.AssociationRecord{AtMS: int64(row.TimeMS), ClientMAC: wireless.MAC,
+				Action: string(transition.Action), DeviceID: deviceID, Iface: wireless.Iface, Late: true}
+		}
+		return event, nil
 	}
 	event.Action = string(transition.Action)
 	event.Event = "client." + string(transition.Action)
+	association := &store.AssociationRecord{
+		AtMS: int64(row.TimeMS), ClientMAC: wireless.MAC, Action: string(transition.Action),
+		DeviceID: deviceID, Iface: wireless.Iface,
+	}
 	if transition.From != nil {
 		detail["from_device_id"] = transition.From.DeviceID
 		detail["from_iface"] = transition.From.Iface
+		if transition.Action == observability.WirelessRoam {
+			association.FromDeviceID, association.FromIface = transition.From.DeviceID, transition.From.Iface
+		}
 	}
 	if transition.To != nil {
 		detail["to_device_id"] = transition.To.DeviceID
 		detail["to_iface"] = transition.To.Iface
 		detail["fast_transition"] = transition.To.FastTransition
+		association.FastTransition = transition.To.FastTransition
 	}
-	return event
-}
-
-func associationSourceTimeMS(event store.Event) uint64 {
-	fallback := uint64(event.TS) * 1000
-	blob, err := json.Marshal(event.Detail)
-	if err != nil {
-		return fallback
+	if transition.Repeat {
+		// The 24-hour log keeps the line; the 30-day history keeps only
+		// changes, so hostapd's paired lines do not double the row count. A
+		// repeat that first says the attachment was a fast transition amends
+		// the row that recorded it.
+		if transition.AmendFast && transition.To != nil {
+			return event, &store.AssociationRecord{AtMS: int64(transition.To.SinceMS), ClientMAC: wireless.MAC,
+				Action: string(observability.WirelessConnect), DeviceID: deviceID, Iface: wireless.Iface, AmendFast: true}
+		}
+		return event, nil
 	}
-	var detail struct {
-		SourceTimeMS uint64 `json:"source_time_ms"`
-	}
-	if err := json.Unmarshal(blob, &detail); err != nil || detail.SourceTimeMS == 0 {
-		return fallback
-	}
-	return detail.SourceTimeMS
+	return event, association
 }
 
 func logSeverity(priority uint32) string {

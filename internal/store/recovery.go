@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
 )
 
 // These ceilings are intentionally far above a practical controller site but
@@ -14,6 +16,7 @@ import (
 // Go allocation. Telemetry is checked by SQLite integrity, not materialized.
 const (
 	recoveryMaxAdmins        = 4096
+	recoveryMaxAPITokens     = MaxAPITokens
 	recoveryMaxDevices       = 4096
 	recoveryMaxNetworks      = 256
 	recoveryMaxZones         = 1024
@@ -60,10 +63,22 @@ type recoveryBound struct {
 }
 
 var recoveryBounds = []recoveryBound{
-	{"controller alerts", "controller_alert_state", "", bytesOf("state_json"), 1, 2097152, 2097152},
+	{"controller alerts", "controller_alert_state", "", bytesOf("state_json"), 1, alerts.MaxStateBytes, alerts.MaxStateBytes},
 	{"AdGuard Home configuration", "controller_adguard_config", "", bytesOf("config_enc"), 1, 16384, 16384},
+	{"AdGuard Home history schedule", "adguard_history_setting", "", bytesOf("id", "enabled", "interval_s", "revision", "changed_at", "changed_by",
+		"source_id", "last_attempt_at", "last_success_at", "last_outcome"), 1, recoveryMaxAdminRowBytes, recoveryMaxAdminRowBytes},
+	{"AdGuard Home history", "adguard_history", "", bytesOf("hour", "queries", "blocked", "observed_at"),
+		MaxAdGuardHistoryRows, MaxAdGuardHistoryRows * 128, 128},
+	{"speed-test provider", "speed_test_provider", "", bytesOf("id", "provider", "server_url", "revision", "changed_at", "changed_by"),
+		1, recoveryMaxAdminRowBytes, recoveryMaxAdminRowBytes},
 	{"controller accounts", "admins", "", bytesOf("id", "username", "pass_hash", "created_at", "last_login", "role", "enabled", "deleted_at"), recoveryMaxAdmins, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
-	{"device inventory", "devices", "", bytesOf("id", "mac", "host", "port", "scheme", "cert_fp", "host_key_fp", "name", "role", "functions_json", "management_mode", "adopted_at", "cred_enc", "class", "caps_json", "fw_release", "last_seen", "poll_state", "poll_interval_s"), recoveryMaxDevices, recoveryMaxStateBytes, recoveryMaxRowBytes},
+	{"API tokens", "api_tokens", "", bytesOf("id", "admin_id", "name", "secret_hash", "role", "created_at", "expires_at", "last_used_at"), recoveryMaxAPITokens, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
+	{"assistant tokens", "mcp_tokens", "", bytesOf("token_id"), recoveryMaxAPITokens, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
+	{"assistant access setting", "mcp_settings", "", bytesOf("id", "enabled", "changed_at", "changed_by"), 1, recoveryMaxAdminRowBytes, recoveryMaxAdminRowBytes},
+	{"MQTT broker setting", "controller_mqtt_config", "", bytesOf("id", "config_enc", "enabled", "revision", "changed_at", "changed_by", "retained_json",
+		"discovery", "discovery_prefix", "discovery_node", "discovery_retained_prefix", "discovery_retained_json"), 1,
+		16384 + 131072 + 262144 + recoveryMaxAdminRowBytes, 16384 + 131072 + 262144 + recoveryMaxAdminRowBytes},
+	{"device inventory", "devices", "", bytesOf("id", "mac", "host", "port", "scheme", "cert_fp", "host_key_fp", "name", "role", "functions_json", "management_mode", "adopted_at", "cred_enc", "class", "caps_json", "fw_release", "last_seen", "poll_state", "poll_interval_s", "paused_at", "discovery_token"), recoveryMaxDevices, recoveryMaxStateBytes, recoveryMaxRowBytes},
 	{"site", "site", "", bytesOf("id", "uuid", "name"), 1, recoveryMaxRowBytes, recoveryMaxRowBytes},
 	{"networks", "networks", "", bytesOf("id", "name", "vlan", "cidr", "zone", "dhcp_json", "ipv6_json", "enabled"), recoveryMaxNetworks, recoveryMaxStateBytes, recoveryMaxRowBytes},
 	{"zone policies", "zones", "", bytesOf("name", "policy_json"), recoveryMaxZones, recoveryMaxStateBytes, recoveryMaxRowBytes},
@@ -79,6 +94,8 @@ var recoveryBounds = []recoveryBound{
 	{"uplinks", "uplinks", "", bytesOf("id", "device_id", "wlan_id", "band", "enabled"), recoveryMaxUplinks, recoveryMaxStateBytes, recoveryMaxRowBytes},
 	{"device overrides", "device_overrides", "", bytesOf("device_id", "path", "value_json"), recoveryMaxOverrides, recoveryMaxStateBytes, recoveryMaxRowBytes},
 	{"owned sections", "owned_sections", "", bytesOf("device_id", "config", "section", "rendered_hash", "rendered_hash_enc", "applied_at"), recoveryMaxOwnedSections, recoveryMaxStateBytes, recoveryMaxRowBytes},
+	// One rack per site (Phase 39): its JSON is at most 64 KiB by the table's CHECK, its geometry is checked below.
+	{"rack drawing", "rack_layouts", "", bytesOf("site_uuid", "layout_json", "revision", "changed_at", "changed_by"), 1, 65536 + recoveryMaxAdminRowBytes, 65536 + recoveryMaxAdminRowBytes},
 }
 
 // bytesOf is used only with compile-time column names above.
@@ -135,6 +152,9 @@ func (db *DB) InspectRecovery(ctx context.Context,
 	if err := verifyCurrentSchema(ctx, tx); err != nil {
 		return counts, recoveryQueryError(ctx, "recovery database schema attestation failed")
 	}
+	if err := RefuseTriggers(ctx, tx); err != nil {
+		return counts, recoveryQueryError(ctx, "recovery database defines a trigger")
+	}
 	if err := validateRecoveryBounds(ctx, tx); err != nil {
 		return counts, err
 	}
@@ -176,6 +196,19 @@ func (db *DB) InspectRecovery(ctx context.Context,
 	}
 	if err := validateRecoveryPolicySetMembers(ctx, tx); err != nil {
 		return counts, err
+	}
+	// A restored rack must meet the rules a save does, so the drawing never gets geometry the routes would refuse,
+	// and its one row must belong to this site: an orphan row would escape that check and a later save would add a
+	// second row.
+	var orphans int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM rack_layouts WHERE site_uuid NOT IN (SELECT uuid FROM site)`).Scan(&orphans); err != nil {
+		return counts, recoveryQueryError(ctx, "read rack drawing failed")
+	}
+	if orphans != 0 {
+		return counts, errors.New("stored rack drawing belongs to no site")
+	}
+	if _, err := rackLayoutOn(ctx, tx); err != nil {
+		return counts, errors.New("stored rack drawing failed validation")
 	}
 	if err := validateRecoveryClientObservations(ctx, tx, time.Now()); err != nil {
 		return counts, err

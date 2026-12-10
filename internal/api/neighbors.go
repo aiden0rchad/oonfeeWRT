@@ -25,6 +25,31 @@ type NeighbourResult struct {
 	// Note explains an empty run. A result of all zeroes with no sentence is
 	// indistinguishable from a broken feature.
 	Note string `json:"note,omitempty"`
+
+	// Lists is the neighbour list the cycle computed for each BSS it read
+	// (roaming.Distribute, widened by roaming.Union on a partial cycle),
+	// whether or not the push reached the AP. Kept for the sticky-client
+	// inference, which reads it from memory; not part of the response.
+	Lists []NeighbourList `json:"-"`
+}
+
+// NeighbourList is one BSS and the neighbours computed for it.
+type NeighbourList struct {
+	DeviceID   int64
+	Iface      string
+	BSSID      string
+	SSID       string
+	Neighbours []NeighbourRef
+}
+
+// NeighbourRef is one neighbour in a list. DeviceID and Iface are zero when
+// the entry came from the AP's own current list (kept by Union) rather than
+// from this cycle's reads.
+type NeighbourRef struct {
+	DeviceID int64
+	Iface    string
+	BSSID    string
+	SSID     string
 }
 
 // NeighbourDevice is one device's part in a cycle.
@@ -70,6 +95,10 @@ func (s *Server) handleNeighbours(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	res, err := s.Neighbours(r.Context())
+	if IsRouterWriteRefusal(err) {
+		writeRouterWriteRefusal(w, err)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return

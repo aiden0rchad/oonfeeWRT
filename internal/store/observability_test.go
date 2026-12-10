@@ -400,97 +400,6 @@ func TestEventProvenanceDedupesReplayAndKeysetPagesTies(t *testing.T) {
 	}
 }
 
-func TestLatestClientAssociationEventsRestoresOnlyNewestSourcedState(t *testing.T) {
-	db := open(t)
-	ctx := context.Background()
-	first := addObservationDevice(t, db)
-	second := &Device{MAC: "02:00:00:00:00:17", Host: "192.0.2.17", Name: "p4-b"}
-	if err := db.UpsertDevice(ctx, second); err != nil {
-		t.Fatal(err)
-	}
-	clientA, clientB := "02:00:00:00:10:01", "02:00:00:00:10:02"
-	seed := []Event{
-		{TS: 10, DeviceID: &first.ID, Category: "client", Severity: "info",
-			Event: "client.connect", Source: "logd", SourceBoot: "boot:a", SourceID: "1",
-			ClientMAC: clientA, Action: "connect", InIface: "phy0-ap0"},
-		{TS: 20, DeviceID: &first.ID, Category: "client", Severity: "info",
-			Event: "client.disconnect", Source: "logd", SourceBoot: "boot:a", SourceID: "2",
-			ClientMAC: clientA, Action: "disconnect", InIface: "phy0-ap0"},
-		{TS: 10, DeviceID: &first.ID, Category: "client", Severity: "info",
-			Event: "client.connect", Source: "logd", SourceBoot: "boot:a", SourceID: "3",
-			ClientMAC: clientB, Action: "connect", InIface: "phy0-ap0"},
-		{TS: 20, DeviceID: &second.ID, Category: "client", Severity: "info",
-			Event: "client.roam", Source: "logd", SourceBoot: "boot:b", SourceID: "1",
-			ClientMAC: clientB, Action: "roam", InIface: "phy1-ap0"},
-		// Newer but unsourced: an API/audit event cannot replace producer state.
-		{TS: 30, DeviceID: &first.ID, Category: "client", Severity: "info",
-			Event: "client.connect", ClientMAC: clientA, Action: "connect", InIface: "wrong"},
-	}
-	for _, event := range seed {
-		if err := db.LogEvent(ctx, event); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got, err := db.LatestClientAssociationEvents(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 2 || got[0].ClientMAC != clientA || got[1].ClientMAC != clientB {
-		t.Fatalf("association seed order/content=%+v", got)
-	}
-	if got[0].Action != "disconnect" {
-		t.Fatalf("latest disconnect was suppressed by stale/unsourced connect: %+v", got[0])
-	}
-	if got[1].Action != "roam" || got[1].DeviceID == nil || *got[1].DeviceID != second.ID ||
-		got[1].InIface != "phy1-ap0" {
-		t.Fatalf("latest roam lost device/interface provenance: %+v", got[1])
-	}
-}
-
-func TestLatestClientAssociationEventsRejectsSeedsBeforeAnyProducerGap(t *testing.T) {
-	db := open(t)
-	ctx := context.Background()
-	first := addObservationDevice(t, db)
-	second := &Device{MAC: "02:00:00:00:00:18", Host: "192.0.2.18", Name: "p4-gap"}
-	if err := db.UpsertDevice(ctx, second); err != nil {
-		t.Fatal(err)
-	}
-	client := "02:00:00:00:10:03"
-	if err := db.LogEvent(ctx, Event{
-		TS: 1, DeviceID: &first.ID, Category: "client", Severity: "info",
-		Event: "client.connect", Source: "logd", SourceBoot: "boot:a", SourceID: "1",
-		ClientMAC: client, Action: "connect", InIface: "phy0-ap0", IngestedAt: 1_000,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// A newer transition on the second AP was cap-pruned. Its durable gap must
-	// prevent the older first-AP connect from being resurrected after restart.
-	if err := db.SaveIngestCursor(ctx, IngestCursor{
-		DeviceID: second.ID, Source: "logd", BootID: "boot:b", Cursor: "9",
-		UpdatedAt: 3_000, ContinuityGapAt: 2_000,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := db.LatestClientAssociationEvents(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 0 {
-		t.Fatalf("association before another AP's gap was restored: %+v", got)
-	}
-	if err := db.LogEvent(ctx, Event{
-		TS: 4, DeviceID: &first.ID, Category: "client", Severity: "info",
-		Event: "client.connect", Source: "logd", SourceBoot: "boot:a", SourceID: "2",
-		ClientMAC: client, Action: "connect", InIface: "phy0-ap0", IngestedAt: 4_000,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got, err = db.LatestClientAssociationEvents(ctx)
-	if err != nil || len(got) != 1 || got[0].SourceID != "2" {
-		t.Fatalf("post-gap association was not restored: %+v err=%v", got, err)
-	}
-}
-
 func TestIngestCursorRoundTripAndDeviceCascade(t *testing.T) {
 	db := open(t)
 	ctx := context.Background()
@@ -1243,6 +1152,37 @@ func TestLatestClosedTopologyEdgesSinceReturnsOnePerChild(t *testing.T) {
 	}
 	if _, err := db.LatestClosedTopologyEdgesSince(ctx, 0); err == nil {
 		t.Fatal("zero cutoff accepted")
+	}
+}
+
+func TestTopologyPortsUsedBetweenCountsAParentsOwnUplinkPort(t *testing.T) {
+	ctx := context.Background()
+	db := open(t)
+	ptr := func(value int64) *int64 { return &value }
+	sw, other := "device:02:00:00:00:00:21", "device:02:00:00:00:00:22"
+	for _, edge := range []*model.TopologyEdge{
+		// The switch's own uplink, closed inside the window: stored under the Internet node, port on the switch.
+		{ChildNode: sw, ParentNode: "synthetic:internet", ParentPort: "lan5", Medium: "uplink", Confidence: "measured", ValidFrom: 100, ValidTo: ptr(250), LastSeen: 249},
+		{ChildNode: "device:02:00:00:00:00:31", ParentNode: sw, ParentPort: "lan2", Medium: "wired", Confidence: "measured", ValidFrom: 220, LastSeen: 260},
+		// A wired link that named no port, closed inside the window, counts as "" (it may have been on any port);
+		// an unnamed wireless one does not.
+		{ChildNode: "client:02:00:00:00:00:41", ParentNode: sw, Medium: "wired", Confidence: "ambiguous", ValidFrom: 210, ValidTo: ptr(230), LastSeen: 229},
+		{ChildNode: "client:02:00:00:00:00:42", ParentNode: sw, Medium: "wireless", Confidence: "measured", ValidFrom: 210, LastSeen: 260},
+		// Another router's uplink, and one of the switch's that ended before the window: neither counts.
+		{ChildNode: other, ParentNode: "synthetic:internet", ParentPort: "wan", Medium: "uplink", Confidence: "measured", ValidFrom: 100, LastSeen: 260},
+		{ChildNode: sw, ParentNode: "synthetic:internet", ParentPort: "lan9", Medium: "uplink", Confidence: "measured", ValidFrom: 100, ValidTo: ptr(150), LastSeen: 149},
+	} {
+		edge.Evidence, edge.Ambiguities = []model.TopologyEvidence{}, []string{}
+		if err := db.SaveTopologyEdge(ctx, edge); err != nil {
+			t.Fatal(err)
+		}
+	}
+	used, err := db.TopologyPortsUsedBetween(ctx, []string{sw}, "synthetic:internet", 200, 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(used) != 1 || len(used[sw]) != 3 || !used[sw]["lan5"] || !used[sw]["lan2"] || !used[sw][""] {
+		t.Fatalf("used = %v", used)
 	}
 }
 

@@ -4,10 +4,13 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
+	"time"
 
+	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
 	"github.com/aiden0rchad/oonfeewrt/internal/api"
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 	"github.com/aiden0rchad/oonfeewrt/internal/radio"
+	"github.com/aiden0rchad/oonfeewrt/internal/updates"
 )
 
 // routes builds the HTTP surface: the health endpoint the orchestrator polls,
@@ -19,6 +22,11 @@ func (d *Daemon) routes() (http.Handler, error) {
 	d.api = api.New(d.Store, fleetAdapter{d}, d, d.Log)
 	d.api.Keys = d.Keys
 	d.api.WireGuard = d
+	d.api.Alerts.RuleChanged = func(deviceID int64, condition string) {
+		if condition == alerts.WireGuardStale {
+			d.wireGuard.ruleChanged(deviceID)
+		}
+	}
 	d.api.RestoreOwnerInstanceID = d.restoreOwnerInstanceID
 	d.api.RequestRestart = d.RequestRestoreRestart
 	d.api.RouterWriteSuppression = d.RouterWriteSuppression()
@@ -41,6 +49,12 @@ func (d *Daemon) routes() (http.Handler, error) {
 	}
 	d.api.LastNeighbours = d.LastNeighbourRun
 	d.api.MeshHealth = d.MeshHealthReport
+	d.api.RoamingStatus = d.RoamingStatusReport
+	d.api.SteeringStatus = d.SteeringStatusReport
+	d.api.SwitchPorts = d.SwitchPortsReport
+	d.api.PortVLANs = d.PortVLANsReport
+	d.api.WireGuardPeers = d.WireGuardPeersReport
+	d.api.WireGuardTunnels = d.WireGuardTunnelsReport
 	d.api.OnAir = d.OnAirReport
 	d.api.RadioScan = d
 	d.api.DiagnosticsDir = filepath.Join(d.Config.DataDir, "diagnostics")
@@ -48,6 +62,12 @@ func (d *Daemon) routes() (http.Handler, error) {
 	d.api.RestoresDir = filepath.Join(d.Config.DataDir, "restores")
 	d.api.ControllerVersion = d.Config.Version
 	d.api.ControllerInstallKind = d.Config.InstallKind
+	d.api.UpdateChecker = updates.NewCheckerForSource(d.Config.UpdateSource)
+	if d.Config.InstallKind == "binary" {
+		d.api.UpdateInstaller = updates.NewInstaller(d.Config.UpdateSource, d.Config.ReleaseSigningKey,
+			d.Config.InstallKind, d.Config.Version, d.Config.DataDir, d.Config.PassphraseFile)
+		d.api.RequestUpdateHandoff = d.RequestUpdateHandoff
+	}
 	d.api.ControllerStartedAt = d.startedAt
 	if d.controllerLog != nil {
 		d.api.ControllerLogTail = d.controllerLog.Tail
@@ -64,6 +84,17 @@ func (d *Daemon) routes() (http.Handler, error) {
 		d.api.CloseJobs(0)
 		return nil, err
 	}
+	d.api.TrustedProxies = d.Config.TrustedProxies
+	// Only classifies tokens for rate limiting; the store decides validity.
+	if d.Store != nil {
+		tokenCtx, cancelTokens := context.WithTimeout(context.Background(), 10*time.Second)
+		err := d.api.LoadAPITokens(tokenCtx)
+		cancelTokens()
+		if err != nil {
+			d.Log.Warn("could not load API tokens for rate limiting; each is learned on its first request",
+				"err", err)
+		}
+	}
 	// Lets a poll-interval change take effect immediately: the collector holds
 	// the interval in its target, so the row alone would not move until restart.
 	d.api.Retrack = func(id int64) {
@@ -75,9 +106,19 @@ func (d *Daemon) routes() (http.Handler, error) {
 		}
 		d.Track(dev)
 	}
-	mux.Handle("/api/v1/", d.api.Routes())
-	d.mountUI(mux)
-	return securityHeaders(mux), nil
+	d.api.Park = d.Park
+	d.api.HoldForPause = d.livePause.holdForPause
+	apiHandler := d.api.Routes()
+	mux.Handle("/api/v1/", apiHandler)
+	// The web app answers every address the controller does not otherwise
+	// serve. /mcp answers through it too while assistant access is off (D29),
+	// so an off /mcp looks exactly like any unserved address.
+	app := http.NewServeMux()
+	d.mountUI(app)
+	d.api.MCPOff = app
+	mux.Handle("/mcp", apiHandler)
+	mux.Handle("/", app)
+	return securityHeaders(d.trialGate(mux)), nil
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -125,6 +166,14 @@ func (f fleetAdapter) Broadcasting(deviceID int64) ([]collector.AP, bool) {
 	return c.Broadcasting(deviceID)
 }
 
+func (f fleetAdapter) BroadcastingNow(deviceID int64) ([]collector.AP, bool) {
+	c := f.d.collectorRef()
+	if c == nil {
+		return nil, false
+	}
+	return c.BroadcastingNow(deviceID)
+}
+
 func (f fleetAdapter) IfaceSections(deviceID int64) (map[string]string, bool) {
 	c := f.d.collectorRef()
 	if c == nil {
@@ -161,12 +210,20 @@ func (f fleetAdapter) LiveClients(deviceID int64) (int, bool) {
 	return f.d.liveClients(deviceID)
 }
 
+func (f fleetAdapter) Vitals(deviceID int64) (api.DeviceVitals, bool) {
+	return f.d.liveVitals(deviceID)
+}
+
 func (f fleetAdapter) LiveStations(deviceID int64) (collector.LiveStationSet, bool) {
 	return f.d.liveStations(deviceID)
 }
 
 func (f fleetAdapter) LivePresence(deviceID int64) (collector.ClientPresenceState, bool) {
 	return f.d.livePresence(deviceID)
+}
+
+func (f fleetAdapter) ClientSightings(deviceID int64, mac string) ([]collector.ClientSighting, bool) {
+	return f.d.clientSightings(deviceID, mac)
 }
 
 func (f fleetAdapter) Degraded(deviceID int64) ([]collector.Degradation, bool) {
@@ -197,6 +254,9 @@ func (f fleetAdapter) Overhead(deviceID int64) (collector.Overhead, bool) {
 func (d *Daemon) healthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	if d.updateTrial.Load() {
+		w.Header().Set(updates.TrialHeader, d.Config.UpdateTrialID)
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
 }

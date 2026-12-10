@@ -278,6 +278,19 @@ func adoptionAccess(mode model.ManagementMode) ([]byte, []string, error) {
 	}
 }
 
+// refreshAccess is what the acknowledged controller-access refresh installs.
+// It differs from adoption only for a managed device, which also gets the
+// read-only usteer status grant (Phase 35, router-change class (b)): that
+// read reaches a router through the refresh and its own acknowledgement, not
+// as part of adoption. Monitor-only devices get the same monitor ACL.
+func refreshAccess(mode model.ManagementMode) ([]byte, error) {
+	if mode == model.ManagementModeManaged {
+		return deploy.RefreshACL, nil
+	}
+	acl, _, err := adoptionAccess(mode)
+	return acl, err
+}
+
 func sshBootstrapFailure(err error) error {
 	return fmt.Errorf("%w\n\nAdoption needs SSH once, to install the "+
 		"access-control file and the controller's login. Neither can be done "+
@@ -564,8 +577,8 @@ func (d *Daemon) deleteDevice(ctx context.Context, id int64) error {
 		return fmt.Errorf("daemon: begin device %d deletion: %w", id, err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	var deviceMAC string
-	if err := tx.QueryRowContext(ctx, `SELECT mac FROM devices WHERE id=?`, id).Scan(&deviceMAC); err != nil {
+	var deviceMAC, deviceName string
+	if err := tx.QueryRowContext(ctx, `SELECT mac, COALESCE(name,'') FROM devices WHERE id=?`, id).Scan(&deviceMAC, &deviceName); err != nil {
 		return fmt.Errorf("daemon: load device %d identity for deletion: %w", id, err)
 	}
 	parsedMAC, err := net.ParseMAC(deviceMAC)
@@ -587,9 +600,28 @@ UPDATE topology_edges
 	if _, err := tx.ExecContext(ctx, `UPDATE events SET device_id=NULL WHERE device_id=?`, id); err != nil {
 		return fmt.Errorf("daemon: detach device %d event history: %w", id, err)
 	}
+	// Rollups do not cascade (they reference a series by number only), and a
+	// series ID freed below can be handed to the next device's series. Left for
+	// the orphan sweep after the commit, a failed sweep would give the removed
+	// router's history to that series.
+	for _, table := range []string{"rollup_5m", "rollup_1h"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE series_id IN (SELECT id FROM series WHERE device_id=?)`, id); err != nil {
+			return fmt.Errorf("daemon: delete device %d %s: %w", id, table, err)
+		}
+	}
+	// The router's log took part in the association history up to now; the
+	// history keeps that, so removing it never turns a past gap into time away.
+	if err := store.RemoveAssociationReaderOn(ctx, tx, id, closedAt); err != nil {
+		return fmt.Errorf("daemon: end device %d log reader: %w", id, err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM devices WHERE id=?`, id); err != nil {
 		return fmt.Errorf("daemon: delete device %d: %w", id, err)
 	}
+	// An evaluation that reads the inventory once the row is gone must
+	// already find what the device saw: handed over before the commit (a
+	// failed commit leaves a witness that is still managed, which is harmless),
+	// and again below for a poll that lands before the collector is removed.
+	d.handOverWitness(&store.Device{ID: id, MAC: deviceMAC, Name: deviceName})
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("daemon: commit device %d deletion: %w", id, err)
 	}
@@ -601,6 +633,9 @@ UPDATE topology_edges
 	// before this identity boundary fail after admission, while operations that
 	// begin against a later device using the same ID get the new generation.
 	d.deviceOps.invalidate(id)
+	// A client this router saw since the last alert evaluation stays unknown
+	// rather than being called gone by an older witness.
+	d.handOverWitness(&store.Device{ID: id, MAC: deviceMAC, Name: deviceName})
 	d.purgeDeviceStateLocked(id)
 	// Drop the ownership claims with the device. ForgetOwned exists for exactly
 	// this and was never called from anywhere, so every un-adopted device left

@@ -62,6 +62,10 @@ type ScanBSS struct {
 	Channel int    `json:"channel"`
 	Signal  *int   `json:"signal,omitempty"`
 	Width   *int   `json:"width,omitempty"`
+	// SecondaryAbove is which side of the primary the second 20 MHz of a 40 MHz
+	// network is on (true above, false below), from the HT operation element.
+	// Nil when the scan did not say, as for scans stored before it was kept.
+	SecondaryAbove *bool `json:"secondary_above,omitempty"`
 }
 
 // LiveState joins the slowly changing inventory with its independently cached
@@ -69,7 +73,13 @@ type ScanBSS struct {
 // poll has successfully completed.
 type LiveState struct {
 	InventoryRadio
-	InventoryObservedAt   int64       `json:"inventory_observed_at"`
+	InventoryObservedAt int64 `json:"inventory_observed_at"`
+	// InterfacesSince is the first of the consecutive inventory reads that all
+	// gave this radio the same interface names; zero when not known. With
+	// InventoryObservedAt it bounds the span over which the controller saw one
+	// interface mapping, so history keyed by interface name can be placed on a
+	// radio only inside that span.
+	InterfacesSince       int64       `json:"interfaces_since,omitempty"`
 	Frequencies           []Frequency `json:"frequencies"`
 	FrequenciesKnown      bool        `json:"frequencies_known"`
 	FrequenciesObservedAt int64       `json:"frequencies_observed_at,omitempty"`
@@ -236,15 +246,79 @@ func DecodeFrequencyList(raw []byte) ([]Frequency, error) {
 	return out, nil
 }
 
+// scanOperation is one of the HT, VHT, HE and EHT operation tables rpcd's
+// iwinfo scan adds to a result (rpcd iwinfo.c rpc_iwinfo_scan). Its
+// channel_width is iwinfo's own mapping of the element, not the raw field.
+type scanOperation struct {
+	ChannelWidth           int    `json:"channel_width"`
+	SecondaryChannelOffset string `json:"secondary_channel_offset"`
+	CenterFreq1            int    `json:"center_freq_1"`
+	CenterFreq2            int    `json:"center_freq_2"`
+}
+
+// scanWidth is the operating width a scan result advertises, from the
+// richest operation table present; nil when it carries none. rpcd reports no
+// top-level width. The values follow iwinfo's tables (iwinfo_lib.c), with two
+// corrections:
+//
+//   - HT: iwinfo takes the STA channel width bit from the wrong byte of the HT
+//     operation element (iwinfo_nl80211.c reads ie[4]; the bit is in ie[3]),
+//     so its 20/2040 says nothing about the BSS. The secondary channel offset
+//     comes from the right byte: above or below is a 40 MHz BSS, none is 20.
+//   - 160 MHz: VHT 80 with a second centre and HE "160" (the 6 GHz element's
+//     value for both 160 and 80+80) are 160 only when the second centre is 8
+//     channels from the first. Otherwise only the primary 80 MHz segment is
+//     certain, and that is what is counted; an 80+80 network's second segment
+//     is not.
+//
+// VHT 40 means "40 or lower" and defers to HT. EHT has no 80+80.
+func scanWidth(ht, vht, he, eht *scanOperation) *int {
+	width := 0
+	switch {
+	case eht != nil && eht.ChannelWidth > 0:
+		width = eht.ChannelWidth
+	case he != nil && he.ChannelWidth == 160:
+		width = contiguousOr80(he)
+	case he != nil && he.ChannelWidth > 0:
+		width = he.ChannelWidth
+	case vht != nil && vht.ChannelWidth == 160:
+		width = 160
+	case vht != nil && vht.ChannelWidth == 8080:
+		width = 80
+	case vht != nil && vht.ChannelWidth == 80:
+		width = contiguousOr80(vht)
+	case ht != nil && (ht.SecondaryChannelOffset == "above" || ht.SecondaryChannelOffset == "below"):
+		width = 40
+	case ht != nil:
+		width = 20
+	}
+	if width <= 0 || width > 320 {
+		return nil
+	}
+	return &width
+}
+
+// contiguousOr80 is 160 when the operation's two centres are one 160 MHz
+// channel's (the second 8 channels from the first), else 80.
+func contiguousOr80(operation *scanOperation) int {
+	if operation.CenterFreq2 != 0 && (operation.CenterFreq2-operation.CenterFreq1 == 8 || operation.CenterFreq1-operation.CenterFreq2 == 8) {
+		return 160
+	}
+	return 80
+}
+
 func DecodeScan(raw []byte) ([]ScanBSS, error) {
 	var payload struct {
 		Results []struct {
-			BSSID   string `json:"bssid"`
-			SSID    string `json:"ssid"`
-			MHz     int    `json:"mhz"`
-			Channel int    `json:"channel"`
-			Signal  *int   `json:"signal"`
-			Width   *int   `json:"width"`
+			BSSID   string         `json:"bssid"`
+			SSID    string         `json:"ssid"`
+			MHz     int            `json:"mhz"`
+			Channel int            `json:"channel"`
+			Signal  *int           `json:"signal"`
+			HT      *scanOperation `json:"ht_operation"`
+			VHT     *scanOperation `json:"vht_operation"`
+			HE      *scanOperation `json:"he_operation"`
+			EHT     *scanOperation `json:"eht_operation"`
 		} `json:"results"`
 	}
 	if err := decodeObject(raw, &payload); err != nil {
@@ -265,11 +339,17 @@ func DecodeScan(raw []byte) ([]ScanBSS, error) {
 		if len(value.SSID) > 128 {
 			return nil, fmt.Errorf("radio: scan row %d has an oversized SSID", i)
 		}
-		if value.Width != nil && (*value.Width <= 0 || *value.Width > 320) {
-			return nil, fmt.Errorf("radio: scan row %d has invalid width", i)
-		}
 		row := ScanBSS{BSSID: strings.ToLower(mac.String()), SSID: value.SSID,
-			MHz: value.MHz, Channel: value.Channel, Signal: value.Signal, Width: value.Width}
+			MHz: value.MHz, Channel: value.Channel, Signal: value.Signal,
+			Width: scanWidth(value.HT, value.VHT, value.HE, value.EHT)}
+		if row.Width != nil && *row.Width == 40 && value.HT != nil {
+			switch value.HT.SecondaryChannelOffset {
+			case "above":
+				row.SecondaryAbove = ptr(true)
+			case "below":
+				row.SecondaryAbove = ptr(false)
+			}
+		}
 		id := row.BSSID + "/" + strconv.Itoa(row.MHz)
 		old, exists := byID[id]
 		if !exists || stronger(row.Signal, old.Signal) {
@@ -303,6 +383,47 @@ func BandForMHz(mhz int) string {
 	default:
 		return ""
 	}
+}
+
+// CurrentBand is the band the radio is on: from its measured current frequency
+// when the inventory has one, from the configured band otherwise. Empty when
+// neither is known or when the evidence conflicts (BandConflict). A band chosen
+// from conflicting evidence would be a guess, and a client row would carry it
+// as fact; falling back to the configuration past a measurement that
+// contradicts every band is the same guess.
+func (r InventoryRadio) CurrentBand() string {
+	if r.BandConflict() {
+		return ""
+	}
+	if r.CurrentMHz != nil {
+		return BandForMHz(*r.CurrentMHz)
+	}
+	return r.configuredBand()
+}
+
+// BandConflict reports whether the inventory's own evidence about this radio's
+// band contradicts itself: its interfaces report different frequencies, its
+// measured frequency lies in no supported band, or measurement and
+// configuration name different bands. Distinct from a band that is merely
+// unknown: a conflict says the radio's identity is in doubt, so nothing may be
+// counted under its key either.
+func (r InventoryRadio) BandConflict() bool {
+	if r.CurrentAmbiguous {
+		return true
+	}
+	if r.CurrentMHz == nil {
+		return false
+	}
+	measured, configured := BandForMHz(*r.CurrentMHz), r.configuredBand()
+	return measured == "" || (configured != "" && measured != configured)
+}
+
+func (r InventoryRadio) configuredBand() string {
+	switch r.Band {
+	case "2g", "5g", "6g":
+		return r.Band
+	}
+	return ""
 }
 
 func decodeObject(raw []byte, value any) error {

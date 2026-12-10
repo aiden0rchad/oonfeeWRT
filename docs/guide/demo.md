@@ -37,27 +37,31 @@ publish the real controller. Stop the preview with **Ctrl+C**.
   bounded time ranges. Deliberate collection gaps remain gaps, not zeros.
 - **Topology:** inspect connections and arrange the fictional network. Layout
   edits affect only this browser; they never change connectivity.
-- **Devices and Client Devices:** inspect the fictional inventory, filter
-  clients, and open their detail views.
+- **Devices and Clients:** inspect the fictional inventory in one table each,
+  filter it, and open a device's or client's property panel.
 - **Radios:** compare example channels on two access points. No RF scan runs.
+- **Policy:** read three sample rules (a firewall rule using a named client
+  set, a port forward and a disabled static route), the zone matrix and the
+  backend gates. Nothing can be saved or applied.
 - **Insights → Alerts:** review sample rules and a resolved incident. No notifications
   are delivered.
-- **Settings → Network / Firmware** and **Accounts:** inspect the available read-only
-  information. The demo account is a viewer, not a controller administrator.
+- **Settings** and **My account:** inspect the available read-only
+  information. The demo account is a viewer, not a controller administrator,
+  so the owner-only Settings sections are not shown.
 - **Settings → Integrations:** review the connection boundaries for AdGuard Home and
   WireGuard. No service is connected and no external check can run.
 
-The demo uses the same collapsible Workspace/Insights sidebar, compact fleet
-strip, and bottom profile shortcut as the controller. Settings tab links use
-`/settings?section=firmware` and `/settings?section=integrations`; the older
-standalone URLs still work. Changing layout or navigation is local to this
-browser and does not make the demo capable of real controller operations.
+The demo uses the same eight-destination rail, top-bar search and avatar menu
+as the controller. Settings sections have their own links, such as
+`/settings?section=firmware`; the older standalone URLs still work. Changing
+layout or navigation is local to this browser and does not make the demo
+capable of real controller operations.
 
 ## Safety boundaries and limitations
 
-<DocScreenshot src="demo-devices" :width="1600" :height="1000" alt="Synthetic demo inventory with four fictional infrastructure devices in list view" caption="Demo only: four fictional devices illustrate the compact List view. These identities and statuses are not measurements from a real network." />
+<DocScreenshot src="demo-devices" :width="1600" :height="1000" alt="Synthetic demo Devices table with four fictional infrastructure devices, one of them offline" caption="Demo only: four fictional devices with their last polled load, memory and uptime. These identities and statuses are not measurements from a real network." />
 
-<DocScreenshot src="demo-topology" :width="1600" :height="1000" alt="Synthetic demo topology showing gateway, switch, access points, clients, and an expired placement" caption="Demo only: the fictional graph illustrates supported links, inferred placements, and an unplaced offline client. It is not live router or switch validation." />
+<DocScreenshot src="demo-topology" :width="1600" :height="1000" alt="Synthetic demo topology map showing the Internet, gateway, switch, access points and collapsed client groups" caption="Demo only: the fictional map illustrates measured and inferred links, collapsed client groups, and one device not currently placed. It is not live router or switch validation." />
 
 Never enter real router credentials, account passwords, backup files, or
 private keys in the demo. They are unnecessary: the demo signs into its

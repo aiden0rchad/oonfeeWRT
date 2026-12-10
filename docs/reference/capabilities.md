@@ -1,11 +1,12 @@
 ---
 title: Capabilities and limits
-description: What oonfeeWRT v0.1.8 can do, what depends on device evidence, and what is unavailable.
+description: What the unreleased oonfeeWRT branch can do, what depends on device evidence, and what is unavailable.
 ---
 
 # Capabilities and limits
 
-This is the user-facing capability boundary for **oonfeeWRT v0.1.8**.
+This is the user-facing capability boundary for the **unreleased branch after v0.1.8**.
+The release-specific rows below retain their named version boundaries.
 It is intentionally narrower than the long-term roadmap. Release inclusion
 does not imply that every optional capability has physical-hardware evidence;
 the boundaries below distinguish source tests from live validation.
@@ -14,12 +15,12 @@ the boundaries below distinguish source tests from live validation.
 
 | Status | Meaning |
 |---|---|
-| **Shipped** | Present in v0.1.8 source, UI/API, and automated tests |
+| **Shipped** | Present in branch source, UI/API, and automated tests; not a published release claim |
 | **Hardware-verified** | Exercised on the published physical-router validation setup |
 | **Capability-dependent** | Shipped, but visibility or operation depends on the router, driver, package set, and measured source |
 | **Source-tested only** | Automated contracts exist, but the published hardware run did not execute the disruptive or optional operation |
 | **Unverified** | Intended/shipped path lacks the stated physical topology or hardware proof |
-| **Unavailable** | Not provided by v0.1.8 or deliberately outside the project boundary |
+| **Unavailable** | Not provided by this branch or deliberately outside the project boundary |
 
 An unavailable measurement is not a zero. The UI distinguishes unknown,
 unsupported, stale, partial, and observed-empty evidence.
@@ -66,29 +67,30 @@ beyond the evidence stated in their guides.
 | Capability | What is available | Boundary |
 |---|---|---|
 | [Reports](../guide/reports.md) | Equal-length period comparisons, sample-weighted averages, explicit coverage, CSV export | Stored WAN evidence only; not billed byte totals, whole-network DPI, or an ISP uptime guarantee |
-| [Alerts](../guide/alerts.md) | Owner-configured device-offline and WAN latency/loss rules; persistent incidents and generic webhook delivery | Missing/stale evidence stays unknown; no CPU-load rules, Telegram-specific integration, Web Push, or router remediation |
+| [Alerts](../guide/alerts.md) | Owner-configured device-offline, WAN latency/loss, memory use, CPU use, high temperature, frequent roaming, client-offline, speed-below-plan, WireGuard stale-handshake, port-flapping, degraded-port and ghost-device rules, each with a category (device, internet, Wi-Fi, client, port, system) and an urgency (critical, warning, info); persistent incidents coloured and ordered by urgency; generic webhook, ntfy, Telegram and browser Web Push delivery, each with its own queue | Missing/stale evidence stays unknown; urgency never changes holds or cooldowns; push messages pass through the browser maker's push service; no router remediation |
 | [Firmware](../guide/firmware.md) | Stored identity inventory and explicit official same-branch catalogue checks | No image download, staging, flashing, scheduled update, or recovery guarantee |
 | Optional router helper | Manually built/installed, narrow on-demand rpcd helper source | Ordinary adoption remains agent-free; no automatic install, daemon, listener, arbitrary-command channel, or firmware-write method |
-| [Integrations](../guide/integrations.md) | Explicit AdGuard Home aggregate checks and helper-backed WireGuard peer/counter reads | No DNS changes, tunnel creation, key export, query-log ingestion, automatic polling, or SNMP integration |
-| [Editable topology](../guide/clients-topology.md#arrange-the-map) | Illustrated nodes, drag/keyboard arrangement, reset, per-account browser persistence | Cosmetic only; no invented connections or VM nesting, no account-to-account layout reuse |
-| [Inventory presentation](../guide/devices.md#find-your-way-around-the-inventory) | Devices Cards/List, search/status filters; clearer paginated client summaries | Generic illustrations do not infer manufacturers or client types; page-scoped counts remain labeled |
+| [Integrations](../guide/integrations.md) | Explicit AdGuard Home aggregate checks, and an opt-in Owner schedule storing AdGuard Home's hourly query and blocked counts for 90 days; WireGuard peers read automatically every five minutes through the adoption ACL, plus a separate helper-backed explicit check; MQTT publishing of router state and alert transitions to the owner's broker, off by default | No DNS changes, tunnel creation, key export, query-log ingestion, domain or per-client DNS history, SNMP integration. AdGuard Home history verified against a fake server built from the official API description only, not a real AdGuard Home. MQTT publishes only, never subscribes, and never sends client identities; Home Assistant discovery is opt-in and off by default. Verified against an in-process MQTT 3.1.1 fake only, not a real broker |
+| [Editable topology](../guide/clients-topology.md#arrange-the-map) | Illustrated nodes, drag/keyboard arrangement, reset; one arrangement per site shared by every account and browser, saved on the controller; [operator pins](../guide/clients-topology.md#pin-where-a-node-connects) stating where a device or client connects | Arranging is cosmetic. No connection is invented from evidence: every observed link comes from what routers report. A pin is the one connection the controller does not observe, and it reads as one everywhere: drawn and labelled "Pinned by operator", never counted or drawn as measured, audited with who set or removed it, shown on the current map only, contradicted plainly when routers report otherwise, and never sent to a router. No VM nesting |
+| [Inventory presentation](../guide/devices.md#find-your-way-around-the-inventory) | Devices table, search/status filters; clearer paginated client summaries | Device illustrations do not infer manufacturers; client kinds are drawn only beside an inferred type labelled as a guess (see [Clients and observability](#clients-and-observability)); page-scoped counts remain labeled |
 | [Mobile and installed app](../operations/mobile-app.md) | Responsive navigation, browser theme preference, installable metadata | Secure-context/browser requirements apply; no service-worker API cache, offline controller operation, or native app parity |
 | [Isolated demo](../guide/demo.md) | Separate populated synthetic read-only build | No controller calls, sockets, real credentials, router changes, or public deployment implied |
 | Schema 25 | Schema 23 → 24 alert state → 25 encrypted integration settings | Requires the matching pre-upgrade schema-23 recovery unit to return to v0.1.5 |
 
-Firmware execution, SNMP, Web Push, Telegram-specific delivery, full
-localization, and virtual-machine nesting remain unfinished or unavailable.
+Firmware execution, SNMP, full localization, and
+virtual-machine nesting remain unfinished or unavailable.
 Neither a polished workspace nor a passing synthetic demo is proof of complete
 product parity or a successful physical-network operation.
 
 ## Deployment and controller
 
-| Capability | v0.1.8 status | Important boundary |
+| Capability | Branch status | Important boundary |
 |---|---|---|
 | Standalone Linux/macOS controller | **Shipped** | amd64 and arm64 release archives |
 | Linux container/Compose deployment | **Shipped** | amd64/arm64, non-root scratch image, read-only root filesystem, loopback publish by default; `OONFEE_HTTP_BIND` may deliberately select one management address |
 | Embedded web UI | **Shipped** | One process; no separate web server |
 | Local SQLite storage | **Shipped** | WAL mode; database and keyring must be backed up together |
+| Unreleased schema-44 upgrade | **Development branch** | First start migrates schema 25 → 44. v0.1.8 refuses the result; returning requires the matching pre-upgrade backup, keyring, runtime passphrase and v0.1.8 binary/image |
 | Schema-25 upgrade | **Shipped** | v0.1.8 retains schema 25 from v0.1.6 and v0.1.7. Upgrading schema 23 applies the existing durable alert state/outbox and encrypted AdGuard migrations. Earlier supported databases run prior management-mode, policy-set, and source-relative provenance migrations first. No external integration or router helper is enabled automatically. v0.1.5 cannot open schema 25; rollback requires its matching pre-upgrade database, keyring, runtime passphrase, and binary/image |
 | Responsive light and dark controller UI | **Shipped** | Desktop/mobile browser coverage in both themes, a focus-managed mobile navigation drawer, and a separate Accounts workspace; the UI defaults to dark and persists the theme in the current browser |
 | Native controller TLS | **Unavailable** | Use a trusted reverse proxy or trusted isolated management LAN |
@@ -98,7 +100,7 @@ product parity or a successful physical-network operation.
 
 ## Discovery, inspection, and adoption
 
-| Capability | v0.1.8 status | Important boundary |
+| Capability | Branch status | Important boundary |
 |---|---|---|
 | Add router by management address | **Shipped, hardware-verified** | Works without layer-2 discovery |
 | On-demand discovery | **Shipped** | Bounded IPv4 TCP scan of eligible directly attached networks, fingerprinted by unauthenticated `/ubus` object listing; it implements neither ARP-table discovery nor mDNS, and a bridged container normally sees only its container networks |
@@ -114,7 +116,7 @@ product parity or a successful physical-network operation.
 
 ## Fleet visibility and telemetry
 
-| Capability | v0.1.8 status | Important boundary |
+| Capability | Branch status | Important boundary |
 |---|---|---|
 | Device inventory, health, model, firmware, uptime | **Shipped, hardware-verified** | Freshness and source gaps remain visible |
 | Interface throughput and durable metric history | **Shipped, hardware-verified** | Five-minute rollups for 14 days; hourly for 396 days |
@@ -130,7 +132,7 @@ product parity or a successful physical-network operation.
 
 ## Dashboard and WAN evidence
 
-| Capability | v0.1.8 status | Important boundary |
+| Capability | Branch status | Important boundary |
 |---|---|---|
 | Fleet status and warning/error summary | **Shipped** | Partial data is disclosed rather than flattened |
 | Effective main-table IPv4 WAN selection | **Shipped, source-tested only** | Selects one usable lowest-metric installed route and maps its kernel device to exactly one active netifd default-route interface; the issue supplied real route evidence, but the v0.1.3 fix is proved by regression fixtures rather than a new published physical-controller run |
@@ -138,7 +140,7 @@ product parity or a successful physical-network operation.
 | Dashboard WAN throughput | **Shipped** | Uses the proved kernel route interface only when the exact RX/TX series key exists; otherwise it stays unavailable instead of guessing `wan`, an Ethernet interface, or the first series |
 | Statistics WAN history | **Shipped** | Reuses the Dashboard's exact current Gateway/route-series proof for traffic and keeps ICMP latency, loss, and reachability scoped to the fixed target. Missing buckets are visible; this is not ISP uptime or multi-WAN/failover history |
 | Device Detail interface chart | **Shipped** | Uses the current proved route-device candidate directly and can remain empty until that series has samples; explicit `null` from a v0.1.3 server prevents guessing, while omission from an older server retains the rolling-version fallback |
-| Controller-host speed test | **Shipped** | Cloudflare endpoint, about 15 MiB, one active job, 30-second hard bound, three terminal results retained |
+| Controller-host speed test | **Shipped** | Cloudflare endpoint by default, or the Owner's own LibreSpeed server (audited Owner setting); about 15 MiB, one active job, 30-second hard bound, run only when someone acknowledges it; the newest 500 terminal results are retained, each with its provider and endpoint, read against the contracted plan in force when it ran and labelled "Measured from the controller host". Results of different providers or servers are never combined or charted as one series. LibreSpeed verified against a local fake of its documented backend only, not a real server; public LibreSpeed servers, Ookla and M-Lab NDT7 are not offered |
 | Gateway-run speed test | **Unavailable in v0.1.8** | Would need a separately approved router capability |
 | Loaded latency and loaded jitter | **Unavailable** | The controller-host method reports idle latency/jitter only |
 
@@ -152,7 +154,7 @@ The baseline 15-minute collection cadence is not rapid failover detection.
 
 ## Topology
 
-| Capability | v0.1.8 status | Important boundary |
+| Capability | Branch status | Important boundary |
 |---|---|---|
 | Internet → gateway → infrastructure → client graph | **Shipped, hardware-verified baseline; v0.1.3 route fix source-tested** | Internet edge uses the proved kernel default-route interface; the remaining graph is inferred from FDB/neighbor, association, and optional LLDP evidence |
 | Current measured/inferred source labels | **Shipped** | Ambiguous links stay ambiguous; expired evidence can leave an online device unplaced |
@@ -164,18 +166,44 @@ The baseline 15-minute collection cadence is not rapid failover detection.
 
 ## Clients and observability
 
-| Capability | v0.1.8 status | Important boundary |
+| Capability | Branch status | Important boundary |
 |---|---|---|
 | Client inventory, address/name/vendor hints, association and connection source | **Shipped, hardware-verified** | Depends on host hints, DHCP/neighbor and wireless sources available on each router |
 | Current wireless signal/rates/retries | **Capability-dependent, hardware-verified** | Driver/hostapd source gaps are disclosed |
 | Client observability timeline | **Shipped, hardware-verified** | Joins bounded exact events, topology intervals, AP/radio/path evidence, and rollups at one cursor |
 | Wi-Fi experience score | **Shipped, capability-dependent** | Requires RSSI, retry delta, and TX-failure delta in one sample; missing inputs do not get reweighted |
 | Private-MAC indication | **Shipped** | Warning from the locally administered MAC bit, not identity proof |
+| [Inferred client type](../guide/clients-topology.md#read-the-inferred-type) | **Shipped, source-tested only** | A guess labelled **Inferred type**, shown with its evidence: a hostname rule or the vendor of the MAC prefix. Not checked against a real client list |
 | Durable per-client application usage | **Unavailable** | Requires optional accounting/DPI not shipped as a v0.1.8 controller capability; see the gated [flow-visibility feasibility review](./flows-feasibility.md) |
+
+The controller now infers a client's type, which earlier releases did not.
+It reads two things it already holds: the name the client reported and the
+first three bytes of its MAC. A name is matched against a fixed list of
+hostname rules ("iPhone", "Galaxy-S23", "BRW…" printer defaults and the like).
+The MAC prefix is looked up in a small curated table of 64 IEEE registrants
+chosen because what they register is mostly one kind of device, some of them
+component suppliers (Intel, Espressif) whose chips sit in other products,
+generated from the IEEE MA-L public listing
+(`third_party/ieee-oui/PROVENANCE`). Every guess says which of the two it came
+from. What it does not do:
+
+- It does not treat a guess as identity. Policy, scope, blocking and the
+  dashboard's client counts ignore it, and the wording is always "Likely
+  phone, by name", never "Phone".
+- It does not look up the vendor of a locally administered MAC, which is what
+  a randomised (private) address is.
+  Current iOS and Android versions use one by default on each Wi-Fi network,
+  so a phone that sends no recognisable name stays **Unknown**.
+- It does not guess when the name and the vendor disagree, or when neither
+  says anything. Those clients show **Unknown** with the reason.
+- It does not fingerprint DHCP options, open ports, traffic or mDNS, and it
+  collects nothing new from routers.
+- It does not list vendors that make many kinds of device (Apple, Samsung,
+  Google, Amazon and others), so their devices are typed only by name.
 
 ## Radios and RF
 
-| Capability | v0.1.8 status | Important boundary |
+| Capability | Branch status | Important boundary |
 |---|---|---|
 | Radio inventory, band, channel, width, power, client count | **Shipped, hardware-verified baseline; shared-PHY identity field-confirmed** | Stable identity is the authoritative UCI `wifi-device` section key, not a runtime PHY/BSS name. Reporter validation on a Tenda BE12 Pro proved distinct shared-PHY targets through re-probe, Preview, no-op Apply, and ownership rows; prior configuration was already corrected, so this is not fresh-write proof |
 | Channel-plan view | **Shipped, hardware-verified** | Shows In use, Enabled, Restricted, or Unknown from actual frequency evidence |
@@ -188,7 +216,7 @@ The baseline 15-minute collection cadence is not rapid failover detection.
 
 ## Site configuration
 
-| Capability | v0.1.8 status | Important boundary |
+| Capability | Branch status | Important boundary |
 |---|---|---|
 | Site-wide WLANs and AP groups | **Shipped, hardware-verified** | Deterministic fan-out to selected APs; write-only secrets remain redacted after save |
 | 2.4/5/6 GHz and WPA2/WPA3/OWE/open WLAN fields | **Shipped, capability-dependent** | Includes PMF and 802.11r/k/v fields; hardware defects and missing support can block or warn |
@@ -221,10 +249,12 @@ The following release boundaries remain:
 
 ## Accounts, backup, and diagnostics
 
-| Capability | v0.1.8 status | Important boundary |
+| Capability | Branch status | Important boundary |
 |---|---|---|
 | Owner, Administrator, Operator, Read-only roles | **Shipped** | Server-enforced; see [Permissions](../concepts/permissions.md) |
 | Session inventory/revocation and password step-up | **Shipped** | Sessions are in memory and end on restart |
+| API tokens for scripts and integrations | **Shipped** | Owner-created, secret shown once, never Owner role, refused on step-up routes; see [Permissions](../concepts/permissions.md#api-tokens) |
+| [Assistant access (MCP)](../guide/assistant-access.md) | **Shipped, off by default** | Read-only, five tools, assistant tokens only, every call audited; counts in place of client lists and no MACs or addresses. Checked with a local test client only; no named assistant product verified |
 | Redacted diagnostics ZIP | **Shipped** | Stored evidence only; no router calls; Administrator+ |
 | Encrypted `.oowrtbak` export | **Shipped** | Separate unrecoverable export passphrase; Owner + recent reauth |
 | Staged restore preview | **Shipped** | Disposable validation/migration before replacement |

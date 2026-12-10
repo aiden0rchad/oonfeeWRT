@@ -9,6 +9,11 @@ Use this checklist before installing or adopting a router with **oonfeeWRT
 v0.1.8**.
 
 ::: info v0.1.8 upgrade and optional-feature requirements
+This development branch is **unreleased after v0.1.8** and uses **schema 44**.
+The first start migrates schema 25 → 44; v0.1.8 cannot open it afterwards.
+Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
+and v0.1.8 binary/image before upgrading.
+
 v0.1.8 retains v0.1.6 and v0.1.7 schema **25** without a new migration.
 Preserve a matching pre-upgrade recovery unit before
 opening existing controller data; returning to v0.1.5 requires schema 23.
@@ -150,7 +155,8 @@ Common ports are:
 | Browser → controller | TCP 8080 by default | Bare daemon defaults to `:8080` on all interfaces; supplied Compose publishes host loopback unless `OONFEE_HTTP_BIND` explicitly selects a management IP or wildcard |
 | Controller → router | TCP 22 by default | Explicitly approved SSH bootstrap, cleanup, ACL refresh, or optional capability work |
 | Controller → router | Router `uhttpd` HTTP/HTTPS port | `/ubus` polling and configuration |
-| Controller host → Internet | HTTPS, when used | Release/image downloads, explicit Cloudflare speed tests and official OpenWrt catalogue checks, plus an Owner-configured and enabled public webhook |
+| Controller host → Internet | HTTPS, when used | Release/image downloads, explicit Cloudflare speed tests and official OpenWrt catalogue checks, plus Owner-enabled public webhooks, ntfy servers, api.telegram.org, and browser push services |
+| Controller → ntfy | Configured HTTPS port, when enabled or tested | Owner-selected ntfy server; private-LAN destinations require the separate recent-password-confirmed permission |
 | Controller → AdGuard Home | Configured HTTPS port, only on request | Explicit aggregate checks against the Owner-configured service; private LAN endpoints are supported subject to destination restrictions and TLS verification |
 | Router → package feed | Feed HTTP/HTTPS port, when used | Package-index/install traffic only during an explicitly approved optional-capability workflow |
 

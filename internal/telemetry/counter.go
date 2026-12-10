@@ -29,6 +29,10 @@ type counterState struct {
 	// reading, so the guard only fires on a value this interface has never come
 	// close to.
 	seen float64
+
+	// boot is the kernel boot ID the reading was taken under, for counters
+	// that carry one (WireGuard peers); "" when it was not proven.
+	boot string
 }
 
 // rebootState tracks a device's uptime so a restart can be recognised.

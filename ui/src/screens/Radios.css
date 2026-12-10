@@ -1,0 +1,241 @@
+/* Radios (design direction section 2): one channel strip per band, the caveats as one muted line
+   under the strips where they are true, and the per-radio figures in the shared table. */
+.radios-page { display: grid; gap: var(--space-5); min-width: 0; max-width: 1400px; }
+
+.radios-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); min-width: 0; min-height: 40px; }
+.radios-toolbar-end { display: flex; align-items: center; gap: var(--space-3); margin-left: auto; }
+.radios-filter { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; max-width: 100%; color: var(--text-secondary); font-size: var(--text-sm); }
+.radios-filter select { min-width: 0; max-width: 100%; }
+
+.radios-section { display: grid; gap: var(--space-3); min-width: 0; }
+.radios-section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-5); min-width: 0; }
+.radios-heading { margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-semibold); line-height: var(--leading-sm); }
+
+.radios-caveat, .radios-notice {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); min-width: 0; margin: 0;
+  color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--leading-sm);
+}
+.radios-notice { color: var(--text-primary); }
+.radios-why .details-popover-trigger {
+  min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--accent-text);
+  font: inherit; font-weight: var(--weight-medium); cursor: pointer;
+}
+.radios-why .details-popover-trigger:hover,
+.radios-why .details-popover-trigger:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
+.radios-why-panel p, .radios-why-panel ul { margin: 0 0 var(--space-3); color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--leading-sm); }
+.radios-why-panel ul { padding-left: var(--space-6); overflow-wrap: anywhere; }
+.radios-why-panel > :last-child, .radios-why-panel p:last-child { margin-bottom: 0; }
+
+/* ---- the channel strips ---- */
+.radios-strips { display: grid; gap: var(--space-3); min-width: 0; }
+.radio-band { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; gap: var(--space-3); min-width: 0; }
+.radio-band-label { color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--leading-sm); white-space: nowrap; }
+/* A strip that cannot fit at its smallest slot scrolls inside itself; the page never does. */
+.radio-strip-scroll { min-width: 0; overflow-x: auto; overflow-y: hidden; }
+/* Inset: the scroller clips anything drawn outside it. */
+.radio-strip-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.radio-strip { position: relative; box-sizing: border-box; width: 100%; height: 28px; box-shadow: inset 0 -1px 0 var(--border); }
+.radio-ticks { position: absolute; inset: 0; margin: 0; padding: 0; list-style: none; }
+
+/* The channel in use: one filled block as wide as the channel is in MHz. */
+.radio-block { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-1); background: var(--control-accent); box-shadow: 0 0 0 1px var(--surface-0); }
+
+/* A tick label: plain when enabled, struck through in muted text when restricted. */
+.radio-channel {
+  position: absolute; top: 0; bottom: 0; display: grid; place-items: center; min-width: 0;
+  color: var(--text-secondary); font-size: var(--text-xs); font-variant-numeric: tabular-nums; line-height: 1; white-space: nowrap;
+}
+.radio-channel::after { position: absolute; bottom: 0; left: 50%; width: 1px; height: 4px; background: var(--border-strong); content: ''; }
+.radio-channel[data-state='restricted'] { color: var(--text-muted); text-decoration: line-through; }
+.radio-channel[data-state='mixed'] { text-decoration: line-through dotted; }
+.radio-channel[data-state='unknown'] { color: var(--text-muted); text-decoration: underline dotted; text-underline-offset: 3px; }
+/* Over the block, a label paints the block's own fill behind it, so it reads white on the accent like the channel in use. */
+.radio-channel[data-state='in-use'],
+.radio-channel[data-covered='true'] { background: var(--control-accent); color: #fff; }
+.radio-channel[data-edge='true'] { isolation: isolate; color: var(--text-primary); }
+/* The fill's edge cuts this slot: a neutral backing keeps the numeral readable on either side of it. */
+.radio-channel[data-edge='true']::before { position: absolute; z-index: -1; inset: 6px max(1px, calc(50% - 0.75em - 2px)); border-radius: var(--radius-1); background: var(--surface-0); content: ''; }
+.radio-channel[data-state='in-use'] { font-weight: var(--weight-semibold); }
+.radio-channel[data-state='in-use']::after,
+.radio-channel[data-covered='true']::after { display: none; }
+
+.radios-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); margin: 0; padding: 0; list-style: none; color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.radios-legend li { display: inline-flex; align-items: center; gap: var(--space-2); }
+.radio-legend-sample { display: inline-grid; place-items: center; min-width: 24px; height: 18px; border-radius: var(--radius-1); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.radio-legend-sample[data-state='in-use'] { background: var(--control-accent); color: #fff; font-weight: var(--weight-semibold); }
+.radio-legend-sample[data-state='restricted'] { color: var(--text-muted); text-decoration: line-through; }
+.radio-legend-sample[data-state='unknown'] { color: var(--text-muted); text-decoration: underline dotted; text-underline-offset: 3px; }
+
+/* ---- the table's cells ---- */
+.radios-subject { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; max-width: 100%; }
+.radios-subject-device { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.radios-subject-key, .radios-subject > .radios-stale, .radios-subject > .radios-subject-details { flex: none; white-space: nowrap; }
+.radios-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.radios-readings { margin: 0; padding: 0; list-style: none; }
+.radios-readings li { display: flex; justify-content: space-between; gap: var(--space-4); }
+.radios-stale, .radios-warning { color: var(--warning); }
+.radios-muted { color: var(--text-muted); }
+.radios-scan { display: inline-flex; align-items: center; gap: var(--space-3); min-width: 0; }
+
+/* Below 720 px: the band, and one control beside it for a suggestion and any readings that gave way. The row is 56 px
+ * and the cell 36 px of it: the cell lets the control's 44 px touch target reach into the row's padding. */
+.radios-list-state { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; white-space: nowrap; }
+.radios-list-details .details-popover-trigger { min-height: 28px; font-size: var(--text-xs); }
+.radios-page .dg[data-mode='list'] td[data-slot='state']:has(.radios-list-details),
+.radios-page .dg[data-mode='list'] td[data-slot='state']:has(.radios-list-details) > .dg-cell { overflow: visible; }
+.radios-why-panel .radios-why-head { margin-bottom: var(--space-1); color: var(--text-primary); font-weight: var(--weight-semibold); }
+
+.radios-suggested { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; white-space: nowrap; }
+.radios-subject-details, .radios-cell-details { display: inline-flex; }
+.radios-subject-details .details-popover-trigger, .radios-cell-details .details-popover-trigger { font-size: var(--text-xs); min-height: 28px; }
+/* In list rows the state cell carries it instead. */
+@media (max-width: 719.98px) { .radios-subject-details { display: none; } }
+
+/* ---- the scan confirmation ---- */
+.radios-dialog:focus, .radios-scan-alert:focus { outline: none; }
+.radios-dialog-title { margin: 0; font-size: inherit; font-weight: inherit; line-height: inherit; overflow-wrap: anywhere; }
+.radios-scan-alert { margin-top: var(--space-3); }
+.radios-acknowledge { display: flex; align-items: flex-start; gap: var(--space-2); margin: var(--space-3) 0; font-size: var(--text-sm); }
+/* ---- neighbouring networks: one chart, channel axis and heat strip per scanned radio, sharing one horizontal axis ---- */
+.radio-analysis { --radio-chart-h: 160px; --radio-heat-h: 28px; display: grid; gap: var(--space-3); min-width: 0; padding-top: var(--space-5); border-top: 1px solid var(--border); }
+.radio-analysis-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); min-width: 0; }
+.radio-analysis-title { margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-semibold); line-height: var(--leading-sm); overflow-wrap: anywhere; }
+.radio-analysis-band { color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--leading-sm); }
+.radio-analysis-meta { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); margin: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.radio-analysis-snapshot { color: var(--text-primary); font-weight: var(--weight-medium); }
+
+.radio-analysis-plot { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: var(--space-3); min-width: 0; }
+.radio-analysis-gutter { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--radio-chart-h) 24px var(--radio-heat-h); color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); text-align: right; }
+.radio-analysis-yaxis { position: relative; }
+.radio-analysis-yaxis span { position: absolute; right: 0; transform: translateY(50%); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.radio-analysis-row-label { align-self: center; white-space: nowrap; }
+/* Wider than its column at its smallest slot, the plot scrolls inside itself; the page never does. Start-aligned so the
+ * row grows by a classic scrollbar's height instead of the scrollbar covering the heat strip. */
+.radio-analysis-scroll { align-self: start; min-width: 0; overflow-x: auto; overflow-y: hidden; }
+/* At least the smallest slot its channel labels need; a phone drops that and fits the whole band to its width. */
+.radio-analysis-canvas { position: relative; box-sizing: border-box; width: 100%; min-width: var(--radio-analysis-min, 0); }
+.radio-analysis-chart { position: relative; height: var(--radio-chart-h); overflow: hidden; box-shadow: inset 0 -1px 0 var(--border-strong); }
+.radio-analysis-grid { position: absolute; right: 0; left: 0; height: 0; border-top: 1px dashed var(--border); }
+/* This radio's own channel, as wide as it is in MHz: the same fact the channel plan fills in. */
+.radio-analysis-own { position: absolute; top: 0; bottom: 0; background: var(--accent-soft); }
+.radio-analysis-selected { position: absolute; top: 0; bottom: 0; box-shadow: inset 1px 0 0 var(--border-strong), inset -1px 0 0 var(--border-strong); }
+/* One neighbour: height by signal, span by width. Dashed where its width or position is estimated; hatched where its
+ * signal is not reported. */
+.radio-neighbour {
+  position: absolute; bottom: 0; box-sizing: border-box; border: 1px solid var(--series-7); border-bottom: 0;
+  border-radius: var(--radius-2) var(--radius-2) 0 0; background: color-mix(in srgb, var(--series-7) 18%, transparent);
+}
+.radio-neighbour[data-estimated='true'] { border-style: dashed; }
+/* Full-strength stripes on an opaque surface backing, drawn above the other networks, so they hold 3:1 where they
+ * overlap a fill as well as on the bare plot. */
+.radio-neighbour[data-signal-unknown='true'] {
+  z-index: 1; background: repeating-linear-gradient(135deg, var(--series-7) 0 2px, var(--surface-0) 2px 6px);
+}
+.radio-analysis-axis { position: relative; height: 24px; margin: 0; padding: 0; list-style: none; }
+
+/* The marks of the chart, explained beside it. */
+.radio-analysis-key { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: 0; padding: 0; list-style: none; color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-xs); }
+.radio-analysis-key li { display: inline-flex; align-items: center; gap: var(--space-2); }
+.radio-analysis-key-mark { box-sizing: border-box; display: inline-block; width: 16px; height: 12px; }
+.radio-analysis-key-mark[data-mark='own'] { background: var(--accent-soft); }
+.radio-analysis-key-mark[data-mark='network'], .radio-analysis-key-mark[data-mark='estimated'], .radio-analysis-key-mark[data-mark='no-signal'] {
+  border: 1px solid var(--series-7); border-bottom: 0; border-radius: var(--radius-2) var(--radius-2) 0 0;
+  background: color-mix(in srgb, var(--series-7) 18%, transparent);
+}
+.radio-analysis-key-mark[data-mark='estimated'] { border-style: dashed; }
+.radio-analysis-key-mark[data-mark='no-signal'] {
+  height: 6px; background: repeating-linear-gradient(135deg, var(--series-7) 0 2px, transparent 2px 6px);
+}
+
+.radio-heat { position: relative; height: var(--radio-heat-h); margin: 0; padding: 0; list-style: none; }
+.radio-heat-cell, .radio-heat-sample {
+  box-sizing: border-box; display: grid; place-items: center; border-radius: var(--radius-1);
+  background: var(--surface-2); color: var(--text-secondary); font-size: var(--text-xs); font-variant-numeric: tabular-nums; line-height: 1;
+}
+.radio-heat-cell { position: absolute; top: 0; bottom: 0; border: 1px solid var(--surface-0); cursor: pointer; }
+.radio-heat-sample { display: inline-grid; min-width: 24px; height: 18px; }
+/* Scan congestion is a sequential quantity: one blue ramp (UI-SPEC "Sequential"), not the alert colours. */
+.radio-heat-cell[data-level='low'], .radio-heat-sample[data-level='low'] { background: color-mix(in srgb, var(--series-1) 18%, var(--surface-0)); color: var(--text-primary); }
+.radio-heat-cell[data-level='moderate'], .radio-heat-sample[data-level='moderate'] { background: color-mix(in srgb, var(--series-1) 40%, var(--surface-0)); color: var(--text-primary); }
+.radio-heat-cell[data-level='high'], .radio-heat-sample[data-level='high'] { background: color-mix(in srgb, var(--series-1) 68%, var(--surface-0)); color: var(--text-primary); font-weight: var(--weight-semibold); }
+/* Zero is the surface's own grey; an outline keeps the cell apart from the page where its 0 is not shown. */
+.radio-heat-cell[data-level='none'], .radio-heat-sample[data-level='none'] { box-shadow: inset 0 0 0 1px var(--border-strong); }
+.radio-heat-cell[data-availability='restricted'], .radio-heat-sample[data-availability='restricted'] {
+  background: repeating-linear-gradient(135deg, var(--border-strong) 0 1.5px, var(--surface-0) 1.5px 5px); color: var(--text-primary);
+}
+.radio-heat-cell[data-availability='unknown'], .radio-heat-sample[data-availability='unknown'] {
+  background: var(--surface-0); color: var(--text-muted); box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.radio-heat-sample[data-availability='unknown'] { border: 1px dotted var(--border-strong); box-shadow: none; }
+.radio-heat-cell[aria-selected='true'] { box-shadow: inset 0 0 0 2px var(--text-primary); }
+/* Inset, because the scroller clips anything drawn outside it; dashed and inside the selection ring, so focus reads
+ * apart from selection and in the text colour on every step of the ramp. */
+.radio-heat-cell:focus-visible { outline: 2px dashed var(--text-primary); outline-offset: -5px; }
+/* A cell's facts on hover and on focus. Fixed, so the strip's scroller does not clip it; it closes on any scroll. It
+ * takes the pointer, so it can be hovered (WCAG 1.4.13); below the cell, or above it near the viewport's bottom. */
+.radio-heat-tip {
+  position: fixed; z-index: 1001; display: grid; gap: 2px; max-width: min(360px, calc(100vw - 16px));
+  padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-2);
+  background: var(--surface-1); box-shadow: var(--shadow-raised); color: var(--text-secondary);
+  font-size: var(--text-xs); line-height: var(--leading-xs);
+}
+.radio-heat-tip strong { color: var(--text-primary); font-weight: var(--weight-semibold); }
+
+/* Phones only: a labelled picker for the channel the readout describes, a finger's size. */
+.radio-analysis-picker { display: none; }
+
+.radio-analysis-readout { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--leading-sm); }
+.radio-analysis-readout strong { color: var(--text-primary); font-weight: var(--weight-semibold); }
+
+/* The radio's own measurement, kept visibly apart from the scan. */
+.radio-analysis-utilization {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); padding-top: var(--space-3);
+  border-top: 1px dashed var(--border); color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--leading-sm);
+}
+.radio-analysis-utilization-value { display: inline-flex; align-items: center; gap: var(--space-3); color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.radio-analysis-meter { position: relative; width: 96px; height: 6px; overflow: hidden; border-radius: 3px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border); }
+.radio-analysis-meter span { position: absolute; top: 0; bottom: 0; left: 0; background: var(--series-1); }
+.radio-analysis-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+
+.radio-analysis-missing { display: grid; gap: var(--space-1); margin: 0; padding: var(--space-5) 0 0; border-top: 1px solid var(--border); list-style: none; color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--leading-sm); }
+.radio-analysis-missing-name { color: var(--text-primary); }
+
+@media (max-width: 719.98px) {
+  .radio-band { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+  .radio-analysis { --radio-chart-h: 120px; --radio-heat-h: 36px; }
+  .radio-analysis-plot { grid-template-columns: 64px minmax(0, 1fr); gap: var(--space-2); }
+  .radio-analysis-row-label { white-space: normal; }
+  /* Fit to width: the whole band in view at once, an overview. Cells are too narrow for scores and fingers, so the
+   * scores move to the picker and the readout, and the picker is the touch target. The one-character states (0, –, ?)
+   * stay on the cells. */
+  .radio-analysis-canvas { min-width: 0; }
+  .radio-heat-value[data-face='number'] { display: none; }
+  .radio-channel[data-minor='true'] { font-size: 0; }
+  /* The radio's own channel is wider than its slot here: its label carries its own backing, sized to the number,
+   * centred on its tick and held inside the plot at either end (placed from its measured width, --radio-badge-left),
+   * so it never sits over the next channel. */
+  .radio-analysis-axis .radio-channel[data-state='in-use'] { z-index: 1; background: none; }
+  .radio-analysis-axis .radio-channel[data-state='in-use'] .radio-channel-label {
+    position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap;
+    padding: 2px 3px; border-radius: var(--radius-1); background: var(--control-accent); color: #fff;
+  }
+  .radio-analysis-axis .radio-channel[data-badge-placed='true'] .radio-channel-label { left: var(--radio-badge-left); transform: none; }
+  .radio-analysis-picker { display: flex; align-items: center; gap: var(--space-2); color: var(--text-secondary); font-size: var(--text-sm); }
+  .radio-analysis-picker select {
+    box-sizing: border-box; min-width: 0; max-width: 100%; height: 44px; padding: 0 var(--space-3);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-2); background: var(--surface-0);
+    color: var(--text-primary); font: inherit; font-size: var(--text-sm);
+  }
+}
+@media (pointer: coarse) {
+  .radios-why .details-popover-trigger { min-height: 44px; }
+  /* In a list row the box stays 28 px and its centred 44 px target (tokens.css) reaches into the row's padding. */
+  .radios-list-details .details-popover-trigger { min-height: 28px; }
+}
+@media (forced-colors: active) {
+  .radio-block, .radio-channel[data-state='in-use'], .radio-channel[data-covered='true'], .radio-legend-sample[data-state='in-use'] {
+    forced-color-adjust: none; background: Highlight; color: HighlightText;
+  }
+  .radio-neighbour, .radio-heat-cell { border-color: CanvasText; }
+  .radio-heat-cell[aria-selected='true'] { outline: 2px solid Highlight; outline-offset: -3px; }
+}

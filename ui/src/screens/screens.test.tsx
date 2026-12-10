@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { CompatibilityReport } from '../lib/api'
+import { dateTimeMs } from '../lib/format'
 
 /**
  * Screen-level tests.
@@ -37,14 +38,19 @@ const api = {
   applyOperation: vi.fn(),
   device: vi.fn(),
   deviceSeries: vi.fn(),
+  deviceTrends: vi.fn(() => new Promise(() => {})),
+  wifiQuality: vi.fn(() => new Promise(() => {})),
   overhead: vi.fn(),
+  switchPorts: vi.fn(),
   setPollInterval: vi.fn(),
+  setDevicePaused: vi.fn(),
   reprobe: vi.fn(),
   refreshACL: vi.fn(),
   lldpCapability: vi.fn(),
   changeLLDPCapability: vi.fn(),
   distributeNeighbours: vi.fn(),
   meshHealth: vi.fn(),
+  roamingStatus: vi.fn(),
   saveUplink: vi.fn(),
   deleteUplink: vi.fn(),
   unadopt: vi.fn(),
@@ -53,15 +59,13 @@ const api = {
   scan: vi.fn(),
   inspectDevice: vi.fn(),
   adopt: vi.fn(),
-  speedTests: vi.fn(),
-  startSpeedTest: vi.fn(),
-  cancelSpeedTest: vi.fn(),
   topology: vi.fn(),
+  // Settings → Site also shows the internet plan; these tests never look at it.
+  speedTests: vi.fn(() => new Promise(() => {})),
 }
 
 vi.mock('../lib/api', () => ({
   api,
-  isDemo: false,
   ApiError: class extends Error {
     status: number
     body?: unknown
@@ -110,7 +114,6 @@ vi.mock('../lib/live', () => ({
 api.devices.mockResolvedValue({ devices: [] })
 // The 802.11k card asks what the last automatic cycle did, on mount.
 api.lastNeighbours.mockResolvedValue({ ran: false })
-api.speedTests.mockReturnValue(new Promise(() => {}))
 api.topology.mockReturnValue(new Promise(() => {}))
 
 // Dynamic, like the screens below: the mock factory defines ApiError, and the
@@ -126,6 +129,24 @@ const { DeviceClass, Devices } = await import('./Devices')
 const { Logs } = await import('./Logs')
 const { Discover } = await import('./Discover')
 const { Adopt } = await import('./Adopt')
+
+// "Preview changes" is on the Settings Site section; once the review sheet is open the sheet carries it too,
+// and the sheet is the live one.
+function previewButtonNow(): HTMLButtonElement {
+  const sheet = screen.queryByRole('dialog', { name: 'Review changes' })
+  return (sheet ? within(sheet) : screen).getByText(/^(Preview changes|Checking every device…)$/).closest('button') as HTMLButtonElement
+}
+async function previewButton(): Promise<HTMLButtonElement> {
+  await waitFor(() => previewButtonNow())
+  return previewButtonNow()
+}
+
+const { ApplyFlowProvider, ApplyHost, useApplyFlow } = await import('./ApplyFlow')
+/** A stand-in for the Preview entry points that live elsewhere in the shell. */
+function PreviewNow() {
+  const flow = useApplyFlow()
+  return <button type="button" onClick={flow.previewChanges}>test: preview</button>
+}
 
 const emptyFacets = { presence: [], connection: [], scope: [] }
 
@@ -144,13 +165,14 @@ function clientPage(over: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // Applied list filters live in the URL; each test starts from a bare one.
+  window.history.replaceState(null, '', '/')
   live.watch.mockImplementation(() => () => {})
 })
 
-function expectSinglePageHeading(name: string) {
-  const headings = screen.getAllByRole('heading', { level: 1 })
-  expect(headings).toHaveLength(1)
-  expect(headings[0].textContent).toBe(name)
+/** The shell owns the page's one h1; a screen renders none. */
+function expectNoScreenHeading() {
+  expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0)
 }
 
 describe('Discover', () => {
@@ -295,14 +317,14 @@ describe('Adopt', () => {
     })
 
     render(<Adopt onAdopted={vi.fn()} />)
-    expectSinglePageHeading('Adopt a device')
-    expect(screen.getByRole('heading', { level: 1, name: 'Adopt a device' })
-      .closest('.page-header')).toBeTruthy()
+    // The sheet's own title is a level-2 heading; the shell owns the one h1.
+    expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0)
+    expect(screen.getByRole('dialog', { name: 'Adopt a device' })).toBeTruthy()
     await screen.findByText(/found no eligible local addresses/i)
     await screen.findByText(/Starting a new device ecosystem/i)
     const protocol = screen.getByRole('group', { name: 'Protocol' })
-    expect(within(protocol).getByRole('button', { name: 'http' }).getAttribute('aria-pressed')).toBe('true')
-    expect(within(protocol).getByRole('button', { name: 'https' }).getAttribute('aria-pressed')).toBe('false')
+    expect((within(protocol).getByRole('radio', { name: 'http' }) as HTMLInputElement).checked).toBe(true)
+    expect((within(protocol).getByRole('radio', { name: 'https' }) as HTMLInputElement).checked).toBe(false)
     fireEvent.change(screen.getByLabelText('Address'), {
       target: { value: '192.0.2.7' },
     })
@@ -589,10 +611,10 @@ describe('Adopt', () => {
     api.inspectDevice.mockRejectedValue(new Error('fixture inspection unavailable'))
     api.adopt.mockRejectedValue(new Error('fixture adoption unavailable'))
     render(<Adopt onAdopted={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: previousScheme }))
+    fireEvent.click(screen.getByRole('radio', { name: previousScheme }))
     fireEvent.click(await screen.findByRole('button', { name: 'Scan' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Adopt this' }))
-    expect(screen.getByRole('button', { name: scheme }).getAttribute('aria-pressed')).toBe('true')
+    expect((screen.getByRole('radio', { name: scheme }) as HTMLInputElement).checked).toBe(true)
     fireEvent.change(screen.getByLabelText('Device password (for ubus)'), { target: { value: 'router-password' } })
     fireEvent.click(screen.getByRole('button', { name: 'Inspect capabilities' }))
     await screen.findByText(/fixture inspection unavailable/)
@@ -1019,11 +1041,13 @@ describe('Clients', () => {
     }))
     render(<Clients />)
 
-    expect(screen.getByText('Client devices (…)')).toBeTruthy()
-    expect(screen.queryByText('Client devices (0)')).toBeNull()
+    expect(screen.getByText('Loading clients…')).toBeTruthy()
+    // No count and no zero while the first query runs or has failed.
+    expect(screen.queryByText(/^\d[\d,]* clients?\b/)).toBeNull()
     await act(async () => reject(new Error('client inventory offline')))
-    expect(await screen.findByText('Client devices (Unavailable)')).toBeTruthy()
-    expect(screen.queryByText('Client devices (0)')).toBeNull()
+    expect(await screen.findByText('Couldn’t load clients.')).toBeTruthy()
+    expect(screen.getByText('client inventory offline')).toBeTruthy()
+    expect(screen.queryByText(/^\d[\d,]* clients?\b/)).toBeNull()
   })
 
   // Page 4 of the unfiltered list is not page 4 of the filtered one. Keeping
@@ -1043,13 +1067,13 @@ describe('Clients', () => {
       }),
     )
     render(<Clients />)
-    expectSinglePageHeading('Client Devices')
-    expect(screen.getByText(/Current wired and wireless clients/)).toBeTruthy()
+    expectNoScreenHeading()
     await waitFor(() => expect(api.clients).toHaveBeenCalled())
 
     // Turn a page, then change a filter.
     fireEvent.click(screen.getByText('Next'))
     await waitFor(() => expect(api.clients.mock.calls.at(-1)?.[0].offset).toBeGreaterThan(0))
+    fireEvent.click(screen.getByRole('button', { name: 'Add filter' }))
     fireEvent.click(screen.getByText('upstream'))
 
     await waitFor(() => {
@@ -1146,6 +1170,7 @@ describe('Clients', () => {
         vi.advanceTimersByTime(30_000)
       })
       expect(api.clients).toHaveBeenCalledTimes(2)
+      fireEvent.click(screen.getByRole('button', { name: 'Add filter' }))
       fireEvent.click(screen.getByText('upstream'))
       await act(async () => {})
       expect(api.clients).toHaveBeenCalledTimes(3)
@@ -1250,8 +1275,8 @@ describe('Clients', () => {
     expect(screen.queryByText('hallway-ap')).toBeNull()
 
     // The uncovered client gets an explanation, not a blank. Unknown renders a
-    // dash carrying its reason as a title.
-    const why = document.querySelectorAll('[title*="every baseline poll"]')
+    // dash whose accessible name carries its reason.
+    const why = document.querySelectorAll('[aria-label*="every baseline poll"]')
     expect(why.length).toBeGreaterThan(0)
   })
 
@@ -1278,10 +1303,27 @@ describe('Clients', () => {
     render(<Clients />)
     await waitFor(() => expect(screen.getByText('unplaced')).toBeTruthy())
 
-    const rowReason = document.querySelector('[title*="installed-route evidence"]')
+    const rowReason = document.querySelector('[aria-label*="installed-route evidence"]')
     if (!rowReason) throw new Error('the unknown-scope cell omits unreadable subnet data')
-    expect(rowReason.getAttribute('title')).toMatch(/Open Devices/)
+    expect(rowReason.getAttribute('aria-label')).toMatch(/Open Devices/)
     expect(screen.getByRole('note').textContent).toMatch(/What the controller cannot read here/)
+  })
+
+  it('a failed lookup of a linked client offers Retry instead of saying the client does not exist', async () => {
+    const away = { mac: 'aa:bb:cc:dd:ee:77', name: 'away-phone', first_seen: 1, last_seen: 2, blocked: false, connection: 'unknown' as const, online: false, scope: 'local' as const }
+    window.history.replaceState(null, '', '/clients?open=aa:bb:cc:dd:ee:77')
+    let lookups = 0
+    api.clients.mockImplementation(async (query: { all?: boolean }) => {
+      if (!query.all) return clientPage()
+      lookups += 1
+      if (lookups === 1) throw new Error('network down')
+      return clientPage({ total: 1, clients: [away] })
+    })
+    render(<Clients />)
+    expect(await screen.findByText(/Couldn’t look this client up/)).toBeTruthy()
+    expect(screen.queryByText(/holds no client with this MAC/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('heading', { name: /away-phone/ })).toBeTruthy()
   })
 
   it('uses one joined response and one cursor for client, AP, site, events and path', async () => {
@@ -1478,22 +1520,17 @@ describe('Clients', () => {
     })
 
     render(<Clients />)
-    const opener = await screen.findByRole('button', {
-      name: 'Open observability for timeline-laptop',
-    })
-    opener.focus()
-    fireEvent.click(opener)
-    const analysis = await screen.findByRole('region', {
+    const row = (await screen.findByText('timeline-laptop', { selector: '.device-face-name' })).closest('tr') as HTMLElement
+    row.focus()
+    fireEvent.click(row)
+    const panel = await screen.findByRole('dialog', { name: 'timeline-laptop' })
+    fireEvent.click(within(panel).getByRole('tab', { name: 'Insights' }))
+    const analysis = await within(panel).findByRole('region', {
       name: 'Client analysis',
     })
-    const eventPane = screen.getByRole('complementary', {
+    const eventPane = within(panel).getByRole('complementary', {
       name: 'Event spine',
     })
-    expect(screen.getByRole('region', { name: 'Client filters' })).toBeTruthy()
-    expect(screen.getByRole('region', { name: 'Client list' })).toBeTruthy()
-    expect(eventPane).toBeTruthy()
-    expect(analysis).toBeTruthy()
-    expect(screen.queryByRole('dialog')).toBeNull()
     expect(api.clientObservability).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(live.watch).toHaveBeenCalledWith(3))
     expect(within(analysis).getByText('timeline-laptop → Other AP → Gateway → Internet')).toBeTruthy()
@@ -1510,11 +1547,11 @@ describe('Clients', () => {
     const signal = within(analysis).getByRole('region', {
       name: 'Signal metric',
     })
-    expect(within(signal).getByText('Avg -70 dBm')).toBeTruthy()
+    expect(within(signal).getByText('Avg −70 dBm')).toBeTruthy()
     const tooltip = within(signal).getByRole('tooltip')
-    expect(tooltip.textContent).toContain(new Date(base).toLocaleString())
-    expect(tooltip.textContent).toContain(new Date(base + 300_000).toLocaleString())
-    expect(tooltip.textContent).toMatch(/Stored range: -74 dBm – -66 dBm/)
+    expect(tooltip.textContent).toContain(dateTimeMs(base))
+    expect(tooltip.textContent).toContain(dateTimeMs(base + 300_000))
+    expect(tooltip.textContent).toMatch(/Stored range: −74\sdBm – −66\sdBm/)
     expect(tooltip.textContent).toMatch(/Source samples: 4/)
     expect(signal.querySelector('[data-rollup-band="true"]')).toBeTruthy()
     fireEvent.click(within(signal).getByRole('button', { name: 'Table' }))
@@ -1522,7 +1559,7 @@ describe('Clients', () => {
       name: 'Signal rollup table',
     })
     expect(within(table).getByRole('columnheader', { name: 'Minimum' })).toBeTruthy()
-    expect(within(table).getByText('-74 dBm')).toBeTruthy()
+    expect(within(table).getByText('−74 dBm')).toBeTruthy()
     const unavailableRadio = within(analysis).getByRole('region', {
       name: 'Channel utilization metric',
     })
@@ -1558,9 +1595,10 @@ describe('Clients', () => {
     // Selecting the tied event must also keep the analysis pane mounted.
     expect(within(analysis).getByText(/no observed link/)).toBeTruthy()
 
+    // The panel owns Escape now: it closes, and focus goes back to the client's row.
     fireEvent.keyDown(window, { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Client analysis' })).toBeNull())
-    expect(document.activeElement).toBe(opener)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(document.activeElement).toBe(row)
   })
 
   it('follows joined AP attribution across refresh, change and null while sliding the 24h range', async () => {
@@ -1621,11 +1659,8 @@ describe('Clients', () => {
     live.watch.mockImplementation((id) => (id === 2 ? release2 : release3))
 
     const view = render(<Clients />)
-    fireEvent.click(
-      await screen.findByRole('button', {
-        name: 'Open observability for moving-client',
-      }),
-    )
+    fireEvent.click((await screen.findByText('moving-client', { selector: '.device-face-name' })).closest('tr') as HTMLElement)
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'moving-client' })).getByRole('tab', { name: 'Insights' }))
     const eventPane = await screen.findByRole('complementary', {
       name: 'Event spine',
     })
@@ -1702,21 +1737,19 @@ describe('Settings — mesh editor', () => {
   // key, so a round-trip sends an empty one — and treating that as open would
   // strip encryption from a backhaul during a rename.
   it('does not warn about an open mesh when editing an encrypted one', async () => {
-    render(<Settings devices={[]} />)
-    expectSinglePageHeading('Settings')
-    expect(screen.getByRole('heading', { level: 1, name: 'Settings' })
-      .closest('.page-header')).toBeTruthy()
+    render(<Settings devices={[]} initialTab="wireless" />)
+    expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0) // the shell owns the page's h1
     await waitFor(() => expect(screen.getByText('backhaul')).toBeTruthy())
 
-    fireEvent.click(screen.getAllByText('Edit')[0])
-    await waitFor(() => expect(screen.getByText(/Edit backhaul/)).toBeTruthy())
+    fireEvent.click(screen.getByText('backhaul'))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'backhaul', level: 2 })).toBeTruthy())
 
     expect(screen.queryByText(/this mesh is open/i)).toBeNull()
     expect(screen.queryByText(/anyone in radio range/i)).toBeNull()
   })
 
   it('keeps monitor-only devices out of desired-state controls', async () => {
-    render(<Settings devices={[
+    render(<Settings initialTab="groups" devices={[
       {
         id: 1, name: 'managed-ap', role: 'ap', functions: ['ap'], adopted: true,
         management_mode: 'managed',
@@ -1727,6 +1760,7 @@ describe('Settings — mesh editor', () => {
       },
     ] as never} />)
 
+    fireEvent.click(await screen.findByText('all'))
     expect(await screen.findByLabelText('managed-ap')).toBeTruthy()
     expect(screen.queryByLabelText('remote-router')).toBeNull()
     const notice = screen.getByRole('group', { name: 'Information: Monitor-only devices' })
@@ -1736,11 +1770,11 @@ describe('Settings — mesh editor', () => {
   // And a NEW mesh with no passphrase really will be open, so it says so before
   // the fact rather than after.
   it('warns that a new mesh with no passphrase will be open', async () => {
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getByText('Add a mesh')).toBeTruthy())
 
     fireEvent.click(screen.getByText('Add a mesh'))
-    await waitFor(() => expect(screen.getByText('New mesh backhaul')).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'New mesh backhaul' })).toBeTruthy())
 
     expect(screen.getByText(/any device in radio range/i)).toBeTruthy()
   })
@@ -1749,11 +1783,11 @@ describe('Settings — mesh editor', () => {
   // holds the secret, which is why a round-trip is safe in the first place.
   it('sends no passphrase when the field is untouched', async () => {
     api.saveMesh.mockResolvedValue({ mesh: site.meshes[0], problems: [] })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getByText('backhaul')).toBeTruthy())
 
-    fireEvent.click(screen.getAllByText('Edit')[0])
-    await waitFor(() => expect(screen.getByText(/Edit backhaul/)).toBeTruthy())
+    fireEvent.click(screen.getByText('backhaul'))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'backhaul', level: 2 })).toBeTruthy())
     fireEvent.click(screen.getByText('Save'))
 
     await waitFor(() => expect(api.saveMesh).toHaveBeenCalled())
@@ -1765,10 +1799,10 @@ describe('Settings — mesh editor', () => {
       mesh: { ...site.meshes[0], has_key: false },
       problems: [],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getByText('backhaul')).toBeTruthy())
 
-    fireEvent.click(screen.getAllByText('Edit')[0])
+    fireEvent.click(screen.getByText('backhaul'))
     const clear = await screen.findByLabelText('Remove the passphrase and make this mesh open')
     fireEvent.click(clear)
     expect(screen.getByText(/any device in radio range/i)).toBeTruthy()
@@ -1788,15 +1822,15 @@ describe('Settings — mesh editor', () => {
       ...site,
       meshes: [{ ...site.meshes[0], has_key: false }],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getByText(/anyone in range can join/i)).toBeTruthy())
   })
 
   it('requires a non-empty mesh ID before saving', async () => {
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     fireEvent.click(await screen.findByText('Add a mesh'))
 
-    const editor = screen.getByText('New mesh backhaul').closest('section') as HTMLElement
+    const editor = screen.getByRole('heading', { name: 'New mesh backhaul' }).closest('[role]') as HTMLElement
     const save = within(editor).getByRole('button', {
       name: 'Save',
     }) as HTMLButtonElement
@@ -1819,10 +1853,11 @@ describe('Settings — mesh editor', () => {
         rejectDelete = reject
       }),
     )
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
-    const card = (await screen.findByText('Mesh backhauls')).closest('section') as HTMLElement
-    fireEvent.click(within(card).getByRole('button', { name: 'Delete mesh backhaul' }))
+    fireEvent.click(await screen.findByText('backhaul'))
+    const card = (await screen.findByRole('heading', { name: 'backhaul', level: 2 })).closest('[role]') as HTMLElement
+    fireEvent.click(within(card).getByRole('button', { name: 'Delete backhaul' }))
     expect(api.deleteMesh).not.toHaveBeenCalled()
 
     const confirm = within(card).getByRole('button', {
@@ -1897,7 +1932,7 @@ describe('Settings — desired-state controls', () => {
     api.site.mockResolvedValue(site)
   })
 
-  it('summarizes configuration blockers and keeps their exact reasons in an alert disclosure', async () => {
+  it('summarizes configuration blockers and shows their exact reasons in full in an alert', async () => {
     api.site.mockResolvedValue({
       ...site,
       problems: ['A managed network needs a firewall zone.', 'An AP group has no devices.'],
@@ -1907,12 +1942,10 @@ describe('Settings — desired-state controls', () => {
     const alert = await screen.findByRole('alert')
     const notice = within(alert).getByRole('group', { name: 'Warning: Configuration readiness' })
     expect(within(notice).getByText('2 configuration problems block Apply.')).toBeTruthy()
-    const toggle = within(notice).getByText('More information about configuration problems')
-    const details = toggle.closest('details') as HTMLDetailsElement
-    expect(details.open).toBe(false)
+    // The reasons are part of the notice, in full: nothing to open.
     expect(within(notice).getByText('A managed network needs a firewall zone.')).toBeTruthy()
-    fireEvent.click(toggle)
-    expect(details.open).toBe(true)
+    expect(within(notice).getByText('An AP group has no devices.')).toBeTruthy()
+    expect(notice.querySelector('details')).toBeNull()
   })
 
   it('requires a named confirmation and surfaces a WLAN deletion failure', async () => {
@@ -1922,12 +1955,13 @@ describe('Settings — desired-state controls', () => {
         rejectDelete = reject
       }),
     )
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
-    const card = (await screen.findByText('Add a WLAN')).closest('section') as HTMLElement
+    fireEvent.click((await screen.findAllByText('fixture-roam'))[0])
+    const card = (await screen.findByRole('heading', { name: 'fixture-roam', level: 2 })).closest('[role]') as HTMLElement
     fireEvent.click(
       within(card).getByRole('button', {
-        name: 'Delete wireless network fixture-roam',
+        name: 'Delete fixture-roam',
       }),
     )
     expect(api.deleteWLAN).not.toHaveBeenCalled()
@@ -1965,8 +1999,9 @@ describe('Settings — desired-state controls', () => {
       { id: 1, name: 'AP one', adopted: true },
       { id: 2, name: 'AP two', adopted: true },
     ] as never
-    render(<Settings devices={devices} />)
+    render(<Settings devices={devices} initialTab="groups" />)
 
+    fireEvent.click(await screen.findByText('all'))
     fireEvent.click(await screen.findByLabelText('AP one'))
     fireEvent.click(screen.getByLabelText('AP two'))
     await waitFor(() => expect(api.saveGroup).toHaveBeenCalledTimes(1))
@@ -1985,23 +2020,21 @@ describe('Settings — desired-state controls', () => {
     })
   })
 
-  it('keeps inline network controls from opening the network editor', async () => {
+  it('opens a network in the panel, deletes it from there, and has no inline zone control', async () => {
     api.deleteNetwork.mockReturnValue(new Promise(() => {}))
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    const zone = await screen.findByLabelText('Firewall zone for lan')
-    fireEvent.click(zone)
-    expect(screen.queryByRole('dialog')).toBeNull()
-
-    const networkCard = zone.closest('section') as HTMLElement
-    fireEvent.click(within(networkCard).getByRole('button', { name: 'Delete network lan' }))
+    await screen.findByText('Add a network')
+    expect(screen.queryByLabelText('Firewall zone for lan')).toBeNull()
+    fireEvent.click(await screen.findByText('lan', { selector: 'strong' }))
+    const panel = await screen.findByRole('dialog', { name: 'lan' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Delete network lan' }))
     expect(api.deleteNetwork).toHaveBeenCalledWith(1)
-    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('makes LAN IPv6 policy explicit without silently changing upgraded sites', async () => {
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
     const status = await screen.findByText('Router managed')
     expect(status.closest('table')).toBeTruthy()
@@ -2041,7 +2074,7 @@ describe('Settings — desired-state controls', () => {
         zone: 'guest',
       }],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
     fireEvent.click(await screen.findByText('Router managed'))
     const dialog = screen.getByRole('dialog', { name: 'guest' })
@@ -2066,7 +2099,7 @@ describe('Settings — desired-state controls', () => {
         ipv6: { mode: 'prefix_delegation', assignment_length: 60 },
       }],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
     fireEvent.click(await screen.findByText('Prefix delegation · /60'))
     const dialog = screen.getByRole('dialog', { name: 'guest' })
@@ -2085,6 +2118,7 @@ describe('Settings — desired-state controls', () => {
     render(
       <Settings
         devices={[]}
+        initialTab="networks"
         initialNetworkSection="ipv6"
         onInitialNetworkSectionHandled={handled}
       />,
@@ -2098,10 +2132,10 @@ describe('Settings — desired-state controls', () => {
   })
 
   it('labels selected WLAN controls and the AP-group name input', async () => {
-    render(<Settings devices={[]} />)
-    expect(await screen.findByLabelText('New AP group name')).toBeTruthy()
+    render(<Settings devices={[]} initialTab="wireless" />)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Edit wireless network fixture-roam' }))
+    fireEvent.click((await screen.findAllByText('fixture-roam'))[0])
+    await screen.findByRole('heading', { name: 'fixture-roam', level: 2 })
     const selected = [
       ['Bands', '5 GHz'],
       ['Security', 'WPA2 only'],
@@ -2113,43 +2147,6 @@ describe('Settings — desired-state controls', () => {
       const group = screen.getByRole('group', { name: groupName })
       expect(within(group).getByRole('button', { name: buttonName }).getAttribute('aria-pressed')).toBe('true')
     }
-  })
-
-  it('keeps an override toggle at the requested value while its refresh is pending', async () => {
-    const overridden = {
-      ...site,
-      overrides: [
-        {
-          device_id: 1,
-          wlan_id: 1,
-          key: 'disabled',
-          value: '1',
-          describe: 'fixture-roam is not published here',
-        },
-      ],
-    }
-    const cleared = { ...site, overrides: [] }
-    api.site.mockResolvedValueOnce(overridden).mockResolvedValueOnce(cleared)
-    let finish!: () => void
-    api.setOverride.mockReturnValueOnce(
-      new Promise((resolve) => {
-        finish = () => resolve({})
-      }),
-    )
-    render(<Settings devices={[{ id: 1, name: 'AP one', adopted: true }] as never} />)
-
-    const toggle = (await screen.findByLabelText('Do not publish here')) as HTMLInputElement
-    expect(toggle.checked).toBe(true)
-    fireEvent.click(toggle)
-    expect(toggle.checked).toBe(false)
-    expect(toggle.disabled).toBe(true)
-    expect(api.setOverride).toHaveBeenCalledWith(1, 1, 'disabled', '')
-
-    await act(async () => finish())
-    await waitFor(() => {
-      expect(toggle.checked).toBe(false)
-      expect(toggle.disabled).toBe(false)
-    })
   })
 })
 
@@ -2191,16 +2188,118 @@ describe('Devices — re-probe panel', () => {
   })
 
   it('shows assigned functions in both the fleet row and device detail', async () => {
-    await openPanel()
-    expectSinglePageHeading('Devices')
-    expect(screen.getByText(/Managed OpenWrt inventory/)).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Adopt a device' })
-      .closest('.page-header-actions')).toBeTruthy()
-    expect(screen.getAllByText('AP · Switch').length).toBeGreaterThanOrEqual(2)
+    await openPanel('Manage')
+    expectNoScreenHeading()
+    expect(screen.getByRole('button', { name: 'Adopt a device' })).toBeTruthy()
+    expect(screen.getAllByText('Access point · Switch').length).toBeGreaterThanOrEqual(2)
     const panel = screen.getByRole('dialog', { name: 'ap-1' })
-    expect(within(panel).getByText('AP · Switch')).toBeTruthy()
+    expect(within(panel).getByText('Access point · Switch')).toBeTruthy()
     fireEvent.click(within(panel).getByRole('button', { name: 'Rename ap-1' }))
     expect(within(panel).getByLabelText('New name for ap-1')).toBeTruthy()
+  })
+
+  it('pauses polling from Manage and draws the device as paused, never offline or live', async () => {
+    const pausedAt = Math.floor(Date.now() / 1000) - 120
+    api.setDevicePaused.mockImplementation(async (_id: number, paused: boolean) => {
+      api.device.mockResolvedValue(paused ? { ...detail, status: 'paused', paused_at: pausedAt } : detail)
+      return { paused_at: paused ? pausedAt : null, changed: true }
+    })
+    await openPanel('Manage')
+    const panel = screen.getByRole('dialog', { name: 'ap-1' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Pause polling' }))
+    await within(panel).findByRole('button', { name: 'Resume polling' })
+    expect(api.setDevicePaused).toHaveBeenCalledWith(1, true)
+
+    const states = () => within(panel).getAllByText('paused', { selector: '.ui-status-word' })
+      .map((word) => word.closest('.ui-status')?.getAttribute('data-tone'))
+    expect(states().length).toBeGreaterThanOrEqual(2) // the panel header and the Polling section
+    expect(states().every((tone) => tone === 'paused')).toBe(true)
+    // The overhead of a poller that no longer exists is not shown.
+    expect(within(panel).queryByText('Management overhead')).toBeNull()
+
+    // A live frame from before the pause must not turn the header back to online.
+    act(() => pushLive({
+      type: 'stats', device_id: 1, ts: Math.floor(Date.now() / 1000), tier: 'focused',
+      uptime: 10, load1: 0.1, poll_ms: 5, clients: 0, degraded: 0, aps: [], stations: [],
+    }))
+    expect(within(panel).queryByText('online')).toBeNull()
+    expect(within(panel).queryByText('offline')).toBeNull()
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Resume polling' }))
+    await within(panel).findByRole('button', { name: 'Pause polling' })
+    expect(api.setDevicePaused).toHaveBeenLastCalledWith(1, false)
+  })
+
+  it('draws a paused row apart from offline in the face and the summary', async () => {
+    const { Devices } = await import('./Devices')
+    render(<Devices devices={[
+      { ...detail, id: 1, name: 'ap-1', status: 'paused', paused_at: 1 },
+      { ...detail, id: 2, mac: '02:00:00:00:00:02', name: 'ap-2', status: 'offline' },
+    ] as never} onAdopt={() => {}} onChanged={() => {}} />)
+    const tone = (name: string) => {
+      const face = screen.getByText(name).closest('.device-face')!
+      const state = face.querySelector('.device-face-state')!
+      return [state.textContent, state.getAttribute('data-tone'), face.querySelector('.device-face-dot')?.getAttribute('data-tone')]
+    }
+    expect(tone('ap-1')).toEqual(['paused', 'paused', 'paused'])
+    expect(tone('ap-2')).toEqual(['offline', 'critical', 'critical'])
+    expect(screen.getByText('2 devices · 1 offline · 1 paused')).toBeTruthy()
+  })
+
+  it('says nothing is recorded while paused, rather than asking the operator to wait for telemetry', async () => {
+    api.device.mockResolvedValue({ ...detail, status: 'paused', paused_at: Math.floor(Date.now() / 1000) - 7200 })
+    await openPanel('Overview')
+    const panel = screen.getByRole('dialog', { name: 'ap-1' })
+    const paused = /polling of this device is paused, so nothing is recorded until it is resumed/
+    expect((await within(panel).findAllByText(paused)).length).toBeGreaterThanOrEqual(1)
+    expect(within(panel).queryByText(/telemetry is written every five minutes/)).toBeNull()
+
+    fireEvent.click(within(panel).getByRole('tab', { name: 'Insights' }))
+    expect((await within(panel).findAllByText(paused)).length).toBeGreaterThanOrEqual(2) // throughput and load
+    expect(within(panel).queryByText(/telemetry is written every five minutes/)).toBeNull()
+  })
+
+  it('says a resumed device is waiting for its first poll, not that its old last-seen is current', async () => {
+    api.device.mockResolvedValue({ ...detail, status: 'unknown', last_seen: Math.floor(Date.now() / 1000) - 3600 })
+    await openPanel('Overview')
+    const panel = screen.getByRole('dialog', { name: 'ap-1' })
+    const row = (await within(panel).findByText('Last seen')).closest('div') as HTMLElement
+    expect(row.textContent).toMatch(/ago · waiting for its first poll/)
+  })
+
+  it('keeps a per-device override toggle at the requested value while its refresh is pending', async () => {
+    const model = {
+      name: 'Site', uuid: 'abcdef01-2345-6789-abcd-ef0123456789', meshes: [], uplinks: [], groups: [], networks: [],
+      zones: [], problems: [], overridable: [], override_note: 'SSID and passphrase are not overridable',
+      wlans: [{
+        id: 1, ssid: 'fixture-roam', network_id: 1, group_id: 1, bands: ['5g'], security_mode: 'psk2', pmf: '1',
+        has_key: true, enabled: true, roaming: { ft: true, ft_over_ds: true, kv: true, ft_with_psk2: true },
+        hidden: false, isolate: false, max_assoc: 0, allow_uplink: false,
+      }],
+    }
+    const overridden = {
+      ...model,
+      overrides: [{ device_id: 1, wlan_id: 1, key: 'disabled', value: '1', describe: 'fixture-roam is not published here' }],
+    }
+    api.site.mockResolvedValueOnce(overridden).mockResolvedValueOnce({ ...model, overrides: [] })
+    let finish!: () => void
+    api.setOverride.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve({}) }))
+    await openPanel('Manage')
+    const panel = screen.getByRole('dialog', { name: 'ap-1' })
+
+    const toggle = (await within(panel).findByLabelText('Do not publish here')) as HTMLInputElement
+    expect(within(panel).getByText('fixture-roam is not published here')).toBeTruthy()
+    expect(toggle.checked).toBe(true)
+    fireEvent.click(toggle)
+    expect(toggle.checked).toBe(false)
+    expect(toggle.disabled).toBe(true)
+    expect(api.setOverride).toHaveBeenCalledWith(1, 1, 'disabled', '')
+
+    await act(async () => finish())
+    await waitFor(() => {
+      expect(toggle.checked).toBe(false)
+      expect(toggle.disabled).toBe(false)
+    })
   })
 
   it('uses the proved PPPoE device for throughput', async () => {
@@ -2209,26 +2308,26 @@ describe('Devices — re-probe panel', () => {
       interfaces: ['wan', 'pppoe-wan'],
       wan_interface: 'pppoe-wan',
     })
-    await openPanel()
+    await openPanel('Overview')
     const panel = screen.getByRole('dialog', { name: 'ap-1' })
     expect(within(panel).getByText('Throughput — pppoe-wan')).toBeTruthy()
   })
 
   it('keeps the legacy interface fallback for an older controller response', async () => {
-    await openPanel()
+    await openPanel('Overview')
     const panel = screen.getByRole('dialog', { name: 'ap-1' })
     expect(within(panel).getByText('Throughput — wan')).toBeTruthy()
   })
 
   it('does not guess a throughput device after an explicit absence', async () => {
     api.device.mockResolvedValue({ ...detail, interfaces: ['wan'], wan_interface: null })
-    await openPanel()
+    await openPanel('Overview')
     const panel = screen.getByRole('dialog', { name: 'ap-1' })
     expect(within(panel).queryByText(/^Throughput/)).toBeNull()
   })
 
   it('renders an omitted live station signal as unavailable, not zero dBm', async () => {
-    await openPanel()
+    await openPanel('Overview')
     act(() =>
       pushLive({
         type: 'stats',
@@ -2254,13 +2353,13 @@ describe('Devices — re-probe panel', () => {
       }),
     )
     expect(screen.getByText('Associated now')).toBeTruthy()
-    expect(screen.getByTitle('this station did not report signal')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /this station did not report signal/ })).toBeTruthy()
     expect(screen.queryByText('0 dBm')).toBeNull()
   })
 
   it('lets a fresh live poll supersede a stale offline detail response', async () => {
     api.device.mockResolvedValue({ ...detail, status: 'offline' })
-    await openPanel()
+    await openPanel('Overview')
     const panel = screen.getByRole('dialog', { name: 'ap-1' })
     expect(within(panel).getByText('offline')).toBeTruthy()
 
@@ -2285,10 +2384,11 @@ describe('Devices — re-probe panel', () => {
 
   it('keeps core device facts visible when the optional series catalog fails', async () => {
     api.deviceSeries.mockRejectedValue(new Error('series unavailable'))
-    await openPanel()
+    await openPanel('Overview')
 
     const panel = screen.getByRole('dialog', { name: 'ap-1' })
     expect(within(panel).getByText('192.168.1.1')).toBeTruthy()
+    fireEvent.click(within(panel).getByRole('tab', { name: 'Insights' }))
     expect(within(panel).getByText(/Metric catalog refresh failed \(series unavailable\)/)).toBeTruthy()
   })
 
@@ -2315,9 +2415,10 @@ describe('Devices — re-probe panel', () => {
       api.overhead.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve }))
     }
     api.overhead.mockResolvedValueOnce(report(2, 'second-device-package'))
-    const props = { onClose: vi.fn(), onChanged: vi.fn(), onRemoved: vi.fn() }
+    const props = { onClose: vi.fn(), onChanged: vi.fn(), onRemoved: vi.fn(), unreachableSince: new Map<number, number>() }
     const { rerender } = render(<DeviceDetailPanel id={1} {...props} />)
     await waitFor(() => expect(api.overhead).toHaveBeenCalledWith(1))
+    fireEvent.click(screen.getByRole('tab', { name: 'Manage' }))
     if (trigger !== 'initial') {
       fireEvent.click(await screen.findByRole('button', { name: '2 min' }))
       if (trigger === 'interval change') await waitFor(() => expect(api.overhead).toHaveBeenCalledTimes(2))
@@ -2334,6 +2435,30 @@ describe('Devices — re-probe panel', () => {
     expect(within(panel).getByText('second-device-package')).toBeTruthy()
     expect(within(panel).queryByText('first-device-package')).toBeNull()
     expect(api.overhead.mock.lastCall?.[0]).toBe(2)
+  })
+
+  it('offers a Ports tab only for a device with a switch the controller can read', async () => {
+    const { DeviceDetailPanel } = await import('./Devices')
+    api.switchPorts.mockResolvedValue({ device_id: 1, device_name: 'sw', kind: 'swconfig', state: 'ok', reason: '', read_at: 1, paused: false,
+      interval_seconds: 300, stale_after_seconds: 900, order: { custom: false, revision: 0, changed_at: null, missing: [] }, port_alert_rules: [],
+      ports: [{ key: 'switch0:0', name: 'lan1', switch: 'switch0', number: 0, link: 'up', wan: false, rx_bytes: null, tx_bytes: null,
+        rx_rate: null, tx_rate: null, trend: [], connected_to: [], faults: [], transitions: null, expected_speed_mbps: null,
+        alert_setting: { speed_mbps: null, expect_empty: false, ghost_opt_out: false, revision: 0, changed_at: null } }] })
+    const props = { onClose: vi.fn(), onChanged: vi.fn(), onRemoved: vi.fn(), unreachableSince: new Map<number, number>() }
+    api.device.mockResolvedValue({ ...detail, id: 1, name: 'ap-only' })
+    const { unmount } = render(<DeviceDetailPanel id={1} tab="ports" {...props} />)
+    const ap = await screen.findByRole('dialog', { name: 'ap-only' })
+    await within(ap).findByRole('tab', { name: 'Manage' })
+    expect(within(ap).queryByRole('tab', { name: 'Ports' })).toBeNull()
+    // A link to the tab on such a device lands on Overview rather than an empty tab.
+    expect(within(ap).getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected')).toBe('true')
+    expect(api.switchPorts).not.toHaveBeenCalled()
+    unmount()
+    api.device.mockResolvedValue({ ...detail, id: 1, name: 'sw', functions: ['switch'], switch_ports: 'swconfig' })
+    render(<DeviceDetailPanel id={1} tab="ports" {...props} />)
+    const sw = await screen.findByRole('dialog', { name: 'sw' })
+    expect((await within(sw).findByRole('tab', { name: 'Ports' })).getAttribute('aria-selected')).toBe('true')
+    expect(await within(sw).findByText('Schematic: order by name, not physical position')).toBeTruthy()
   })
 
   it('does not mislabel explicit non-poll actions as unexpected logins', async () => {
@@ -2369,7 +2494,7 @@ describe('Devices — re-probe panel', () => {
   })
 
   it('expires an old live frame instead of leaving departed stations associated now', async () => {
-    await openPanel()
+    await openPanel('Overview')
     act(() =>
       pushLive({
         type: 'stats',
@@ -2412,7 +2537,7 @@ describe('Devices — re-probe panel', () => {
     const panel = await screen.findByRole('dialog', { name: 'ap-1' })
 
     expect(screen.getAllByText('None — invalid record').length).toBeGreaterThanOrEqual(2)
-    expect(within(panel).queryByText('AP · Switch')).toBeNull()
+    expect(within(panel).queryByText('Access point · Switch')).toBeNull()
   })
 
   // Channel utilization is the one chart here whose series is NOT written on
@@ -2429,7 +2554,7 @@ describe('Devices — re-probe panel', () => {
     api.deviceSeries.mockResolvedValue({
       series: { chan_busy_pct: ['phy0-ap0'], ap_airtime_pct: ['phy0-ap0'] },
     })
-    await openPanel()
+    await openPanel('Insights')
 
     await waitFor(() => expect(screen.getByText(/recorded only while this panel is open/)).toBeTruthy())
     // And it must not repeat the advice that cannot work.
@@ -2445,7 +2570,7 @@ describe('Devices — re-probe panel', () => {
     api.deviceSeries.mockResolvedValue({
       series: { chan_busy_pct: ['phy0-ap0'], ap_airtime_pct: ['phy0-ap0'] },
     })
-    await openPanel()
+    await openPanel('Insights')
 
     await waitFor(() => expect(screen.getByText(/as hostapd advertises it to clients/)).toBeTruthy())
     // Both are drawn, and each says what it measures: they agree to within 1.6
@@ -2466,7 +2591,7 @@ describe('Devices — re-probe panel', () => {
         chan_busy_pct: ['phy0-ap0', 'phy0-ap1', 'phy1-ap0', 'phy1-ap1'],
       },
     })
-    await openPanel()
+    await openPanel('Insights')
 
     await waitFor(() => expect(screen.getAllByText(/Channel utilization — phy/).length).toBe(2))
     expect(screen.getAllByText(/Channel occupancy \(survey\) — phy/).length).toBe(2)
@@ -2475,11 +2600,15 @@ describe('Devices — re-probe panel', () => {
     expect(screen.getByText(/Channel utilization — phy1$/)).toBeTruthy()
   })
 
-  async function openPanel() {
+  /** Opens ap-1 from the list, waits for its detail, and shows one of its tabs. */
+  async function openPanel(tab: 'Overview' | 'Insights' | 'Manage' = 'Manage') {
     const { Devices } = await import('./Devices')
     render(<Devices devices={[{ ...detail, quiesced: false } as never]} onAdopt={() => {}} onChanged={() => {}} />)
     fireEvent.click(screen.getByText('ap-1'))
-    await waitFor(() => expect(screen.getByText('Re-probe capabilities')).toBeTruthy())
+    const panel = await screen.findByRole('dialog', { name: 'ap-1' })
+    const control = await within(panel).findByRole('tab', { name: tab })
+    if (tab !== 'Overview') fireEvent.click(control)
+    await waitFor(() => expect(control.getAttribute('aria-selected')).toBe('true'))
   }
 
   it('refreshes the scoped ACL with an ephemeral administrator credential', async () => {
@@ -3188,7 +3317,8 @@ describe('Devices — re-probe panel', () => {
     const { Devices } = await import('./Devices')
     render(<Devices devices={[{ ...detail, quiesced: false } as never]} onAdopt={() => {}} onChanged={onChanged} />)
     fireEvent.click(screen.getByText('ap-1'))
-    fireEvent.click(await screen.findByText('Re-probe capabilities'))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Manage' }))
+    fireEvent.click(screen.getByText('Re-probe capabilities'))
 
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
   })
@@ -3260,7 +3390,7 @@ describe('Settings — neighbour reports', () => {
   // is not there.
   it('offers nothing when no network asked for 802.11k', async () => {
     api.site.mockResolvedValue(siteWith([wlan({ roaming: { ft: true, kv: false } })]))
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
     await waitFor(() => expect(screen.getByText(/Neighbour reports/)).toBeTruthy())
     expect(screen.getByText(/No wireless network has neighbour reports/)).toBeTruthy()
@@ -3269,7 +3399,7 @@ describe('Settings — neighbour reports', () => {
 
   it('names the networks it would distribute across', async () => {
     api.site.mockResolvedValue(siteWith([wlan()]))
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
     await waitFor(() => expect(screen.getByText(/Neighbour reports/)).toBeTruthy())
     // Scoped to the card: the SSID also appears in the WLAN list above, and a
@@ -3279,26 +3409,17 @@ describe('Settings — neighbour reports', () => {
     expect((screen.getByText('Distribute now') as HTMLButtonElement).disabled).toBe(false)
   })
 
-  it('keeps the automatic purpose visible while neighbour mechanics stay collapsed', async () => {
+  it('keeps the automatic purpose on screen and the neighbour mechanics behind Why?', async () => {
     api.site.mockResolvedValue(siteWith([wlan()]))
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
-    const notice = await screen.findByRole('group', {
-      name: 'Information: 802.11k neighbour reports',
-    })
-    expect(notice.getAttribute('data-compact')).toBe('true')
-    expect(within(notice).getByText(/every 15 minutes and after Apply/)).toBeTruthy()
-    const toggle = within(notice).getByRole('button', {
-      name: 'More information about neighbour reports',
-    })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(notice.querySelector('details')).toBeNull()
+    const heading = await screen.findByRole('heading', { name: 'Neighbour reports (802.11k)' })
+    const group = heading.closest('section') as HTMLElement
+    expect(within(group).getByText(/every 15 minutes and after Apply/)).toBeTruthy()
+    const toggle = within(group).getByRole('button', { name: 'Why? About neighbour reports' })
     expect(screen.getByRole('button', { name: 'Distribute now' }).closest('.details-popover-panel')).toBeNull()
     fireEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    const details = screen.getByRole('dialog', {
-      name: 'Information: 802.11k neighbour reports',
-    })
+    const details = screen.getByRole('dialog', { name: '802.11k neighbour reports' })
     expect(within(details).getByText(/An AP that restarts comes back with an empty list/)).toBeTruthy()
   })
 
@@ -3346,7 +3467,7 @@ describe('Settings — neighbour reports', () => {
       ],
     })
 
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getByText(/Neighbour reports/)).toBeTruthy())
     fireEvent.click(screen.getByText('Distribute now'))
 
@@ -3369,7 +3490,7 @@ describe('Settings — neighbour reports', () => {
       devices: [],
     })
 
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getByText(/Neighbour reports/)).toBeTruthy())
     fireEvent.click(screen.getByText('Distribute now'))
 
@@ -3402,9 +3523,9 @@ describe('Devices — the unmeasured class', () => {
   it('distinguishes no class from an unmeasured one', () => {
     const { container } = render(<DeviceClass cls={null} />)
     expect(screen.queryByText(/has not been measured/)).toBeNull()
-    // Unknown carries its reason in a title attribute, not in text — the whole
-    // point being that the em dash is never mistaken for a value.
-    expect(container.querySelector('[title]')?.getAttribute('title')).toMatch(/not classified this device/)
+    // Unknown carries its reason in its accessible name and its explanation, not
+    // in text — the whole point being that the em dash is never mistaken for a value.
+    expect(container.querySelector('[aria-label]')?.getAttribute('aria-label')).toMatch(/not classified this device/)
   })
 })
 
@@ -3428,15 +3549,16 @@ describe('Devices — column preferences', () => {
 
   it('distinguishes loading, first-load failure, and retained last-good inventory', () => {
     const { rerender } = render(<Devices devices={[]} devicesLoaded={false} />)
-    expect(screen.getByText('Managed devices (…)')).toBeTruthy()
     expect(screen.getByText('Loading devices…')).toBeTruthy()
+    expect(screen.queryByText(/^\d[\d,]* devices?\b/)).toBeNull()
 
     rerender(<Devices devices={[]} devicesLoaded={false} devicesError="inventory offline" />)
-    expect(screen.getByText('Managed devices (Unavailable)')).toBeTruthy()
-    expect(screen.getByText(/Device inventory is unavailable\. Retry/)).toBeTruthy()
+    expect(screen.getByText('Couldn’t load devices.')).toBeTruthy()
+    expect(screen.queryByText(/^\d[\d,]* devices?\b/)).toBeNull()
 
     rerender(<Devices devices={[device] as never} devicesLoaded devicesError="refresh failed" />)
-    expect(screen.getByText('Managed devices (1)')).toBeTruthy()
+    // The last good rows stay; the toolbar says the refresh failed instead of a count.
+    expect(screen.getByText(/Couldn’t refresh\./)).toBeTruthy()
     expect(screen.getByText('ap-one')).toBeTruthy()
   })
 
@@ -3445,19 +3567,17 @@ describe('Devices — column preferences', () => {
     // header, and there is nothing to customise when there are no columns on
     // screen.
     render(<Devices devices={[device] as never} />)
-    fireEvent.click(screen.getByRole('button', { name: 'List' }))
-    expect(screen.getByText(/Customize columns/)).toBeTruthy()
-    for (const th of screen.getAllByRole('columnheader')) {
-      expect(th.getAttribute('draggable')).toBe('true')
-    }
+    // Columns are shown, hidden and reordered from the Columns button.
+    fireEvent.click(screen.getByRole('button', { name: 'Columns' }))
+    expect(screen.getByRole('button', { name: 'Move Role up' })).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Columns' }), { key: 'Escape' })
     // Legacy AP rows historically also carried the switching/VLAN plumbing.
-    expect(screen.getByText('AP · Switch')).toBeTruthy()
-    expect(screen.getByText('Managed')).toBeTruthy()
+    expect(screen.getByText('Access point · Switch')).toBeTruthy()
   })
 
   it('labels monitor-only inventory without implying configuration management', () => {
     render(<Devices devices={[{ ...device, management_mode: 'monitor_only' }] as never} />)
-    expect(screen.getByText('Monitor only')).toBeTruthy()
+    expect(screen.getByText('Monitor only').getAttribute('title')).toMatch(/excluded from configuration/)
   })
 
   it('surfaces an invalid management mode as a critical fail-closed state', async () => {
@@ -3539,11 +3659,11 @@ describe('Settings — wireless uplinks', () => {
       wlans: [wlan({ security_mode: 'psk2' })],
     })
     api.saveWLAN.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getAllByText('fixture-roam').length).toBeGreaterThan(0))
 
     // The row's own Edit button; the SSID text is not the control.
-    fireEvent.click(screen.getAllByText('Edit')[0])
+    fireEvent.click(screen.getAllByText('fixture-roam')[0])
     await waitFor(() => expect(screen.getByText('Protected management frames')).toBeTruthy())
     expect(screen.getByText('Isolate clients on this access point')).toBeTruthy()
     expect(screen.getByText(/Verify client behavior after applying/i)).toBeTruthy()
@@ -3606,9 +3726,9 @@ describe('Settings — wireless uplinks', () => {
       wlans: [wlan({ security_mode: 'psk2' })],
     })
     api.saveWLAN.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getAllByText('fixture-roam').length).toBeGreaterThan(0))
-    fireEvent.click(screen.getAllByText('Edit')[0])
+    fireEvent.click(screen.getAllByText('fixture-roam')[0])
     await waitFor(() => expect(screen.getByText('Protected management frames')).toBeTruthy())
 
     fireEvent.click(screen.getByText('Required'))
@@ -3638,9 +3758,9 @@ describe('Settings — wireless uplinks', () => {
       wlans: [wlan({ security_mode: 'sae-mixed', pmf: '0' })],
     })
     api.saveWLAN.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
     await waitFor(() => expect(screen.getAllByText('fixture-roam').length).toBeGreaterThan(0))
-    fireEvent.click(screen.getAllByText('Edit')[0])
+    fireEvent.click(screen.getAllByText('fixture-roam')[0])
     await waitFor(() => expect(screen.getByText('Protected management frames')).toBeTruthy())
 
     // Saving without touching PMF must not write back the unshowable value.
@@ -3680,7 +3800,7 @@ describe('Settings — wireless uplinks', () => {
         ],
       },
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
     await waitFor(() => expect(screen.getByText(/reported an error/)).toBeTruthy())
     expect(screen.getByText(/access denied/)).toBeTruthy()
@@ -3695,9 +3815,9 @@ describe('Settings — wireless uplinks', () => {
   // device stays dark.
   it('offers nothing to join until a network accepts bridges', async () => {
     api.site.mockResolvedValue({ ...base, wlans: [wlan()] })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="wireless" />)
 
-    expect(await screen.findByRole('group', { name: 'Information: Wireless uplinks' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Wireless uplinks' })).toBeTruthy()
     expect(screen.getByText(/No network accepts wireless bridges yet/)).toBeTruthy()
     expect(screen.queryByText('Add uplink')).toBeNull()
   })
@@ -3707,32 +3827,27 @@ describe('Settings — wireless uplinks', () => {
       ...base,
       wlans: [wlan({ allow_uplink: true })],
     })
-    render(<Settings devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
+    render(<Settings initialTab="wireless" devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
 
-    expect(await screen.findByRole('group', { name: 'Information: Wireless uplinks' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Wireless uplinks' })).toBeTruthy()
     expect(screen.getByText('Add uplink')).toBeTruthy()
     expect(screen.getByText(/No device is using a wireless uplink/)).toBeTruthy()
   })
 
-  it('keeps the uplink purpose visible while 4-address mechanics stay collapsed', async () => {
+  it('keeps the uplink purpose on screen and the 4-address mechanics behind Why?', async () => {
     api.site.mockResolvedValue({
       ...base,
       wlans: [wlan({ allow_uplink: true })],
     })
-    render(<Settings devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
+    render(<Settings initialTab="wireless" devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
 
-    const notice = await screen.findByRole('group', { name: 'Information: Wireless uplinks' })
-    expect(notice.getAttribute('data-compact')).toBe('true')
-    expect(within(notice).getByText(/target network must allow wireless bridges/)).toBeTruthy()
-    const toggle = within(notice).getByRole('button', {
-      name: 'More information about wireless uplinks',
-    })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(notice.querySelector('details')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Add uplink' }).closest('.details-popover-panel')).toBeNull()
+    const heading = await screen.findByRole('heading', { name: 'Wireless uplinks' })
+    const group = heading.closest('section') as HTMLElement
+    expect(within(group).getByText(/target network must allow wireless bridges/)).toBeTruthy()
+    const toggle = within(group).getByRole('button', { name: 'Why? About wireless uplinks' })
+    expect(within(group).getByRole('button', { name: 'Add uplink' }).closest('.details-popover-panel')).toBeNull()
     fireEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    const details = screen.getByRole('dialog', { name: 'Information: Wireless uplinks' })
+    const details = screen.getByRole('dialog', { name: 'Wireless uplinks' })
     expect(within(details).getByText(/joins as a 4-address bridge/)).toBeTruthy()
   })
 
@@ -3744,9 +3859,9 @@ describe('Settings — wireless uplinks', () => {
       wlans: [wlan({ allow_uplink: true })],
       uplinks: [{ id: 1, device_id: 7, wlan_id: 1, band: '5g', enabled: true }],
     })
-    render(<Settings devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
+    render(<Settings initialTab="wireless" devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
 
-    expect(await screen.findByRole('group', { name: 'Information: Wireless uplinks' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Wireless uplinks' })).toBeTruthy()
     expect(screen.getByText(/joins fixture-roam on 5g/)).toBeTruthy()
     expect(screen.getByText(/loop rather than redundancy/)).toBeTruthy()
     expect(screen.queryByText('Add uplink')).toBeNull()
@@ -3764,7 +3879,7 @@ describe('Settings — wireless uplinks', () => {
       deleted: 1,
       note: 'applying this removes the station interface — acknowledge it',
     })
-    render(<Settings devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
+    render(<Settings initialTab="wireless" devices={[{ id: 7, name: 'no-cable', adopted: true, management_mode: 'managed' } as never]} />)
 
     await waitFor(() => expect(screen.getByText('Remove')).toBeTruthy())
     fireEvent.click(screen.getByText('Remove'))
@@ -3776,7 +3891,7 @@ describe('Settings — wireless uplinks', () => {
   // product could create asked for a second zone named lan beside the device's
   // own, and nothing in the UI could change it. Found on the operator's own
   // testvlan, stuck that way.
-  it('lets a firewall zone be edited, and warns about one the device owns', async () => {
+  it('lets a firewall zone be edited in the panel, and warns about one the device owns', async () => {
     api.site.mockResolvedValue({
       ...base,
       wlans: [],
@@ -3800,35 +3915,29 @@ describe('Settings — wireless uplinks', () => {
       ],
     })
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    const field = await screen.findByLabelText('Firewall zone for testvlan')
-    expect((field as HTMLInputElement).value).toBe('lan')
-
-    // Flagged where it can be fixed, and the flag says WHAT TO DO. The first
-    // version named the problem only, and the operator's reply was "I'm not
-    // actually sure what to do".
-    const note = screen.getByRole('note')
-    const advice = note.getAttribute('title') ?? ''
-    expect(advice).toMatch(/belongs to the device/)
+    // Flagged under the list where it can be fixed, and the flag says WHAT TO
+    // DO. The first version named the problem only, and the operator's reply
+    // was "I'm not actually sure what to do". VLAN 1 is NOT flagged: a network
+    // on VLAN 0 or 1 renders no firewall zone at all, so its zone is inert and
+    // a warning there is noise on a row nobody can act on. Only testvlan has one.
+    const advice = (await screen.findAllByText(/belongs to the device/))[0].textContent ?? ''
     expect(advice).toMatch(/To fix it: type a different name/)
     expect(advice).toMatch(/for example "testvlan"/)
+    expect(document.querySelectorAll('.settings-warning-line')).toHaveLength(1)
 
-    // And VLAN 1 is NOT flagged: a network on VLAN 0 or 1 renders no firewall
-    // zone at all, so its zone is inert and a warning there is noise on a row
-    // nobody can act on. Only testvlan carries one.
-    expect(screen.getAllByRole('note')).toHaveLength(1)
-
+    fireEvent.click(screen.getAllByText('testvlan')[0])
+    const dialog = await screen.findByRole('dialog', { name: 'testvlan' })
+    const field = within(dialog).getByLabelText('Firewall zone') as HTMLInputElement
+    expect(field.value).toBe('lan')
     fireEvent.change(field, { target: { value: 'iot' } })
-    fireEvent.keyDown(field, { key: 'Enter' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(api.saveNetwork).toHaveBeenCalled())
     const sent = api.saveNetwork.mock.calls[0][0]
-    expect(sent.zone).toBe('iot')
-    // Only the intended field is sent. The server merges it under one mutation
-    // gate, so a stale editor cannot overwrite an unrelated DHCP/address edit.
     expect(sent.id).toBe(2)
-    expect(sent).toEqual({ id: 2, zone: 'iot' })
+    expect(sent.zone).toBe('iot')
   })
 
   it('states the legacy WAN-only policy before moving a network into an unconfigured zone', async () => {
@@ -3851,9 +3960,10 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    const field = await screen.findByLabelText('Firewall zone for iot')
+    fireEvent.click((await screen.findAllByText('iot'))[0])
+    const field = within(await screen.findByRole('dialog', { name: 'iot' })).getByLabelText('Firewall zone')
     fireEvent.change(field, { target: { value: 'guest' } })
     const warning = await screen.findByText(/uses the legacy policy/i)
     expect(warning.textContent ?? '').toMatch(/Internet\/WAN is allowed/i)
@@ -3887,15 +3997,12 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    const notes = await screen.findAllByRole('note')
-    expect(notes.map((note) => note.getAttribute('title')).join('\n')).toMatch(
-      /renders as "wan".*belongs to the device/i,
-    )
-    expect(notes.map((note) => note.getAttribute('title')).join('\n')).toMatch(
+    await screen.findAllByText(/renders as "wan".*belongs to the device/i)
+    expect(screen.getAllByText(
       /starts with a digit.*rejected by current OpenWrt fw4.*for example "net_20_gues"/i,
-    )
+    ).length).toBeGreaterThan(0)
   })
 
   // A network could be created and deleted and nothing else. A typo in a VLAN
@@ -3917,9 +4024,9 @@ describe('Settings — wireless uplinks', () => {
       ],
     })
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    fireEvent.click(await screen.findByText('testvlan'))
+    fireEvent.click((await screen.findAllByText('testvlan'))[0])
     await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())
 
     // The facts UniFi shows, derived from the address rather than stored.
@@ -3961,9 +4068,9 @@ describe('Settings — wireless uplinks', () => {
       ],
     })
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    fireEvent.click(await screen.findByText('iot'))
+    fireEvent.click((await screen.findAllByText('iot'))[0])
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('10.0.20.20 – 10.0.20.99')).toBeTruthy()
 
@@ -4004,7 +4111,7 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
     fireEvent.click(await screen.findByText('lan', { selector: 'strong' }))
     const dialog = await screen.findByRole('dialog')
@@ -4046,21 +4153,32 @@ describe('Settings — wireless uplinks', () => {
       site_errors: [],
     })
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(
+      <ApplyFlowProvider>
+        <Settings devices={[]} initialTab="networks" />
+        <PreviewNow />
+        <ApplyHost />
+      </ApplyFlowProvider>,
+    )
 
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await screen.findByText('test: preview'))
     await waitFor(() => expect(api.preview).toHaveBeenCalled())
-    const apply = () => screen.getAllByText(/^Apply/)[0].closest('button')!
+    const apply = () => screen.getAllByText(/^Apply/).map((n) => n.closest('button')).find(Boolean)!
     await waitFor(() => {
       if (apply().disabled) throw new Error('precondition: preview did not enable Apply')
     })
+    expect(await screen.findByText(/oowrt_dhcp_iot/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
 
-    fireEvent.click(screen.getByText('iot'))
+    fireEvent.click(screen.getAllByText('iot')[0])
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByText('DHCP server'))
     fireEvent.click(within(dialog).getByText('Save'))
     await waitFor(() => expect(api.saveNetwork).toHaveBeenCalled())
 
+    // The bar now says nothing has been sent, and Apply is off: the plan it
+    // held was computed before the edit.
+    expect(await screen.findByText('Settings changed. Nothing has been sent to a device.')).toBeTruthy()
     if (!apply().disabled) {
       throw new Error('Apply remained enabled for a DHCP edit the preview never saw')
     }
@@ -4083,9 +4201,9 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    fireEvent.click(await screen.findByText('small'))
+    fireEvent.click((await screen.findAllByText('small'))[0])
     const warning = await within(screen.getByRole('dialog')).findByRole('alert')
     expect(warning.textContent ?? '').toMatch(/do not fit this \/25/i)
     expect(warning.textContent ?? '').toMatch(/Applying is blocked/i)
@@ -4117,9 +4235,9 @@ describe('Settings — wireless uplinks', () => {
       ],
     })
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    fireEvent.click(await screen.findByText('legacy-small'))
+    fireEvent.click((await screen.findAllByText('legacy-small'))[0])
     const dialog = await screen.findByRole('dialog')
     const warning = await within(dialog).findByRole('alert')
     expect(warning.textContent ?? '').toMatch(/upgraded network still inherits/i)
@@ -4154,9 +4272,9 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
+    render(<Settings devices={[]} initialTab="networks" />)
 
-    fireEvent.click(await screen.findByText('iot'))
+    fireEvent.click((await screen.findAllByText('iot'))[0])
     const dialog = await screen.findByRole('dialog')
     fireEvent.change(within(dialog).getByLabelText('Address'), {
       target: { value: '10.0.20.0/24' },
@@ -4191,8 +4309,8 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('iot'))
+    render(<Settings devices={[]} initialTab="networks" />)
+    fireEvent.click((await screen.findAllByText('iot'))[0])
     const dialog = await screen.findByRole('dialog')
     fireEvent.change(within(dialog).getByLabelText('Address'), {
       target: { value: '10.0.4.1' },
@@ -4205,8 +4323,8 @@ describe('Settings — wireless uplinks', () => {
     expect((within(dialog).getByText('Save').closest('button') as HTMLButtonElement).disabled).toBe(true)
   })
 
-  // An unchanged zone must not fire a write on every blur.
-  it('does not save a zone that was not changed', async () => {
+  // A network that was not changed cannot be saved: no write for nothing.
+  it('does not offer to save a network that was not changed', async () => {
     api.site.mockResolvedValue({
       ...base,
       wlans: [],
@@ -4221,10 +4339,10 @@ describe('Settings — wireless uplinks', () => {
         },
       ],
     })
-    render(<Settings devices={[]} />)
-    const field = await screen.findByLabelText('Firewall zone for iot')
-    fireEvent.blur(field)
-    await waitFor(() => expect(screen.getByLabelText('Firewall zone for iot')).toBeTruthy())
+    render(<Settings devices={[]} initialTab="networks" />)
+    fireEvent.click((await screen.findAllByText('iot'))[0])
+    const dialog = await screen.findByRole('dialog', { name: 'iot' })
+    expect((within(dialog).getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
     expect(api.saveNetwork).not.toHaveBeenCalled()
   })
 })
@@ -4273,7 +4391,7 @@ describe('Devices — BSS provenance', () => {
     const { Devices } = await import('./Devices')
     render(<Devices devices={[{ ...dev, quiesced: false } as never]} onAdopt={() => {}} onChanged={() => {}} />)
     fireEvent.click(screen.getByText('ap-1'))
-    await waitFor(() => expect(screen.getByText('Re-probe capabilities')).toBeTruthy())
+    await screen.findByRole('tab', { name: 'Overview' })
 
     // The live frame carries BOTH BSSes; the detail response knows only one.
     await act(async () => {
@@ -4313,10 +4431,81 @@ describe('Devices — BSS provenance', () => {
 
     // The unknown one must carry the marker. Without it the row renders exactly
     // like the managed BSS above it, which is the bug.
-    const marks = document.querySelectorAll('[title*="not established"]')
+    const marks = document.querySelectorAll('[aria-label*="not established"]')
     if (marks.length === 0) {
       throw new Error('a BSS with no provenance entry rendered bare, identically to one ' + 'oonfeeWRT manages')
     }
+  })
+
+  it('gives the reason when the live frame carries no load average, never a bare dash', async () => {
+    const dev = {
+      id: 1, mac: 'aa:bb:cc:dd:ee:01', name: 'ap-1', host: '192.168.1.1', role: 'ap', adopted: true, online: true, class: 'A',
+    }
+    api.device.mockResolvedValue({
+      ...dev, capabilities: null, interfaces: [], radios: [], stations: [], broadcast_known: true, broadcasting: [],
+    })
+    api.deviceSeries.mockResolvedValue({ series: {} })
+    api.lldpCapability.mockResolvedValue({ device_id: 1, name: 'ap-1', state: 'not_installed', package_manager: 'apk' })
+    api.overhead.mockRejectedValue(new Error('none'))
+
+    const { Devices } = await import('./Devices')
+    render(<Devices devices={[{ ...dev, quiesced: false } as never]} onAdopt={() => {}} onChanged={() => {}} />)
+    fireEvent.click(screen.getByText('ap-1'))
+    await screen.findByRole('tab', { name: 'Overview' })
+    await act(async () => {
+      pushLive({
+        type: 'stats', device_id: 1, ts: Math.floor(Date.now() / 1000), tier: 'focused',
+        uptime: 3600, load1: null, poll_ms: 120, clients: 0, degraded: 0, aps: [], stations: [],
+      })
+    })
+    expect(await screen.findByRole('button', { name: 'Unknown: the device did not report its load average' })).toBeTruthy()
+  })
+
+  it('drops the live client total and the listed band split as soon as a failed poll is reported', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const dev = {
+      id: 1, mac: 'aa:bb:cc:dd:ee:01', name: 'ap-1', host: '192.168.1.1', role: 'ap', functions: ['ap'], adopted: true,
+      online: true, status: 'online', class: 'A',
+      vitals: { as_of: now - 60, uptime_s: 3600, load1: 0.1, clients: 4, radio_clients: [{ radio_key: 'radio0', band: '2g', clients: 4 }] },
+    }
+    api.device.mockResolvedValue({
+      ...dev, capabilities: null, interfaces: [], radios: [], stations: [], broadcast_known: true, broadcasting: [],
+    })
+    api.deviceSeries.mockResolvedValue({ series: {} })
+    api.lldpCapability.mockResolvedValue({ device_id: 1, name: 'ap-1', state: 'not_installed', package_manager: 'apk' })
+    api.overhead.mockRejectedValue(new Error('none'))
+
+    const { Devices } = await import('./Devices')
+    render(<Devices devices={[{ ...dev, quiesced: false } as never]} onAdopt={() => {}} onChanged={() => {}} />)
+    fireEvent.click(screen.getByText('ap-1'))
+    await screen.findByRole('tab', { name: 'Overview' })
+    const vitals = () => document.querySelector('.panel-vitals') as HTMLElement
+    const bands = () => screen.getByRole('heading', { name: 'Clients by band' }).closest('section') as HTMLElement
+    await act(async () => {
+      pushLive({
+        type: 'stats', device_id: 1, ts: now, tier: 'focused',
+        uptime: 3600, load1: 0.1, poll_ms: 120, clients: 5, degraded: 0, aps: [], stations: [],
+      })
+    })
+    expect(within(vitals()).getByText('5')).toBeTruthy()
+    expect(within(bands()).getByText(/4 clients/)).toBeTruthy()
+
+    // Well inside the frame's 30 s window, and the list on screen still has the old poll's counts.
+    await act(async () => {
+      pushLive({ type: 'device.unreachable', device_id: 1, ts: now + 1, error: 'connection refused' })
+    })
+    expect(within(vitals()).queryByText('5')).toBeNull()
+    expect(within(vitals()).getByRole('button', { name: 'Unknown: the poll could not count associated stations' })).toBeTruthy()
+    expect(within(bands()).queryByText(/4 clients/)).toBeNull()
+
+    // Closed and opened again before the list has a newer poll: the list's counts stay withdrawn.
+    fireEvent.click(screen.getByRole('button', { name: /^Close/ }))
+    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Overview' })).toBeNull())
+    fireEvent.click(screen.getByText('ap-1'))
+    await screen.findByRole('tab', { name: 'Overview' })
+    await waitFor(() => expect(bands()).toBeTruthy())
+    expect(within(vitals()).queryByText('4')).toBeNull()
+    expect(within(bands()).queryByText(/4 clients/)).toBeNull()
   })
 
   it('labels the note that records why a foreign network stays unmanaged', async () => {
@@ -4357,7 +4546,8 @@ describe('Devices — BSS provenance', () => {
     api.overhead.mockRejectedValue(new Error('none'))
     render(<Devices devices={[{ ...dev, quiesced: false } as never]} />)
     fireEvent.click(screen.getByText('ap-1'))
-    await waitFor(() => expect(screen.getByText('Re-probe capabilities')).toBeTruthy())
+    // The takeover brief is on Manage, beside the actions it explains the absence of.
+    fireEvent.click(await screen.findByRole('tab', { name: 'Manage' }))
     act(() =>
       pushLive({
         type: 'stats',
@@ -4963,7 +5153,7 @@ describe('Logs', () => {
     api.events.mockRejectedValueOnce(new Error('event store unavailable'))
     render(<Logs />)
     expect((await screen.findByRole('alert')).textContent).toContain('event store unavailable')
-    expect(screen.getByText('Events for these filters could not be loaded.')).toBeTruthy()
+    expect(screen.getByText('Couldn’t load events.')).toBeTruthy()
     expect(screen.queryByRole('group', { name: /Router log coverage/ })).toBeNull()
     expect(screen.queryByText('No general events were observed.')).toBeNull()
   })
@@ -4985,10 +5175,6 @@ describe('Logs', () => {
       },
     })
     const { unmount } = render(<Logs />)
-    expectSinglePageHeading('Logs')
-    expect(screen.getByText(/Controller, router, and audit events/)).toBeTruthy()
-    const sourceNotice = screen.getByRole('group', { name: 'Information: General event sources' })
-    expect(sourceNotice.getAttribute('data-compact')).toBe('true')
     const coverageNotice = await screen.findByRole('group', { name: 'Warning: Router log coverage' })
     expect(coverageNotice.getAttribute('data-compact')).toBe('true')
     expect(within(coverageNotice).getByRole('status').textContent).toMatch(/Some router log coverage is missing or out of date/)
@@ -5114,7 +5300,7 @@ describe('Logs', () => {
 
     const clockNotice = await screen.findByRole('group', { name: 'Warning: Router clock' })
     expect(within(clockNotice).getByRole('status').textContent ?? '').toMatch(
-      /1 router clock differs.*Gateway is ahead by about 24 hours.*ordered by router source time/i,
+      /1 router clock differs.*Gateway is ahead by about 1 d.*ordered by router source time/i,
     )
     const toggle = within(clockNotice).getByText('More information about event time')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
@@ -5151,7 +5337,7 @@ describe('Logs', () => {
 
     const notice = await screen.findByRole('group', { name: 'Warning: Router clock' })
     expect(within(notice).getByRole('status').textContent ?? '').toMatch(
-      /2 router clocks differ.*Gateway is ahead by about 6 minutes.*Office AP is behind by about 11 minutes/i,
+      /2 router clocks differ.*Gateway is ahead by about 6 min.*Office AP is behind by about 11 min/i,
     )
   })
 
@@ -5241,9 +5427,39 @@ describe('Logs', () => {
     render(<Logs />)
     await waitFor(() => expect(screen.getByText('config.apply')).toBeTruthy())
 
-    expect(screen.getByText(/omissions=2 items/)).toBeTruthy()
+    // Raw key=value pairs stay out of the table too; the panel holds the stored detail.
+    expect(screen.queryByText(/omissions=/)).toBeNull()
     // The prose must not be in the cell.
     expect(screen.queryByText(/will not rewrite/)).toBeNull()
+  })
+
+  // Only router syslog carries a message. An audit row must still say who acted, and an apply its outcome.
+  it('summarises an event without a message in plain words: who, on whom, how it ended', async () => {
+    api.devices.mockResolvedValue({ devices: [] })
+    api.events.mockResolvedValue({
+      events: [
+        ev({ ID: 1, Event: 'account.role_changed', Category: 'audit', Detail: { actor_admin_id: 1, actor_username: 'owner', target_admin_id: 2, target_username: 'viewer' } }),
+        ev({ ID: 2, Event: 'config.apply', Detail: { outcome: 'rolled_back', reason: 'health check failed', ops: 4 } }),
+        ev({ ID: 3, Event: 'syslog', Detail: { message: 'dnsmasq restarted', outcome: 'ignored' } }),
+        // What integration audits and controller events actually store.
+        ev({ ID: 4, Event: 'integration.adguard.configured', Category: 'audit', Detail: { actor: 'operator' } }),
+        ev({ ID: 5, Event: 'device.capability_installed', Category: 'audit', Detail: { added_packages: ['lldpd'], capability: 'lldp', package_manager: 'apk' } }),
+        ev({ ID: 6, Event: 'device.capabilities_probed', Detail: { automatic: false, unchanged: true } }),
+      ],
+      total: 6, limit: 100, offset: 0, facets: { category: [], severity: [] },
+    })
+    render(<Logs />)
+    await waitFor(() => expect(screen.getByText('by owner · for viewer')).toBeTruthy())
+    expect(screen.getByText('rolled_back · health check failed')).toBeTruthy()
+    expect(screen.getByText('by operator')).toBeTruthy()
+    // No known key: one or two plain values, a set flag by its name, never key=value and never a lone false.
+    expect(screen.getByText('lldp · apk')).toBeTruthy()
+    expect(screen.getByText('unchanged')).toBeTruthy()
+    expect(screen.queryByText(/automatic/)).toBeNull()
+    // A message, when there is one, is the whole cell.
+    expect(screen.getByText('dnsmasq restarted')).toBeTruthy()
+    expect(screen.queryByText(/ignored/)).toBeNull()
+    expect(screen.queryByText(/ops=|actor_username|package_manager/)).toBeNull()
   })
 
   it('explains and condenses the known IPv6 router-advertisement condition', async () => {
@@ -5389,6 +5605,7 @@ describe('Logs', () => {
       })
       expect(api.events).toHaveBeenCalledTimes(2)
 
+      fireEvent.click(screen.getByRole('button', { name: 'Add filter' }))
       fireEvent.click(screen.getByRole('button', { name: /^error\s+1$/i }))
       await act(async () => {})
       expect(api.events).toHaveBeenCalledTimes(3)
@@ -5426,7 +5643,7 @@ describe('Logs', () => {
       })
       expect(screen.queryByText('stale.info')).toBeNull()
       expect(screen.queryByText('stale.extra')).toBeNull()
-      expect(screen.getByText('Events (1)')).toBeTruthy()
+      expect(screen.getByText('1 event')).toBeTruthy()
       expect(screen.getAllByRole('row').filter((row) => row.hasAttribute('data-row'))).toHaveLength(1)
     } finally {
       unmount()
@@ -5541,7 +5758,7 @@ describe('Logs', () => {
       }),
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Audit' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Audit' }))
     await waitFor(() => expect(screen.getByText('auth.login')).toBeTruthy())
     expect(api.events).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -5558,826 +5775,23 @@ describe('Logs', () => {
       next_before: null,
       facets: { category: [], severity: [] },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'General' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'General' }))
     await waitFor(() => expect(screen.getByText('client.connect')).toBeTruthy())
-    const view = screen.getByRole('button', {
-      name: /View event 31: client\.connect/,
-    })
-    fireEvent.click(view)
+    const row = screen.getByText('client.connect').closest('tr') as HTMLElement
+    fireEvent.click(row)
     await waitFor(() => expect(api.eventDetail).toHaveBeenCalledWith(31))
     const detail = await screen.findByRole('dialog', {
       name: /client.connect · event 31/,
     })
     await waitFor(() => expect(detail.contains(document.activeElement)).toBe(true))
-    expect(screen.getAllByText('hallway-ap')).toHaveLength(2)
-    expect(screen.getByText('openwrt-logd')).toBeTruthy()
-    expect(screen.getByText('aa:bb:cc:dd:ee:ff')).toBeTruthy()
-    expect(screen.getByText(/192\.168\.2\.100:5353.*192\.168\.2\.1:53/)).toBeTruthy()
-    expect(screen.getByText(/"hostname": "laptop"/)).toBeTruthy()
-    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(within(detail).getByText('hallway-ap')).toBeTruthy()
+    expect(within(detail).getByText('openwrt-logd')).toBeTruthy()
+    expect(within(detail).getByText('aa:bb:cc:dd:ee:ff')).toBeTruthy()
+    expect(within(detail).getByText(/192\.168\.2\.100:5353.*192\.168\.2\.1:53/)).toBeTruthy()
+    expect(within(detail).getByText(/"hostname": "laptop"/)).toBeTruthy()
+    fireEvent.keyDown(detail, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(document.activeElement).toBe(view)
-  })
-})
-
-describe('Dashboard', () => {
-  const speedPlanID = `sha256:${'a'.repeat(64)}`
-  const data = {
-    devices: { total: 2, online: 2, offline: 0, pending: 0, unknown: 0 },
-    wireless_clients: 0,
-    wireless_clients_complete: true,
-    known_devices: 5,
-    active_devices: 5,
-    upstream_devices: 4,
-    unscoped_devices: 3,
-    gateway_uplinks: [{ device_id: 1, name: 'Gateway', state: 'up' }],
-    focused_devices: 0,
-    quiesced_devices: 0,
-    series_count: 70,
-    recent_events: [],
-    recent_alert_events: [],
-  }
-
-  const topology = {
-    at: Date.now() - 60_000,
-    complete: true,
-    truncated: false,
-    gaps: [],
-    nodes: [
-      { id: 'synthetic:internet', kind: 'synthetic', name: 'Internet', synthetic: true },
-      { id: 'device:02:00:00:00:00:01', kind: 'device', name: 'Gateway', device_id: 1, online: true, synthetic: false },
-      { id: 'device:02:00:00:00:00:02', kind: 'device', name: 'Hall AP', device_id: 2, online: true, synthetic: false },
-      { id: 'client:02:00:00:00:01:01', kind: 'client', name: 'Phone', online: true, synthetic: false },
-    ],
-    edges: [
-      {
-        id: 1, child_id: 'device:02:00:00:00:00:01', parent_id: 'synthetic:internet',
-        parent_port: 'wan', medium: 'uplink', confidence: 'measured', valid_from: 1, last_seen: 1,
-        evidence: [], ambiguities: [],
-      },
-      {
-        id: 2, child_id: 'device:02:00:00:00:00:02', parent_id: 'device:02:00:00:00:00:01',
-        parent_port: 'lan2', medium: 'wired', confidence: 'measured', valid_from: 1, last_seen: 1,
-        evidence: [], ambiguities: [],
-      },
-      {
-        id: 3, child_id: 'client:02:00:00:00:01:01', parent_id: 'device:02:00:00:00:00:02',
-        parent_port: 'phy0-ap0', medium: 'wireless', confidence: 'inferred', valid_from: 1, last_seen: 1,
-        evidence: [], ambiguities: [],
-      },
-    ],
-    last_known_edges: [],
-  }
-
-  it('summarizes current topology evidence without turning placed clients into a fleet total', async () => {
-    api.topology.mockResolvedValueOnce(topology)
-    const onOpenTopology = vi.fn()
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={data as never} onOpenTopology={onOpenTopology} />)
-
-    const summary = await screen.findByRole('region', { name: 'Network topology' })
-    expect(within(summary).getByText('Complete coverage')).toBeTruthy()
-    expect(within(summary).getByText('Managed devices').parentElement?.textContent).toContain('2')
-    expect(within(summary).getByText('Active links').parentElement?.textContent).toContain('3')
-    expect(within(summary).queryByText('Observed links')).toBeNull()
-    expect(within(summary).getByText('Placed clients').parentElement?.textContent).toContain('1')
-    expect(within(summary).getByLabelText('Internet to Gateway, uplink, wan, measured')).toBeTruthy()
-    expect(within(summary).getByLabelText('Gateway to Hall AP, wired, lan2, measured')).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Open topology' }))
-    expect(onOpenTopology).toHaveBeenCalledTimes(1)
-  })
-
-  it('bounds the compact infrastructure preview and names the omitted remainder', async () => {
-    const extraNodes = [
-      { id: 'device:02:00:00:00:00:03', kind: 'device', name: 'Office AP', device_id: 3, online: true, synthetic: false },
-      { id: 'device:02:00:00:00:00:04', kind: 'device', name: 'Patio AP', device_id: 4, online: true, synthetic: false },
-    ]
-    api.topology.mockResolvedValueOnce({
-      ...topology,
-      nodes: [...topology.nodes, ...extraNodes],
-      edges: [
-        ...topology.edges,
-        {
-          ...topology.edges[1], id: 4, child_id: extraNodes[0].id,
-          parent_port: 'lan3',
-        },
-        {
-          ...topology.edges[1], id: 5, child_id: extraNodes[1].id,
-          parent_port: 'lan4',
-        },
-      ],
-    })
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={data as never} />)
-
-    const summary = await screen.findByRole('region', { name: 'Network topology' })
-    const links = within(summary).getByRole('list', { name: 'Active infrastructure links' })
-    expect(within(links).getAllByRole('listitem')).toHaveLength(3)
-    expect(within(summary).getByText(/Showing 3 of 4 infrastructure links/)).toBeTruthy()
-  })
-
-  it('does not count an unresolved device reference as managed inventory', async () => {
-    api.topology.mockResolvedValueOnce({
-      ...topology,
-      nodes: [
-        ...topology.nodes,
-        { id: 'device:02:00:00:00:00:99', kind: 'device', name: 'Unresolved device', synthetic: false },
-      ],
-      edges: [
-        ...topology.edges,
-        {
-          ...topology.edges[1], id: 9, child_id: 'device:02:00:00:00:00:99',
-          parent_port: 'lan4', confidence: 'inferred',
-        },
-      ],
-    })
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={data as never} />)
-
-    const summary = await screen.findByRole('region', { name: 'Network topology' })
-    expect(within(summary).getByText('Managed devices').parentElement?.textContent).toContain('2')
-    expect(within(summary).getByText('Active links').parentElement?.textContent).toContain('4')
-  })
-
-  it('keeps partial, ambiguous and last-known topology evidence explicit', async () => {
-    api.topology.mockResolvedValueOnce({
-      ...topology,
-      complete: false,
-      gaps: ['device:2/private-source: unavailable', 'edge:2: parent is ambiguous'],
-      edges: [{ ...topology.edges[1], confidence: 'ambiguous' }],
-      last_known_edges: [{ ...topology.edges[1], id: 4, valid_to: topology.at - 1 }],
-    })
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={data as never} />)
-
-    const summary = await screen.findByRole('region', { name: 'Network topology' })
-    expect(within(summary).getByText('Partial · 2 coverage issues')).toBeTruthy()
-    expect(within(summary).getByText('Active links').parentElement?.textContent).toContain('1')
-    expect(within(summary).getByText(/1 active link has ambiguous evidence/)).toBeTruthy()
-    expect(within(summary).getByText(/1 last-known placement is excluded from active links/)).toBeTruthy()
-    expect(within(summary).queryByText(/private-source/)).toBeNull()
-  })
-
-  it('isolates a topology failure and retries without hiding the rest of the Dashboard', async () => {
-    api.topology
-      .mockRejectedValueOnce(new Error('topology store unavailable'))
-      .mockResolvedValueOnce(topology)
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={data as never} />)
-
-    const topologyError = await screen.findByRole('group', { name: 'Warning: Topology summary' })
-    expect(within(topologyError).getByRole('alert')).toBeTruthy()
-    expect(screen.getByText('Fleet overview')).toBeTruthy()
-    expect(screen.queryByText('Active links')).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(await screen.findByText('Complete coverage')).toBeTruthy()
-    expect(screen.queryByRole('group', { name: 'Warning: Topology summary' })).toBeNull()
-    expect(api.topology).toHaveBeenCalledTimes(2)
-  })
-
-  it('does not overlap topology summary polling or a manual retry', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      let resolveRetry!: (value: typeof topology) => void
-      api.topology
-        .mockRejectedValueOnce(new Error('topology store unavailable'))
-        .mockReturnValueOnce(new Promise((resolve) => { resolveRetry = resolve }))
-      const { Dashboard } = await import('./Dashboard')
-      render(<Dashboard data={data as never} />)
-
-      await screen.findByRole('group', { name: 'Warning: Topology summary' })
-      const retry = screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement
-      fireEvent.click(retry)
-      expect(retry.disabled).toBe(true)
-      fireEvent.click(retry)
-      act(() => vi.advanceTimersByTime(90_000))
-      expect(api.topology).toHaveBeenCalledTimes(2)
-      expect(screen.getByRole('region', { name: 'Network topology' }).getAttribute('aria-busy')).toBe('true')
-
-      await act(async () => resolveRetry(topology))
-      expect(await screen.findByText('Complete coverage')).toBeTruthy()
-      expect(screen.getByRole('region', { name: 'Network topology' }).getAttribute('aria-busy')).toBe('false')
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('renders only the bounded warning/error feed and keeps legacy activity out', async () => {
-    const rows = Array.from({ length: 9 }, (_, index) => ({
-      ID: index + 1,
-      TS: Date.now() / 1000 - index,
-      Severity: index === 0 ? 'error' : 'warning',
-      Event: `alert.${index}`,
-    }))
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={{
-      ...data,
-      recent_events: [{ ID: 90, TS: 1, Severity: 'info', Event: 'routine.activity' }],
-      recent_alert_events: [...rows, { ID: 91, TS: 1, Severity: 'info', Event: 'invalid.alert' }],
-    } as never} />)
-
-    expect(screen.getByText('Recent warnings and errors')).toBeTruthy()
-    expect(screen.getByText('alert.0').parentElement?.textContent).toContain('error')
-    expect(screen.getByText('alert.7')).toBeTruthy()
-    expect(screen.queryByText('alert.8')).toBeNull()
-    expect(screen.queryByText('routine.activity')).toBeNull()
-    expect(screen.queryByText('invalid.alert')).toBeNull()
-    expect(screen.getByText(/1 alert row had an unrecognized severity/)).toBeTruthy()
-  })
-
-  it('renders the coalesced IPv6 condition without hiding its warning severity', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={{
-      ...data,
-      recent_alert_events: [{
-        ID: 44,
-        TS: Date.now() / 1000,
-        Severity: 'warning',
-        Event: 'openwrt.ipv6_ra_no_default_route',
-        Detail: { occurrences: 220 },
-      }],
-    } as never} />)
-
-    const row = screen.getByText(/IPv6 router advertisements have no usable default route/).parentElement
-    expect(row?.textContent).toMatch(/warning.*220 occurrences/i)
-  })
-
-  it('distinguishes a confirmed-empty alert feed from unavailable evidence', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    const { rerender } = render(<Dashboard data={data as never} />)
-    expect(screen.getByText('No retained warning or error events.')).toBeTruthy()
-
-    rerender(<Dashboard data={{ ...data, recent_alert_events: null } as never} />)
-    expect(screen.getByRole('alert').textContent ?? '').toMatch(/feed is unavailable/i)
-    expect(screen.queryByText('No retained warning or error events.')).toBeNull()
-  })
-
-  // A number under another number's label. This screen's own sibling code
-  // states the rule — showing one thing labelled as another is how a dashboard
-  // gets quietly distrusted — and this stat broke it: focused_devices, a count
-  // of DEVICES, sat under "Focused polls".
-  it('labels the focus stat for what it counts', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={data as never} />)
-    expectSinglePageHeading('Dashboard')
-    expect(screen.getByRole('heading', { level: 1, name: 'Dashboard' })
-      .closest('.page-header')).toBeTruthy()
-    expect(screen.getByText('Live controller view').closest('.page-header-actions')).toBeTruthy()
-
-    expect(screen.getByText('Devices in focus')).toBeTruthy()
-    expect(screen.queryByText('Focused polls')).toBeNull()
-  })
-
-  // Zero here is the normal, correct reading — focus is held by an open device
-  // panel, and nobody reading the dashboard has one open. Without saying so, a
-  // permanently-zero counter reads as broken.
-  it('explains why the focus count is normally zero', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={data as never} />)
-
-    expect(screen.getByText(/no panel is open/)).toBeTruthy()
-    expect(screen.getByText(/normally zero, and that is the honest answer/)).toBeTruthy()
-  })
-
-  // And it must still show a real count when there is one. 7 rather than 2:
-  // the fleet counts on this screen are 2s and 5s, and an assertion that passes
-  // by matching another stat's number is not an assertion about this one.
-  it('shows the count when devices are in focus', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={{ ...data, focused_devices: 7 } as never} />)
-
-    expect(screen.getByText('7')).toBeTruthy()
-    expect(screen.queryByText(/no panel is open/)).toBeNull()
-  })
-
-  it('defines wireless clients as the same scoped rows as Client Devices', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={{ ...data, wireless_clients: 1 } as never} />)
-
-    expect(screen.getByText('Wireless clients').parentElement?.textContent).toContain('1')
-    expect(screen.getByText(/same count as Client Devices/)).toBeTruthy()
-    expect(screen.getByText(/private MACs.*managed VLAN/)).toBeTruthy()
-    expect(screen.getByText(/uplink-side and unplaced rows do not/)).toBeTruthy()
-  })
-
-  it('keeps count methodology compact until requested', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={data as never} />)
-
-    const metricNotice = screen.getByRole('group', { name: 'Information: Dashboard metrics' })
-    expect(metricNotice.getAttribute('data-compact')).toBe('true')
-    expect(within(metricNotice).getByText(/Current scoped evidence/)).toBeTruthy()
-    const summary = within(metricNotice).getByRole('button', {
-      name: 'How these counts are calculated',
-    })
-    expect(summary.getAttribute('aria-expanded')).toBe('false')
-    expect(metricNotice.querySelector('details')).toBeNull()
-
-    fireEvent.click(summary)
-    expect(summary.getAttribute('aria-expanded')).toBe('true')
-    const definitions = screen.getByRole('dialog', { name: 'Information: Dashboard metrics' })
-    expect(within(definitions).getByText(/Wireless clients/)).toBeTruthy()
-    expect(within(metricNotice).getByRole('button', { name: 'Hide count definitions' })).toBeTruthy()
-  })
-
-  it('withholds a fleet total when any device station set is unknown', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    render(
-      <Dashboard
-        data={
-          {
-            ...data,
-            wireless_clients: 1,
-            wireless_clients_complete: false,
-            wireless_clients_unknown_on: ['upstairs-ap'],
-          } as never
-        }
-      />,
-    )
-
-    const card = screen.getByText('Wireless clients').parentElement
-    expect(card?.children[1]?.textContent).toBe('—')
-    expect(card?.textContent).toContain('1 matching row identified; full total unavailable')
-    expect(screen.getByText('upstairs-ap')).toBeTruthy()
-    expect(screen.getByText(/false zero or dip/)).toBeTruthy()
-  })
-
-  it('warns only when an online gateway freshly reports no WAN route', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    const { rerender } = render(
-      <Dashboard
-        data={
-          {
-            ...data,
-            gateway_uplinks: [{ device_id: 1, name: 'Gateway', state: 'missing' }],
-          } as never
-        }
-      />,
-    )
-
-    expect(screen.getByRole('alert').textContent).toContain('No active WAN/default route was observed on Gateway')
-    rerender(
-      <Dashboard
-        data={
-          {
-            ...data,
-            gateway_uplinks: [{ device_id: 1, name: 'Gateway', state: 'unknown' }],
-          } as never
-        }
-      />,
-    )
-    expect(screen.queryByRole('alert')).toBeNull()
-  })
-
-  it('shows WAN provenance and never turns unavailable metrics into zero', async () => {
-    const now = Date.now() - 120_000
-    const metric = (kind: string, value: number | null, status = 'fresh') => ({
-      kind,
-      unit: kind.includes('bps') ? 'B/s' : kind.includes('loss') ? 'percent' : 'ms',
-      meaning: `${kind} from the selected gateway`,
-      status,
-      value,
-      as_of: value == null ? null : now,
-      points: value == null ? [] : [{ ts: now - 300_000, value: value / 2 }, { ts: now, value }],
-    })
-    const { Dashboard } = await import('./Dashboard')
-    render(
-      <Dashboard data={{
-        ...data,
-        wan: {
-          target: '1.1.1.1',
-          probe: 'icmp',
-          freshness: 'fresh',
-          as_of: now,
-          gateway: { device_id: 1, name: 'Gateway', route_interface: 'wan', series_key: null },
-          resolution: '5m',
-          bucket_ms: 300_000,
-          from: now - 21_600_000,
-          to: now,
-          metrics: {
-            download_bps: metric('download_bps', null, 'unavailable'),
-            upload_bps: metric('upload_bps', 1_000_000, 'last_observed'),
-            latency_ms: metric('latency_ms', 12.4),
-            loss_pct: metric('loss_pct', 0),
-            reachable: metric('reachable', 1),
-          },
-        },
-      } as never} />,
-    )
-
-    const health = screen.getByRole('region', { name: 'Internet health details' })
-    const path = within(health).getByRole('group', { name: 'Observed gateway path' })
-    expect(within(path).getByText('Default route')).toBeTruthy()
-    expect(within(path).getByText('wan')).toBeTruthy()
-    expect(within(path).getByText('External ICMP target · from gateway')).toBeTruthy()
-    expect(within(path).getByText('1.1.1.1 · Reachable')).toBeTruthy()
-    expect(within(health).getByText('8.0 Mbps')).toBeTruthy()
-    expect(within(health).getByText(/Last observed 2m ago/)).toBeTruthy()
-    expect(within(health).getByText('12.4 ms')).toBeTruthy()
-    expect(within(health).getByText('0.0%')).toBeTruthy()
-    expect(within(health).getByText('Download traffic').closest('.dashboard-metric')?.textContent).not.toContain('0 bps')
-    expect(within(health).getAllByRole('img')).toHaveLength(4)
-    expect(within(health).getByText(/target reachability from the gateway, not gateway or ISP uptime/)).toBeTruthy()
-
-    const view = within(health).getByRole('group', { name: 'Internet health history view' })
-    fireEvent.click(within(view).getByRole('button', { name: 'Table' }))
-    expect(within(view).getByRole('button', { name: 'Table' }).getAttribute('aria-pressed')).toBe('true')
-    const tableRegion = within(health).getByRole('region', { name: 'Internet health history table' })
-    expect(within(tableRegion).getAllByRole('row')).toHaveLength(3)
-    expect(within(tableRegion).getAllByText('Unavailable')).toHaveLength(2)
-    expect(within(tableRegion).getAllByText('0.0%')).toHaveLength(2)
-    expect(within(tableRegion).getByText('8.0 Mbps')).toBeTruthy()
-  })
-
-  it('aligns sparse WAN history by timestamp and distinguishes unavailable samples from zero', async () => {
-    const now = Date.now() - 120_000
-    const timestamps = [now - 600_000, now - 300_000, now]
-    const metric = (kind: string, unit: string, points: Array<{ ts: number; value: number | null }>) => ({
-      kind,
-      unit,
-      meaning: `${kind} from the selected gateway`,
-      status: 'fresh',
-      value: points.at(-1)?.value ?? null,
-      as_of: now,
-      points,
-    })
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={{
-      ...data,
-      wan: {
-        target: '1.1.1.1', probe: 'icmp', freshness: 'fresh', as_of: now,
-        gateway: { device_id: 1, name: 'Gateway', route_interface: 'wan', series_key: 'wan' },
-        resolution: '5m', bucket_ms: 300_000, from: timestamps[0], to: timestamps[2],
-        metrics: {
-          download_bps: metric('download_bps', 'B/s', [
-            { ts: timestamps[0], value: 0 },
-            { ts: timestamps[2], value: null },
-          ]),
-          upload_bps: metric('upload_bps', 'B/s', [
-            { ts: timestamps[1], value: 125_000 },
-            { ts: timestamps[2], value: 0 },
-          ]),
-          latency_ms: metric('latency_ms', 'ms', [
-            { ts: timestamps[0], value: null },
-            { ts: timestamps[1], value: 0 },
-          ]),
-          loss_pct: metric('loss_pct', 'percent', [{ ts: timestamps[2], value: 0 }]),
-          reachable: metric('reachable', 'boolean', [{ ts: timestamps[2], value: 1 }]),
-        },
-      },
-    } as never} />)
-
-    const health = screen.getByRole('region', { name: 'Internet health details' })
-    const view = within(health).getByRole('group', { name: 'Internet health history view' })
-    fireEvent.click(within(view).getByRole('button', { name: 'Table' }))
-    const table = within(health).getByRole('region', { name: 'Internet health history table' })
-    const rows = within(table).getAllByRole('row')
-    expect(within(rows[0]).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual([
-      'Time', 'Download', 'Upload', 'Latency', 'Loss',
-    ])
-    expect(rows.slice(1).map((row) => within(row).getAllByRole('cell').slice(1).map((cell) => cell.textContent))).toEqual([
-      ['0 bps', 'Unavailable', 'Unavailable', 'Unavailable'],
-      ['Unavailable', '1.0 Mbps', '0.0 ms', 'Unavailable'],
-      ['Unavailable', '0 bps', 'Unavailable', '0.0%'],
-    ])
-  })
-
-  it('keeps the selected active gateway healthy when another gateway has no route', async () => {
-    const metric = { kind: '', unit: '', meaning: '', status: 'unavailable', value: null, as_of: null, points: [] }
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={{
-      ...data,
-      gateway_uplinks: [
-        { device_id: 1, name: 'Backup', state: 'missing' },
-        { device_id: 2, name: 'Primary', state: 'up' },
-      ],
-      wan: {
-        target: '1.1.1.1', probe: 'icmp', freshness: 'fresh', as_of: null,
-        gateway: { device_id: 2, name: 'Primary', route_interface: 'wan', series_key: null },
-        resolution: '5m', bucket_ms: 300_000, from: 0, to: 0,
-        metrics: { download_bps: metric, upload_bps: metric, latency_ms: metric, loss_pct: metric, reachable: metric },
-      },
-    } as never} />)
-
-    expect(screen.getByText('Route active')).toBeTruthy()
-    expect(screen.getByRole('alert').textContent).toContain('Backup')
-  })
-
-  it('never promotes monitor-only route evidence into the primary site gateway', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={{
-      ...data,
-      gateway_uplinks: [
-        { device_id: 7, name: 'Observer A', state: 'up', management_mode: 'monitor_only' },
-        { device_id: 8, name: 'Observer B', state: 'missing', management_mode: 'monitor_only' },
-      ],
-      wan: undefined,
-    } as never} />)
-
-    expect(screen.getByText('Route unknown')).toBeTruthy()
-    expect(screen.queryByText('Route active')).toBeNull()
-    expect(screen.queryByRole('alert')).toBeNull()
-    const observations = screen.getByRole('group', { name: 'Monitor-only router route observations' })
-    expect(observations.textContent).toMatch(/Observer A · route observed/i)
-    expect(observations.textContent).toMatch(/Observer B · no route observed/i)
-    expect(observations.textContent).toMatch(/never become the primary site gateway/i)
-    const path = screen.getByRole('group', { name: 'Observed gateway path' })
-    expect(path.textContent).toMatch(/GatewayUnavailable/)
-    expect(path.textContent).not.toContain('Observer A')
-  })
-
-  it('fails closed on an invalid gateway management mode instead of reporting a route outage', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={{
-      ...data,
-      gateway_uplinks: [
-        {
-          device_id: 9,
-          name: 'Broken boundary',
-          state: 'missing',
-          management_mode: 'managed',
-          management_mode_error: 'unsupported stored management mode "mystery"',
-        },
-        {
-          device_id: 10,
-          name: 'Broken functions',
-          state: 'missing',
-          management_mode: 'managed',
-          function_error: 'device functions contain unknown value "router"',
-        },
-      ],
-      wan: undefined,
-    } as never} />)
-
-    const alert = screen.getByRole('alert')
-    expect(alert.textContent).toMatch(/Invalid gateway configuration on Broken boundary, Broken functions/i)
-    expect(alert.textContent).toMatch(/device functions contain unknown value/i)
-    expect(alert.textContent).toMatch(/fails closed.*does not treat these rows as the primary site gateway/i)
-    expect(alert.textContent).not.toMatch(/No active WAN\/default route was observed/i)
-    expect(screen.getByText('Route unknown')).toBeTruthy()
-  })
-
-  it('uses the explicit Run action as plan-bound acknowledgement and keeps exact impact in a popover', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    const attempts = ['history-newest', 'history-second', 'history-third', 'history-hidden'].map((provider, index) => ({
-      id: `${index + 1}`.repeat(32), plan_id: speedPlanID,
-      state: 'completed', phase: 'complete', progress_percent: 100,
-      provider, method: 'embedded HTTP', provenance: 'controller-host', endpoint: 'https://speed.example',
-      estimated_bytes: 500_000_000, created_at: 30 - index, finished_at: 31 - index,
-      download_mbps: 100 - index, upload_mbps: 50 - index,
-      idle_latency_ms: 10, idle_jitter_ms: 1, loaded_latency_ms: null, loaded_jitter_ms: null,
-      bytes_downloaded: 10, bytes_uploaded: 10,
-    }))
-    api.speedTests.mockResolvedValueOnce({
-      jobs: attempts, active: null,
-      limits: { max_history: 3 },
-      test: {
-        plan_id: speedPlanID,
-        provider: 'librespeed', method: 'embedded HTTP', provenance: 'controller-host',
-        endpoint: 'https://speed.example', download_endpoint: 'https://speed.example/down',
-        upload_endpoint: 'https://speed.example/up', estimated_bytes: 500_000_000, max_duration_seconds: 90,
-      },
-      disclosure: {
-        vantage_point: 'controller-host', router_management_calls: false, router_changes: false,
-        saturation_warning: 'May temporarily saturate the gateway/WAN.',
-        privacy: "Test requests and the controller host's public IP are visible to the provider; measurements remain in the controller database.",
-      },
-    })
-    api.startSpeedTest.mockResolvedValue({
-      id: '0123456789abcdef0123456789abcdef', state: 'queued', phase: 'queued', progress_percent: 0,
-      provider: 'ookla', method: 'cli', provenance: 'controller-host', endpoint: '',
-      estimated_bytes: 500_000_000, created_at: 1, bytes_downloaded: 0, bytes_uploaded: 0,
-    })
-    render(<Dashboard data={data as never} />)
-    await waitFor(() => expect(api.speedTests).toHaveBeenCalledWith(3))
-    expect(screen.getByLabelText(/Throughput history for 3 completed tests/)).toBeTruthy()
-    expect(screen.getAllByText(/history-third/).length).toBeGreaterThan(0)
-    expect(screen.queryByText(/history-hidden/)).toBeNull()
-
-    const speed = screen.getByRole('group', { name: 'Controller speed test' })
-    const run = within(speed).getByRole('button', { name: 'Run speed test' }) as HTMLButtonElement
-    expect(run.disabled).toBe(false)
-    expect(screen.queryByRole('checkbox')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Review speed test' })).toBeNull()
-    const consequence = document.getElementById(run.getAttribute('aria-describedby') || '')
-    expect(consequence?.textContent).toMatch(
-      /librespeed via https:\/\/speed\.example.*controller host.*500 MB \+ overhead.*up to 90 seconds.*no router calls or changes.*saturate WAN.*public IP/i,
-    )
-
-    const impact = within(speed).getByRole('button', { name: 'Impact & consent' })
-    expect(document.getElementById(impact.getAttribute('aria-controls') || '')).toBeTruthy()
-    expect(impact.getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(impact)
-    const dialog = screen.getByRole('dialog', { name: 'Speed test impact & consent' })
-    expect(impact.getAttribute('aria-expanded')).toBe('true')
-    expect(within(dialog).getByText('https://speed.example')).toBeTruthy()
-    expect(within(dialog).getByText('https://speed.example/down')).toBeTruthy()
-    expect(within(dialog).getByText('https://speed.example/up')).toBeTruthy()
-    expect(within(dialog).getByText('embedded HTTP')).toBeTruthy()
-    expect(within(dialog).getByText(/public IP are visible to the provider/)).toBeTruthy()
-    expect(within(dialog).getByText('About 500 MB plus protocol overhead')).toBeTruthy()
-    expect(within(dialog).getAllByText('false')).toHaveLength(2)
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Close speed test impact and consent' }))
-    await waitFor(() => expect(document.activeElement).toBe(impact))
-
-    fireEvent.click(run)
-    fireEvent.click(run)
-    await waitFor(() => expect(api.startSpeedTest).toHaveBeenCalledWith(speedPlanID, true))
-    expect(api.startSpeedTest).toHaveBeenCalledTimes(1)
-  })
-
-  it('dismisses mouse-opened impact on pointer leave but pins keyboard and touch activation', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    api.speedTests.mockResolvedValueOnce({
-      jobs: [], active: null, limits: { max_history: 3 },
-      test: {
-        plan_id: speedPlanID,
-        provider: 'Cloudflare', method: 'embedded HTTP', provenance: 'controller-host',
-        endpoint: 'https://speed.example', download_endpoint: 'https://speed.example/down',
-        upload_endpoint: 'https://speed.example/up', estimated_bytes: 15_000_000, max_duration_seconds: 30,
-      },
-      disclosure: {
-        vantage_point: 'controller-host', router_management_calls: false, router_changes: false,
-        saturation_warning: 'May temporarily saturate the gateway/WAN.',
-        privacy: "The controller host's public IP is visible to Cloudflare.",
-      },
-    })
-    render(<Dashboard data={data as never} />)
-    const impact = await screen.findByRole('button', { name: 'Impact & consent' })
-    const region = impact.closest('.speedtest-impact') as HTMLElement
-
-    fireEvent.pointerEnter(region, { pointerType: 'mouse' })
-    expect(screen.queryByRole('dialog', { name: 'Speed test impact & consent' })).toBeNull()
-    fireEvent.pointerDown(impact, { pointerType: 'mouse' })
-    fireEvent.click(impact, { detail: 1 })
-    expect(screen.getByRole('dialog', { name: 'Speed test impact & consent' })).toBeTruthy()
-    fireEvent.pointerLeave(region, { pointerType: 'mouse' })
-    expect(screen.queryByRole('dialog', { name: 'Speed test impact & consent' })).toBeNull()
-
-    fireEvent.click(impact, { detail: 0 })
-    const keyboardDialog = screen.getByRole('dialog', { name: 'Speed test impact & consent' })
-    fireEvent.pointerLeave(region, { pointerType: 'mouse' })
-    expect(screen.getByRole('dialog', { name: 'Speed test impact & consent' })).toBe(keyboardDialog)
-    fireEvent.keyDown(document, { key: 'Escape' })
-    await waitFor(() => expect(document.activeElement).toBe(impact))
-    expect(screen.queryByRole('dialog', { name: 'Speed test impact & consent' })).toBeNull()
-
-    fireEvent.pointerDown(impact, { pointerType: 'touch' })
-    fireEvent.click(impact, { detail: 1 })
-    fireEvent.pointerLeave(region, { pointerType: 'mouse' })
-    expect(screen.getByRole('dialog', { name: 'Speed test impact & consent' })).toBeTruthy()
-    fireEvent.pointerDown(document.body)
-    expect(screen.queryByRole('dialog', { name: 'Speed test impact & consent' })).toBeNull()
-  })
-
-  it('never invents absent safety disclosures or enables Run for a partial plan', async () => {
-    const { Dashboard } = await import('./Dashboard')
-    api.speedTests.mockResolvedValueOnce({
-      jobs: [], active: null, limits: { max_history: 3 },
-      test: {
-        plan_id: speedPlanID,
-        provider: 'librespeed', method: 'embedded HTTP', provenance: 'controller-host',
-        endpoint: 'https://speed.example', download_endpoint: 'https://speed.example/down',
-        upload_endpoint: 'https://speed.example/up', estimated_bytes: 15_000_000, max_duration_seconds: 30,
-      },
-      disclosure: {
-        vantage_point: 'controller-host',
-        router_management_calls: undefined,
-        router_changes: undefined,
-        saturation_warning: 'May saturate the WAN.',
-        privacy: '',
-      },
-    } as never)
-    render(<Dashboard data={data as never} />)
-
-    const impact = await screen.findByRole('button', { name: 'Impact & consent' })
-    expect(screen.getByText(/safety disclosures are unavailable or incomplete/)).toBeTruthy()
-    expect(screen.getByRole('group', { name: 'Controller speed test' })
-      .querySelector('.speedtest-launch-consequence')?.textContent).toMatch(/public-IP disclosure unavailable/i)
-    fireEvent.click(impact)
-    const dialog = screen.getByRole('dialog', { name: 'Speed test impact & consent' })
-    expect(within(dialog).getAllByText('Unavailable')).toHaveLength(2)
-    expect(within(dialog).getByText('Public-IP disclosure unavailable.')).toBeTruthy()
-    expect((screen.getByRole('button', { name: 'Run speed test' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(api.startSpeedTest).not.toHaveBeenCalled()
-  })
-
-  it('refreshes server truth when another tab wins the start race', async () => {
-    const plan = {
-      test: {
-        plan_id: speedPlanID,
-        provider: 'librespeed', method: 'embedded', provenance: 'controller-host',
-        endpoint: 'https://speed.example', download_endpoint: 'https://speed.example/down',
-        upload_endpoint: 'https://speed.example/up', estimated_bytes: 400_000_000, max_duration_seconds: 90,
-      },
-      limits: { max_history: 3 },
-      disclosure: {
-        vantage_point: 'controller-host', router_management_calls: false, router_changes: false,
-        saturation_warning: 'May saturate the WAN.', privacy: 'Public IP is visible to the provider.',
-      },
-    }
-    const active = {
-      id: '44444444444444444444444444444444', state: 'running', phase: 'latency', progress_percent: 15,
-      provider: 'librespeed', method: 'embedded', provenance: 'controller-host', endpoint: 'speed.example',
-      estimated_bytes: 400_000_000, created_at: Date.now(), bytes_downloaded: 0, bytes_uploaded: 0,
-    }
-    const completed = {
-      ...active,
-      state: 'completed', phase: 'complete', progress_percent: 100, finished_at: Date.now(),
-    }
-    api.speedTests
-      .mockResolvedValueOnce({ ...plan, jobs: [], active: null })
-      .mockResolvedValueOnce({ ...plan, jobs: [active], active })
-      .mockResolvedValueOnce({ ...plan, jobs: [completed], active: null })
-    api.startSpeedTest.mockRejectedValue(new Error('a speed test is already active'))
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={data as never} />)
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Run speed test' }))
-
-    const progress = await screen.findByRole('progressbar', { name: 'Controller speed test progress' })
-    expect(progress.getAttribute('aria-valuetext')).toContain('latency')
-    expect(api.speedTests).toHaveBeenCalledTimes(2)
-    const retry = await screen.findByRole('button', { name: 'Run speed test' }, { timeout: 2_500 }) as HTMLButtonElement
-    expect(retry.disabled).toBe(false)
-    expect(api.startSpeedTest).toHaveBeenCalledTimes(1)
-  })
-
-  it('shows controller provenance, progress, cancellation and result history', async () => {
-    const active = {
-      id: '11111111111111111111111111111111', state: 'running', phase: 'download', progress_percent: 42,
-      provider: 'librespeed', method: 'embedded', provenance: 'controller-host', endpoint: 'speed.example',
-      estimated_bytes: 400_000_000, created_at: 10, started_at: 11,
-      download_mbps: 321.4, bytes_downloaded: 30_000_000, bytes_uploaded: 0,
-    }
-    const completed = {
-      id: '22222222222222222222222222222222', state: 'completed', phase: 'complete', progress_percent: 100,
-      provider: 'librespeed', method: 'embedded', provenance: 'controller-host', endpoint: 'speed.example',
-      estimated_bytes: 400_000_000, created_at: 1, started_at: 2, finished_at: 3,
-      download_mbps: 200, upload_mbps: 40, idle_latency_ms: 9, idle_jitter_ms: 1.5,
-      loaded_latency_ms: null, loaded_jitter_ms: null,
-      bytes_downloaded: 200_000_000, bytes_uploaded: 40_000_000,
-    }
-    api.speedTests.mockResolvedValueOnce({
-      jobs: [active, completed], active,
-      limits: { max_history: 3 },
-    })
-    api.cancelSpeedTest.mockResolvedValue({ ...active, state: 'cancelling', phase: 'cancelling' })
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={data as never} />)
-
-    const progress = await screen.findByRole('progressbar', { name: 'Controller speed test progress' })
-    expect(progress.getAttribute('aria-valuenow')).toBe('42')
-    expect(screen.getByText(/librespeed.*embedded.*controller-host.*download.*speed\.example/)).toBeTruthy()
-    expect(screen.getByText('Loaded latency')).toBeTruthy()
-    expect(screen.getByRole('meter', { name: 'Download throughput' }).getAttribute('aria-valuetext')).toBe('200.0 Mbps')
-    expect(screen.getByRole('meter', { name: 'Upload throughput' }).getAttribute('aria-valuetext')).toBe('40.0 Mbps')
-    expect(screen.getByText(/Idle 9\.0 ms latency · 1\.5 ms jitter/)).toBeTruthy()
-    expect(screen.getByText('Loaded unavailable')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(api.cancelSpeedTest).toHaveBeenCalledWith(active.id))
-  })
-
-  it('does not let an older poll erase a newer cancellation state', async () => {
-    const active = {
-      id: '33333333333333333333333333333333', state: 'running', phase: 'upload', progress_percent: 70,
-      provider: 'librespeed', method: 'embedded', provenance: 'controller-host', endpoint: 'speed.example',
-      estimated_bytes: 400_000_000, created_at: 10, started_at: 11,
-      bytes_downloaded: 30_000_000, bytes_uploaded: 10_000_000,
-    }
-    const collection = {
-      jobs: [active], active, limits: { max_history: 3 },
-      test: {
-        plan_id: speedPlanID,
-        provider: 'librespeed', method: 'embedded', provenance: 'controller-host',
-        endpoint: 'https://speed.example', download_endpoint: 'https://speed.example/down',
-        upload_endpoint: 'https://speed.example/up', estimated_bytes: 400_000_000, max_duration_seconds: 90,
-      },
-      disclosure: {
-        vantage_point: 'controller-host', router_management_calls: false, router_changes: false,
-        saturation_warning: '', privacy: '',
-      },
-    }
-    let resolveLate!: (value: unknown) => void
-    const late = new Promise((resolve) => { resolveLate = resolve })
-    api.speedTests.mockResolvedValueOnce(collection).mockReturnValueOnce(late)
-    api.cancelSpeedTest.mockResolvedValue({ ...active, state: 'cancelling', phase: 'cancelling' })
-    const { Dashboard } = await import('./Dashboard')
-    render(<Dashboard data={data as never} />)
-    await screen.findByRole('progressbar', { name: 'Controller speed test progress' })
-    await waitFor(() => expect(api.speedTests).toHaveBeenCalledTimes(2), { timeout: 1_500 })
-
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(api.cancelSpeedTest).toHaveBeenCalledWith(active.id))
-    await act(async () => {
-      resolveLate({ ...collection, jobs: [], active: null })
-      await Promise.resolve()
-    })
-
-    const progress = screen.getByRole('progressbar', { name: 'Controller speed test progress' })
-    expect(progress.getAttribute('aria-valuetext')).toContain('cancelling')
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByText('client.connect').closest('tr')))
   })
 })
 
@@ -6421,7 +5835,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     api.preview.mockResolvedValue({ devices: [], site_errors: [] })
     render(<Settings devices={[]} />)
 
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
 
     expect(await screen.findByText(/no adopted devices to compare or apply/)).toBeTruthy()
     expect(screen.queryByText(/every device already matches/)).toBeNull()
@@ -6457,16 +5871,15 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     api.site.mockResolvedValue(site)
   })
 
-  it('keeps durable Apply truth visible while rollout mechanics stay collapsed', async () => {
+  it('keeps durable Apply truth and the rollout mechanics on screen in the review sheet', async () => {
+    api.preview.mockResolvedValue(previewWith([]))
     render(<Settings devices={[]} />)
+    fireEvent.click(await previewButton())
 
     const notice = await screen.findByRole('group', { name: 'Information: Apply behavior' })
     expect(within(notice).getByText(/Nothing above has touched a device/)).toBeTruthy()
-    const toggle = within(notice).getByText('More information about Apply')
-    const details = toggle.closest('details') as HTMLDetailsElement
-    expect(details.open).toBe(false)
-    fireEvent.click(toggle)
-    expect(details.open).toBe(true)
+    // The mechanics are part of the notice, in full: there is nothing to open.
+    expect(notice.querySelector('details')).toBeNull()
     expect(within(notice).getByText(/stops at the first device that fails/)).toBeTruthy()
     expect(within(notice).getByText(/rollback armed/)).toBeTruthy()
   })
@@ -6474,8 +5887,8 @@ describe('Settings — the hazard a rollback cannot undo', () => {
   async function previewThen(defects: unknown[]) {
     api.preview.mockResolvedValue(previewWith(defects))
     render(<Settings devices={[]} />)
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
-    fireEvent.click(screen.getByText('Preview changes'))
+    await previewButton()
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalled())
   }
 
@@ -6483,11 +5896,11 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     api.preview.mockResolvedValueOnce(previewWith([])).mockRejectedValueOnce(new Error('preview unavailable'))
     render(<Settings devices={[]} />)
 
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     expect(await screen.findByText('ap-wrt')).toBeTruthy()
     if (applyBtn().disabled) throw new Error('first preview did not enable Apply')
 
-    fireEvent.click(screen.getByText('Preview changes'))
+    fireEvent.click(previewButtonNow())
     expect(screen.queryByText('ap-wrt')).toBeNull()
     expect(await screen.findByText('preview unavailable')).toBeTruthy()
     if (!applyBtn().disabled) throw new Error('failed refresh left the old plan applicable')
@@ -6501,19 +5914,29 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       }),
     )
     api.saveNetwork.mockResolvedValue({})
-    render(<Settings devices={[]} />)
+    render(
+      <ApplyFlowProvider>
+        <Settings devices={[]} initialTab="networks" />
+        <PreviewNow />
+        <ApplyHost />
+      </ApplyFlowProvider>,
+    )
 
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await screen.findByText('test: preview'))
     await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(1))
-    const zone = screen.getByLabelText('Firewall zone for lan')
-    fireEvent.change(zone, { target: { value: 'managed_lan' } })
-    fireEvent.keyDown(zone, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click((await screen.findAllByText('lan', { selector: 'strong' }))[0])
+    const dialog = await screen.findByRole('dialog', { name: 'lan' })
+    fireEvent.change(within(dialog).getByLabelText('Firewall zone'), { target: { value: 'managed_lan' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.saveNetwork).toHaveBeenCalled())
 
     await act(async () => finishPreview(previewWith([])))
     expect(screen.queryByText('ap-wrt')).toBeNull()
     if (!applyBtn().disabled) throw new Error('a stale response re-enabled Apply')
-    expect((screen.getByText('Preview changes').closest('button') as HTMLButtonElement).disabled).toBe(false)
+    // The bar says so, and Preview is available again rather than stuck busy.
+    expect(await screen.findByText('Settings changed. Nothing has been sent to a device.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Preview changes' }).hasAttribute('disabled')).toBe(false)
   })
 
   it('shows additive functions in the per-device apply preview', async () => {
@@ -6528,7 +5951,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
           device_id: 1,
           name: 'old-gateway',
           role: 'gateway',
-          changes: [],
+          changes: [{ config: 'network', section: 's', action: 'update', options: ['x'] }],
           blocked: false,
           touches_traversal: false,
           driver_defects: [],
@@ -6537,7 +5960,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       site_errors: [],
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     expect(await screen.findByText(/Gateway · AP · Switch/)).toBeTruthy()
   })
 
@@ -6549,7 +5972,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
           name: 'invalid-gateway',
           role: 'gateway',
           functions: [],
-          changes: [],
+          changes: [{ config: 'network', section: 's', action: 'update', options: ['x'] }],
           blocked: false,
           touches_traversal: false,
           driver_defects: [],
@@ -6558,7 +5981,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       site_errors: [],
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     expect(await screen.findByText(/None — invalid record/)).toBeTruthy()
     expect(screen.queryByText(/Gateway · AP · Switch/)).toBeNull()
   })
@@ -6593,22 +6016,21 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       site_errors: [],
     })
     render(<Settings devices={[]} />)
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
-    fireEvent.click(screen.getByText('Preview changes'))
+    await previewButton()
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalled())
 
     const plan = screen.getByRole('group', { name: 'Warning: Apply preview · ap-1' })
     expect(within(plan).getByText(/0 planned changes · 1 caution · 1 omission · 1 undetermined item/)).toBeTruthy()
-    const technicalToggle = within(plan).getByText('Show technical details for ap-1')
-    const technicalDetails = technicalToggle.closest('details') as HTMLDetailsElement
-    expect(technicalDetails.open).toBe(false)
+    // The technical details are part of the device's section, in full.
+    expect(plan.querySelector('details')).toBeNull()
 
     // The hazard is present, and is NOT under the heading that calls it fine.
     await waitFor(() => expect(screen.getAllByText(/layer-2 loop/).length).toBeGreaterThan(0))
     expect(screen.getByText(/worth a look first/)).toBeTruthy()
     const visibleCautions = screen.getAllByText(/ALSO connected by ethernet/)
     expect(visibleCautions.length).toBeGreaterThanOrEqual(2)
-    expect(visibleCautions.every((item) => item.closest('.notice-disclosure') == null)).toBe(true)
+    expect(visibleCautions.every((item) => item.closest('details') == null)).toBe(true)
     expect(screen.queryByText(/hardware or firmware cannot take it/)).toBeNull()
 
     // A section kept in place is not described as left out.
@@ -6617,8 +6039,6 @@ describe('Settings — the hazard a rollback cannot undo', () => {
 
     // And a genuine omission still shows.
     expect(screen.getByText(/no 6g radio/)).toBeTruthy()
-    fireEvent.click(technicalToggle)
-    expect(technicalDetails.open).toBe(true)
   })
 
   it('keeps blocking, management-path and drift-overwrite consequences outside device details', async () => {
@@ -6634,18 +6054,18 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       }],
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
 
     const plan = await screen.findByRole('group', { name: 'Critical: Apply preview · ap-wrt' })
-    const details = within(plan).getByText('Show technical details for ap-wrt').closest('details')
-    expect(details?.open).toBe(false)
+    expect(plan.querySelector('details')).toBeNull()
     for (const text of [
       'device planning failed',
       /Nothing will be applied to this device/,
       /Edits this device's network or firewall configuration/,
       /Applying will put it back to the site model/,
     ]) {
-      expect(screen.getByText(text).closest('.notice-disclosure')).toBeNull()
+      // Each consequence is its own notice, outside the device's technical details.
+      expect(screen.getByText(text).closest('.notice-details-static')).toBeNull()
     }
     expect(within(plan).getByText(/1 planned change · 1 drift item · management path affected/)).toBeTruthy()
   })
@@ -6688,8 +6108,8 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       site_errors: [],
     })
     render(<Settings devices={[]} />)
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
-    fireEvent.click(screen.getByText('Preview changes'))
+    await previewButton()
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalled())
 
     // The option is named, and the word is not "remove".
@@ -6725,8 +6145,8 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       site_errors: [],
     })
     render(<Settings devices={[]} />)
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
-    fireEvent.click(screen.getByText('Preview changes'))
+    await previewButton()
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalled())
     await waitFor(() => expect(screen.getByText('remove')).toBeTruthy())
   })
@@ -6748,7 +6168,9 @@ describe('Settings — the hazard a rollback cannot undo', () => {
 
     await waitFor(() => expect(screen.getByText(/take the radio down until someone power-cycles it/)).toBeTruthy())
     const risk = screen.getByRole('group', { name: 'Critical: Driver risk' })
-    expect((within(risk).getByText('Hide driver risk information').closest('details') as HTMLDetailsElement).open).toBe(true)
+    // Open and inline: no disclosure to close, no popover.
+    expect(risk.querySelector('details')).toBeNull()
+    expect(risk.closest('.details-popover-panel')).toBeNull()
     expect(risk.textContent ?? '').toMatch(/rollback does not cover this/i)
     expect(risk.textContent ?? '').toMatch(/physically power-cycles the device/i)
     expect(screen.getByText(/take the radio down until someone power-cycles it/).closest('.notice-disclosure')).toBeNull()
@@ -6778,7 +6200,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     const consequence = screen.getByText(/Silently ignored: Apply will write this setting/)
     expect(consequence.textContent ?? '').toContain(`fixture-roam: ${summary}`)
     expect(consequence.closest('.notice-disclosure')).toBeNull()
-    expect(screen.getByText(detail).closest('.notice-disclosure')).not.toBeNull()
+    expect(screen.getByText(detail).closest('.notice-details-static')).not.toBeNull()
     expect(screen.queryByRole('group', { name: 'Critical: Driver risk' })).toBeNull()
     if (applyBtn().disabled) throw new Error('Apply was gated by a nonfatal driver defect')
   })
@@ -6794,7 +6216,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       }),
     )
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
 
     fireEvent.click(await screen.findByText(/apply the network changes/))
     fireEvent.click(await screen.findByText(/reviewed these cautions/))
@@ -6816,7 +6238,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     expect(await screen.findByText(/preview is stale/i)).toBeTruthy()
     if (!applyBtn().disabled) throw new Error('rejected preview remained applicable')
 
-    fireEvent.click(screen.getByText('Preview changes'))
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2))
     if (!applyBtn().disabled) {
       throw new Error('acknowledgements survived a rejected apply')
@@ -6834,7 +6256,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       ],
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     expect(await screen.findByText(/could not reach this device/)).toBeTruthy()
     if (!applyBtn().disabled) throw new Error('Apply was enabled for an unplanned device')
   })
@@ -6856,7 +6278,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       },
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     await waitFor(() => {
       if (applyBtn().disabled) throw new Error('preview did not enable Apply')
     })
@@ -6901,7 +6323,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       },
     }))
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     await waitFor(() => {
       if (applyBtn().disabled) throw new Error('preview did not enable Apply')
     })
@@ -6940,11 +6362,14 @@ describe('Settings — the hazard a rollback cannot undo', () => {
 
     render(<Settings devices={[]} />)
 
+    // The bar carries what the recovery found, on whatever screen this is, and the sheet has the record.
+    expect(await screen.findByText(/outcome of operation .* is unknown/i)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Check status' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }))
     expect(await screen.findByText(id)).toBeTruthy()
-    const status = screen.getByRole('status')
+    const status = screen.getByText(id).closest('[role="status"]') as HTMLElement
     expect(status.getAttribute('aria-live')).toBe('polite')
     await waitFor(() => expect(status.textContent ?? '').toMatch(/unknown/i))
-    expect(await screen.findByText(/outcome of operation .* is unknown/i)).toBeTruthy()
     expect(screen.getByText(/router: unknown/i)).toBeTruthy()
     expect(screen.queryByText(/Nothing above has touched a device/)).toBeNull()
     expect(screen.getByText(/Durable write state: possible/)).toBeTruthy()
@@ -6961,7 +6386,8 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     expect(await screen.findByText(/Cleared a saved Apply reference/)).toBeTruthy()
     expect(localStorage.getItem('oonfee_last_apply_operation')).toBeNull()
     expect(screen.queryByText(id)).toBeNull()
-    expect(screen.getByText(/Nothing above has touched a device/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }))
+    expect(await screen.findByText(/Nothing above has touched a device/)).toBeTruthy()
   })
 
   it('polls a retained running operation until its terminal result is durable', async () => {
@@ -6996,6 +6422,10 @@ describe('Settings — the hazard a rollback cannot undo', () => {
 
     render(<Settings devices={[]} />)
 
+    // While it runs the bar is a progress line that has no dismiss control.
+    expect(await screen.findByText('Applying. Rollback armed.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }))
     expect(await screen.findByText(/request was accepted and its durable status above is authoritative/)).toBeTruthy()
     expect(screen.queryByText(/Nothing above has touched a device/)).toBeNull()
     await waitFor(() => expect(api.applyOperation).toHaveBeenCalledTimes(2), {
@@ -7004,7 +6434,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     finish()
     expect(await screen.findByText('Previous result: 1 change applied to 1 device.')).toBeTruthy()
     expect(localStorage.getItem('oonfee_last_apply_operation')).toBeNull()
-    expect(screen.getByRole('status').textContent ?? '').toMatch(/completed/i)
+    expect(screen.getByText('Previous Apply operation').closest('[role="status"]')?.textContent ?? '').toMatch(/completed/i)
   })
 
   it('hides a completed previous Apply when a new Preview is loaded', async () => {
@@ -7027,9 +6457,10 @@ describe('Settings — the hazard a rollback cannot undo', () => {
 
     render(<Settings devices={[]} />)
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Review' }))
     expect(await screen.findByText('Previous Apply operation')).toBeTruthy()
     expect(localStorage.getItem('oonfee_last_apply_operation')).toBeNull()
-    fireEvent.click(screen.getByText('Preview changes'))
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(1))
     expect(screen.queryByText(id)).toBeNull()
     expect(screen.getByText(/Nothing above has touched a device/)).toBeTruthy()
@@ -7051,7 +6482,8 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     render(<Settings devices={[]} />)
 
     expect((await screen.findAllByText(/no device write began/i)).length).toBeGreaterThan(0)
-    expect(screen.getByText(/Durable write state: none/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }))
+    expect(await screen.findByText(/Durable write state: none/)).toBeTruthy()
     expect(screen.queryByText(/outcome of operation .* is unknown/i)).toBeNull()
   })
 
@@ -7062,7 +6494,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       aborted: false,
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     await waitFor(() => {
       if (applyBtn().disabled) throw new Error('preview did not enable Apply')
     })
@@ -7083,7 +6515,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       aborted: false,
     })
     render(<Settings devices={[]} />)
-    fireEvent.click(await screen.findByText('Preview changes'))
+    fireEvent.click(await previewButton())
     await waitFor(() => {
       if (applyBtn().disabled) throw new Error('preview did not enable Apply')
     })
@@ -7119,30 +6551,27 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       site_errors: [],
     })
     render(<Settings devices={[]} />)
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
-    fireEvent.click(screen.getByText('Preview changes'))
+    await previewButton()
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalled())
 
     await waitFor(() => expect(screen.getByText(/apply the network changes/)).toBeTruthy())
     const managementPath = screen.getByRole('group', { name: 'Warning: Management path' })
-    const managementDetails = within(managementPath)
-      .getByText('More information about management-path rollback')
-      .closest('details') as HTMLDetailsElement
-    expect(managementDetails.open).toBe(false)
+    expect(managementPath.querySelector('details')).toBeNull()
     const unreachable = within(managementPath).getByText(/may become temporarily unreachable/)
-    expect(unreachable.closest('.notice-disclosure')).toBeNull()
+    expect(unreachable.closest('details')).toBeNull()
     expect(within(managementPath).getByText(/armed rollback restores it to its prior configuration/)
-      .closest('.notice-disclosure')).toBeNull()
-    expect(screen.getByText(/apply the network changes/).closest('.notice-disclosure')).toBeNull()
+      .closest('details')).toBeNull()
+    expect(screen.getByText(/apply the network changes/).closest('details')).toBeNull()
     expect(within(managementPath).getByText(/restores itself within 90 seconds/)).toBeTruthy()
     fireEvent.click(screen.getByText(/apply the network changes/))
     await waitFor(() => {
       if (applyBtn().disabled) throw new Error('still disabled after acknowledging')
     })
 
-    fireEvent.click(screen.getByText('Preview changes'))
+    fireEvent.click(previewButtonNow())
     await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
+    await previewButton()
     if (!applyBtn().disabled) {
       throw new Error('a stale traversal acknowledgement carried to a fresh preview')
     }
@@ -7155,7 +6584,7 @@ describe('Settings — the hazard a rollback cannot undo', () => {
   it('does not gate on a hardware defect no configuration asked for', async () => {
     await previewThen([defect({ wlan: undefined })])
 
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
+    await previewButton()
     expect(screen.queryByText(/take the radio down until someone power-cycles it/)).toBeNull()
     expect(applyBtn().disabled).toBe(false)
   })
@@ -7170,13 +6599,13 @@ describe('Settings — the hazard a rollback cannot undo', () => {
       if (applyBtn().disabled) throw new Error('still disabled after acknowledging')
     })
 
-    fireEvent.click(screen.getByText('Preview changes'))
+    fireEvent.click(previewButtonNow())
     // Wait for the preview to FINISH first. Apply is also disabled while
     // busy==='preview', so asserting straight after the click passes on the
     // transient state and says nothing about the acknowledgement — which is
     // exactly how the first version of this test passed with the reset removed.
     await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(screen.getByText('Preview changes')).toBeTruthy())
+    await previewButton()
     if (!applyBtn().disabled) {
       throw new Error('a stale acknowledgement carried to a fresh preview')
     }

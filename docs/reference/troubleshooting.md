@@ -16,7 +16,7 @@ use its matching embedded UI; earlier releases do not include every workspace.
 
 | Symptom | Explanation or safe next check |
 |---|---|
-| Reports, Alerts, Firmware, Integrations, or Cards/List are missing | These workspaces were introduced in v0.1.6 and remain in v0.1.8. Do not copy only new UI assets onto an older daemon; use a matching build and read the schema migration boundary |
+| Reports, Alerts, Firmware, or Integrations are missing | These workspaces were introduced in v0.1.6 and remain in v0.1.8. Do not copy only new UI assets onto an older daemon; use a matching build and read the schema migration boundary |
 | Firmware or Integrations disappeared from the sidebar | In v0.1.8, open **Settings → Firmware** or **Settings → Integrations**. Existing `/firmware` and `/integrations` bookmarks open those sections; this is a navigation change, not a removed capability |
 | Settings opens Network instead of a bookmarked maintenance tab | Diagnostics requires Administrator/Owner and Backup & Restore requires Owner. A disallowed section safely falls back to Network and replaces the invalid history entry; verify the signed-in role rather than changing the URL to bypass access |
 | Reports export becomes unavailable after changing the period | Expected while the newly selected period loads. v0.1.8 hides the previous result and blocks export until the completed data matches the selected period and refresh. Retry a failed load; do not treat the old period as current |
@@ -26,7 +26,7 @@ use its matching embedded UI; earlier releases do not include every workspace.
 | A new/offline node is arranged differently | New nodes use automatic placement; changed placed/unplaced classification discards incompatible saved coordinates. This preserves evidence, not a cabling change |
 | Reports has a gap or unavailable comparison | Check the exact gateway/series and both periods' completed buckets. No missing traffic or uptime is estimated; shorter ranges may provide more useful coverage |
 | Alert stays unknown or does not reach its hold time | Restore fresh, consecutive evidence for its selected device and condition. A gap resets continuity; unknown is not a clear or successful interval |
-| Alert fires but delivery fails | Check the configured generic webhook and bounded delivery status as Owner. Do not retry by recreating rules or assume Telegram/Slack-specific payload compatibility |
+| Alert fires but delivery fails | As Owner, check the configured webhook, ntfy, Telegram or browser Web Push destination and its delivery status. Allow the chosen service through the controller host firewall; recreating a rule does not repair delivery |
 | Firmware check cannot identify a candidate | Re-probe changed board/target/release facts, inspect the catalogue reason, and use the [Firmware guide](../guide/firmware.md). Never force a mismatched image or interpret a match as validated flash readiness |
 | Official firmware catalogue cannot be checked | Verify DNS resolution and HTTPS access to `downloads.openwrt.org` from the controller host, then retry. A transient DNS failure is not evidence that router firmware is outdated; a failed check confirms no version status |
 | AdGuard or WireGuard check is unavailable | Confirm Administrator/Owner role, explicit connection/read grant, reachability, and the [integration-specific instructions](../guide/integrations.md). No automatic service or helper install is attempted |
@@ -558,12 +558,17 @@ Do not manufacture repeated Applies while the radio is wedged.
 
 ## Controller-host speed test fails or affects users
 
-The test runs from the controller/container through Cloudflare, not from a
+The test runs from the controller/container to the provider named in the
+Dashboard disclosure (Cloudflare, or the Owner's LibreSpeed server), not from a
 router. It can use about 15 MiB and temporarily saturate the WAN for up to 30
 seconds. Only one test may be active.
 
 - Wait for or cancel the active job before starting another.
 - Verify the controller host/container has HTTPS and DNS access to the provider.
+- With a LibreSpeed server, check that `backend/garbage.php` and
+  `backend/empty.php` answer under the saved address from the controller host.
+  When the card says the saved provider is not valid, the Owner chooses one
+  again.
 - Run during a quiet period if saturation affects clients.
 - Do not interpret the result as router-local forwarding performance.
 - Loaded latency and jitter are unavailable in v0.1.8.

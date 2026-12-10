@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { reportCSV, summarizeSeries } from './reports'
+import { availabilityShown, describeChange, reportCSV, reportMetrics, summarizeSeries } from './reports'
 import type { Point, Series } from './api'
 
 const series = (points: Point[]): Series => ({ device_id: 1, kind: 'site_wan_up', key: '', resolution: '5m', points })
@@ -20,5 +20,21 @@ describe('report evidence', () => {
   })
   it('escapes CSV cells and prevents formula injection without changing numbers', () => {
     expect(reportCSV([[' =SUM(A1)', 'a,"b', -2, null]])).toBe('"\' =SUM(A1)","a,""b","-2",""\r\n')
+  })
+  it('keeps 100 % for every poll answered and 0 % for none, never as a rounding of a miss or an answer', () => {
+    // One missed poll of five in one of 8,640 windows.
+    expect(availabilityShown(1 - 0.2 / 8640)).toBe('>99.99%')
+    expect(availabilityShown(1)).toBe('100.00%')
+    expect(availabilityShown(0.2 / 8640)).toBe('<0.01%')
+    expect(availabilityShown(0)).toBe('0%')
+    expect(availabilityShown(0.99994)).toBe('99.99%')
+  })
+})
+
+describe('describeChange at rounding boundaries', () => {
+  const loss = reportMetrics.find((metric) => metric.id === 'site_wan_loss_pct')!
+  it('says "No change" when the readings print the same, and the shown difference otherwise', () => {
+    expect(describeChange(loss, 0.001, 0)).toBe('No change')
+    expect(describeChange(loss, 0.05, 0.04)).toBe('+0.1 pp')
   })
 })

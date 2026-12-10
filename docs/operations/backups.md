@@ -5,6 +5,11 @@ oonfeeWRT state is not one interchangeable database file. `oonfeewrt.db` and its
 The recommended v0.1.8 workflow packages the consistent database snapshot and matching wrapped key material into one encrypted `.oowrtbak` file. Schema-25 backups include device management modes, named policy sets, alert state, and encrypted integration settings.
 
 ::: warning v0.1.8 backups are not v0.1.5 downgrade artifacts
+This development branch is **unreleased after v0.1.8** and uses **schema 44**.
+The first start migrates schema 25 → 44; v0.1.8 cannot open it afterwards.
+Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
+and v0.1.8 binary/image before upgrading.
+
 v0.1.8 retains schema 25 from v0.1.6 and v0.1.7, with no additional migration.
 The earlier schema-24 and schema-25 migrations added persistent alerts and
 encrypted AdGuard connection settings. Protect those credentials as
@@ -37,8 +42,14 @@ The `.oowrtbak` contains:
 It contains sensitive controller state, including account password hashes, configuration, inventory, and encrypted saved credentials. It does not back up foreign/unmanaged router UCI, router firmware, or arbitrary router files. Schema-23 source-relative client observations may be present in the encrypted artifact, but restore treats them as nonportable evidence and clears them from the prepared destination database.
 
 In v0.1.8, alert configuration/history and encrypted integration
-configuration are also database state. Browser-only topology positions,
-theme/navigation preferences, and downloaded report CSVs are **not** included.
+configuration are also database state. From schema 33, so are the site's
+shared topology arrangement and its operator pins, from schema 34 the
+[assistant access](../guide/assistant-access.md) setting, from schema 35 the
+sealed [MQTT broker settings](../guide/integrations.md#mqtt-publishing), and from
+schema 36 the [Home Assistant discovery](../guide/integrations.md#home-assistant-discovery)
+setting (restore turns it off and gives the copy a new identifier). A topology arrangement still
+kept only in a browser from before schema 33, theme/navigation preferences, and
+downloaded report CSVs are **not** included.
 The optional router helper, its manual read grant, router configuration backup,
 and any manually downloaded firmware require separate router/workstation
 recovery planning. A controller backup is not a firmware rollback image.
@@ -48,7 +59,9 @@ recovery planning. A controller backup is not a firmware rollback image.
 During disposable restore preparation, v0.1.8 pauses webhook
 delivery and cancels the pending outbox before the prepared state can replace
 the controller. Alert rules, incident history, cooldowns, and the encrypted
-destination are retained, but old hold/evaluation continuity is reset. Missing
+destination are retained, but old hold/evaluation continuity is reset. Browser
+push subscriptions are removed, so each browser turns push on again; the
+backup file itself still holds them, sealed, until it is deleted. Missing
 post-restore evidence must not create a false recovery notification.
 
 After restoring, an Owner must review the restored devices, rule targets, and
@@ -57,6 +70,13 @@ Only future transitions may send; cancelled historical outbox entries are not
 replayed. Resuming **router writes** is a separate decision and does not
 automatically re-enable webhooks. Review restored AdGuard connection settings
 before requesting a check; saving/restoring them does not poll the service.
+Restore turns AdGuard Home history off and keeps its stored hours.
+Restore turns MQTT publishing off and keeps the sealed broker settings; an
+Owner turns either on again under **Settings → Integrations** after review.
+Restore keeps the speed-test provider. That runs nothing: every test still
+needs its own Run, and the Dashboard names the provider and endpoint first. A
+restored LibreSpeed address may not be reachable from the new host; the Owner
+can change it beside the speed-test disclosure.
 
 The export passphrase:
 
@@ -221,12 +241,34 @@ docker start oonfeewrt
 
 For a named Compose volume, use portable export or established volume-backup tooling after a clean stop. Do not assume the Compose working directory contains the database.
 
+### Putting a filesystem backup back
+
+::: info Unreleased after v0.1.8
+The `-revoke-all-api-tokens` recovery command and the API-token, MQTT and
+AdGuard Home history recovery precautions below are new after v0.1.8.
+The v0.1.8 binary does not accept this command.
+:::
+
+A filesystem copy keeps every [API token](accounts.md#api-tokens) that existed when it was taken, including tokens revoked since, whether MQTT publishing was on, and whether AdGuard Home history was polling. Portable restore removes the tokens and turns publishing and history off; a filesystem copy does none of that, so run this after putting the copy back and before the controller starts on it. The controller must be stopped; the command refuses while it runs or while a controller restore is pending, needs no passphrase, records one `auth.api_token_revoked` audit event per removed token, turns MQTT publishing off with an `integration.mqtt.disabled` audit event if it was on, and turns AdGuard Home history off with an `integration.adguard.history.disabled` audit event (reason `offline_recovery`) if it was on, keeping the stored hours and the interval:
+
+```sh
+# standalone binary, with the same data directory the service uses
+oonfeewrtd -data-dir /path/to/data -revoke-all-api-tokens
+
+# Docker Compose (the image's entrypoint is the daemon)
+docker compose stop oonfeewrt
+docker compose run --rm --no-deps oonfeewrt -revoke-all-api-tokens
+```
+
+It prints `removed N API token(s); the table is empty`, and, when publishing or AdGuard Home history was on, that it is now off. Then start the controller, issue new tokens to the scripts that still need them, and turn MQTT publishing or AdGuard Home history on again under **Settings → Integrations** if you want it. A copy taken before the controller had API tokens (database schema below 27) holds none; the command refuses it with a schema message, nothing needs removing, and the next start migrates it with an empty token table.
+
 ## Important recovery rules
 
 - Never copy only `oonfeewrt.db` while the controller is running in WAL mode.
 - Always pair the database with its exact `keyring.json`.
 - Preserve the runtime passphrase separately.
 - Do not mix files from two controllers even when their runtime passphrases match; each keyring contains a random data key.
+- On this unreleased branch (not v0.1.8), run `oonfeewrtd -revoke-all-api-tokens` on a filesystem copy before a controller serves from it; otherwise a token revoked after the copy was taken works again, the copy starts publishing to the MQTT broker the original publishes to, and it polls AdGuard Home with the saved credentials.
 - Do not delete old pre-schema-14 backups casually. They may contain plaintext WLAN/mesh keys and ownership verifiers that later migration cannot scrub outside the live store.
 - Do not point an older daemon at a newer unsupported schema.
 - Do not manually edit restore markers, suppression records, schema versions, or safety-artifact names.

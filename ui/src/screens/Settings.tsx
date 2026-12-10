@@ -1,132 +1,83 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type React from 'react'
-import { ApiError, api } from '../lib/api'
+import { api } from '../lib/api'
 import type {
   APGroup,
-  ApplyOperation,
-  ApplyResult,
+  ContractedPlan,
   ControllerUpdateStatus,
   Device,
-  DeviceFunction,
   Mesh,
   MeshHealthResult,
+  RoamingFlag,
+  RoamingFlags,
+  RoamingSSID,
+  RoamingStatusResult,
+  RoamingTally,
+  SteeringDevice,
+  SteeringNode,
+  SteeringState,
+  SteeringStatusResult,
   Uplink,
   MeshLink,
   NeighbourDevice,
   NeighbourResult,
-  PreviewResult,
   SessionInfo,
   Site,
   SiteNetwork,
   WLAN,
 } from '../lib/api'
 import {
-  Banner, Button, Card, DataGrid, Field, Notice, PageHeader, Prop, SlideOver, Toggle, Unknown,
+  Banner, Button, Field, Notice, Status, Toggle, Unknown,
 } from '../components/ui'
-import { ago } from '../components/Chart'
+import { DataGrid } from '../components/DataGrid'
+import { Group, Row, Why } from '../components/SettingsParts'
+import type { Column, ListCell } from '../components/DataGrid'
+import { PanelSection, PropList, PropRow, PropertyPanel, usePanelMode } from '../components/PropertyPanel'
+import { useUrlFilters } from '../components/gridHooks'
+import { Age } from '../components/Quantity'
+import { dateTimeMs, timeOfDay } from '../lib/format'
+import { focusSubjectRow, OpenPanelContext } from '../lib/pageHeading'
+import { SETTINGS_SECTIONS, searchSettings } from '../lib/settingsIndex'
+import { settingsWriteAccess } from '../lib/writeAccess'
+import type { SettingsSectionID } from '../lib/settingsIndex'
 import { Diagnostics } from './Diagnostics'
+import { ControllerFacts } from './ControllerFacts'
 import { Backups } from './Backups'
+import { Accounts } from './Accounts'
+import { Tokens } from './Tokens'
+import type { LeaveGuard } from './Tokens'
 import { Firmware } from './Firmware'
 import { Integrations } from './Integrations'
 import { ControllerUpdates } from './ControllerUpdates'
+import { ApplyFlowProvider, ApplyHost, siteWriteLine, useApplyFlow, useApplyFlowOptional } from './ApplyFlow'
+import { SignalMatrixSection } from './SignalMatrix'
+import './Settings.css'
 
-const applyOperationStorageKey = 'oonfee_last_apply_operation'
-const applyOperationPollMs = 1000
+/** The `?section=` values. `network` is the Site section and the default, so a bare `/settings` still means it. */
+export type SettingsTab = SettingsSectionID
 
-function retainedApplyOperationID(): string {
-  try {
-    return localStorage.getItem(applyOperationStorageKey) ?? ''
-  } catch {
-    return ''
-  }
+const NETWORK_SECTIONS: readonly SettingsTab[] = ['network', 'networks', 'wireless', 'groups']
+
+export { settingsWriteAccess }
+
+function sectionHref(tab: SettingsTab) {
+  return tab === 'network' ? '/settings' : `/settings?section=${tab}`
 }
 
-function retainApplyOperationID(id: string) {
-  try {
-    localStorage.setItem(applyOperationStorageKey, id)
-  } catch {
-    // The durable server record is authoritative. Storage-disabled browsers
-    // can still recover for as long as this screen remains open.
-  }
+export function Settings(props: SettingsProps) {
+  const outer = useApplyFlowOptional()
+  if (outer) return <SettingsView {...props} />
+  // Rendered on its own (no shell around it): carry the apply flow here.
+  const access = settingsWriteAccess(props.session)
+  return (
+    <ApplyFlowProvider canWrite={access.canWrite} readOnlyReason={access.reason}>
+      <SettingsView {...props} />
+      <ApplyHost />
+    </ApplyFlowProvider>
+  )
 }
 
-function forgetApplyOperationID() {
-  try {
-    localStorage.removeItem(applyOperationStorageKey)
-  } catch {
-    // Recovery remains usable without browser storage.
-  }
-}
-
-function newApplyOperationID(): string {
-  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
-
-function applyResultMessage(res: ApplyResult): string {
-  if (res.aborted) {
-    return `Stopped after ${res.aborted_after}: ${
-        res.devices.find((d) => d.outcome !== 'applied')?.reason ?? 'apply failed'
-      }`
-  }
-  const applied = res.devices.filter((d) => d.outcome === 'applied')
-  const changed = applied.filter((d) => (d.changes ?? 0) > 0)
-  const changes = changed.reduce((sum, d) => sum + (d.changes ?? 0), 0)
-  const matched = applied.length - changed.length
-  const parts: string[] = []
-  if (changes > 0) {
-    parts.push(`${changes} change${changes === 1 ? '' : 's'} applied to ${changed.length} device${changed.length === 1 ? '' : 's'}`)
-  }
-  if (matched > 0) {
-    parts.push(`${matched} device${matched === 1 ? '' : 's'} already matched`)
-  }
-  return `${parts.join('; ') || 'No device changes were applied'}.`
-}
-
-function applyWriteSummary(
-  operationID: string,
-  operation: ApplyOperation | null,
-  recovering: boolean,
-): string {
-  if (!operationID) {
-    return 'Nothing above has touched a device. Preview reads each one and reports what would change.'
-  }
-  if (operation && (operation.state === 'queued' || operation.state === 'running')) {
-    return `Apply operation ${operationID} is ${operation.state}. The request was accepted and its durable status above is authoritative; do not submit another Apply.`
-  }
-  if (recovering || !operation) {
-    return `Checking the durable status of Apply operation ${operationID}. Its recorded status is authoritative; do not submit another Apply while recovery is in progress.`
-  }
-
-  const writeState = operation.write_state ?? 'none'
-  const result = operation.result ? ' The recorded result above is authoritative.' : ''
-  if (writeState === 'none') {
-    return `Previous Apply operation ${operationID} is ${operation.state}. Durable write state: none — no device write began.${result}`
-  }
-  return `Previous Apply operation ${operationID} is ${operation.state}. Durable write state: possible — a router write may have started; use the recorded device outcomes above.${result}`
-}
-
-export type SettingsTab = 'network' | 'updates' | 'firmware' | 'integrations' | 'diagnostics' | 'backups'
-
-export function Settings({
-  devices,
-  devicesLoaded = true,
-  devicesError = '',
-  session,
-  initialTab = 'network',
-  onTabChange,
-  initialNetworkSection = null,
-  onInitialNetworkSectionHandled,
-  updateStatus = null,
-  updateError = '',
-  updateRefreshing = false,
-  updateCheckNote = false,
-  onRefreshUpdates,
-}: {
+interface SettingsProps {
   devices: Device[]
   devicesLoaded?: boolean
   devicesError?: string
@@ -135,29 +86,70 @@ export function Settings({
   onTabChange?: (tab: SettingsTab, navigation?: 'replace') => void
   initialNetworkSection?: 'ipv6' | null
   onInitialNetworkSectionHandled?: () => void
+  /** A control to scroll to and mark for two seconds once its section is open (a search result). */
+  initialAnchor?: string | null
+  onInitialAnchorHandled?: () => void
   updateStatus?: ControllerUpdateStatus | null
   updateError?: string
   updateRefreshing?: boolean
   updateCheckNote?: boolean
   onRefreshUpdates?: () => void
-}) {
+  /** Settings, Accounts (owner): the signed-in account's own record changed. */
+  onSessionChange?: (session: SessionInfo) => void
+  /** An account action ended this session. */
+  onCurrentSessionRevoked?: () => void
+}
+
+function SettingsView({
+  devices,
+  devicesLoaded = true,
+  devicesError = '',
+  session,
+  initialTab = 'network',
+  onTabChange,
+  initialNetworkSection = null,
+  onInitialNetworkSectionHandled,
+  initialAnchor = null,
+  onInitialAnchorHandled,
+  updateStatus = null,
+  updateError = '',
+  updateRefreshing = false,
+  updateCheckNote = false,
+  onRefreshUpdates,
+  onSessionChange,
+  onCurrentSessionRevoked,
+}: SettingsProps) {
   const [selectedTab, setTab] = useState<SettingsTab>(initialTab)
+  const [query, setQuery] = useState('')
+  // Below 720 px the section list is one button naming the current section; it opens the list.
+  const [navOpen, setNavOpen] = useState(false)
+  const [anchor, setAnchor] = useState<string | null>(initialAnchor)
   const diagnosticsTab = session?.role === 'owner' || session?.role === 'admin'
   const backupsTab = session?.role === 'owner'
 
-  const tabs: { id: SettingsTab; label: string }[] = [
-    { id: 'network', label: 'Network' },
-    ...(session ? [
-      { id: 'updates' as const, label: 'Updates' },
-      { id: 'firmware' as const, label: 'Firmware' },
-      { id: 'integrations' as const, label: 'Integrations' },
-    ] : []),
-    ...(diagnosticsTab ? [{ id: 'diagnostics' as const, label: 'Diagnostics' }] : []),
-    ...(backupsTab ? [{ id: 'backups' as const, label: 'Backup & Restore' }] : []),
-  ]
-  const tab = tabs.some((item) => item.id === selectedTab) ? selectedTab : 'network'
+  // The sections this role can open, as the tab strip allowed them before.
+  const allowed = useMemo(() => {
+    const ids = new Set<SettingsTab>(NETWORK_SECTIONS)
+    if (session) {
+      ids.add('updates')
+      ids.add('firmware')
+      ids.add('integrations')
+    }
+    if (diagnosticsTab) ids.add('diagnostics')
+    if (backupsTab) ids.add('backups')
+    if (session?.role === 'owner') {
+      ids.add('accounts')
+      ids.add('tokens')
+    }
+    return ids
+  }, [session, diagnosticsTab, backupsTab])
+  const sections = SETTINGS_SECTIONS.filter((item) => allowed.has(item.id))
+  const tab = allowed.has(selectedTab) ? selectedTab : 'network'
 
   useEffect(() => { setTab(initialTab) }, [initialTab])
+  useEffect(() => {
+    if (initialAnchor) setAnchor(initialAnchor)
+  }, [initialAnchor])
   useEffect(() => {
     if (selectedTab !== tab) {
       setTab(tab)
@@ -165,122 +157,306 @@ export function Settings({
     }
   }, [selectedTab, tab, onTabChange])
 
-  function selectTab(next: SettingsTab) {
-    setTab(next)
-    onTabChange?.(next)
+  // Set while a section holds something it cannot show again (a new API token's secret): leaving asks it first.
+  const leaveGuard = useRef<LeaveGuard | null>(null)
+  const setLeaveGuard = useCallback((guard: LeaveGuard | null) => { leaveGuard.current = guard }, [])
+
+  function selectTab(next: SettingsTab, nextAnchor: string | null = null) {
+    setNavOpen(false)
+    const leave = () => {
+      setTab(next)
+      setAnchor(nextAnchor)
+      onTabChange?.(next)
+    }
+    if (leaveGuard.current && next !== tab) leaveGuard.current(leave)
+    else leave()
   }
 
-  const purposes: Record<SettingsTab, string> = {
-    network: 'Desired network state and controller operations.',
-    updates: 'Controller release status and reviewed upgrade guidance.',
-    firmware: 'Stored firmware identity and official maintenance updates.',
-    integrations: 'Explicit connections and read-only checks for adjacent services.',
-    diagnostics: 'Redacted, stored-only support bundles.',
-    backups: 'Encrypted controller backup, preview, and restore.',
-  }
+  // Scroll to a found control and mark it for two seconds: a static backing
+  // that is simply removed, no flash. The section may still be loading its
+  // data, so the element is looked for over a few frames.
+  useEffect(() => {
+    if (!anchor) return
+    let frame = 0
+    let timer = 0
+    let tries = 0
+    let marked: HTMLElement | null = null
+    const find = () => {
+      const target = document.querySelector<HTMLElement>(`.settings-content [data-setting="${CSS.escape(anchor)}"]`)
+      if (!target) {
+        if (++tries < 600) frame = requestAnimationFrame(find)
+        else onInitialAnchorHandled?.()
+        return
+      }
+      marked = target
+      target.scrollIntoView?.({ block: 'center' })
+      target.setAttribute('data-highlight', 'true')
+      timer = window.setTimeout(() => {
+        target.removeAttribute('data-highlight')
+        onInitialAnchorHandled?.()
+      }, 2000)
+    }
+    frame = requestAnimationFrame(find)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+      marked?.removeAttribute('data-highlight')
+    }
+  }, [anchor, tab, onInitialAnchorHandled])
 
-  return <div className="settings-page">
-    <PageHeader
-      title="Settings"
-      purpose={purposes[tab]}
-    />
-    <div className="settings-tabs" role="tablist" aria-label="Settings sections">
-      {tabs.map((item) => <button
-        key={item.id}
-        id={`settings-tab-${item.id}`}
-        type="button"
-        role="tab"
-        aria-selected={tab === item.id}
-        aria-controls={`settings-panel-${item.id}`}
-        tabIndex={tab === item.id ? 0 : -1}
-        onClick={() => selectTab(item.id)}
-        onKeyDown={(event) => {
-          const index = tabs.findIndex((candidate) => candidate.id === item.id)
-          let next = index
-          if (event.key === 'ArrowRight') next = (index + 1) % tabs.length
-          else if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length
-          else if (event.key === 'Home') next = 0
-          else if (event.key === 'End') next = tabs.length - 1
-          else return
+  const results = useMemo(() => searchSettings(query, allowed), [query, allowed])
+  const searchID = useId()
+
+  const heading = SETTINGS_SECTIONS.find((item) => item.id === tab)?.label ?? 'Settings'
+  const navLink = (item: (typeof SETTINGS_SECTIONS)[number]) => (
+    <li key={item.id}>
+      <a
+        href={sectionHref(item.id)}
+        className="settings-nav-link"
+        aria-current={tab === item.id ? 'page' : undefined}
+        onClick={(event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           event.preventDefault()
-          selectTab(tabs[next].id)
-          requestAnimationFrame(() => document.getElementById(`settings-tab-${tabs[next].id}`)?.focus())
+          selectTab(item.id)
         }}
       >
         {item.label}
-      </button>)}
-    </div>
-    <div
-      id={`settings-panel-${tab}`}
-      role="tabpanel"
-      aria-labelledby={`settings-tab-${tab}`}
-      className="settings-panel"
-    >
-      {tab === 'network' && (devicesLoaded
-        ? <NetworkSettings
-            devices={devices}
-            initialNetworkSection={initialNetworkSection}
-            onInitialNetworkSectionHandled={onInitialNetworkSectionHandled}
+      </a>
+    </li>
+  )
+  const firstController = sections.findIndex((item) => item.controller)
+
+  return <div className="settings-page">
+    <div className="settings-layout">
+      <nav className="settings-nav" aria-label="Settings sections">
+        <div className="settings-search">
+          <input
+            type="search"
+            className="settings-search-input"
+            aria-label="Search settings"
+            placeholder="Search settings"
+            autoComplete="off"
+            value={query}
+            aria-controls={results.length > 0 ? `${searchID}-results` : undefined}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && query) {
+                event.preventDefault()
+                setQuery('')
+              } else if (event.key === 'Enter' && results[0]) {
+                event.preventDefault()
+                selectTab(results[0].tab, results[0].anchor ?? null)
+                setQuery('')
+              }
+            }}
           />
-        : devicesError
-          ? <div role="alert"><Banner tone="critical">
-              Device inventory is unavailable: {devicesError}. Account settings remain available in Accounts in the sidebar.
-            </Banner></div>
-          : <div role="status">Loading device inventory…</div>)}
-      {tab === 'diagnostics' && diagnosticsTab && <Diagnostics />}
-      {tab === 'backups' && backupsTab && session && <Backups session={session} />}
-      {tab === 'updates' && session && <ControllerUpdates
-        status={updateStatus}
-        error={updateError}
-        refreshing={updateRefreshing}
-        checkNote={updateCheckNote}
-        onRefresh={onRefreshUpdates}
-        session={session}
-      />}
-      {tab === 'firmware' && session && <Firmware session={session} embedded />}
-      {tab === 'integrations' && session && <Integrations devices={devices} session={session} embedded />}
+          {query.trim() !== '' && (
+            results.length > 0
+              ? <ul className="settings-results" id={`${searchID}-results`} aria-label="Search results">
+                {results.map((entry) => (
+                  <li key={entry.key}>
+                    <button
+                      type="button"
+                      className="settings-result"
+                      onClick={() => { selectTab(entry.tab, entry.anchor ?? null); setQuery('') }}
+                    >
+                      <span className="settings-result-label">{entry.label}</span>
+                      <span className="settings-result-detail">
+                        {SETTINGS_SECTIONS.find((item) => item.id === entry.tab)?.label}
+                        {entry.key.startsWith('section:') ? '' : ` · ${entry.help}`}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              : <p className="settings-no-results" role="status">No setting matches “{query.trim()}”.</p>
+          )}
+        </div>
+        <button
+          type="button"
+          className="settings-nav-toggle"
+          aria-expanded={navOpen}
+          aria-controls={`${searchID}-sections`}
+          onClick={() => setNavOpen((open) => !open)}
+        >
+          <span className="settings-nav-toggle-label">{heading}</span>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="m4 6 4 4 4-4" /></svg>
+        </button>
+        <ul className="settings-nav-list" id={`${searchID}-sections`} data-open={navOpen}>
+          {sections.map((item, index) => (
+            <Fragment key={item.id}>
+              {index === firstController && <li className="settings-nav-heading">Controller</li>}
+              {navLink(item)}
+            </Fragment>
+          ))}
+        </ul>
+      </nav>
+      <div
+        id={`settings-panel-${tab}`}
+        className="settings-content"
+        data-section={tab}
+        aria-label={heading}
+        role="region"
+      >
+        {(NETWORK_SECTIONS as readonly string[]).includes(tab) && (devicesLoaded
+          ? <NetworkSections
+              tab={tab}
+              devices={devices}
+              initialNetworkSection={initialNetworkSection}
+              onInitialNetworkSectionHandled={onInitialNetworkSectionHandled}
+              owner={session?.role === 'owner'}
+            />
+          : devicesError
+            ? <div role="alert"><Banner tone="critical">
+                Device inventory is unavailable: {devicesError}. Account settings remain available in My account, from the avatar menu.
+              </Banner></div>
+            : <div role="status">Loading device inventory…</div>)}
+        {tab === 'diagnostics' && diagnosticsTab && <>
+          <Diagnostics />
+          <div className="settings-sections settings-sections-after"><ControllerFacts /></div>
+        </>}
+        {tab === 'backups' && backupsTab && session && <Backups session={session} />}
+        {tab === 'accounts' && session?.role === 'owner' && (
+          <Accounts session={session} onSessionChange={onSessionChange ?? (() => {})} onCurrentSessionRevoked={onCurrentSessionRevoked ?? (() => {})} />
+        )}
+        {tab === 'tokens' && session?.role === 'owner' && <Tokens onLeaveGuard={setLeaveGuard} />}
+        {tab === 'updates' && session && <ControllerUpdates
+          status={updateStatus}
+          error={updateError}
+          refreshing={updateRefreshing}
+          checkNote={updateCheckNote}
+          onRefresh={onRefreshUpdates}
+          session={session}
+        />}
+        {tab === 'firmware' && session && <Firmware session={session} />}
+        {tab === 'integrations' && session && <Integrations devices={devices} session={session} />}
+      </div>
     </div>
   </div>
 }
 
+// ---- layout pieces ----
+
+function ReadOnlyLine({ reason }: { reason: string }) {
+  return reason ? <p className="settings-readonly" role="note">{reason}</p> : null
+}
+
 /**
- * Settings — the site model, and the flow that pushes it to hardware.
+ * The editor of one list row, in the property panel (design direction 4.3): the
+ * subject's name as the heading, the form as the body, the actions as the footer.
+ * It reports itself to the top bar's breadcrumb and hands focus back to its row.
+ */
+function EditorPanel({
+  name, meta, rowAttr, rowID, onClose, footer, children,
+}: {
+  name: string
+  meta?: React.ReactNode
+  /** The `data-*` name the subject cell of the list carries, and its value for this row. */
+  rowAttr: string
+  rowID?: number | null
+  onClose: () => void
+  footer?: React.ReactNode
+  children: React.ReactNode
+}) {
+  const reportOpen = useContext(OpenPanelContext)
+  const closePanel = useRef(onClose)
+  closePanel.current = onClose
+  useEffect(() => {
+    reportOpen({ name, close: () => closePanel.current() })
+    return () => reportOpen(null)
+  }, [name, reportOpen])
+  const focusRow = useCallback(() => {
+    const page = document.querySelector<HTMLElement>('.settings-content')
+    if (!page) return false
+    const own = rowID
+      ? page.querySelector<HTMLElement>(`[data-${rowAttr}="${CSS.escape(String(rowID))}"]`)?.closest<HTMLElement>('tr[data-row]') ?? null
+      : null
+    return focusSubjectRow(page, own, true)
+  }, [rowAttr, rowID])
+  return (
+    <PropertyPanel name={name} meta={meta} onClose={onClose} focusRow={focusRow} footer={footer}>
+      {children}
+    </PropertyPanel>
+  )
+}
+
+/** The one confirmation a list row's Delete has had since before this phase: the same words, now in the panel footer. */
+function DeleteConfirm({
+  name, deleting, error, disabled, onDelete,
+}: {
+  name: string
+  deleting: boolean
+  error: string
+  disabled?: boolean
+  onDelete: () => void
+}) {
+  const [confirm, setConfirm] = useState(false)
+  return (
+    <>
+      {confirm ? (
+        <div className="settings-delete-confirm">
+          <Banner tone="warning" expanded>
+            <div style={{ display: 'grid', gap: 8 }}>
+              <span>
+                Delete <strong>{name}</strong> from desired state? No router changes until
+                you Preview and Apply.
+              </span>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <Button disabled={deleting} onClick={onDelete}>
+                  {deleting ? 'Deleting…' : `Delete “${name}”`}
+                </Button>
+                <Button disabled={deleting} onClick={() => setConfirm(false)}>
+                  Keep “{name}”
+                </Button>
+              </div>
+            </div>
+          </Banner>
+        </div>
+      ) : (
+        <Button aria-label={`Delete ${name}`} disabled={deleting || disabled} onClick={() => setConfirm(true)}>
+          Delete
+        </Button>
+      )}
+      {error && <div role="alert" className="settings-delete-confirm"><Banner tone="critical">{error}</Banner></div>}
+    </>
+  )
+}
+
+// ---- the four network sections ----
+
+/**
+ * Site, Networks, Wireless and Access point groups, over one load of the site
+ * model.
  *
- * The shape of this screen IS Phase 2's idea. Editing a WLAN changes nothing on
- * any device: it writes desired state. What reaches hardware is an explicit
- * apply, and the only path to it runs through a preview that says, per device,
- * exactly which UCI sections would be created, updated or removed.
+ * Editing here changes nothing on any device: it writes desired state. What
+ * reaches hardware is an explicit apply, and the only path to it runs through a
+ * preview that says, per device, exactly which UCI sections would be created,
+ * updated or removed (the apply bar and the review sheet, ApplyFlow.tsx).
  *
  * That is the difference between this and LuCI. LuCI edits one device's config
  * directly and you find out what it did afterwards; here one edit fans out
  * across every AP in a group and across every band, and you read the whole
  * consequence before any of it happens.
  */
-function NetworkSettings({
+function NetworkSections({
+  tab,
   devices,
   initialNetworkSection,
   onInitialNetworkSectionHandled,
+  owner = false,
 }: {
+  tab: SettingsTab
   devices: Device[]
   initialNetworkSection?: 'ipv6' | null
   onInitialNetworkSectionHandled?: () => void
+  /** The Owner alone sets the sticky-client threshold (Phase 31). */
+  owner?: boolean
 }) {
+  const flow = useApplyFlow()
+  const { stage, setSiteProblems } = flow
   const [site, setSite] = useState<Site | null>(null)
-  const [editing, setEditing] = useState<Partial<WLAN> | null>(null)
-  const [editingMesh, setEditingMesh] = useState<Partial<Mesh> | null>(null)
-  const [preview, setPreview] = useState<PreviewResult | null>(null)
-  const previewGeneration = useRef(0)
-  const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
-  const [applied, setApplied] = useState<string | null>(null)
-  const [ackTraversal, setAckTraversal] = useState(false)
-  const [ackFatal, setAckFatal] = useState(false)
-  const [ackCautions, setAckCautions] = useState(false)
-  const [operationID, setOperationID] = useState(retainedApplyOperationID)
-  const [operation, setOperation] = useState<ApplyOperation | null>(null)
-  const [recoveringOperation, setRecoveringOperation] = useState(
-    () => retainedApplyOperationID() !== '',
-  )
 
   const load = useCallback(async () => {
     try {
@@ -291,258 +467,37 @@ function NetworkSettings({
     }
   }, [])
 
-  // Any desired-state write invalidates the whole fleet preview. Apply must
-  // never remain enabled beside a plan computed before a network, DHCP, WLAN,
-  // mesh, group, uplink, override, or zone edit.
+  // Any desired-state write invalidates the whole fleet preview (the apply flow
+  // drops it and every acknowledgement earned against it) and reloads the model.
   const modelChanged = useCallback(async () => {
-    previewGeneration.current += 1
-    setPreview(null)
-    setBusy((current) => current === 'preview' ? '' : current)
-    setApplied(null)
-    setAckTraversal(false)
-    setAckFatal(false)
-    setAckCautions(false)
+    stage()
     await load()
-  }, [load])
+  }, [stage, load])
 
   useEffect(() => {
     load()
   }, [load])
-
   useEffect(() => {
-    if (!recoveringOperation || !operationID) return
-    let stopped = false
-    let timer = 0
-    const poll = async () => {
-      setBusy('recover')
-      try {
-        const found = await api.applyOperation(operationID)
-        if (stopped) return
-        setOperation(found)
-        if (found.state === 'queued' || found.state === 'running') {
-          timer = window.setTimeout(poll, applyOperationPollMs)
-          return
-        }
-        if (found.state !== 'unknown') forgetApplyOperationID()
-        setRecoveringOperation(false)
-        setBusy('')
-        setPreview(null)
-        setAckTraversal(false)
-        setAckFatal(false)
-        setAckCautions(false)
-        if (found.result) {
-          setApplied(`Previous result: ${applyResultMessage(found.result)}`)
-        } else {
-          setApplied(null)
-        }
-        if (found.state === 'unknown') {
-          setErr(found.write_state === 'none'
-            ? `${found.error ?? 'This Apply was interrupted.'} No device write began. Preview again before applying.`
-            : `${found.error ?? 'The controller restarted before this Apply finished.'} ` +
-              `The outcome of operation ${operationID} is unknown; inspect the devices and audit log, then Preview again.`)
-        } else if (found.error) {
-          setErr(found.error)
-        } else {
-          setErr('')
-        }
-      } catch (e) {
-        if (stopped) return
-        if (e instanceof ApiError && e.status === 404) {
-          forgetApplyOperationID()
-          setOperationID('')
-          setOperation(null)
-          setRecoveringOperation(false)
-          setBusy('')
-          setErr('')
-          setApplied('Cleared a saved Apply reference that does not exist on this controller.')
-          return
-        }
-        const message = e instanceof Error ? e.message : String(e)
-        setRecoveringOperation(false)
-        setBusy('')
-        setErr(
-          `Could not recover Apply operation ${operationID}: ${message}. ` +
-          'Keep this operation ID and use Check status before retrying.',
-        )
-      }
-    }
-    void poll()
-    return () => {
-      stopped = true
-      window.clearTimeout(timer)
-    }
-  }, [operationID, recoveringOperation])
-
-  async function runPreview() {
-    const generation = ++previewGeneration.current
-    setBusy('preview')
-    setPreview(null)
-    setApplied(null)
-    // Every preview re-earns both acknowledgements.
-    //
-    // They used to persist. Tick "apply the network changes", edit the site,
-    // preview again, and Apply was enabled for a DIFFERENT set of changes that
-    // nobody had acknowledged — consent to one plan silently carried to the
-    // next. The screen is careful that a stale preview never sits beside an
-    // enabled Apply; a stale acknowledgement is the same defect one level down.
-    setAckTraversal(false)
-    setAckFatal(false)
-    setAckCautions(false)
-    try {
-      const next = await api.preview()
-      if (generation !== previewGeneration.current) return
-      setPreview(next)
-      setErr('')
-    } catch (e) {
-      if (generation !== previewGeneration.current) return
-      setPreview(null)
-      setErr(e instanceof Error ? e.message : String(e))
-    } finally {
-      if (generation === previewGeneration.current) {
-        setBusy((current) => current === 'preview' ? '' : current)
-      }
-    }
-  }
-
-  async function runApply() {
-    if (!preview) return
-    setBusy('apply')
-    const operationID = newApplyOperationID()
-    const createdAt = Math.floor(Date.now() / 1000)
-    retainApplyOperationID(operationID)
-    setOperationID(operationID)
-    setOperation({
-      operation_id: operationID, state: 'queued', created_at: createdAt, devices: [],
-    })
-    setRecoveringOperation(false)
-    let resultMessage = ''
-    try {
-      const res = await api.applySite({
-        operation_id: operationID,
-        preview_token: preview.preview_token,
-        acknowledge_traversal: ackTraversal,
-        acknowledge_driver_risk: ackFatal,
-        acknowledge_cautions: ackCautions,
-      })
-      resultMessage = applyResultMessage(res)
-      setOperation({
-        operation_id: res.operation_id ?? operationID,
-        state: res.aborted ? 'failed' : 'completed',
-        created_at: createdAt,
-        finished_at: Math.floor(Date.now() / 1000),
-        result: res,
-        write_state: res.devices.some((d) => (d.changes ?? 0) > 0) ? 'possible' : 'none',
-        devices: [],
-      })
-      forgetApplyOperationID()
-      setApplied(resultMessage)
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e)
-      previewGeneration.current += 1
-      setPreview(null)
-      setAckTraversal(false)
-      setAckFatal(false)
-      setAckCautions(false)
-      setApplied(null)
-      if (e instanceof ApiError && e.writeState === 'none') {
-        setOperation({
-          operation_id: operationID,
-          state: 'failed',
-          created_at: createdAt,
-          finished_at: Math.floor(Date.now() / 1000),
-          error: message,
-          write_state: 'none',
-          devices: [],
-        })
-        setErr(message)
-        setBusy('')
-      } else {
-        setErr(
-          `The Apply response was lost or incomplete. Recovering operation ${operationID}; do not retry it.`,
-        )
-        setBusy('recover')
-        setRecoveringOperation(true)
-      }
-      return
-    }
-
-    // A completed or partially aborted run invalidates both the preview and
-    // consent attached to it. Refresh separately: a failed read after a
-    // successful write must never be misreported as a failed/no-write apply.
-    setPreview(null)
-    setAckTraversal(false)
-    setAckFatal(false)
-    setAckCautions(false)
-    const generation = ++previewGeneration.current
-    try {
-      const next = await api.preview()
-      if (generation !== previewGeneration.current) return
-      setPreview(next)
-      setErr('')
-    } catch (e) {
-      if (generation !== previewGeneration.current) return
-      const message = e instanceof Error ? e.message : String(e)
-      setErr(
-        `${resultMessage} Refresh failed: ${message}. ` +
-        'Preview again before applying anything else.',
-      )
-    } finally {
-      setBusy((current) => current === 'apply' ? '' : current)
-    }
-  }
+    if (site) setSiteProblems(site.problems)
+  }, [site, setSiteProblems])
 
   if (!site) {
     return (
-      <div style={{ display: 'grid', gap: 14, maxWidth: 900 }}>
-        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-          {err
-            ? <div role="alert"><Banner tone="critical">{err}</Banner></div>
-            : 'Loading…'}
-        </div>
+      <div className="settings-loading">
+        {err
+          ? <div role="alert"><Banner tone="critical">{err}</Banner></div>
+          : 'Loading…'}
       </div>
     )
   }
 
-  const pending = preview?.devices.reduce((n, d) => n + d.changes.length, 0) ?? 0
+  const readOnly = flow.canWrite ? '' : flow.readOnlyReason
   const monitorOnlyCount = devices.filter((device) =>
     device.adopted && device.management_mode === 'monitor_only',
   ).length
-  const operationNeedsAttention = Boolean(
-    recoveringOperation || !operation ||
-    operation.state === 'queued' || operation.state === 'running' || operation.state === 'unknown',
-  )
-  const showOperation = Boolean(operationID && (operationNeedsAttention || !preview))
-  const traversal = preview?.devices.filter((d) => d.touches_traversal) ?? []
-  const cautions =
-    preview?.devices.flatMap((d) =>
-      (d.cautions ?? []).map((caution) => ({ device: d.name, caution })),
-    ) ?? []
-
-  // Defects that this change ASKS FOR, and that kill the radio.
-  //
-  // Filtered on both halves, and both matter. `wlan` is set only when a WLAN's
-  // configuration triggers the defect — the operator chose something the driver
-  // cannot do. A defect with no `wlan` is a property of the hardware that no
-  // configuration causes and none can avoid, and gating on those would demand a
-  // tick before every apply to that device forever, which is the cry-wolf
-  // failure that makes a warning worth ignoring on the day it matters.
-  //
-  // Severity is the other half. The screen already stops for `touches_traversal`
-  // — editing the path the controller reaches a device through — and reassures
-  // the reader that a rollback restores it within 90 seconds. That is true
-  // there and FALSE here: a dead radio cannot be reached to confirm or revert,
-  // and the firmware stays dead until somebody physically power-cycles the box
-  // (STATUS §5an, measured). So the lesser, recoverable hazard asked for an
-  // acknowledgement and the greater, unrecoverable one asked for nothing.
-  const fatal =
-    preview?.devices.flatMap((d) =>
-      (d.driver_defects ?? [])
-        .filter((f) => f.wlan && f.severity === 'radio-death')
-        .map((f) => ({ device: d.name, ...f })),
-    ) ?? []
 
   return (
-    <div style={{ display: 'grid', gap: 14, maxWidth: 900 }}>
+    <div className="settings-sections">
       {err && <div role="alert"><Banner tone="critical">{err}</Banner></div>}
       {monitorOnlyCount > 0 && (
         <Notice
@@ -561,6 +516,7 @@ function NetworkSettings({
           <Notice
             tone="warning"
             component="Configuration readiness"
+            alwaysOpen
             summary={`${site.problems.length} configuration problem${site.problems.length === 1 ? '' : 's'} block Apply.`}
             closedLabel="More information about configuration problems"
             openLabel="Hide configuration problems"
@@ -570,37 +526,239 @@ function NetworkSettings({
           />
         </div>
       )}
+      {/* On Site the reason sits beside the one control it explains. */}
+      {tab !== 'network' && <ReadOnlyLine reason={readOnly} />}
+      {tab === 'network' && <SiteSection site={site} />}
+      {tab === 'networks' && (
+        <NetworksSection
+          site={site}
+          readOnly={readOnly}
+          onChanged={modelChanged}
+          openPrimaryIPv6={initialNetworkSection === 'ipv6'}
+          onPrimaryIPv6Opened={onInitialNetworkSectionHandled}
+        />
+      )}
+      {tab === 'wireless' && <WirelessSection site={site} devices={devices} readOnly={readOnly} owner={owner} onChanged={modelChanged} />}
+      {tab === 'groups' && <GroupsSection site={site} devices={devices} readOnly={readOnly} onChanged={modelChanged} />}
+    </div>
+  )
+}
 
-      <Card title="Site">
-        <div style={{ display: 'grid', gap: 6 }}>
-          <Prop label="Name">{site.name}</Prop>
-          <Prop label="Networks">{site.networks.length}</Prop>
-          <Prop label="AP groups">{site.groups.length}</Prop>
-          <Prop label="Wireless networks">{site.wlans.length}</Prop>
-        </div>
-        <div className="settings-compact-notice" style={{ marginTop: 8 }}>
-          <Notice
-            tone="accent"
-            popoverDetails
-            compact
-            component="Site identity"
-            summary="The stable site identity keeps 802.11r roaming consistent across the fleet."
-            closedLabel="More information about the site identity"
-            openLabel="Hide site identity information"
-            details={<span>
+function SiteSection({ site }: { site: Site }) {
+  const flow = useApplyFlow()
+  return (
+    <>
+      <Group title="Site">
+        <Row label="Name" anchor="site-name">{site.name}</Row>
+        <Row
+          label="Site identifier"
+          anchor="site-identity"
+          help="Keeps 802.11r roaming consistent across the fleet."
+        >
+          <code>{site.uuid.slice(0, 8)}…</code>{' '}
+          <Why label="Why? About the site identity" title="Site identity">
+            <span>
               Site identifier <code>{site.uuid.slice(0, 8)}…</code> seeds the
               802.11r mobility domain, so every AP derives the same value without
               coordination. It does not change.
-            </span>}
-          />
+            </span>
+          </Why>
+        </Row>
+      </Group>
+      <InternetPlan readOnly={flow.canWrite ? '' : flow.readOnlyReason} />
+      {/* The pending-changes flow. Preview is a read; apply is the only thing
+          that writes, and it is deliberately unreachable without previewing
+          first — reading what a change does to each device is the point. The
+          apply bar and the review sheet (ApplyFlow.tsx) carry it from here. */}
+      <Group
+        title="Router changes"
+        anchor="router-changes"
+        description="Editing a setting changes desired state only. Preview reads each device and reports what would change; nothing is written until you Apply."
+      >
+        <div className="settings-actions">
+          <Button onClick={flow.previewChanges} disabled={flow.busy !== '' || !flow.canWrite}>
+            {flow.busy === 'preview' ? 'Checking every device…' : 'Preview changes'}
+          </Button>
+          {!flow.canWrite && <span className="settings-readonly-inline">{flow.readOnlyReason}</span>}
+          {flow.canWrite && siteWriteLine(flow.writeState) && (
+            <span className="settings-readonly-inline">{siteWriteLine(flow.writeState)}</span>
+          )}
         </div>
-      </Card>
+      </Group>
+    </>
+  )
+}
 
-      <Card
-        title="Wireless networks"
+/**
+ * The contracted internet plan, in Mbit/s. Controller data only: it is never
+ * rendered or sent to a router, so it saves directly, with no Preview or Apply,
+ * and the controller audits every change. Speed tests record the plan in force
+ * when they ran, so a change here never rewrites an old comparison.
+ */
+function InternetPlan({ readOnly }: { readOnly: string }) {
+  const [plan, setPlan] = useState<ContractedPlan | null>(null)
+  const [download, setDownload] = useState('')
+  const [upload, setUpload] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const show = (next: ContractedPlan) => {
+    setPlan(next)
+    setDownload(next.download_mbps == null ? '' : String(next.download_mbps))
+    setUpload(next.upload_mbps == null ? '' : String(next.upload_mbps))
+  }
+
+  useEffect(() => {
+    let active = true
+    api.speedTests(1).then((collection) => {
+      if (active) show(collection.contracted_plan)
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : String(reason))
+    })
+    return () => { active = false }
+  }, [])
+
+  // An empty field clears that rate. NaN must never reach the request: JSON
+  // writes it as null, which would clear the rate the owner meant to set.
+  // The range is the controller's: above 0, at most 100,000 Mbps.
+  const parse = (text: string) => (text.trim() === '' ? null : Number(text))
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault()
+    const next = { download_mbps: parse(download), upload_mbps: parse(upload) }
+    if ([next.download_mbps, next.upload_mbps].some((value) => value != null && !(Number.isFinite(value) && value > 0 && value <= 100000))) {
+      setError('Enter each rate as a number of Mbps above 0 and up to 100,000, or leave it empty.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      show(await api.setInternetPlan(next))
+      setNotice('Saved. Cloudflare speed-test results are compared with this plan from the next test on; a test against your own LibreSpeed server is not.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const rateText = (value: number | null | undefined) => (value == null ? 'Not set' : `${value} Mbps`)
+  const changed = plan && plan.updated_at > 0
+    ? `Last changed ${dateTimeMs(plan.updated_at)}${plan.updated_by ? ` by ${plan.updated_by}` : ''}.`
+    : 'Never set.'
+
+  return (
+    <Group
+      title="Internet plan"
+      anchor="internet-plan"
+      description="What you pay your provider for. Speed test results are compared with it. Saving it changes no router, so it needs no Preview or Apply."
+    >
+      {error && <div role="alert"><Banner tone="critical">{error}</Banner></div>}
+      {!plan && !error && <p className="settings-readonly" role="status">Loading the plan…</p>}
+      {plan && (readOnly ? <>
+        <Row label="Download">{rateText(plan.download_mbps)}</Row>
+        <Row label="Upload">{rateText(plan.upload_mbps)}</Row>
+        <ReadOnlyLine reason={readOnly} />
+      </> : (
+        <form className="settings-plan-form" onSubmit={save}>
+          <fieldset disabled={busy} className="settings-plan-fields">
+            <Field label="Download (Mbps), optional" type="number" inputMode="decimal" max={100000} step="any"
+              value={download} onChange={(event) => { setDownload(event.target.value); setNotice('') }} />
+            <Field label="Upload (Mbps), optional" type="number" inputMode="decimal" max={100000} step="any"
+              value={upload} onChange={(event) => { setUpload(event.target.value); setNotice('') }} />
+          </fieldset>
+          <p className="settings-row-help">Leave either rate blank to skip that comparison on future tests.</p>
+          <div className="settings-actions">
+            <Button type="submit" kind="primary" disabled={busy}>{busy ? 'Saving…' : 'Save plan'}</Button>
+            {notice && <span className="settings-readonly-inline" role="status">{notice}</span>}
+          </div>
+        </form>
+      ))}
+      {plan && <p className="settings-row-help">
+        {changed} Tests are measured from the controller host, so a comparison holds only when the controller uses
+        this internet connection.
+      </p>}
+    </Group>
+  )
+}
+
+// ---- Wireless ----
+
+function WirelessSection({
+  site, devices, readOnly, owner, onChanged,
+}: {
+  site: Site
+  devices: Device[]
+  readOnly: string
+  owner: boolean
+  onChanged: () => Promise<void>
+}) {
+  const mode = usePanelMode()
+  const [editing, setEditing] = useState<Partial<WLAN> | null>(null)
+  const [editingMesh, setEditingMesh] = useState<Partial<Mesh> | null>(null)
+  // The open roaming SSID lives in the URL (`?section=wireless&roam=1`), so its panel can be linked and reloaded;
+  // like the other screens' open panels, a change replaces the history entry.
+  // One of the two status panels at a time: opening either clears the other's key.
+  const [{ roam, steer }, setStatusQuery] = useUrlFilters({ roam: '', steer: '' })
+  const roamingOpen = /^\d+$/.test(roam) ? Number(roam) : null
+  const setRoamingOpen = useCallback((id: number | null) => setStatusQuery({ roam: id == null ? '' : String(id), steer: '' }), [setStatusQuery])
+  const steeringOpen = /^\d+$/.test(steer) ? Number(steer) : null
+  const setSteeringOpen = useCallback((id: number | null) => setStatusQuery({ steer: id == null ? '' : String(id), roam: '' }), [setStatusQuery])
+  const needsBoth = site.networks.length === 0 || site.groups.length === 0
+  const netName = (id: number) => site.networks.find((n) => n.id === id)?.name ?? `network ${id}`
+  const groupName = (id: number) => site.groups.find((g) => g.id === id)?.name ?? `group ${id}`
+  const security = (w: WLAN) => w.security_mode +
+    (w.has_key || w.security_mode === 'none' || w.security_mode === 'owe' ? '' : ' · no passphrase set')
+
+  const wlanColumns: Column<WLAN>[] = [
+    {
+      key: 'ssid', header: 'Name', width: 170, required: true,
+      render: (w) => <span data-wlan={w.id}>
+        <strong>{w.ssid}</strong>
+        {!w.enabled && <span className="settings-muted"> · disabled</span>}
+      </span>,
+      sortBy: (w) => w.ssid,
+    },
+    { key: 'bands', header: 'Bands', width: 90, render: (w) => w.bands.join(' + '), sortBy: (w) => w.bands.join() },
+    { key: 'security', header: 'Security', width: 124, render: security, sortBy: (w) => w.security_mode },
+    // Priority 2 hides while a property panel is docked beside the table; the panel has them in full.
+    { key: 'network', header: 'Network', kind: 'name', width: 112, minWidth: 100, priority: 2, render: (w) => netName(w.network_id), sortBy: (w) => netName(w.network_id) },
+    { key: 'group', header: 'AP group', kind: 'name', width: 132, minWidth: 110, priority: 2, render: (w) => groupName(w.group_id), sortBy: (w) => groupName(w.group_id) },
+  ]
+  const meshColumns: Column<Mesh>[] = [
+    {
+      key: 'mesh', header: 'Mesh ID', width: 160, required: true,
+      render: (m) => <span data-mesh={m.id}>
+        <strong>{m.mesh_id}</strong>
+        {!m.enabled && <span className="settings-muted"> · disabled</span>}
+      </span>,
+      sortBy: (m) => m.mesh_id,
+    },
+    { key: 'band', header: 'Band', width: 72, render: (m) => m.band, sortBy: (m) => m.band },
+    {
+      key: 'encryption', header: 'Encryption', width: 210,
+      render: (m) => m.has_key
+        ? 'encrypted (SAE)'
+        : <span style={{ color: 'var(--warning)' }}>open — anyone in range can join</span>,
+      sortBy: (m) => m.has_key ? 1 : 0,
+    },
+    { key: 'network', header: 'Network', kind: 'name', width: 110, minWidth: 100, priority: 2, render: (m) => m.network_id ? netName(m.network_id) : 'no network' },
+    { key: 'group', header: 'AP group', kind: 'name', width: 120, minWidth: 110, priority: 2, render: (m) => m.group_id ? groupName(m.group_id) : 'no group' },
+  ]
+  const noop = useCallback(() => {}, [])
+
+  return (
+    <>
+      <Group
+        title={`Wireless networks · ${site.wlans.length}`}
+        anchor="wlan-list"
         actions={
           <Button
-            onClick={() =>
+            kind="primary"
+            disabled={needsBoth || !!readOnly}
+            onClick={() => {
+              setEditingMesh(null)
+              setRoamingOpen(null)
               setEditing({
                 ssid: '',
                 bands: ['2g', '5g'],
@@ -614,44 +772,61 @@ function NetworkSettings({
                 isolate: false,
                 max_assoc: 0,
               })
-            }
+            }}
           >
             Add a WLAN
           </Button>
         }
-        pad={false}
       >
-        {site.networks.length === 0 || site.groups.length === 0 ? (
-          <div style={{ padding: 14 }}>
-            <Banner>
-              A WLAN needs a network to sit on and an AP group to publish it.
-              Create one of each below first.
-            </Banner>
-          </div>
-        ) : site.wlans.length === 0 ? (
-          <div style={{ padding: 14, fontSize: 12, color: 'var(--text-secondary)' }}>
-            No wireless networks yet.
-          </div>
+        {needsBoth ? (
+          <Banner>
+            A WLAN needs a network to sit on and an AP group to publish it.
+            Create one of each first, under Networks and Access point groups.
+          </Banner>
         ) : (
-          <div>
-            {site.wlans.map((w) => (
-              <WLANRow
-                key={w.id}
-                w={w}
-                site={site}
-                onEdit={() => setEditing(w)}
-                onDeleted={modelChanged}
-              />
-            ))}
-          </div>
+          <DataGrid
+            tableLabel="Wireless networks"
+            noun="wireless networks"
+            rows={site.wlans}
+            rowKey={(w) => String(w.id)}
+            columns={wlanColumns}
+            list={{ state: 'security', facts: ['bands', 'group'] }}
+            empty="No wireless networks yet."
+            onRowClick={(w) => { setEditingMesh(null); setRoamingOpen(null); setEditing(w) }}
+            panel={{
+              key: editing?.id ? String(editing.id) : null,
+              docked: mode === 'docked',
+              onFollow: (w) => setEditing(w),
+              onClose: () => setEditing(null),
+              onOrder: noop,
+            }}
+          />
         )}
-      </Card>
+      </Group>
 
-      <Card
-        title="Mesh backhauls"
+      <RoamingStatus
+        site={site}
+        open={roamingOpen}
+        onOpen={(id) => { setEditing(null); setEditingMesh(null); setRoamingOpen(id) }}
+      />
+
+      <SteeringStatus
+        open={steeringOpen}
+        onOpen={(id) => { setEditing(null); setEditingMesh(null); setSteeringOpen(id) }}
+      />
+
+      <SignalMatrixSection owner={owner} />
+
+      <Group
+        title={`Mesh backhauls · ${site.meshes.length}`}
+        anchor="mesh-list"
         actions={
           <Button
-            onClick={() =>
+            kind="primary"
+            disabled={needsBoth || !!readOnly}
+            onClick={() => {
+              setEditing(null)
+              setRoamingOpen(null)
               setEditingMesh({
                 mesh_id: '',
                 band: '5g',
@@ -659,374 +834,437 @@ function NetworkSettings({
                 network_id: site.networks[0]?.id ?? 0,
                 group_id: site.groups[0]?.id ?? 0,
               })
-            }
+            }}
           >
             Add a mesh
           </Button>
         }
-        pad={false}
       >
-        {site.networks.length === 0 || site.groups.length === 0 ? (
-          <div style={{ padding: 14 }}>
-            <Banner>
-              A mesh needs a network to bridge and an AP group to carry it.
-              Create one of each below first.
-            </Banner>
-          </div>
-        ) : site.meshes.length === 0 ? (
-          <div style={{ padding: 14, fontSize: 12, color: 'var(--text-secondary)' }}>
-            No mesh backhauls. A mesh links APs over the air where you cannot run
-            a cable — the devices still serve clients and their wired ports at the
-            same time.
-          </div>
+        {needsBoth ? (
+          <Banner>
+            A mesh needs a network to bridge and an AP group to carry it.
+            Create one of each first, under Networks and Access point groups.
+          </Banner>
         ) : (
-          <div>
-            {site.meshes.map((m) => (
-              <MeshRow
-                key={m.id}
-                m={m}
-                site={site}
-                onEdit={() => setEditingMesh(m)}
-                onDeleted={modelChanged}
-              />
-            ))}
-          </div>
-        )}
-      </Card>
-
-      <Uplinks site={site} devices={devices} onChanged={modelChanged} />
-      <MeshHealth />
-      <Groups site={site} devices={devices} onChanged={modelChanged} />
-      <Neighbours site={site} />
-      <Deviations site={site} devices={devices} onChanged={modelChanged} />
-      <Networks
-        site={site}
-        onChanged={modelChanged}
-        openPrimaryIPv6={initialNetworkSection === 'ipv6'}
-        onPrimaryIPv6Opened={onInitialNetworkSectionHandled}
-      />
-
-      {/* The pending-changes flow. Preview is a read; apply is the only thing
-          that writes, and it is deliberately unreachable without previewing
-          first — reading what a change does to each device is the point. */}
-      <Card title="Pending changes">
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <Button onClick={runPreview} disabled={busy !== ''}>
-            {busy === 'preview' ? 'Checking every device…' : 'Preview changes'}
-          </Button>
-          <Button
-            kind="primary"
-            disabled={
-              busy !== '' ||
-              !preview ||
-              pending === 0 ||
-              (preview.site_errors?.length ?? 0) > 0 ||
-              preview.devices.some((d) => Boolean(d.error)) ||
-              preview.devices.some((d) => d.blocked) ||
-              (traversal.length > 0 && !ackTraversal) ||
-              (cautions.length > 0 && !ackCautions) ||
-              (fatal.length > 0 && !ackFatal)
-            }
-            onClick={runApply}
-          >
-            {busy === 'apply' ? 'Applying…' : `Apply${pending ? ` (${pending})` : ''}`}
-          </Button>
-          {applied && <span style={{ fontSize: 12 }}>{applied}</span>}
-        </div>
-        {showOperation && (
-          <div
-            role="status"
-            aria-live="polite"
-            style={{
-              display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap',
-              marginTop: 8, fontSize: 11, color: 'var(--text-secondary)',
+          <DataGrid
+            tableLabel="Mesh backhauls"
+            noun="mesh backhauls"
+            rows={site.meshes}
+            rowKey={(m) => String(m.id)}
+            columns={meshColumns}
+            list={{ state: 'encryption', facts: ['band', 'group'] }}
+            empty="No mesh backhauls. A mesh links APs over the air where you cannot run a cable — the devices still serve clients and their wired ports at the same time."
+            onRowClick={(m) => { setEditing(null); setRoamingOpen(null); setEditingMesh(m) }}
+            panel={{
+              key: editingMesh?.id ? String(editingMesh.id) : null,
+              docked: mode === 'docked',
+              onFollow: (m) => setEditingMesh(m),
+              onClose: () => setEditingMesh(null),
+              onOrder: noop,
             }}
-          >
-            <strong>{operationNeedsAttention ? 'Apply operation' : 'Previous Apply operation'}</strong>
-            <code>{operationID}</code>
-            <span>
-              {recoveringOperation
-                ? 'checking status…'
-                : operation?.state ?? 'request sent'}
-            </span>
-            {!recoveringOperation && (
-              <Button onClick={() => setRecoveringOperation(true)} disabled={busy !== ''}>
-                Check status
-              </Button>
-            )}
-            {(operation?.devices?.length ?? 0) > 0 && (
-              <ul style={{ flexBasis: '100%', margin: '2px 0 0', paddingLeft: 18 }}>
-                {operation!.devices.map((device) => (
-                  <li key={`${device.ordinal}-${device.device_mac}`}>
-                    <strong>{device.device_name}</strong> — {device.state}
-                    {device.router_outcome && ` · router: ${device.router_outcome}`}
-                    {device.outcome && device.outcome !== device.router_outcome &&
-                      ` · controller: ${device.outcome}`}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-        <div style={{ marginTop: 8 }}>
-          <Notice
-            tone="accent"
-            component="Apply behavior"
-            summary={applyWriteSummary(
-              showOperation ? operationID : '',
-              showOperation ? operation : null,
-              showOperation && recoveringOperation,
-            )}
-            closedLabel="More information about Apply"
-            openLabel="Hide Apply information"
-            details={(
-              <div>
-                Apply is the only step that writes, and it stops at the first
-                device that fails to limit a partial rollout. Devices that
-                already applied stay changed; the result names exactly where it
-                stopped. Every change is applied with a rollback armed — a
-                device that comes back unhealthy reverts itself.
-              </div>
-            )}
           />
-        </div>
-
-        {/* IMPLEMENTATION §6's traversal acknowledgment. The rollback protects
-            this change like any other — that is what applying with one armed is
-            for — but an operator should be told they are editing the road
-            before driving down it. */}
-        {traversal.length > 0 && (
-          <div style={{ marginTop: 10 }}>
-            <Notice
-              tone="warning"
-              component="Management path"
-              summary={(
-                <span>
-                  <strong>{traversal.map((d) => d.name).join(', ')}</strong>{' '}
-                  may become temporarily unreachable while this change edits the
-                  network or firewall path the controller uses to reach{' '}
-                  {traversal.length === 1 ? 'it' : 'them'}. An armed rollback
-                  restores {traversal.length === 1 ? 'it' : 'them'} to{' '}
-                  {traversal.length === 1 ? 'its' : 'their'} prior configuration
-                  if {traversal.length === 1 ? 'it does' : 'they do'} not return.
-                </span>
-              )}
-              closedLabel="More information about management-path rollback"
-              openLabel="Hide management-path rollback information"
-              details={(
-                <div>
-                It is applied with a rollback armed, so a device that comes back
-                unreachable restores itself within 90 seconds. You should still
-                know before, not after.
-                </div>
-              )}
-              actions={<Toggle
-                label="I understand — apply the network changes"
-                on={ackTraversal}
-                onChange={setAckTraversal}
-              />}
-            />
-          </div>
         )}
+      </Group>
 
-        {cautions.length > 0 && (
-          <div style={{ marginTop: 10 }}>
-            <Banner tone="warning">
-              <div>
-                This plan has behavior that the controller cannot make safe by
-                itself. Review it before writing to the fleet.
-              </div>
-              <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12 }}>
-                {cautions.map((item, i) => (
-                  <li key={`${item.device}-${i}`}>
-                    <strong>{item.device}</strong> — {item.caution}
-                  </li>
-                ))}
-              </ul>
-              <Toggle
-                label="I reviewed these cautions and want to apply"
-                on={ackCautions}
-                onChange={setAckCautions}
-              />
-            </Banner>
-          </div>
-        )}
-
-        {/* The one hazard on this screen a rollback cannot undo. */}
-        {fatal.length > 0 && (
-          <div style={{ marginTop: 10 }}>
-            <Notice
-              tone="critical"
-              component="Driver risk"
-              defaultOpen
-              summary={(
-                <span>
-                  <strong>The rollback does not cover this.</strong>{' '}
-                This change asks{' '}
-                <strong>
-                  {[...new Set(fatal.map((f) => f.device))].join(', ')}
-                </strong>{' '}
-                to do something its wireless driver is known to get wrong badly
-                enough to take the radio down until someone physically
-                power-cycles the device.
-                </span>
-              )}
-              closedLabel="More information about the driver risk"
-              openLabel="Hide driver risk information"
-              details={(
-                <div>
-                  <ul style={{ margin: 0, paddingLeft: 18 }}>
-                    {fatal.map((f) => (
-                      <li key={`${f.device}-${f.defect_id}`}>
-                        <strong>{f.device}</strong> — {f.summary}{' '}
-                        <span style={{ color: 'var(--text-muted)' }}>
-                          [{f.confidence}]
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                  <div style={{ marginTop: 6 }}>
-                    A radio that stops answering cannot be reached to confirm or
-                    revert. Details and a mitigation are under each device below.
-                  </div>
-                </div>
-              )}
-              actions={<Toggle
-                label="I understand this can take the radio down until someone power-cycles it"
-                on={ackFatal}
-                onChange={setAckFatal}
-              />}
-            />
-          </div>
-        )}
-
-        {preview && <Preview p={preview} />}
-      </Card>
+      <Uplinks site={site} devices={devices} readOnly={readOnly} onChanged={onChanged} />
+      <MeshHealth />
+      <Neighbours site={site} readOnly={readOnly} />
 
       {editingMesh && (
         <MeshEditor
+          key={editingMesh.id ?? 'new'}
           m={editingMesh}
           site={site}
+          readOnly={readOnly}
           onClose={() => setEditingMesh(null)}
           onSaved={async () => {
             setEditingMesh(null)
             // A saved mesh makes the previous preview stale, and a stale
             // preview is the one thing this screen must never show.
-            await modelChanged()
+            await onChanged()
           }}
         />
       )}
 
       {editing && (
         <WLANEditor
+          key={editing.id ?? 'new'}
           w={editing}
           site={site}
+          readOnly={readOnly}
           onClose={() => setEditing(null)}
           onSaved={async () => {
             setEditing(null)
             // A saved WLAN makes the previous preview stale, and a stale
             // preview next to an Apply button is the one thing this screen
             // must never show.
-            await modelChanged()
+            await onChanged()
           }}
         />
       )}
-    </div>
+    </>
   )
 }
 
-function WLANRow({
-  w,
-  site,
-  onEdit,
-  onDeleted,
+// ---- Access point groups ----
+
+function GroupsSection({
+  site, devices, readOnly, onChanged,
 }: {
-  w: WLAN
   site: Site
-  onEdit: () => void
-  onDeleted: () => Promise<void>
+  devices: Device[]
+  readOnly: string
+  onChanged: () => Promise<void>
 }) {
-  const [confirmDelete, setConfirmDelete] = useState(false)
+  const mode = usePanelMode()
+  // A group's id, or 0 for the new-group form.
+  const [open, setOpen] = useState<number | null>(null)
+  const adopted = devices.filter(isManagedDevice)
+  const group = open ? site.groups.find((g) => g.id === open) : undefined
+  const noop = useCallback(() => {}, [])
+  const wlansOf = (g: APGroup) => site.wlans.filter((w) => w.group_id === g.id).length
+  const membersOf = (g: APGroup) => {
+    const names = g.device_ids.map((id) => devices.find((d) => d.id === id)?.name).filter(Boolean)
+    return names.length > 0 ? names.join(', ') : 'no devices'
+  }
+  const columns: Column<APGroup>[] = [
+    { key: 'name', header: 'Name', width: 180, required: true, render: (g) => <strong data-group={g.id}>{g.name}</strong>, sortBy: (g) => g.name },
+    { key: 'devices', header: 'Devices', kind: 'number', width: 90, render: (g) => g.device_ids.length, sortBy: (g) => g.device_ids.length },
+    { key: 'members', header: 'Members', width: 240, priority: 2, render: membersOf },
+    { key: 'wlans', header: 'Wireless networks', kind: 'number', width: 150, priority: 2, render: wlansOf, sortBy: wlansOf },
+  ]
+
+  return (
+    <>
+      <Group
+        title={`Access point groups · ${site.groups.length}`}
+        anchor="groups-list"
+        description="A group is the set of APs a wireless network publishes on."
+        actions={<Button kind="primary" disabled={!!readOnly} onClick={() => setOpen(0)}>Add a group</Button>}
+      >
+        <DataGrid
+          tableLabel="Access point groups"
+          noun="access point groups"
+          rows={site.groups}
+          rowKey={(g) => String(g.id)}
+          columns={columns}
+          list={{ state: 'devices', facts: ['members'] }}
+          empty="A group is the set of APs a WLAN publishes on. Create one to get started."
+          onRowClick={(g) => setOpen(g.id)}
+          panel={{
+            key: group ? String(group.id) : null,
+            docked: mode === 'docked',
+            onFollow: (g) => setOpen(g.id),
+            onClose: () => setOpen(null),
+            onOrder: noop,
+          }}
+        />
+        <p className="settings-group-description" data-setting="overrides">
+          Per-device overrides (do not publish here, hide here, isolate clients here) are in each
+          device&apos;s panel, under Manage.
+        </p>
+      </Group>
+      {open === 0 && (
+        <GroupPanel key="new" g={null} devices={adopted} readOnly={readOnly} onClose={() => setOpen(null)} onChanged={onChanged}
+          onCreated={() => setOpen(null)} />
+      )}
+      {group && (
+        <GroupPanel key={group.id} g={group} devices={adopted} readOnly={readOnly} onClose={() => setOpen(null)} onChanged={onChanged}
+          onCreated={() => {}} />
+      )}
+    </>
+  )
+}
+
+function GroupPanel({
+  g, devices, readOnly, onClose, onChanged, onCreated,
+}: {
+  g: APGroup | null
+  devices: Device[]
+  readOnly: string
+  onClose: () => void
+  onChanged: () => Promise<void>
+  onCreated: () => void
+}) {
+  const [name, setName] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState('')
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
-  const group = site.groups.find((g) => g.id === w.group_id)
-  const net = site.networks.find((n) => n.id === w.network_id)
+  const [membershipOverride, setMembershipOverride] = useState<number[] | null>(null)
+  const [membershipBusy, setMembershipBusy] = useState(false)
+  const [membershipError, setMembershipError] = useState('')
+  const desiredMembership = useRef<number[] | null>(null)
+  const membershipQueue = useRef<Promise<void> | null>(null)
+
+  function toggle(group: APGroup, deviceID: number) {
+    const current = desiredMembership.current ?? group.device_ids
+    const next = current.includes(deviceID)
+      ? current.filter((id) => id !== deviceID)
+      : [...current, deviceID]
+    desiredMembership.current = next
+    setMembershipOverride(next)
+    setMembershipBusy(true)
+    setMembershipError('')
+
+    const previous = membershipQueue.current ?? Promise.resolve()
+    const task = previous.catch(() => undefined).then(async () => {
+      await api.saveGroup({ id: group.id, name: group.name, device_ids: next })
+    })
+    membershipQueue.current = task
+
+    void task.then(
+      () => finishMembership(task, ''),
+      (e) => finishMembership(task, e instanceof Error ? e.message : String(e)),
+    )
+  }
+
+  async function finishMembership(task: Promise<void>, error: string) {
+    if (membershipQueue.current !== task) return
+    await onChanged()
+    if (membershipQueue.current !== task) return
+    membershipQueue.current = null
+    desiredMembership.current = null
+    setMembershipOverride(null)
+    setMembershipBusy(false)
+    if (error) setMembershipError(error)
+  }
+
+  async function create() {
+    setSaving(true)
+    setErr('')
+    try {
+      await api.saveGroup({ name: name.trim(), device_ids: [] })
+      await onChanged()
+      onCreated()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function remove(group: APGroup) {
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      await api.deleteGroup(group.id)
+      await onChanged()
+      onClose()
+    } catch (e) {
+      setDeleteError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  const footer = g
+    ? <>
+      <Button onClick={onClose}>Close</Button>
+      <Button aria-label={`Delete AP group ${g.name}`} disabled={deleting || !!readOnly} onClick={() => remove(g)}>
+        {deleting ? 'Deleting…' : 'Delete'}
+      </Button>
+      {readOnly && <span className="settings-readonly-inline">{readOnly}</span>}
+      {deleteError && <div role="alert" style={{ flexBasis: '100%' }}><Banner tone="critical">{deleteError}</Banner></div>}
+    </>
+    : <>
+      <Button kind="primary" disabled={saving || !name.trim() || !!readOnly} onClick={create}>
+        {saving ? 'Saving…' : 'Save'}
+      </Button>
+      <Button onClick={onClose}>Cancel</Button>
+      {readOnly && <span className="settings-readonly-inline">{readOnly}</span>}
+    </>
+
   return (
-    <div
-      style={{
-        padding: '10px 14px',
-        borderTop: '1px solid var(--border)',
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 13, fontWeight: 600 }}>
-            {w.ssid}
-            {!w.enabled && (
-              <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}> · disabled</span>
-            )}
+    <EditorPanel name={g ? g.name : 'New AP group'} meta={g ? 'AP group' : undefined} rowAttr="group" rowID={g?.id} onClose={onClose} footer={footer}>
+      {err && <div role="alert"><Banner tone="critical">{err}</Banner></div>}
+      {g ? (
+        <PanelSection title="Devices">
+          <div className="settings-checks">
+            {devices.length === 0 && <span className="settings-muted">No adopted devices yet.</span>}
+            {devices.map((d) => (
+              <label key={d.id} className="settings-check">
+                <input
+                  type="checkbox"
+                  checked={(membershipOverride ?? g.device_ids).includes(d.id)}
+                  disabled={!!readOnly}
+                  onChange={() => toggle(g, d.id)}
+                />
+                {d.name}
+              </label>
+            ))}
           </div>
-          <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-            {w.bands.join(' + ')} · {w.security_mode}
-            {w.has_key ? '' : w.security_mode !== 'none' && w.security_mode !== 'owe'
-              ? ' · no passphrase set'
-              : ''}
-            {' · '}
-            {group?.name ?? `group ${w.group_id}`} · {net?.name ?? `network ${w.network_id}`}
-            {w.roaming.ft && ' · 802.11r'}
-          </div>
-        </div>
-        <Button aria-label={`Edit wireless network ${w.ssid}`} disabled={deleting} onClick={onEdit}>
-          Edit
-        </Button>
-        <Button
-          aria-label={`Delete wireless network ${w.ssid}`}
-          disabled={deleting}
-          onClick={() => {
-            setDeleteError('')
-            setConfirmDelete(true)
-          }}
-        >
-          Delete
-        </Button>
-      </div>
-      {confirmDelete && (
-        <div style={{ marginTop: 10 }}>
-          <Banner tone="warning">
-            <div style={{ display: 'grid', gap: 8 }}>
-              <span>
-                Delete <strong>{w.ssid}</strong> from desired state? No router changes until
-                you Preview and Apply.
-              </span>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <Button
-                  disabled={deleting}
-                  onClick={async () => {
-                    setDeleting(true)
-                    setDeleteError('')
-                    try {
-                      await api.deleteWLAN(w.id)
-                      await onDeleted()
-                    } catch (e) {
-                      setDeleteError(e instanceof Error ? e.message : String(e))
-                    } finally {
-                      setDeleting(false)
-                    }
-                  }}
-                >
-                  {deleting ? 'Deleting…' : `Delete “${w.ssid}”`}
-                </Button>
-                <Button disabled={deleting} onClick={() => setConfirmDelete(false)}>
-                  Keep “{w.ssid}”
-                </Button>
-              </div>
-            </div>
-          </Banner>
-        </div>
+          {membershipBusy && <div className="settings-muted">Saving membership changes…</div>}
+          {membershipError && <div role="alert"><Banner tone="critical">{membershipError}</Banner></div>}
+        </PanelSection>
+      ) : (
+        <PanelSection title="New AP group">
+          <Field
+            label="New AP group name"
+            value={name}
+            autoFocus
+            placeholder="new group"
+            onChange={(e) => setName(e.target.value)}
+          />
+          <p className="settings-note">Devices are chosen once the group exists.</p>
+        </PanelSection>
       )}
-      {deleteError && <div role="alert" style={{ marginTop: 8 }}><Banner tone="critical">{deleteError}</Banner></div>}
-    </div>
+    </EditorPanel>
   )
+}
+
+// ---- Networks ----
+
+function NetworksSection({
+  site, readOnly, onChanged, openPrimaryIPv6 = false, onPrimaryIPv6Opened,
+}: {
+  site: Site
+  readOnly: string
+  onChanged: () => void
+  openPrimaryIPv6?: boolean
+  onPrimaryIPv6Opened?: () => void
+}) {
+  const mode = usePanelMode()
+  // A network, or the blank one of the new-network form.
+  const [editing, setEditing] = useState<SiteNetwork | 'new' | null>(null)
+  const [focusIPv6Editor, setFocusIPv6Editor] = useState(false)
+  const openedIPv6Intent = useRef(false)
+  const primaryNetwork = site.networks.find((network) => network.vlan <= 1) ?? site.networks[0]
+  const noop = useCallback(() => {}, [])
+
+  useEffect(() => {
+    if (!openPrimaryIPv6 || openedIPv6Intent.current || !primaryNetwork) return
+    openedIPv6Intent.current = true
+    setFocusIPv6Editor(true)
+    setEditing(primaryNetwork)
+    onPrimaryIPv6Opened?.()
+  }, [onPrimaryIPv6Opened, openPrimaryIPv6, primaryNetwork])
+  // Spelled out under the table, not only inside a tooltip. A hover on a glyph
+  // is not where the only copy of an instruction belongs.
+  const zoneProblems = site.networks
+    .map((n) => zoneWarning(n.zone, n.name, n.vlan))
+    .filter((w): w is string => w !== null)
+  const columns: Column<SiteNetwork>[] = [
+    {
+      key: 'name',
+      header: 'Name',
+      width: 160,
+      required: true,
+      render: (n) => (
+        <span data-network={n.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span
+            title={n.enabled ? 'enabled' : 'disabled'}
+            style={{
+              width: 6, height: 6, borderRadius: '50%',
+              background: n.enabled ? 'var(--good)' : 'var(--text-muted)',
+            }}
+          />
+          <strong>{n.name}</strong>
+        </span>
+      ),
+      sortBy: (n) => n.name,
+    },
+    {
+      key: 'vlan',
+      header: 'VLAN',
+      kind: 'number',
+      width: 72,
+      render: (n) => n.vlan,
+      sortBy: (n) => n.vlan,
+    },
+    {
+      key: 'subnet',
+      header: 'Subnet',
+      kind: 'ip',
+      width: 140,
+      render: (n) =>
+        n.cidr || <Unknown why="no address is set, so this network gets a VLAN and no addressing" />,
+      sortBy: (n) => n.cidr ?? '',
+    },
+    {
+      key: 'ipv6',
+      header: 'IPv6',
+      width: 130,
+      priority: 2,
+      render: ipv6Status,
+      sortBy: ipv6Status,
+    },
+    {
+      key: 'zone',
+      header: 'Firewall zone',
+      width: 120,
+      priority: 2,
+      render: (n) => n.zone,
+      sortBy: (n) => n.zone,
+    },
+  ]
+  const open = editing && editing !== 'new' ? editing : null
+  return (
+    <>
+      <Group
+        title={`Networks · ${site.networks.length}`}
+        anchor="networks-list"
+        description={<>
+          A network is the L2/L3 segment a WLAN puts clients on. For a simple
+          setup one network named <code>lan</code> on VLAN 1 is enough.
+        </>}
+        actions={
+          <Button kind="primary" disabled={!!readOnly} onClick={() => { setFocusIPv6Editor(false); setEditing('new') }}>
+            Add a network
+          </Button>
+        }
+      >
+        {/* The one grid, per UI-SPEC §5 — the same component the clients and
+            devices screens use. */}
+        <DataGrid
+          tableLabel="Networks"
+          noun="networks"
+          list={{ state: 'ipv6', facts: ['vlan', 'subnet'] }}
+          rows={site.networks}
+          rowKey={(n) => String(n.id)}
+          columns={columns}
+          onRowClick={(n) => {
+            setFocusIPv6Editor(false)
+            setEditing(n)
+          }}
+          empty="No networks yet. Add one."
+          panel={{
+            key: open ? String(open.id) : null,
+            docked: mode === 'docked',
+            onFollow: (n) => { setFocusIPv6Editor(false); setEditing(n) },
+            onClose: () => setEditing(null),
+            onOrder: noop,
+          }}
+        />
+        {zoneProblems.map((w) => (
+          <div key={w} className="settings-warning-line">
+            {w}
+          </div>
+        ))}
+      </Group>
+      {editing && (
+        <NetworkEditor
+          key={open ? open.id : 'new'}
+          n={editing === 'new' ? blankNetwork() : editing}
+          isNew={editing === 'new'}
+          zones={site.zones ?? []}
+          focusIPv6={focusIPv6Editor}
+          readOnly={readOnly}
+          onClose={() => {
+            setEditing(null)
+            setFocusIPv6Editor(false)
+          }}
+          onChanged={onChanged}
+        />
+      )}
+    </>
+  )
+}
+
+function blankNetwork(): SiteNetwork {
+  return {
+    id: 0, name: '', vlan: 1, cidr: '', zone: '', dhcp: { ...DEFAULT_DHCP }, ipv6: { ...DEFAULT_IPV6 }, enabled: true,
+  } as SiteNetwork
 }
 
 /**
@@ -1040,13 +1278,15 @@ function WLANRow({
 function WLANEditor({
   w,
   site,
+  readOnly,
   onClose,
   onSaved,
 }: {
   w: Partial<WLAN>
   site: Site
+  readOnly: string
   onClose: () => void
-  onSaved: () => void
+  onSaved: () => void | Promise<void>
 }) {
   // Seeded through the same clamp that guards the mode change.
   //
@@ -1071,6 +1311,8 @@ function WLANEditor({
   const [chosenPMF, setChosenPMF] = useState<WLAN['pmf']>(w.pmf ?? '1')
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const set = (patch: Partial<WLAN>) => setDraft((d) => ({ ...d, ...patch }))
 
   const needsKey =
@@ -1093,9 +1335,38 @@ function WLANEditor({
     }
   }
 
+  async function remove() {
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      await api.deleteWLAN(w.id!)
+      await onSaved()
+    } catch (e) {
+      setDeleteError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  const footer = <>
+    <Button kind="primary" disabled={saving || !draft.ssid || !!readOnly} onClick={save}>
+      {saving ? 'Saving…' : 'Save'}
+    </Button>
+    <Button onClick={onClose}>Cancel</Button>
+    {w.id && <DeleteConfirm name={w.ssid ?? ''} deleting={deleting} error={deleteError} disabled={!!readOnly} onDelete={remove} />}
+    {readOnly && <span className="settings-readonly-inline">{readOnly}</span>}
+  </>
+
   return (
-    <Card title={w.id ? `Edit ${w.ssid}` : 'New wireless network'}>
-      <div style={{ display: 'grid', gap: 12, maxWidth: 460 }}>
+    <EditorPanel
+      name={w.id ? (w.ssid ?? '') : 'New wireless network'}
+      meta={w.id ? 'Wireless network' : undefined}
+      rowAttr="wlan"
+      rowID={w.id}
+      onClose={onClose}
+      footer={footer}
+    >
+      <div className="settings-form">
         {err && <div role="alert"><Banner tone="critical">{err}</Banner></div>}
 
         <Field
@@ -1116,7 +1387,7 @@ function WLANEditor({
           value={draft.bands ?? []}
           onChange={(bands) => set({ bands })}
         />
-        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: -6 }}>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: -6 }}>
           A band no device in the group has is simply not rendered there — the
           preview says which options were left out and why.
         </div>
@@ -1187,7 +1458,7 @@ function WLANEditor({
                 set({ pmf: v as WLAN['pmf'] })
               }}
             />
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: -6 }}>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: -6 }}>
               Protects deauthentication and disassociation frames. Leave it on
               unless a radio cannot do it — some drivers accept the setting and
               do not implement it, and the apply preview names the ones known to.
@@ -1207,7 +1478,7 @@ function WLANEditor({
               onChange={(e) => set({ key: e.target.value })}
             />
             {w.id && !draft.key && (
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: -6 }}>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: -6 }}>
                 {w.has_key
                   ? 'The existing passphrase stays as it is.'
                   : 'This network has no passphrase yet and will not apply until it does.'}
@@ -1248,7 +1519,7 @@ function WLANEditor({
             on={!!draft.roaming?.kv}
             onChange={(v) => set({ roaming: { ...draft.roaming!, kv: v } })}
           />
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
             Every AP in the group gets the same mobility domain, derived from the
             site identifier. This is the thing that is essentially impossible to
             keep consistent by hand.
@@ -1278,7 +1549,7 @@ function WLANEditor({
             on={!!draft.isolate}
             onChange={(v) => set({ isolate: v })}
           />
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', margin: '-2px 0 4px' }}>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '-2px 0 4px' }}>
             Requests BSS isolation and verifies bridge-port isolation across radios
             on one AP. Verify client behavior after applying; different APs still
             need additional switch or bridge policy.
@@ -1296,306 +1567,12 @@ function WLANEditor({
           />
         </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Button kind="primary" disabled={saving || !draft.ssid} onClick={save}>
-            {saving ? 'Saving…' : 'Save'}
-          </Button>
-          <Button onClick={onClose}>Cancel</Button>
-        </div>
-        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
           Saving writes the site model only. Nothing reaches a device until you
           preview and apply.
         </div>
       </div>
-    </Card>
-  )
-}
-
-function Groups({
-  site,
-  devices,
-  onChanged,
-}: {
-  site: Site
-  devices: Device[]
-  onChanged: () => Promise<void>
-}) {
-  const [name, setName] = useState('')
-  const [membershipOverrides, setMembershipOverrides] = useState<Record<number, number[]>>({})
-  const [membershipBusy, setMembershipBusy] = useState<Set<number>>(new Set())
-  const [membershipErrors, setMembershipErrors] = useState<Record<number, string>>({})
-  const desiredMemberships = useRef(new Map<number, number[]>())
-  const membershipQueues = useRef(new Map<number, Promise<void>>())
-  const adopted = devices.filter(isManagedDevice)
-
-  function toggle(g: APGroup, deviceID: number) {
-    const current = desiredMemberships.current.get(g.id) ?? g.device_ids
-    const next = current.includes(deviceID)
-      ? current.filter((id) => id !== deviceID)
-      : [...current, deviceID]
-    desiredMemberships.current.set(g.id, next)
-    setMembershipOverrides((values) => ({ ...values, [g.id]: next }))
-    setMembershipBusy((values) => new Set(values).add(g.id))
-    setMembershipErrors((values) => ({ ...values, [g.id]: '' }))
-
-    const previous = membershipQueues.current.get(g.id) ?? Promise.resolve()
-    const task = previous.catch(() => undefined).then(async () => {
-      await api.saveGroup({ id: g.id, name: g.name, device_ids: next })
-    })
-    membershipQueues.current.set(g.id, task)
-
-    void task.then(
-      () => finishMembership(g.id, task, ''),
-      (e) => finishMembership(g.id, task, e instanceof Error ? e.message : String(e)),
-    )
-  }
-
-  async function finishMembership(groupID: number, task: Promise<void>, error: string) {
-    if (membershipQueues.current.get(groupID) !== task) return
-    await onChanged()
-    if (membershipQueues.current.get(groupID) !== task) return
-    membershipQueues.current.delete(groupID)
-    desiredMemberships.current.delete(groupID)
-    setMembershipOverrides((values) => {
-      const next = { ...values }
-      delete next[groupID]
-      return next
-    })
-    setMembershipBusy((values) => {
-      const next = new Set(values)
-      next.delete(groupID)
-      return next
-    })
-    if (error) setMembershipErrors((values) => ({ ...values, [groupID]: error }))
-  }
-
-  return (
-    <Card
-      title="AP groups"
-      actions={
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', maxWidth: '100%' }}>
-          <input
-            aria-label="New AP group name"
-            value={name}
-            placeholder="new group"
-            onChange={(e) => setName(e.target.value)}
-            style={{
-              maxWidth: '100%',
-              height: 26,
-              padding: '0 8px',
-              borderRadius: 4,
-              background: 'var(--surface-0)',
-              border: '1px solid var(--border-strong)',
-              color: 'var(--text-primary)',
-              fontSize: 12,
-            }}
-          />
-          <Button
-            disabled={!name.trim()}
-            onClick={async () => {
-              await api.saveGroup({ name: name.trim(), device_ids: [] })
-              setName('')
-              onChanged()
-            }}
-          >
-            Add
-          </Button>
-        </div>
-      }
-    >
-      {site.groups.length === 0 ? (
-        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-          A group is the set of APs a WLAN publishes on. Create one to get started.
-        </div>
-      ) : (
-        <div style={{ display: 'grid', gap: 12 }}>
-          {site.groups.map((g) => (
-            <div key={g.id}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  fontSize: 13,
-                  fontWeight: 600,
-                }}
-              >
-                {g.name}
-                <div style={{ flex: 1 }} />
-                <Button
-                  aria-label={`Delete AP group ${g.name}`}
-                  onClick={async () => {
-                    try {
-                      await api.deleteGroup(g.id)
-                      onChanged()
-                    } catch (e) {
-                      alert(e instanceof Error ? e.message : String(e))
-                    }
-                  }}
-                >
-                  Delete
-                </Button>
-              </div>
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 4 }}>
-                {adopted.length === 0 && (
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    No adopted devices yet.
-                  </span>
-                )}
-                {adopted.map((d) => (
-                  <label
-                    key={d.id}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      fontSize: 12,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={(membershipOverrides[g.id] ?? g.device_ids).includes(d.id)}
-                      onChange={() => toggle(g, d.id)}
-                    />
-                    {d.name}
-                  </label>
-                ))}
-              </div>
-              {membershipBusy.has(g.id) && (
-                <div style={{ marginTop: 4, fontSize: 11, color: 'var(--text-muted)' }}>
-                  Saving membership changes…
-                </div>
-              )}
-              {membershipErrors[g.id] && (
-                <div role="alert" style={{ marginTop: 6 }}>
-                  <Banner tone="critical">{membershipErrors[g.id]}</Banner>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </Card>
-  )
-}
-
-/**
- * Per-device overrides.
- *
- * The list of what can be overridden is short on purpose, and the note says
- * why: SSID, passphrase, security mode and roaming are not on it. Keeping those
- * identical across every AP is what a controller is for, and a client roaming
- * between APs that disagree about them does not fail cleanly — it fails
- * intermittently, which is far worse to debug.
- *
- * Everything set here is listed back in one place, because the danger of
- * overrides is never a single one. It is a fleet that drifts apart device by
- * device until nobody can say what is actually deployed.
- */
-function Deviations({
-  site,
-  devices,
-  onChanged,
-}: {
-  site: Site
-  devices: Device[]
-  onChanged: () => Promise<void>
-}) {
-  const [deviceID, setDeviceID] = useState<number | null>(null)
-  const [pending, setPending] = useState<Record<string, string>>({})
-  const [changeError, setChangeError] = useState('')
-  const adopted = devices.filter(isManagedDevice)
-  const target = deviceID ?? adopted[0]?.id ?? null
-
-  if (site.wlans.length === 0 || adopted.length === 0) return null
-
-  const forDevice = site.overrides.filter((o) => o.device_id === target)
-  const pendingKey = (wlanID: number, key: string) => `${target}.${wlanID}.${key}`
-  const valueOf = (wlanID: number, key: string) => {
-    const k = pendingKey(wlanID, key)
-    return Object.prototype.hasOwnProperty.call(pending, k)
-      ? pending[k]
-      : forDevice.find((o) => o.wlan_id === wlanID && o.key === key)?.value ?? ''
-  }
-
-  async function set(wlanID: number, key: string, value: string) {
-    const k = pendingKey(wlanID, key)
-    setPending((current) => ({ ...current, [k]: value }))
-    setChangeError('')
-    try {
-      await api.setOverride(target!, wlanID, key, value)
-      await onChanged()
-    } catch (error) {
-      setChangeError(error instanceof Error ? error.message : String(error))
-    } finally {
-      setPending((current) => {
-        const next = { ...current }
-        delete next[k]
-        return next
-      })
-    }
-  }
-
-  return (
-    <Card title="Per-device overrides">
-      <div style={{ display: 'grid', gap: 10 }}>
-        {changeError && <div role="alert"><Banner tone="critical">{changeError}</Banner></div>}
-        {site.overrides.length > 0 && (
-          <div style={{ fontSize: 11 }}>
-            <strong>{new Set(site.overrides.map((o) => o.device_id)).size}</strong>{' '}
-            device
-            {new Set(site.overrides.map((o) => o.device_id)).size === 1 ? '' : 's'}{' '}
-            currently deviate from the site model:
-            <ul style={{ margin: '4px 0 0', paddingLeft: 18, color: 'var(--text-secondary)' }}>
-              {site.overrides.map((o) => (
-                <li key={`${o.device_id}.${o.wlan_id}.${o.key}`}>
-                  {devices.find((d) => d.id === o.device_id)?.name ?? o.device_id}:{' '}
-                  {o.describe}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        <Choice
-          label="Device"
-          options={adopted.map((d) => ({ v: String(d.id), l: d.name }))}
-          value={[String(target ?? '')]}
-          onChange={([v]) => setDeviceID(Number(v))}
-        />
-
-        {site.wlans.map((w) => (
-          <div key={w.id} style={{ fontSize: 12 }}>
-            <div style={{ fontWeight: 600 }}>{w.ssid}</div>
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 2 }}>
-              <Toggle
-                label="Do not publish here"
-                on={valueOf(w.id, 'disabled') === '1'}
-                disabled={Object.prototype.hasOwnProperty.call(pending, pendingKey(w.id, 'disabled'))}
-                onChange={(v) => set(w.id, 'disabled', v ? '1' : '')}
-              />
-              <Toggle
-                label="Hide here"
-                on={valueOf(w.id, 'hidden') === '1'}
-                disabled={Object.prototype.hasOwnProperty.call(pending, pendingKey(w.id, 'hidden'))}
-                onChange={(v) => set(w.id, 'hidden', v ? '1' : '')}
-              />
-              <Toggle
-                label="Isolate clients here"
-                on={valueOf(w.id, 'isolate') === '1'}
-                disabled={Object.prototype.hasOwnProperty.call(pending, pendingKey(w.id, 'isolate'))}
-                onChange={(v) => set(w.id, 'isolate', v ? '1' : '')}
-              />
-            </div>
-          </div>
-        ))}
-
-        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-          {site.override_note}.
-        </div>
-      </div>
-    </Card>
+    </EditorPanel>
   )
 }
 
@@ -1675,81 +1652,6 @@ function zoneReassignmentWarning(
     (zone) => zone.name === name && zone.explicit,
   )) return null
   return `Moving this network to zone “${name}” uses the legacy policy until you define one: Internet/WAN is allowed and every other managed zone is blocked. Review Policy Engine, then Preview before Apply.`
-}
-
-// The zone a network's firewall rules live in, editable in place.
-//
-// There was no control for this at all, and store.SaveNetwork used to default
-// it to "lan" — so every network the product could create asked for a second
-// firewall zone named lan beside the device's own, and nothing in the UI could
-// change it. The default is the network's own name now; this is how the ones
-// created before that get fixed.
-function NetworkZone({
-  n, zones, onChanged,
-}: { n: SiteNetwork; zones: Site['zones']; onChanged: () => void }) {
-  const [value, setValue] = useState(n.zone)
-  const [busy, setBusy] = useState(false)
-  const trimmed = value.trim()
-  const dirty = trimmed !== n.zone && trimmed !== ''
-  const warning = zoneWarning(dirty ? trimmed : n.zone, n.name, n.vlan)
-  const policyWarning = dirty
-    ? zoneReassignmentWarning(n.zone, trimmed, n.vlan, zones)
-    : null
-
-  const save = async () => {
-    if (!dirty || busy) return
-    setBusy(true)
-    try {
-      // The API merges partial updates while holding the site-mutation gate.
-      // Sending only the intended field avoids a stale editor overwriting an
-      // unrelated DHCP/address change made in another tab.
-      await api.saveNetwork({ id: n.id, zone: trimmed })
-      onChanged()
-    } catch (e) {
-      alert(e instanceof Error ? e.message : String(e))
-      setValue(n.zone)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <>
-      <span style={{ color: 'var(--text-secondary)' }}>zone</span>
-      <input
-        aria-label={`Firewall zone for ${n.name}`}
-        value={value}
-        disabled={busy}
-        onClick={(event) => event.stopPropagation()}
-        onChange={(e) => setValue(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') void save()
-          if (e.key === 'Escape') setValue(n.zone)
-        }}
-        onBlur={() => void save()}
-        style={{
-          width: 110, fontSize: 12, padding: '2px 6px',
-          background: 'var(--surface-2)', color: 'var(--text-primary)',
-          border: `1px solid ${warning ? 'var(--warning)' : 'var(--border)'}`,
-          borderRadius: 4,
-        }}
-      />
-      {warning && (
-        <span
-          title={warning}
-          role="note"
-          style={{ color: 'var(--warning)', fontSize: 11, cursor: 'help' }}
-        >
-          ⚠ needs a different zone
-        </span>
-      )}
-      {policyWarning && (
-        <span role="note" style={{ color: 'var(--warning)', fontSize: 11 }}>
-          {policyWarning}
-        </span>
-      )}
-    </>
-  )
 }
 
 type DHCPSettings = NonNullable<SiteNetwork['dhcp']>
@@ -1900,11 +1802,13 @@ function networkCIDRProblem(cidr: string): string | null {
 // a typo in a VLAN or an address meant deleting the row and starting again —
 // and the zone, once it defaulted to "lan", could not be corrected at all.
 function NetworkEditor({
-  n, zones, focusIPv6 = false, onClose, onChanged,
+  n, isNew = false, zones, focusIPv6 = false, readOnly, onClose, onChanged,
 }: {
   n: SiteNetwork
+  isNew?: boolean
   zones: Site['zones']
   focusIPv6?: boolean
+  readOnly: string
   onClose: () => void
   onChanged: () => void
 }) {
@@ -1914,6 +1818,7 @@ function NetworkEditor({
   })
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [deleting, setDeleting] = useState(false)
   const ipv6Section = useRef<HTMLDivElement>(null)
   const managesDHCP = draft.vlan > 1
   const managesGatewayIPv6 = draft.vlan <= 1
@@ -1954,7 +1859,7 @@ function NetworkEditor({
     setErr('')
     try {
       await api.saveNetwork({
-        id: n.id, name: draft.name.trim(), vlan: draft.vlan,
+        id: n.id || undefined, name: draft.name.trim(), vlan: draft.vlan,
         cidr: draft.cidr.trim(), zone: draft.zone.trim(), dhcp: {
           enabled: draft.dhcp.enabled,
           start: draft.dhcp.start,
@@ -1971,11 +1876,52 @@ function NetworkEditor({
     }
   }
 
+  const remove = async () => {
+    setDeleting(true)
+    setErr('')
+    try {
+      await api.deleteNetwork(n.id)
+      onChanged()
+      onClose()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  const footer = <>
+    <Button
+      kind="primary"
+      disabled={
+        !dirty || busy || !draft.name.trim() || !!addressWarning || !!dhcpWarning ||
+        !!ipv6Warning || !!readOnly
+      }
+      onClick={save}
+    >
+      {busy ? 'Saving…' : 'Save'}
+    </Button>
+    <Button onClick={onClose}>Cancel</Button>
+    {!isNew && (
+      <Button aria-label={`Delete network ${n.name}`} disabled={deleting || busy || !!readOnly} onClick={remove}>
+        {deleting ? 'Deleting…' : 'Delete'}
+      </Button>
+    )}
+    {readOnly && <span className="settings-readonly-inline">{readOnly}</span>}
+  </>
+
   return (
-    <SlideOver title={n.name} onClose={onClose}>
-      <div style={{ display: 'grid', gap: 14 }}>
+    <EditorPanel
+      name={isNew ? 'New network' : n.name}
+      meta={isNew ? undefined : 'Network'}
+      rowAttr="network"
+      rowID={n.id}
+      onClose={onClose}
+      footer={footer}
+    >
+      <div className="settings-form-stack">
         {err && <div role="alert"><Banner tone="critical">{err}</Banner></div>}
-        <Card title="Network">
+        <PanelSection title="Network">
           <div style={{ display: 'grid', gap: 8 }}>
             <Field
               label="Name"
@@ -1994,10 +1940,10 @@ function NetworkEditor({
               onChange={(e) => setDraft({ ...draft, zone: e.target.value })}
             />
             {warning && (
-              <div style={{ fontSize: 11, color: 'var(--warning)' }}>{warning}</div>
+              <div style={{ fontSize: 12, color: 'var(--warning)' }}>{warning}</div>
             )}
             {policyWarning && (
-              <div role="note" style={{ fontSize: 11, color: 'var(--warning)' }}>
+              <div role="note" style={{ fontSize: 12, color: 'var(--warning)' }}>
                 {policyWarning}
               </div>
             )}
@@ -2007,9 +1953,9 @@ function NetworkEditor({
               onChange={(v) => setDraft({ ...draft, enabled: v })}
             />
           </div>
-        </Card>
+        </PanelSection>
 
-        <Card title="IPv4">
+        <PanelSection title="IPv4">
           <div style={{ display: 'grid', gap: 8 }}>
             <Field
               label="Address"
@@ -2018,19 +1964,19 @@ function NetworkEditor({
               onChange={(e) => setDraft({ ...draft, cidr: e.target.value })}
             />
             {draft.cidr.trim() !== '' && !facts && addressWarning && (
-              <div role="alert" style={{ fontSize: 11, color: 'var(--warning)' }}>
+              <div role="alert" style={{ fontSize: 12, color: 'var(--warning)' }}>
                 Saving is blocked because this is not an IPv4 network in CIDR
                 form. Write it as address/prefix, for example
                 "10.0.{draft.vlan}.1/24".
               </div>
             )}
             {draft.cidr.trim() === '' && addressWarning && (
-              <div role="alert" style={{ fontSize: 11, color: 'var(--warning)' }}>
+              <div role="alert" style={{ fontSize: 12, color: 'var(--warning)' }}>
                 {addressWarning} Saving is blocked until this is fixed.
               </div>
             )}
             {facts && (
-              <div style={{ display: 'grid', gap: 3, fontSize: 11 }}>
+              <div style={{ display: 'grid', gap: 3, fontSize: 12 }}>
                 {facts.map((f) => (
                   <div key={f.label} style={{ display: 'flex', gap: 8 }}>
                     <span style={{ color: 'var(--text-secondary)', width: 110 }}>
@@ -2045,17 +1991,17 @@ function NetworkEditor({
               </div>
             )}
             {facts && addressWarning && (
-              <div role="alert" style={{ fontSize: 11, color: 'var(--warning)' }}>
+              <div role="alert" style={{ fontSize: 12, color: 'var(--warning)' }}>
                 {addressWarning} Saving is blocked until this is fixed.
               </div>
             )}
           </div>
-        </Card>
+        </PanelSection>
 
         <div ref={ipv6Section} tabIndex={-1} aria-label="IPv6 settings">
-          <Card title="IPv6">
+          <PanelSection title="IPv6">
             <div style={{ display: 'grid', gap: 10 }}>
-            <div style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
+            <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
               {managesGatewayIPv6
                 ? 'This is the gateway management LAN. Prefix delegation and Disabled also update conventional upstream wan/wan6 IPv6 sections; custom and multi-WAN policy remains router-managed.'
                 : 'This controls IPv6 on this LAN only and reuses the gateway’s existing upstream IPv6 connection.'}
@@ -2135,7 +2081,7 @@ function NetworkEditor({
               </div>
             )}
             {ipv6Warning && (
-              <div role="alert" style={{ color: 'var(--warning)', fontSize: 11 }}>
+              <div role="alert" style={{ color: 'var(--warning)', fontSize: 12 }}>
                 {ipv6Warning} Saving is blocked until this is fixed.
               </div>
             )}
@@ -2153,11 +2099,11 @@ function NetworkEditor({
               </div>
             )}
             </div>
-          </Card>
+          </PanelSection>
         </div>
 
         {managesDHCP ? (
-          <Card title="DHCP">
+          <PanelSection title="DHCP">
             <div style={{ display: 'grid', gap: 8 }}>
               <Toggle
                 label="DHCP server"
@@ -2194,534 +2140,32 @@ function NetworkEditor({
                 })}
               />
               {legacyDHCPWarning ? (
-                <div role="alert" style={{ fontSize: 11, color: 'var(--warning)' }}>
+                <div role="alert" style={{ fontSize: 12, color: 'var(--warning)' }}>
                   {legacyDHCPWarning}
                 </div>
               ) : dhcpWarning && (
-                <div role="alert" style={{ fontSize: 11, color: 'var(--warning)' }}>
+                <div role="alert" style={{ fontSize: 12, color: 'var(--warning)' }}>
                   {dhcpWarning} Applying is blocked until this is fixed.
                 </div>
               )}
             </div>
-          </Card>
+          </PanelSection>
         ) : (
-          <Card title="DHCP">
-            <div role="note" style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+          <PanelSection title="DHCP">
+            <div role="note" style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
               VLAN 0 and 1 are the router’s existing management LAN. The controller
               leaves their addressing and DHCP server untouched so adopting an AP
               cannot take over or interrupt its management network. Configure this
               DHCP server on the router itself.
             </div>
-          </Card>
+          </PanelSection>
         )}
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Button disabled={
-            !dirty || busy || !draft.name.trim() || !!addressWarning || !!dhcpWarning ||
-            !!ipv6Warning
-          } onClick={save}>
-            {busy ? 'Saving…' : 'Save'}
-          </Button>
-          <Button onClick={onClose}>Cancel</Button>
-        </div>
       </div>
-    </SlideOver>
+    </EditorPanel>
   )
 }
 
-function Networks({
-  site, onChanged, openPrimaryIPv6 = false, onPrimaryIPv6Opened,
-}: {
-  site: Site
-  onChanged: () => void
-  openPrimaryIPv6?: boolean
-  onPrimaryIPv6Opened?: () => void
-}) {
-  const [editing, setEditing] = useState<SiteNetwork | null>(null)
-  const [focusIPv6Editor, setFocusIPv6Editor] = useState(false)
-  const [draft, setDraft] = useState({ name: '', vlan: 1, cidr: '', zone: '' })
-  const openedIPv6Intent = useRef(false)
-  const primaryNetwork = site.networks.find((network) => network.vlan <= 1) ?? site.networks[0]
-
-  useEffect(() => {
-    if (!openPrimaryIPv6 || openedIPv6Intent.current || !primaryNetwork) return
-    openedIPv6Intent.current = true
-    setFocusIPv6Editor(true)
-    setEditing(primaryNetwork)
-    onPrimaryIPv6Opened?.()
-  }, [onPrimaryIPv6Opened, openPrimaryIPv6, primaryNetwork])
-  const draftWarning = zoneWarning(draft.zone, draft.name, draft.vlan)
-  // Spelled out under the card, not only inside a tooltip. A hover on a glyph
-  // is not where the only copy of an instruction belongs.
-  const zoneProblems = site.networks
-    .map((n) => zoneWarning(n.zone, n.name, n.vlan))
-    .filter((w): w is string => w !== null)
-  return (
-    <Card title="Networks">
-      {editing && (
-        <NetworkEditor
-          n={editing}
-          zones={site.zones ?? []}
-          focusIPv6={focusIPv6Editor}
-          onClose={() => {
-            setEditing(null)
-            setFocusIPv6Editor(false)
-          }}
-          onChanged={onChanged}
-        />
-      )}
-      <div style={{ display: 'grid', gap: 10 }}>
-        {/* The one grid, per UI-SPEC §5 — the same component the clients and
-            devices screens use. This was a stack of flex rows with the fields
-            inline, so nothing lined up between rows and the columns had no
-            names: an operator had to infer that the bare number after the name
-            was a VLAN. */}
-        <DataGrid
-          rows={site.networks}
-          rowKey={(n) => String(n.id)}
-          onRowClick={(n) => {
-            setFocusIPv6Editor(false)
-            setEditing(n)
-          }}
-          empty="No networks yet. Add one below."
-          columns={[
-            {
-              key: 'name',
-              header: 'Name',
-              required: true,
-              render: (n) => (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <span
-                    title={n.enabled ? 'enabled' : 'disabled'}
-                    style={{
-                      width: 6, height: 6, borderRadius: '50%',
-                      background: n.enabled ? 'var(--good)' : 'var(--text-muted)',
-                    }}
-                  />
-                  <strong>{n.name}</strong>
-                </span>
-              ),
-              sortBy: (n) => n.name,
-            },
-            {
-              key: 'vlan',
-              header: 'VLAN',
-              numeric: true,
-              width: 80,
-              render: (n) => n.vlan,
-              sortBy: (n) => n.vlan,
-            },
-            {
-              key: 'subnet',
-              header: 'Subnet',
-              width: 150,
-              render: (n) =>
-                n.cidr || <Unknown why="no address is set, so this network gets a VLAN and no addressing" />,
-              sortBy: (n) => n.cidr ?? '',
-            },
-            {
-              key: 'ipv6',
-              header: 'IPv6',
-              width: 180,
-              render: ipv6Status,
-              sortBy: ipv6Status,
-            },
-            {
-              key: 'zone',
-              header: 'Firewall zone',
-              width: 240,
-              render: (n) => (
-                <NetworkZone n={n} zones={site.zones ?? []} onChanged={onChanged} />
-              ),
-              sortBy: (n) => n.zone,
-            },
-            {
-              key: 'actions',
-              header: '',
-              width: 90,
-              render: (n) => (
-                <Button
-                  aria-label={`Delete network ${n.name}`}
-                  onClick={async (event) => {
-                    event.stopPropagation()
-                    try {
-                      await api.deleteNetwork(n.id)
-                      onChanged()
-                    } catch (e) {
-                      alert(e instanceof Error ? e.message : String(e))
-                    }
-                  }}
-                >
-                  Delete
-                </Button>
-              ),
-            },
-          ]}
-        />
-        <div style={{ display: 'flex', gap: 6, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-          <div style={{ width: 130 }}>
-            <Field
-              label="Name"
-              value={draft.name}
-              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-            />
-          </div>
-          <div style={{ width: 90 }}>
-            <Field
-              label="VLAN"
-              type="number"
-              value={draft.vlan}
-              onChange={(e) => setDraft({ ...draft, vlan: Number(e.target.value) })}
-            />
-          </div>
-          <div style={{ width: 160 }}>
-            <Field
-              label="Address"
-              placeholder="192.168.1.1/24"
-              value={draft.cidr}
-              onChange={(e) => setDraft({ ...draft, cidr: e.target.value })}
-            />
-          </div>
-          <div style={{ width: 130 }}>
-            <Field
-              label="Firewall zone"
-              placeholder="same as the name"
-              value={draft.zone}
-              onChange={(e) => setDraft({ ...draft, zone: e.target.value })}
-            />
-          </div>
-          <Button
-            disabled={!draft.name.trim()}
-            onClick={async () => {
-              await api.saveNetwork({
-                ...draft, name: draft.name.trim(),
-                zone: draft.zone.trim(), dhcp: { ...DEFAULT_DHCP },
-                ipv6: { ...DEFAULT_IPV6 }, enabled: true,
-              })
-              setDraft({ name: '', vlan: 1, cidr: '', zone: '' })
-              onChanged()
-            }}
-          >
-            Add
-          </Button>
-        </div>
-        {draftWarning && (
-          <div style={{ fontSize: 11, color: 'var(--warning)' }}>{draftWarning}</div>
-        )}
-        {zoneProblems.map((w) => (
-          <div key={w} style={{ fontSize: 11, color: 'var(--warning)' }}>
-            {w}
-          </div>
-        ))}
-        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-          A network is the L2/L3 segment a WLAN puts clients on. For a simple
-          setup one network named <code>lan</code> on VLAN 1 is enough.
-        </div>
-      </div>
-    </Card>
-  )
-}
-
-/** The per-device diff an operator reads before applying anything. */
-function Preview({ p }: { p: PreviewResult }) {
-  if (p.site_errors && p.site_errors.length > 0) {
-    return (
-      <div role="alert" style={{ marginTop: 12 }}>
-        <Banner tone="critical">
-          No device was checked, because the configuration itself is not valid:
-          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-            {p.site_errors.map((e) => (
-              <li key={e}>{e}</li>
-            ))}
-          </ul>
-        </Banner>
-      </div>
-    )
-  }
-  const total = p.devices.reduce((n, d) => n + d.changes.length, 0)
-  return (
-    <div style={{ marginTop: 12, display: 'grid', gap: 10 }}>
-      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-        {p.devices.length} device{p.devices.length === 1 ? '' : 's'} checked ·{' '}
-        {total} change{total === 1 ? '' : 's'} pending
-        {p.devices.length === 0
-          ? ' — no adopted devices to compare or apply'
-          : total === 0 && ' — every device already matches the site model'}
-      </div>
-      {p.devices.map((d) => (
-        <div
-          key={d.device_id}
-          style={{ display: 'grid', gap: 6 }}
-        >
-          <Notice
-            tone={d.error || d.blocked || d.driver_defects?.some((f) => f.wlan && f.severity === 'radio-death')
-              ? 'critical'
-              : d.cautions?.length || d.touches_traversal || d.drift?.length
-                ? 'warning'
-                : 'accent'}
-            component={`Apply preview · ${d.name}`}
-            summary={(
-              <div>
-                <div>
-                  {d.name}{' '}
-                  <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>
-                    · {previewFunctionNames(d.functions, d.role)}
-                  </span>
-                </div>
-                <div style={{ color: 'var(--text-secondary)', fontSize: 11, fontWeight: 400 }}>
-                  {previewBucketSummary(d)}
-                </div>
-              </div>
-            )}
-            closedLabel={`Show technical details for ${d.name}`}
-            openLabel={`Hide technical details for ${d.name}`}
-            details={<PreviewDeviceDetails d={d} />}
-          />
-
-          {d.error && <div role="alert"><Banner tone="critical">{d.error}</Banner></div>}
-
-          {d.blocked && (
-            <Banner tone="critical">
-              Nothing will be applied to this device: something a person owns is
-              in the way.
-              <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-                {d.conflicts?.map((c) => (
-                  <li key={c}>{c}</li>
-                ))}
-              </ul>
-            </Banner>
-          )}
-
-          {d.driver_defects?.filter((f) => f.wlan).map((f) => (
-            <div role="alert" key={`${f.defect_id}.${f.wlan}`}>
-              <Banner tone={f.severity === 'radio-death' ? 'critical' : 'warning'}>
-                {driverDefectConsequence(d.name, f)}
-              </Banner>
-            </div>
-          ))}
-
-          {/* Three lists, because they were one and the heading was true of
-              about a fifth of it. A layer-2 loop warning and a section kept in
-              place because we could not see the device were both being shown
-              as "not an error — the hardware cannot take it", the first in
-              muted grey and the second saying the reverse of what happened. */}
-          {d.cautions && d.cautions.length > 0 && (
-            <Banner tone="warning">
-              These will be applied, and are worth a look first:
-              <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-                {d.cautions.map((o) => (
-                  <li key={o}>{o}</li>
-                ))}
-              </ul>
-            </Banner>
-          )}
-
-          {d.touches_traversal && (
-            <div style={{ fontSize: 11, color: 'var(--warning)', marginTop: 4 }}>
-              Edits this device's network or firewall configuration.
-            </div>
-          )}
-
-          {d.drift && d.drift.length > 0 && (
-            <div style={{ marginTop: 6 }}>
-              <Banner tone="warning">
-                Someone edited config we own on this device. Applying will put it
-                back to the site model.
-                <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-                  {d.drift.map((x) => (
-                    <li key={x}>{x}</li>
-                  ))}
-                </ul>
-              </Banner>
-            </div>
-          )}
-        </div>
-      ))}
-    </div>
-  )
-}
-
-type PreviewDevice = PreviewResult['devices'][number]
-type PreviewDriverDefect = NonNullable<PreviewDevice['driver_defects']>[number]
-
-function driverDefectConsequence(device: string, defect: PreviewDriverDefect): string {
-  const subject = `${defect.wlan}: ${defect.summary}`
-  if (defect.severity === 'radio-death') {
-    return `${subject} — Critical: This plan can take ${device}'s radio down until someone physically power-cycles the device. Rollback cannot cover a radio that stops answering.`
-  }
-  if (defect.severity === 'silently-ignored') {
-    return `${subject} — Silently ignored: Apply will write this setting, but the driver is known not to honour it.`
-  }
-  return `${subject} — Degraded behavior: Apply will write this setting, but the driver is known to degrade the requested behavior.`
-}
-
-function previewBucketSummary(d: PreviewDevice): string {
-  const buckets = [
-    ...(d.error ? ['planning error'] : []),
-    ...(d.blocked ? ['blocked'] : []),
-    `${d.changes.length} planned change${d.changes.length === 1 ? '' : 's'}`,
-    ...(d.cautions?.length
-      ? [`${d.cautions.length} caution${d.cautions.length === 1 ? '' : 's'}`]
-      : []),
-    ...(d.driver_defects?.length
-      ? [`${d.driver_defects.length} driver notice${d.driver_defects.length === 1 ? '' : 's'}`]
-      : []),
-    ...(d.omitted?.length
-      ? [`${d.omitted.length} omission${d.omitted.length === 1 ? '' : 's'}`]
-      : []),
-    ...(d.undetermined?.length
-      ? [`${d.undetermined.length} undetermined item${d.undetermined.length === 1 ? '' : 's'}`]
-      : []),
-    ...(d.capability_cause?.changes.length
-      ? [`${d.capability_cause.changes.length} capability change${d.capability_cause.changes.length === 1 ? '' : 's'}`]
-      : []),
-    ...(d.deviations?.length
-      ? [`${d.deviations.length} intentional deviation${d.deviations.length === 1 ? '' : 's'}`]
-      : []),
-    ...(d.drift?.length
-      ? [`${d.drift.length} drift item${d.drift.length === 1 ? '' : 's'}`]
-      : []),
-    ...(d.touches_traversal ? ['management path affected'] : []),
-  ]
-  return buckets.join(' · ')
-}
-
-function PreviewDeviceDetails({ d }: { d: PreviewDevice }) {
-  return (
-    <div style={{ display: 'grid', gap: 8, fontSize: 11 }}>
-      {d.changes.length === 0 ? (
-        <div>No configuration changes were planned for this device.</div>
-      ) : (
-        <div>
-          <strong>Exact configuration changes</strong>
-          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-            {d.changes.map((c, i) => (
-              <li key={`${i}-${c.config}.${c.section}`}>
-                <span
-                  style={{
-                    color:
-                      c.action === 'remove' && !c.option
-                        ? 'var(--critical)'
-                        : c.action === 'create'
-                          ? 'var(--good)'
-                          : 'var(--text-primary)',
-                  }}
-                >
-                  {c.action === 'remove' && c.option ? 'clear' : c.action}
-                </span>{' '}
-                <code>
-                  {c.config}.{c.section}
-                  {c.option ? `.${c.option}` : ''}
-                </code>
-                {c.options && c.options.length > 0 && (
-                  <span style={{ color: 'var(--text-muted)' }}>
-                    {' '}— {c.options.length} option{c.options.length === 1 ? '' : 's'}
-                    {c.touches_key && ', including the passphrase'}
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {d.driver_defects && d.driver_defects.length > 0 && (
-        <div>
-          <strong>Driver evidence</strong>
-          {d.driver_defects.map((f) => (
-            <div
-              key={`${f.defect_id}.${f.wlan ?? ''}`}
-              style={{ borderLeft: '2px solid var(--warning)', paddingLeft: 8, marginTop: 6 }}
-            >
-              <div style={{ color: 'var(--warning)' }}>
-                {f.wlan ? `${f.wlan}: technical evidence` : `This hardware: ${f.summary}`}
-                <span
-                  style={{ color: 'var(--text-muted)', marginLeft: 6 }}
-                  title={
-                    f.confidence === 'documented'
-                      ? "From the device's own OpenWrt page, its driver documentation, or a maintainer"
-                      : f.confidence === 'measured'
-                        ? 'Reproduced on hardware by this project'
-                        : f.confidence === 'reported'
-                          ? 'A filed, accepted bug report'
-                          : 'Repeated in forums with no primary source found — treat as a lead, not a fact'
-                  }
-                >
-                  [{f.confidence}]
-                </span>
-              </div>
-              <div style={{ color: 'var(--text-muted)' }}>{f.detail}</div>
-              {f.mitigation && (
-                <div style={{ color: 'var(--text-muted)' }}>
-                  What to do instead: {f.mitigation}
-                </div>
-              )}
-              {f.source && <div style={{ color: 'var(--text-muted)' }}>Source: {f.source}</div>}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {d.omitted && d.omitted.length > 0 && (
-        <div>
-          <strong>Not rendered on this device</strong>
-          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-            {d.omitted.map((item) => <li key={item}>{item}</li>)}
-          </ul>
-        </div>
-      )}
-
-      {d.undetermined && d.undetermined.length > 0 && (
-        <div>
-          <strong>Could not be determined, so nothing here was changed or removed</strong>
-          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-            {d.undetermined.map((item) => <li key={item}>{item}</li>)}
-          </ul>
-        </div>
-      )}
-
-      {d.capability_cause && (
-        <div>
-          <strong>
-            This device&apos;s capabilities changed {ago(d.capability_cause.at)},
-            which may explain what is missing
-          </strong>
-          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-            {d.capability_cause.changes.map((item) => <li key={item}>{item}</li>)}
-          </ul>
-        </div>
-      )}
-
-      {d.deviations && d.deviations.length > 0 && (
-        <div>
-          <strong>This device intentionally deviates from the site model</strong>
-          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-            {d.deviations.map((item) => <li key={item}>{item}</li>)}
-          </ul>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function previewFunctionNames(functions: DeviceFunction[] | undefined, role: string): string {
-  const selected = functions !== undefined
-    ? functions
-    : role === 'gateway'
-      ? ['gateway', 'ap', 'switch'] as DeviceFunction[]
-      : role === 'ap'
-        ? ['ap', 'switch'] as DeviceFunction[]
-        : role === 'switch'
-          ? ['switch'] as DeviceFunction[]
-          : []
-  if (selected.length === 0) return 'None — invalid record'
-  const labels: Record<DeviceFunction, string> = {
-    gateway: 'Gateway',
-    ap: 'AP',
-    switch: 'Switch',
-  }
-  return selected.map((item) => labels[item]).join(' · ')
-}
 
 // ---- small controls ----
 
@@ -2783,105 +2227,6 @@ function Choice({
   )
 }
 
-/** One mesh in the list. */
-function MeshRow({
-  m,
-  site,
-  onEdit,
-  onDeleted,
-}: {
-  m: Mesh
-  site: Site
-  onEdit: () => void
-  onDeleted: () => Promise<void>
-}) {
-  const [confirmDelete, setConfirmDelete] = useState(false)
-  const [deleting, setDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState('')
-  const group = site.groups.find((g) => g.id === m.group_id)
-  const net = site.networks.find((n) => n.id === m.network_id)
-
-  return (
-    <div
-      style={{
-        padding: '10px 14px',
-        borderTop: '1px solid var(--border)',
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 13, fontWeight: 600 }}>
-            {m.mesh_id}
-            {!m.enabled && (
-              <span style={{ color: 'var(--text-muted)', fontWeight: 400, fontSize: 11 }}>
-                {' '}· disabled
-              </span>
-            )}
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-            {m.band} · {group?.name ?? 'no group'} · {net?.name ?? 'no network'} ·{' '}
-            {m.has_key ? (
-              'encrypted (SAE)'
-            ) : (
-              <span style={{ color: 'var(--warning)' }}>
-                open — anyone in range can join
-              </span>
-            )}
-          </div>
-        </div>
-        <Button aria-label={`Edit mesh ${m.mesh_id}`} disabled={deleting} onClick={onEdit}>
-          Edit
-        </Button>
-        <Button
-          aria-label={`Delete mesh ${m.mesh_id}`}
-          disabled={deleting}
-          onClick={() => {
-            setDeleteError('')
-            setConfirmDelete(true)
-          }}
-        >
-          Delete
-        </Button>
-      </div>
-      {confirmDelete && (
-        <div style={{ marginTop: 10 }}>
-          <Banner tone="warning">
-            <div style={{ display: 'grid', gap: 8 }}>
-              <span>
-                Delete <strong>{m.mesh_id}</strong> from desired state? No router changes
-                until you Preview and Apply.
-              </span>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <Button
-                  disabled={deleting}
-                  onClick={async () => {
-                    setDeleting(true)
-                    setDeleteError('')
-                    try {
-                      await api.deleteMesh(m.id)
-                      await onDeleted()
-                    } catch (e) {
-                      setDeleteError(e instanceof Error ? e.message : String(e))
-                    } finally {
-                      setDeleting(false)
-                    }
-                  }}
-                >
-                  {deleting ? 'Deleting…' : `Delete “${m.mesh_id}”`}
-                </Button>
-                <Button disabled={deleting} onClick={() => setConfirmDelete(false)}>
-                  Keep “{m.mesh_id}”
-                </Button>
-              </div>
-            </div>
-          </Banner>
-        </div>
-      )}
-      {deleteError && <div role="alert" style={{ marginTop: 8 }}><Banner tone="critical">{deleteError}</Banner></div>}
-    </div>
-  )
-}
-
 /**
  * The mesh editor.
  *
@@ -2894,17 +2239,21 @@ function MeshRow({
 function MeshEditor({
   m,
   site,
+  readOnly,
   onClose,
   onSaved,
 }: {
   m: Partial<Mesh>
   site: Site
+  readOnly: string
   onClose: () => void
-  onSaved: () => void
+  onSaved: () => void | Promise<void>
 }) {
   const [draft, setDraft] = useState<Partial<Mesh>>({ ...m, key: '', clear_key: false })
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const set = (patch: Partial<Mesh>) => setDraft((d) => ({ ...d, ...patch }))
 
   // An existing mesh keeps its stored key unless one is typed. A NEW one with
@@ -2924,9 +2273,38 @@ function MeshEditor({
     }
   }
 
+  async function remove() {
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      await api.deleteMesh(m.id!)
+      await onSaved()
+    } catch (e) {
+      setDeleteError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  const footer = <>
+    <Button kind="primary" onClick={save} disabled={saving || !(draft.mesh_id ?? '').trim() || !!readOnly}>
+      {saving ? 'Saving…' : 'Save'}
+    </Button>
+    <Button onClick={onClose}>Cancel</Button>
+    {m.id && <DeleteConfirm name={m.mesh_id ?? ''} deleting={deleting} error={deleteError} disabled={!!readOnly} onDelete={remove} />}
+    {readOnly && <span className="settings-readonly-inline">{readOnly}</span>}
+  </>
+
   return (
-    <Card title={m.id ? `Edit ${m.mesh_id}` : 'New mesh backhaul'}>
-      <div style={{ display: 'grid', gap: 12, maxWidth: 460 }}>
+    <EditorPanel
+      name={m.id ? (m.mesh_id ?? '') : 'New mesh backhaul'}
+      meta={m.id ? 'Mesh backhaul' : undefined}
+      rowAttr="mesh"
+      rowID={m.id}
+      onClose={onClose}
+      footer={footer}
+    >
+      <div className="settings-form">
         {err && <div role="alert"><Banner tone="critical">{err}</Banner></div>}
 
         <Field
@@ -2935,7 +2313,7 @@ function MeshEditor({
           placeholder="e.g. backhaul"
           onChange={(e) => set({ mesh_id: e.target.value })}
         />
-        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: -8 }}>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: -8 }}>
           Not an SSID — it is not broadcast for clients. Nodes match on it to
           peer, so every device in the mesh must use the same one.
         </div>
@@ -2950,7 +2328,7 @@ function MeshEditor({
           value={[draft.band ?? '5g']}
           onChange={([b]) => set({ band: b as Mesh['band'] })}
         />
-        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: -8 }}>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: -8 }}>
           One band, not several. Nodes peer only with nodes on the same band, so
           the same mesh on two bands would be two separate backhauls that cannot
           see each other.
@@ -2997,22 +2375,16 @@ function MeshEditor({
           onChange={(v) => set({ enabled: v })}
         />
 
-        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
           Devices carrying this mesh keep serving clients and their wired ports.
           A mesh point is an extra interface, not a different kind of device.
         </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Button kind="primary" onClick={save} disabled={saving || !(draft.mesh_id ?? '').trim()}>
-            {saving ? 'Saving…' : 'Save'}
-          </Button>
-          <Button onClick={onClose}>Cancel</Button>
-        </div>
-        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
           Saving changes nothing on any device. Preview and apply is what writes.
         </div>
       </div>
-    </Card>
+    </EditorPanel>
   )
 }
 
@@ -3031,7 +2403,7 @@ function MeshEditor({
  * (which WLANs asked for 802.11k) or the devices themselves (where their radios
  * currently are).
  */
-function Neighbours({ site }: { site: Site }) {
+function Neighbours({ site, readOnly = '' }: { site: Site; readOnly?: string }) {
   const [res, setRes] = useState<NeighbourResult | null>(null)
   // What the AUTOMATIC cycle last did. The card used to show nothing until
   // somebody pressed the button, on a feature whose own description says it
@@ -3078,28 +2450,22 @@ function Neighbours({ site }: { site: Site }) {
   }
 
   return (
-    <Card
+    <Group
       title="Neighbour reports (802.11k)"
+      anchor="neighbours"
+      description={<>
+        Refreshes automatically every 15 minutes and after Apply.{' '}
+        <Why label="Why? About neighbour reports" title="802.11k neighbour reports">
+          Each access point is told the BSSIDs and channels of the others carrying the same SSID, so a roaming client scans those channels instead of all of them. No AP can learn this by itself. An AP that restarts comes back with an empty list, so it is re-checked rather than assumed.
+        </Why>
+      </>}
       actions={
-        <Button onClick={run} disabled={busy || asked.length === 0}>
+        <Button onClick={run} disabled={busy || asked.length === 0 || !!readOnly}>
           {busy ? 'Distributing…' : 'Distribute now'}
         </Button>
       }
     >
       {err && <div role="alert"><Banner tone="critical">{err}</Banner></div>}
-
-      <div className="settings-compact-notice">
-        <Notice
-          tone="accent"
-          popoverDetails
-          compact
-          component="802.11k neighbour reports"
-          summary="Refreshes automatically every 15 minutes and after Apply."
-          closedLabel="More information about neighbour reports"
-          openLabel="Hide neighbour report information"
-          details="Each access point is told the BSSIDs and channels of the others carrying the same SSID, so a roaming client scans those channels instead of all of them. No AP can learn this by itself. An AP that restarts comes back with an empty list, so it is re-checked rather than assumed."
-        />
-      </div>
 
       {asked.length === 0 ? (
         <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
@@ -3108,12 +2474,12 @@ function Neighbours({ site }: { site: Site }) {
           above to use this.
         </div>
       ) : (
-        <Prop label="Networks">{asked.join(', ')}</Prop>
+        <Row label="Networks">{asked.join(', ')}</Row>
       )}
 
       {/* The state on arrival, before anyone presses anything. */}
       {!res && last && asked.length > 0 && (
-        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 8 }}>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 8 }}>
           {!last.ran
             ? 'No cycle has run since the controller started. The first lands within 15 minutes.'
             : last.error
@@ -3125,8 +2491,8 @@ function Neighbours({ site }: { site: Site }) {
                   // on the network, answering, and refusing one ubus call —
                   // where the actual remedy is to re-adopt so its ACL is
                   // rewritten.
-                  `Last automatic run ${ago(last.at ?? 0)}, but ${last.devices_failed} device${last.devices_failed === 1 ? '' : 's'} reported an error.`
-                : `Last automatic run ${ago(last.at ?? 0)}, with no errors.`}
+                  <><Age seconds={last.at} prefix="Last automatic run " />, but {last.devices_failed} device{last.devices_failed === 1 ? '' : 's'} reported an error.</>
+                : <><Age seconds={last.at} prefix="Last automatic run " />, with no errors.</>}
         </div>
       )}
 
@@ -3158,14 +2524,14 @@ function Neighbours({ site }: { site: Site }) {
             )}
           </div>
           {res.note && (
-            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{res.note}</div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{res.note}</div>
           )}
           {res.devices.map((d) => (
             <NeighbourDeviceRow key={d.device_id} d={d} />
           ))}
         </div>
       )}
-    </Card>
+    </Group>
   )
 }
 
@@ -3218,6 +2584,552 @@ function NeighbourDeviceRow({ d }: { d: NeighbourDevice }) {
   )
 }
 
+const roamingLetters = [
+  { key: 'r', name: '802.11r' },
+  { key: 'k', name: '802.11k' },
+  { key: 'v', name: '802.11v' },
+] as const
+
+/** One letter's word. An "on" or "off" that not every radio showed carries its count, the rest being unknown:
+ *  "on 1/4" in a table cell, "on at 1 of 4 radios" where there is room and in what a screen reader hears. */
+function roamingWord(f: RoamingFlag, n?: number, of?: number, compact = false) {
+  if (n == null || of == null || of <= 1 || n >= of || (f !== 'on' && f !== 'off')) return f
+  return compact ? `${f} ${n}/${of}` : `${f} at ${n} of ${of} radios`
+}
+
+/** r, k and v in one cell. "unknown" is muted and "mixed" carries the warning
+ *  colour; the words always print, so colour is never the only cue. A screen
+ *  reader hears the full names from hidden text, since a label on a plain span
+ *  is not announced; the grid's clipping check and tooltip skip that text. */
+function RoamingFlagsCell({ flags, tally, compact }: { flags: RoamingFlags; tally?: RoamingTally; compact?: boolean }) {
+  return (
+    <span className="roam-flags">
+      <span className="roam-sr dg-sr-only">
+        {roamingLetters.map((l) => `${l.name} ${roamingWord(flags[l.key], tally?.[l.key], tally?.of)}`).join(', ')}
+      </span>
+      {roamingLetters.map((l) => (
+        <span key={l.key} className="roam-flag" data-flag={flags[l.key]} aria-hidden>
+          <span className="roam-flag-letter">{l.key}</span> {roamingWord(flags[l.key], tally?.[l.key], tally?.of, compact)}
+        </span>
+      ))}
+    </span>
+  )
+}
+
+/** A list row (below 720 px, or a Settings column too narrow for the table) has no headers, so the three evidence
+ *  groups are one labelled block, labels aligned, each group wrapping only between whole r/k/v pairs. */
+const roamingListFact: ListCell<RoamingSSID> = {
+  header: 'Desired, read back and runtime',
+  wide: true,
+  render: (s) => (
+    <span className="roam-list">
+      <span className="roam-list-label">Desired</span><RoamingFlagsCell flags={s.desired} tally={s.desired_tally} />
+      <span className="roam-list-label">Read back</span><RoamingFlagsCell flags={s.read_back} tally={s.read_back_tally} />
+      <span className="roam-list-label">Runtime</span><RoamingFlagsCell flags={s.runtime} tally={s.runtime_tally} />
+    </span>
+  ),
+}
+
+/** What a roaming row prints, in table and list alike, for the grid's height cache: a refresh that changes none of
+ *  it (a newer runtime time in the panel detail, say) keeps the row's measured height. */
+const roamingRowDrawn = (s: RoamingSSID) => JSON.stringify([
+  s.ssid, s.desired, s.desired_tally, s.read_back, s.read_back_tally, s.runtime, s.runtime_tally, s.drift, s.drift_count,
+  s.aps.length, s.aps.filter((a) => a.drift === 'unknown').length, s.not_compared?.length ?? 0,
+])
+
+function RoamingDriftCell({ s, compact }: { s: RoamingSSID; compact?: boolean }) {
+  const of = s.aps.length
+  const unverified = s.aps.filter((a) => a.drift === 'unknown').length
+  const skipped = s.not_compared?.length ?? 0
+  if (s.drift === 'yes') {
+    const base = of <= 1 ? 'Drift' : compact ? `Drift ${s.drift_count} of ${of}` : `Drift on ${s.drift_count} of ${of} radios`
+    // Known drift must not hide radios or access points that could not be compared.
+    const gaps = [
+      unverified > 0 ? `${unverified} not compared` : '',
+      skipped > 0 ? `${skipped} access point${skipped === 1 ? '' : 's'} left out` : '',
+    ].filter(Boolean)
+    const word = !compact && gaps.length > 0 ? `${base} · ${gaps.join(' · ')}` : base
+    return <Status value="drift" tone="warning" word={word} />
+  }
+  if (s.drift === 'no') return <Status value="match" tone="neutral" word="Matches" />
+  // Some radios compared and matched, others could not be: say so rather than "not compared" for the whole SSID.
+  const partly = s.aps.some((a) => a.drift === 'no')
+  return <Status value="unknown" word={partly ? (compact ? 'Incomplete' : 'Comparison incomplete') : 'Not compared'} />
+}
+
+/**
+ * 802.11r/k/v per SSID: what the site settings ask for, what each access
+ * point's configuration holds, and what the running access point showed.
+ *
+ * Three columns and never one, for the same reason the backhaul card is apart
+ * from the mesh editor: a read-back is configuration, not what a radio is
+ * advertising, and a runtime "unknown" is not "off". Drift compares the first
+ * two only. The screen switches on the controller's words and never decides
+ * for itself what a counter means.
+ */
+function RoamingStatus({ site, open, onOpen }: { site: Site; open: number | null; onOpen: (id: number | null) => void }) {
+  const mode = usePanelMode()
+  const [res, setRes] = useState<RoamingStatusResult | null>(null)
+  const [loadedAt, setLoadedAt] = useState<number>()
+  const [err, setErr] = useState('')
+  const live = useRef(true)
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api.roamingStatus()
+      if (!live.current) return
+      setRes(r)
+      setLoadedAt(Math.floor(Date.now() / 1000))
+      setErr('')
+    } catch (e) {
+      // The last good result stays on screen, with its time, beside the failure.
+      if (live.current) setErr(e instanceof Error ? e.message : String(e))
+    }
+  }, [])
+
+  useEffect(() => {
+    live.current = true
+    void load()
+    // Reads no device, so refreshing costs nobody's request budget.
+    const t = setInterval(() => void load(), 30_000)
+    return () => {
+      live.current = false
+      clearInterval(t)
+    }
+  }, [site, load])
+
+  const columns: Column<RoamingSSID>[] = [
+    {
+      key: 'ssid', header: 'SSID', width: 100, minWidth: 100, required: true,
+      render: (s) => <span data-roam-ssid={s.wlan_id}><strong>{s.ssid}</strong></span>,
+      sortBy: (s) => s.ssid,
+    },
+    { key: 'desired', header: 'Desired', width: 124, render: (s) => <RoamingFlagsCell flags={s.desired} tally={s.desired_tally} compact /> },
+    { key: 'read_back', header: 'Read back', width: 160, render: (s) => <RoamingFlagsCell flags={s.read_back} tally={s.read_back_tally} compact /> },
+    {
+      // Wide enough for "r unknown k on 1/4 v unknown" on one line. The five columns total 716 px, inside the 719 px
+      // Settings group body (the subject column takes any spare width); narrower, including beside a docked panel,
+      // the grid draws list rows, which keep all three evidence groups.
+      key: 'runtime', header: 'Runtime', width: 220,
+      render: (s) => <RoamingFlagsCell flags={s.runtime} tally={s.runtime_tally} compact />,
+    },
+    {
+      key: 'drift', header: 'Drift', width: 112, render: (s) => <RoamingDriftCell s={s} compact />,
+      sortBy: (s) => (s.drift === 'yes' ? 0 : s.drift === 'unknown' ? 1 : 2),
+    },
+  ]
+
+  const selected = res?.ssids.find((s) => s.wlan_id === open) ?? null
+  // A link to an SSID the report no longer lists (deleted, or no access point carries it) opens nothing: it is
+  // dropped and a note beside the list says why. If the keyboard focus went with it, in the open panel or on the
+  // SSID's own row (docked, the panel follows the row cursor while the focus stays in the table), the note takes the
+  // focus. That is read while rendering the commit that removes them, before the panel's own cleanup hands the focus
+  // back to a row (which may be another SSID's).
+  // Counts the SSIDs dropped since one was last opened: 0 hides the note, and each new drop focuses it again.
+  const [goneNote, setGoneNote] = useState(0)
+  const goneRef = useRef<HTMLParagraphElement>(null)
+  const panelShown = useRef(false)
+  const focusGone = useRef(false)
+  const vanished = res != null && open != null && selected == null
+  if (vanished && !focusGone.current) {
+    const active = document.activeElement
+    focusGone.current = (panelShown.current && !!active?.closest('.property-panel')) ||
+      !!active?.closest('tr')?.querySelector(`[data-roam-ssid="${open}"]`)
+  }
+  useEffect(() => {
+    if (vanished) {
+      setGoneNote((n) => n + 1)
+      onOpen(null)
+    } else if (open != null) {
+      setGoneNote(0)
+    }
+    panelShown.current = selected != null
+  }, [vanished, open, onOpen, selected])
+  useEffect(() => {
+    if (goneNote > 0 && focusGone.current) {
+      focusGone.current = false
+      goneRef.current?.focus()
+    }
+  }, [goneNote])
+
+  return (
+    <Group
+      title="Roaming status"
+      anchor="roaming-status"
+      description="Desired is what the site settings ask for. Read back is the last configuration read from the access point. Runtime is what the running access point was observed doing; unknown means there was not enough evidence, not that it is off. Drift compares desired with read back."
+    >
+      {goneNote > 0 && (
+        <p ref={goneRef} className="settings-note" role="status" tabIndex={-1}>
+          This SSID is no longer in the roaming report: the site has no such SSID now, or no access point carries it.
+        </p>
+      )}
+      {res && res.ssids.length === 0 && !err ? (
+        <p className="settings-note">{res.note}</p>
+      ) : (
+        <DataGrid
+          tableLabel="Roaming status"
+          noun="SSIDs"
+          rows={res?.ssids ?? []}
+          rowKey={(s) => String(s.wlan_id)}
+          columns={columns}
+          note="Counts are of the radios listed for each SSID: one SSID on both bands of two access points is four. An access point that could not be compared is named in the SSID's panel and not counted."
+          list={{ state: 'drift', facts: [roamingListFact] }}
+          listWhenCramped
+          rowsWrap={roamingRowDrawn}
+          status={{ loading: !res && !err, error: err || undefined, onRetry: () => void load(), loadedAt, staleAfter: 60 }}
+          empty={res?.note}
+          onRowClick={(s) => onOpen(s.wlan_id)}
+          panel={{
+            key: open != null ? String(open) : null,
+            docked: mode === 'docked',
+            onFollow: (s) => onOpen(s.wlan_id),
+            onClose: () => onOpen(null),
+            onOrder: () => {},
+          }}
+        />
+      )}
+      {res && res.skipped.length > 0 && (
+        <ul className="settings-note roam-skipped">
+          {res.skipped.map((s) => <li key={s.device_id}>{s.device_name} is not included: {s.reason}</li>)}
+        </ul>
+      )}
+      {selected && <RoamingPanel s={selected} onClose={() => onOpen(null)} />}
+    </Group>
+  )
+}
+
+function RoamingPanel({ s, onClose }: { s: RoamingSSID; onClose: () => void }) {
+  return (
+    <EditorPanel
+      name={s.ssid}
+      meta={<RoamingDriftCell s={s} />}
+      rowAttr="roam-ssid"
+      rowID={s.wlan_id}
+      onClose={onClose}
+    >
+      {(s.desired_note || (s.not_compared?.length ?? 0) > 0) && (
+        <PanelSection>
+          {s.desired_note && <p className="settings-note">{s.desired_note}</p>}
+          {s.not_compared && s.not_compared.length > 0 && (
+            <ul className="settings-note roam-skipped">
+              {s.not_compared.map((n) => <li key={n.device_id}>Not compared on {n.device_name}: {n.reason}.</li>)}
+            </ul>
+          )}
+        </PanelSection>
+      )}
+      {s.aps.map((a) => (
+        <PanelSection
+          key={`${a.device_id}:${a.section}`}
+          className="roam-panel-section"
+          title={`${a.device_name} · ${a.band ? bandLabel(a.band) : a.radio}${!a.pending_removal ? '' : a.drift === 'yes' ? ' · pending removal' : ' · removal not confirmed'}`}
+        >
+          <PropList>
+            <PropRow label="Desired">
+              {a.pending_removal ? 'Not wanted on this radio' : <RoamingFlagsCell flags={a.desired} />}
+            </PropRow>
+            <PropRow label="Read back">
+              <RoamingFlagsCell flags={a.read_back} />
+              {a.read_back_at != null && <div className="settings-muted"><Age seconds={a.read_back_at} prefix="Read " /></div>}
+              {a.read_back_note && <div className="settings-muted">{a.read_back_note}</div>}
+            </PropRow>
+            <PropRow label="Drift">
+              {a.drift === 'yes' ? <Status value="drift" tone="warning" word="Drift" />
+                : a.drift === 'no' ? <Status value="match" tone="neutral" word="Matches" />
+                  : <Status value="unknown" word="Not compared" />}
+              {a.drift_reason && <div className="settings-muted">{a.drift_reason}</div>}
+            </PropRow>
+            <PropRow label="Runtime">
+              <RoamingFlagsCell flags={a.runtime} />
+              <div className="settings-muted">{a.runtime_note}</div>
+            </PropRow>
+            {a.neighbour_reports_counted != null && (
+              <PropRow label="Neighbour reports">
+                <div>{a.neighbour_reports_counted.toLocaleString()} counted since the counter started</div>
+                <div className="settings-muted">
+                  {a.neighbour_report_rose_from != null && a.neighbour_report_rose_at != null
+                    ? `Last rise seen between ${timeOfDay(a.neighbour_report_rose_from)} and ${timeOfDay(a.neighbour_report_rose_at)}.`
+                    : 'No rise seen between two polls.'}
+                </div>
+              </PropRow>
+            )}
+            {a.transition && (
+              <PropRow label="Transition frames">
+                {a.transition.requests_sent.toLocaleString()} requests sent, {a.transition.responses_received.toLocaleString()} responses
+                and {a.transition.queries_received.toLocaleString()} queries received
+                <div className="settings-muted">Counted whether or not v is on, so they are not a reading of v.</div>
+              </PropRow>
+            )}
+            <PropRow label="Section">{a.section}</PropRow>
+            {a.iface && <PropRow label="Interface">{a.iface}</PropRow>}
+          </PropList>
+        </PanelSection>
+      ))}
+    </EditorPanel>
+  )
+}
+
+function bandLabel(band: string) {
+  return band === '2g' ? '2.4 GHz' : band === '5g' ? '5 GHz' : band === '6g' ? '6 GHz' : band
+}
+
+/** The state word and tone. Not running is a fact about the owner's router, not a fault: usteer is optional. */
+const STEERING_WORD: Record<SteeringState, { word: string; tone: 'neutral' | 'warning' | 'critical' | 'paused' | 'unknown' }> = {
+  running: { word: 'Running', tone: 'neutral' },
+  partial: { word: 'Partly read', tone: 'warning' },
+  not_running: { word: 'Not running', tone: 'unknown' },
+  unreadable: { word: 'Not readable', tone: 'warning' },
+  waiting: { word: 'Not read yet', tone: 'unknown' },
+  access_needed: { word: 'Access needed', tone: 'unknown' },
+  monitor_only: { word: 'Monitor-only', tone: 'paused' },
+  paused: { word: 'Paused', tone: 'paused' },
+  unknown: { word: 'Unknown', tone: 'critical' },
+}
+
+function SteeringStateCell({ d }: { d: SteeringDevice }) {
+  const w = STEERING_WORD[d.state] ?? { word: d.state, tone: 'unknown' as const }
+  return <Status value={d.state} word={w.word} tone={w.tone} />
+}
+
+const sumOf = (nodes: SteeringNode[] | null, pick: (n: SteeringNode) => number | null) =>
+  nodes == null ? null : nodes.reduce((t, n) => t + (pick(n) ?? 0), 0)
+/** Peer routers: usteer names a peer's access points "<router>#hostapd.<iface>", so one router can be several nodes. */
+const peerKey = (n: SteeringNode) => n.peer || n.name
+const peersOf = (d: SteeringDevice) => (d.remote == null ? null : new Set(d.remote.map(peerKey)).size)
+
+function NotRead({ why }: { why?: string }) {
+  return why ? <span className="settings-muted"><Unknown label="Not read" why={why} /></span>
+    : <span className="settings-muted">Not read</span>
+}
+
+/** Why a value is missing: the failed read's own note, else what the row's state says. */
+function missingWhy(d: SteeringDevice, note?: string): string | undefined {
+  if (note) return note
+  switch (d.state) {
+    case 'access_needed': return 'The controller\'s access does not include the usteer read yet.'
+    case 'not_running': return 'usteer is not running on this router.'
+    case 'monitor_only': return 'Monitor-only devices are not read.'
+    case 'waiting': return 'usteer has not been checked yet.'
+    case 'paused': return 'Polling of this router is paused.'
+    case 'unknown': return d.reason
+    default: return undefined
+  }
+}
+
+function SteeringReadCell({ d }: { d: SteeringDevice }) {
+  if (d.read_at == null) return <NotRead why={missingWhy(d)} />
+  return (
+    <span>
+      <Age seconds={d.read_at} />
+      {d.stale && <span className="settings-muted"> · stale</span>}
+      {d.paused && <span className="settings-muted"> · paused</span>}
+    </span>
+  )
+}
+
+/**
+ * The list row's one line: short facts that fit 320 px. Freshness leads, so a line too long for its row loses the
+ * least important tail (why a half was not read), never "Stale" or "Paused". The full reason is in the panel.
+ */
+export function steeringFacts(d: SteeringDevice): string {
+  if (d.state === 'monitor_only') return 'Excluded from usteer reads'
+  const facts: string[] = []
+  if (d.stale) facts.push('Stale')
+  if (d.paused) facts.push('Paused')
+  const clients = sumOf(d.local, (n) => n.clients)
+  if (clients != null) facts.push(`${clients} ${clients === 1 ? 'client' : 'clients'}`)
+  else if (d.local_note) facts.push('Own APs not read')
+  const peers = peersOf(d)
+  if (peers != null) facts.push(`${peers} peer ${peers === 1 ? 'router' : 'routers'}`)
+  else if (d.remote_note) facts.push('Peers not read')
+  const note = d.local_note || d.remote_note
+  if (note && (d.local == null || d.remote == null)) facts.push(note)
+  if (facts.length === 0) {
+    if (d.state === 'not_running') return 'No usteer service on this router'
+    if (d.state === 'access_needed') return 'Controller access lacks the usteer read'
+    if (d.state === 'waiting') return 'Not checked yet'
+    if (d.state === 'paused') return 'Polling paused'
+    return 'Open for details'
+  }
+  return facts.join(' · ')
+}
+
+const steeringReasonFact: ListCell<SteeringDevice> = {
+  header: 'What the controller knows',
+  wide: true,
+  render: (d) => <span className="settings-muted">{steeringFacts(d)} <span aria-hidden="true">›</span></span>,
+}
+
+/**
+ * What usteer, where the owner installed it, says it is doing (Phase 35,
+ * read-only under D36). The controller never installs, configures, starts or
+ * writes to usteer, and this screen offers nothing that would: it shows the
+ * controller's state word and reason, and usteer's own numbers unconverted.
+ * Like the cards above it, it switches on `state` and decides nothing itself.
+ */
+function SteeringStatus({ open, onOpen }: { open: number | null; onOpen: (id: number | null) => void }) {
+  const mode = usePanelMode()
+  const [res, setRes] = useState<SteeringStatusResult | null>(null)
+  const [loadedAt, setLoadedAt] = useState<number>()
+  const [err, setErr] = useState('')
+  const live = useRef(true)
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api.steeringStatus()
+      if (!live.current) return
+      setRes(r)
+      setLoadedAt(Math.floor(Date.now() / 1000))
+      setErr('')
+    } catch (e) {
+      if (live.current) setErr(e instanceof Error ? e.message : String(e))
+    }
+  }, [])
+
+  useEffect(() => {
+    live.current = true
+    void load()
+    // Reads no device: the controller answers from the last poll.
+    const t = setInterval(() => void load(), 30_000)
+    return () => {
+      live.current = false
+      clearInterval(t)
+    }
+  }, [load])
+
+  const selected = res?.devices.find((d) => d.device_id === open) ?? null
+  // A link to an access point no longer listed (removed, or no longer wireless) opens nothing.
+  useEffect(() => {
+    if (res != null && open != null && selected == null) onOpen(null)
+  }, [res, open, selected, onOpen])
+
+  const columns: Column<SteeringDevice>[] = [
+    {
+      key: 'ap', header: 'Access point', required: true,
+      render: (d) => <span data-steer-ap={d.device_id}><strong>{d.device_name}</strong></span>,
+      sortBy: (d) => d.device_name,
+    },
+    // 140 px: "Access needed", the longest word, with its dot on one line. The six default columns fit the 743 px
+    // the Wireless section gives at 1080 and 1440 px.
+    { key: 'state', header: 'usteer', kind: 'state', width: 140, minWidth: 140, render: (d) => <SteeringStateCell d={d} />, sortBy: (d) => d.state },
+    {
+      key: 'clients', header: 'Clients', kind: 'number', width: 80,
+      render: (d) => sumOf(d.local, (n) => n.clients) ?? <NotRead why={missingWhy(d, d.local_note)} />,
+      sortBy: (d) => sumOf(d.local, (n) => n.clients) ?? 0, sortLast: (d) => d.local == null,
+    },
+    {
+      key: 'peers', header: 'Peer routers', kind: 'number', width: 112, priority: 2,
+      render: (d) => peersOf(d) ?? <NotRead why={missingWhy(d, d.remote_note)} />,
+      sortBy: (d) => peersOf(d) ?? 0, sortLast: (d) => d.remote == null,
+    },
+    {
+      key: 'roams', header: 'Roams in/out', kind: 'number', width: 112,
+      render: (d) => d.remote == null ? <NotRead why={missingWhy(d, d.remote_note)} />
+        : `${sumOf(d.remote, (n) => n.roams_in)} / ${sumOf(d.remote, (n) => n.roams_out)}`,
+      sortBy: (d) => (sumOf(d.remote, (n) => n.roams_in) ?? 0) + (sumOf(d.remote, (n) => n.roams_out) ?? 0),
+      sortLast: (d) => d.remote == null,
+    },
+    { key: 'read', header: 'Checked', kind: 'age', width: 96, render: (d) => <SteeringReadCell d={d} />, sortBy: (d) => d.read_at ?? 0, sortLast: (d) => d.read_at == null },
+  ]
+  const minutes = res ? Math.round(res.interval_s / 60) : null
+
+  return (
+    <Group
+      title="Steering (usteer)"
+      anchor="steering-status"
+      description={`What usteer reports on each access point where you installed it yourself. The controller only reads usteer: it does not install, configure or start it, and does not steer clients.${minutes ? ` usteer is read about every ${minutes} minutes.` : ''}`}
+    >
+      {res && res.devices.length === 0 && !err ? (
+        <p className="settings-note">{res.note}</p>
+      ) : (
+        <DataGrid
+          tableLabel="usteer status"
+          noun="access points"
+          rows={res?.devices ?? []}
+          rowKey={(d) => String(d.device_id)}
+          columns={columns}
+          note={mode === 'sheet' ? undefined : 'Roams in/out: roams usteer saw from a peer router to this one, and from this one to a peer. usteer keeps the counts per peer and drops them when it forgets a peer, so they cover the peers it knows now.'}
+          list={{ state: 'state', facts: [steeringReasonFact] }}
+          rowsWrap={(d) => d.state + d.reason}
+          status={{ loading: !res && !err, error: err || undefined, onRetry: () => void load(), loadedAt, staleAfter: 60 }}
+          empty={res?.note}
+          onRowClick={(d) => onOpen(d.device_id)}
+          panel={{
+            key: open != null ? String(open) : null,
+            docked: mode === 'docked',
+            onFollow: (d) => onOpen(d.device_id),
+            onClose: () => onOpen(null),
+            onOrder: () => {},
+          }}
+        />
+      )}
+      {selected && <SteeringPanel d={selected} onClose={() => onOpen(null)} />}
+    </Group>
+  )
+}
+
+function steeringNodeTitle(n: SteeringNode, peer: boolean) {
+  const band = n.band ? bandLabel(n.band) : `${n.freq_mhz} MHz`
+  return [peer ? (n.iface || n.name) : (n.iface || n.name), n.ssid || 'No SSID', band].join(' · ')
+}
+
+function groupByPeer(nodes: SteeringNode[]): [string, SteeringNode[]][] {
+  const out = new Map<string, SteeringNode[]>()
+  for (const n of nodes) out.set(peerKey(n), [...(out.get(peerKey(n)) ?? []), n])
+  return [...out]
+}
+
+function SteeringPanel({ d, onClose }: { d: SteeringDevice; onClose: () => void }) {
+  const peers = d.remote == null ? null : groupByPeer(d.remote)
+  return (
+    <EditorPanel name={d.device_name} meta={<SteeringStateCell d={d} />} rowAttr="steer-ap" rowID={d.device_id} onClose={onClose}>
+      <PanelSection>
+        <p className="settings-note">{d.reason}</p>
+        {d.read_at != null && (
+          <p className="settings-muted">
+            <Age seconds={d.read_at} prefix="Checked " />
+            {d.stale && ' · stale: the router has not answered a usteer read since'}
+            {d.paused && ' · polling paused'}
+          </p>
+        )}
+        {d.local == null && d.local_note && <p className="settings-muted">This router&apos;s access points not read · {d.local_note}</p>}
+        {d.remote == null && d.remote_note && <p className="settings-muted">Peer routers not read · {d.remote_note}</p>}
+      </PanelSection>
+      {d.local != null && (
+        <PanelSection title={`This router's access points · ${d.local.length}`}>
+          {d.local.length === 0 ? <p className="settings-muted">usteer lists none.</p> : d.local.map((n) => (
+            <PropList key={n.name}>
+              <PropRow label="Access point"><strong>{steeringNodeTitle(n, false)}</strong></PropRow>
+              <PropRow label="Clients">{n.max_clients != null ? `${n.clients} of at most ${n.max_clients}` : n.clients}</PropRow>
+              <PropRow label="Channel busy">
+                {n.load_pct === 0 ? '0% reported · idle or awaiting the second survey' : `${n.load_pct}%`}
+              </PropRow>
+              <PropRow label="Noise">{n.noise_dbm != null ? `${n.noise_dbm} dBm` : <NotRead why="usteer has no survey yet" />}</PropRow>
+              <PropRow label="BSSID"><code>{n.bssid}</code></PropRow>
+            </PropList>
+          ))}
+        </PanelSection>
+      )}
+      {peers != null && (
+        <PanelSection title={`Peer routers usteer hears · ${peers.length}`}>
+          {peers.length === 0 ? <p className="settings-muted">usteer hears no peer.</p> : peers.map(([peer, nodes]) => (
+            <PropList key={peer}>
+              <PropRow label="Peer router"><strong>{peer}</strong></PropRow>
+              <PropRow label="From this peer">{sumOf(nodes, (n) => n.roams_in)} roams here</PropRow>
+              <PropRow label="To this peer">{sumOf(nodes, (n) => n.roams_out)} roams there</PropRow>
+              <PropRow label="Counted">while usteer has known this peer</PropRow>
+              {nodes.map((n) => (
+                <PropRow key={n.name} label="Access point">
+                  {steeringNodeTitle(n, true)} · {n.clients} {n.clients === 1 ? 'client' : 'clients'} · <code>{n.bssid}</code>
+                </PropRow>
+              ))}
+            </PropList>
+          ))}
+        </PanelSection>
+      )}
+    </EditorPanel>
+  )
+}
+
 /**
  * What each configured backhaul is actually doing.
  *
@@ -3259,11 +3171,11 @@ function MeshHealth() {
     }
   }, [])
 
-  if (err) return <Card title="Backhaul health"><div role="alert"><Banner tone="critical">{err}</Banner></div></Card>
+  if (err) return <Group title="Backhaul health" anchor="mesh-health"><div role="alert"><Banner tone="critical">{err}</Banner></div></Group>
   if (!res) return null
 
   return (
-    <Card title="Backhaul health">
+    <Group title="Backhaul health" anchor="mesh-health">
       {res.links.length === 0 ? (
         <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
           {res.note}
@@ -3275,7 +3187,7 @@ function MeshHealth() {
           ))}
         </div>
       )}
-    </Card>
+    </Group>
   )
 }
 
@@ -3283,7 +3195,7 @@ function MeshHealth() {
  *  alongside the state, so a screen cannot disagree with another screen about
  *  how serious the same fact is. */
 const meshTone: Record<string, string> = {
-  ok: 'var(--ok, #3fb950)',
+  ok: 'var(--good)',
   normal: 'var(--text-secondary)',
   muted: 'var(--text-muted)',
   warning: 'var(--warning)',
@@ -3347,10 +3259,12 @@ function MeshLinkRow({ l }: { l: MeshLink }) {
 function Uplinks({
   site,
   devices,
+  readOnly = '',
   onChanged,
 }: {
   site: Site
   devices: Device[]
+  readOnly?: string
   onChanged: () => void
 }) {
   const [busy, setBusy] = useState(false)
@@ -3395,28 +3309,20 @@ function Uplinks({
   const ssidOf = (id: number) => site.wlans.find((w) => w.id === id)?.ssid ?? '—'
 
   return (
-    <Card title="Wireless uplinks">
+    <Group
+      title="Wireless uplinks"
+      anchor="uplinks"
+      description={<>
+        Bridges an uncabled device over Wi-Fi; the target network must allow wireless bridges.{' '}
+        <Why label="Why? About wireless uplinks" title="Wireless uplinks">
+          The device joins as a 4-address bridge, putting its wired ports and
+          its own access points on the network over the air. Enable{' '}
+          <strong>Allow devices to join this network as a wireless bridge</strong>{' '}
+          on the network itself before adding the uplink.
+        </Why>
+      </>}
+    >
       {err && <div role="alert"><Banner tone="critical">{err}</Banner></div>}
-
-      <div className="settings-compact-notice">
-        <Notice
-          tone="accent"
-          popoverDetails
-          compact
-          component="Wireless uplinks"
-          summary="Bridges an uncabled device over Wi-Fi; the target network must allow wireless bridges."
-          closedLabel="More information about wireless uplinks"
-          openLabel="Hide wireless uplink information"
-          details={(
-            <span>
-              The device joins as a 4-address bridge, putting its wired ports and
-              its own access points on the network over the air. Enable{' '}
-              <strong>Allow devices to join this network as a wireless bridge</strong>{' '}
-              on the network itself before adding the uplink.
-            </span>
-          )}
-        />
-      </div>
 
       {bridgeable.length === 0 ? (
         <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
@@ -3455,7 +3361,7 @@ function Uplinks({
               <Button
                 aria-label={`Remove wireless uplink for ${nameOf(u.device_id)}`}
                 onClick={() => remove(u.id)}
-                disabled={busy}
+                disabled={busy || !!readOnly}
               >
                 Remove
               </Button>
@@ -3467,7 +3373,7 @@ function Uplinks({
               (d) => isManagedDevice(d) && !site.uplinks.some((u) => u.device_id === d.id),
             )}
             wlans={bridgeable}
-            busy={busy}
+            busy={busy || !!readOnly}
             onAdd={save}
           />
         </div>
@@ -3480,7 +3386,7 @@ function Uplinks({
           <Banner tone="warning">{note}</Banner>
         </div>
       )}
-    </Card>
+    </Group>
   )
 }
 
@@ -3501,7 +3407,7 @@ function UplinkAdd({
 
   if (devices.length === 0) {
     return (
-      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+      <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
         Every adopted device already has an uplink, or there are none to add.
         One per device: a router with two would bridge the same network to
         itself twice, which is a loop rather than redundancy.

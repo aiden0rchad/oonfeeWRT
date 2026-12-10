@@ -4,6 +4,115 @@ oonfeeWRT keeps controller state in SQLite plus a separate keyring. Upgrade safe
 
 > **Outcome:** The controller runs v0.1.8 with its existing state intact, and you retain a verified recovery unit matching the version you may need to restore.
 
+## Upgrade from v0.1.8 or earlier {#upgrade-from-v018}
+
+::: info Unreleased after v0.1.8
+The automatic safety copy, `upgrade.sh`, and the steps below are new after
+v0.1.8. They apply to the first release after v0.1.8. Release v0.1.8 and
+earlier do not make a safety copy.
+:::
+
+The database migration is one-way. An older controller refuses a migrated
+database. Before it migrates, the new controller copies the database and the
+keyring aside, so you do not have to.
+
+Stop any Apply, backup, restore, or diagnostics job first. Keep your runtime
+passphrase file. It is never copied.
+
+### Docker Compose
+
+Run these in the directory that holds your `docker-compose.yml`. Replace
+`vX.Y.Z` with the release you are installing.
+
+```sh
+echo "OONFEE_VERSION=vX.Y.Z" >> .env
+docker compose pull
+docker compose up -d
+```
+
+If `.env` already has an `OONFEE_VERSION` line, edit that line instead of
+adding a second. Nothing else changes: the data volume and passphrase stay as
+they are.
+
+### Standalone binary
+
+Download the script, then run it. It needs `curl`, `tar`, and `sha256sum` or
+`shasum`.
+
+```sh
+curl --fail --location --output upgrade.sh \
+  https://raw.githubusercontent.com/aiden0rchad/oonfeeWRT/main/deploy/upgrade.sh
+sh upgrade.sh -v vX.Y.Z -b /usr/local/bin/oonfeewrtd
+```
+
+Leave out `-v` to install the latest release. Leave out `-b` to use the first
+`oonfeewrtd` on `PATH`. The script downloads the archive and `SHA256SUMS` over
+HTTPS and stops if the checksum does not match. It keeps the old binary as
+`oonfeewrtd.previous` next to the new one. It does not run the binary, read your
+data directory, or touch your service. Use `sudo` only if you cannot write to
+the binary's directory.
+
+Then restart the controller the way you normally start it (your service
+manager, or stop it and start it again in the terminal).
+
+### What happens on first start
+
+If the database is older than the new version, the controller:
+
+1. Writes a copy of the database and `keyring.json` to
+   `<data-dir>/pre-upgrade/schema-<old>-to-<new>-<UTC time>/`. The folder is
+   private (mode 0700) and the files are mode 0600. In the Compose image the
+   data directory is `/data`.
+2. Logs one line with the folder path and the old and new schema versions, and
+   records a `controller.pre_upgrade_copy` event in the audit log.
+3. Migrates the database.
+
+A new install makes no copy. The newest three copies are kept. If the copy
+cannot be made, for example because the disk is full, the controller does not
+start and does not change the database. The error names the folder it tried to
+write and the space it needs. Free the space and start it again.
+
+### Go back
+
+Do this only if the new version does not work for you. Changes made after the
+upgrade are lost, and router changes are not undone. Never run two controllers
+on the same data.
+
+Docker Compose. Set `OONFEE_VERSION` in `.env` back to the old tag, then stop
+the service and put the copy back. The image has no shell, so use a temporary
+container. Find the volume name with `docker volume ls` (it ends in
+`oonfee-data`). Replace `VOLUME` and `FOLDER`, the copy's name under
+`pre-upgrade`.
+
+```sh
+docker compose stop
+docker run --rm --user 65532:65532 -v VOLUME:/data alpine sh -c '
+  rm -f /data/oonfeewrt.db-wal /data/oonfeewrt.db-shm &&
+  cp -p /data/pre-upgrade/FOLDER/oonfeewrt.db /data/oonfeewrt.db &&
+  cp -p /data/pre-upgrade/FOLDER/keyring.json /data/keyring.json'
+docker compose up -d
+```
+
+Standalone binary. Stop the controller, then put the old binary back and
+restore the copy. `DATA` is your data directory and `FOLDER` is the folder the
+controller logged.
+
+```sh
+mv -f /usr/local/bin/oonfeewrtd.previous /usr/local/bin/oonfeewrtd
+rm -f DATA/oonfeewrt.db-wal DATA/oonfeewrt.db-shm
+cp -p DATA/pre-upgrade/FOLDER/oonfeewrt.db DATA/oonfeewrt.db
+cp -p DATA/pre-upgrade/FOLDER/keyring.json DATA/keyring.json
+```
+
+Start the controller again with the same passphrase file.
+
+### Later updates
+
+After this upgrade, a standalone binary can update from **Settings → Updates**
+(see [Update from here](#update-from-here)). That works only when the release
+was built with a signing key. The page says so when it was not. Docker Compose
+installs keep using the commands above.
+
 ::: info Development branch: controller release notices are not in published v0.1.8
 The current development branch adds **Settings → Updates**, a compact Settings
 badge, and a first-load notice when the daemon's build-stamped executable
@@ -52,8 +161,79 @@ docker compose up -d oonfeewrt
 
 Confirm the running executable version and sign in after restart. Binary users
 must download and verify the target release archive and checksums before the
-same clean stop/replacement process. The notice never installs, restarts, or
-runs these commands automatically.
+same clean stop/replacement process, or use **Update from here** below. The
+notice itself never installs, restarts, or runs these commands.
+
+### Update from here (standalone binary, Owner only) {#update-from-here}
+
+::: info Unreleased after v0.1.8
+The Owner-operated `Update from here` standalone-binary workflow below
+is new after v0.1.8.
+:::
+
+On a standalone binary install, the Owner sees an **Update from here** group on
+**Settings → Updates**. Container and unknown installs, Admins and Viewers never
+see it. Nothing runs on a timer: an update starts only when the Owner presses
+**Update now**, reviews the plan, confirms their password, sets an export
+passphrase for the backup and acknowledges the restart.
+
+The controller then:
+
+1. Downloads the release manifest (`oonfeewrt-release.json`) and its signature
+   and refuses the release unless the manifest is signed by the release-signing
+   key pinned in this build and names the offered tag. The SHA-256 list proves
+   the archive is intact; the pinned key proves where it comes from.
+2. Downloads the archive for this host and refuses it unless its size and
+   SHA-256 match the signed list. An interrupted download is discarded.
+3. Takes a portable `.oowrtbak` backup into `<data-dir>/updates/backups/`,
+   encrypted with the export passphrase. If the backup fails, the update stops
+   and nothing on the host has changed.
+4. Stops cleanly, copies the database and keyring aside, keeps the old
+   executable beside the new one as `oonfeewrtd.previous`, renames the verified
+   executable into place and starts it with the same arguments and environment.
+5. If the new version doesn't come up healthy within two minutes and stay
+   healthy for ten seconds, it is stopped, the old executable and the copied
+   database go back, and the old version starts again on its own. The rollback
+   and its reason are shown on **Settings → Updates** and recorded in the audit
+   log as `controller.update.rolled_back`.
+
+After a successful update the original process stays as a small parent of the
+new version and passes signals to it, so a service manager still sees one
+process; stopping it stops both. Restarting signs everyone out. No router is
+contacted.
+
+The button stays off, with the reason shown, when:
+
+- the build has no pinned release-signing key (local source builds, for
+  example), or the pinned key is invalid;
+- the controller was started with a typed passphrase instead of
+  `-passphrase-file`, so it can't restart unattended;
+- the controller's user can't write to the folder its executable is in
+  (for example `/usr/local/bin` owned by root); update by hand instead;
+- the host is not Linux or macOS, or there is no newer release. Older releases
+  are refused, including an older signed manifest served under a newer tag.
+
+Release builds pin the public key with
+`-ldflags "-X main.releaseSigningKey=<base64 public key>"`; the private key is
+kept offline and is never in this repository. `tools/releasesign` makes keys,
+manifests and signatures.
+
+::: warning Limits of Update from here
+- Run the controller under a service manager that stops the whole process
+  group (systemd's default `KillMode=control-group`), and restart the service
+  once between two self-updates.
+- The folder holding the executable must be writable only by the controller's
+  own service account. Anyone else who can write there can swap the file after
+  it was verified.
+- If the new executable can't start at all, recovery runs from whatever is
+  at the executable path. If the service keeps failing after an update, put
+  `oonfeewrtd.previous` back by hand and start it; it finishes the rollback
+  before it opens anything.
+- A controller that stops in the middle of a rollback refuses to open its
+  data until a start can finish it. It says so in its log.
+- The release is checked again when the update starts, but a release withdrawn
+  in the last minute can still be installed. Release tags are never reused.
+:::
 
 ::: info Upgrading from v0.1.6 or v0.1.7
 v0.1.8 retains **schema 25** and adds no database migration over v0.1.6 or
@@ -74,6 +254,29 @@ Before v0.1.8 opens your data, preserve a verified, matching
 Use a disposable data copy if evaluating first. A v0.1.5 binary cannot open
 schema 24 or 25. Changing only the executable or image tag is not a rollback.
 :::
+
+## What changes when upgrading from v0.1.8 (unreleased)
+
+The commands and the way back are in [Upgrade from v0.1.8 or earlier](#upgrade-from-v018)
+at the top of this page. The first start applies 19 ordered migrations,
+**25 → 44**. This is one-way: a v0.1.8 binary refuses the migrated database.
+The controller copies the schema-25 database and `keyring.json` aside before
+it migrates; keep your runtime passphrase and the v0.1.8 binary or image, which
+it cannot copy for you. Do not edit schema metadata.
+
+Speed-test retention rises from 3 to 500 finished tests. New managed and
+monitor-only adoption ACLs grant six distinct `/usr/bin/wg show` commands and
+thermal-zone list/read access. Earlier adoptions need an acknowledged
+**Refresh controller access** to receive those grants. WireGuard peers are
+polled every five minutes without a per-device opt-out; no private or preshared
+key is read. The separate usteer grant is added only by an acknowledged refresh
+on managed access points; it permits `local_info` and `remote_info` every
+15 minutes, with no steering or package installation.
+
+For backup operations behind a loopback reverse proxy, requests carrying
+`X-Forwarded-For` or `Forwarded` must also carry exactly one
+`X-Forwarded-Proto: https`. A direct loopback request without forwarding
+headers remains accepted. See [reverse-proxy TLS](./reverse-proxy.md).
 
 ## Upgrade v0.1.6 or v0.1.7 to v0.1.8 {#upgrade-v016-to-v017}
 
@@ -437,6 +640,10 @@ Verify that the unchanged runtime passphrase file and the keyring from the same 
 ### The controller is empty after upgrade
 
 It is probably using a new path or volume. Stop it before making changes. Reconnect the original data directory/volume and matching passphrase source, then restart.
+
+### Startup stops on a pending controller restore
+
+A confirmed restore finishes at the next start, and only a daemon of the same database schema can finish it. If the daemon was replaced while a restore was pending, startup fails with `failed validation: store: database is at schema vN; closed read-only tools require vM` and changes nothing: the current database and the pending restore stay as they were. Put back the daemon that prepared the restore, start it once so it completes the restore, check the result, stop it cleanly, and then upgrade. Do not remove the restore files under the data directory by hand.
 
 ### The UI loads old or missing assets
 

@@ -118,6 +118,54 @@ coverage too; it is not a billing counter or SLA certificate. For sustained
 conditions, use [Alerts](./alerts.md), whose hold windows require continuous
 fresh evidence rather than visual interpolation across chart gaps.
 
+## Read the speed test history
+
+::: info Unreleased after v0.1.8
+The Speed test history view in Statistics is new after v0.1.8.
+:::
+
+**Speed test history** lists every retained controller speed test (the newest
+500) and is not limited by the time range above. Each result and each
+comparison is labelled **Measured from the controller host**.
+
+- **Download** and **Upload** draw one dot per completed test, oldest on the
+  left. Dots are never joined: tests run only when someone presses Run, so a
+  line between two of them would suggest measurements that were never made.
+- The plan in force when each test ran is drawn as a short mark at that test,
+  with a dashed run between neighbouring tests under the same plan. A plan
+  change therefore shows as a step and does not move older comparisons.
+- Failed and cancelled attempts are counted under the charts and listed in the
+  table, never drawn. An attempt that measured one direction before it failed
+  shows that figure as **Not compared**: only a completed test is read against
+  the plan. A test cancelled just as it finished stays cancelled.
+- Each provider and server is its own source: the charts draw one source at a
+  time and never combine results measured against different servers. When the
+  retained tests have more than one, a **Charted source** choice above the
+  charts names each source (provider and server, `http://` spelled out) with
+  its count of completed tests; the newest completed test's source is drawn
+  until you pick another. It is one group of radio buttons: Tab reaches the
+  chosen source, the arrow keys chart another, and the next Tab moves on. The
+  chart heading and its text alternative name the source drawn.
+- **View exact results**, under the charts, moves to the table; it is the
+  keyboard and touch route to the figures behind each dot.
+- The table shows each test's time, its provider and server, its vantage
+  point, its result, and each rate with its share of the plan, or **No plan
+  set at test time** when that rate had no plan when the test ran. Only a
+  Cloudflare test is read against the plan. A result against the Owner's own
+  LibreSpeed server says once, under its source, that it is not compared with
+  the plan, its rates say **Not compared**, and its chart draws no plan mark:
+  such a server may be on the local network, so its results say nothing about
+  the internet connection. Clearing the plan later keeps these comparisons.
+  The newest 30 rows are shown first; the
+  table lists every source. Below 720 px wide each test
+  is a stacked block: time, result and source, then the labelled rates.
+- The Dashboard's **Speed test history** link lands on this section's heading
+  at once, even before the history has loaded.
+
+The comparison is right only when the controller host uses the same internet
+connection as the network. A controller on Wi-Fi, behind a VPN, or tested
+while the network is busy reports less than the line delivers.
+
 ## Read device history
 
 Choose an adopted managed or monitor-only device in **Device detail**. The

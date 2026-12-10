@@ -49,7 +49,7 @@ func TestIntegrationPollUnderTheScopedCredential(t *testing.T) {
 		Connect: realConnect(t)})
 
 	p := c.pollers[1]
-	client, err := p.dial(ctx, p.target)
+	client, err := p.dial(ctx, p.target, p.cpuGen)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestIntegrationBaselineIsMuchCheaperThanFocused(t *testing.T) {
 	c.Add(Target{DeviceID: 1, MAC: "integration", Name: "device", Connect: realConnect(t)})
 	p := c.pollers[1]
 
-	client, err := p.dial(ctx, p.target)
+	client, err := p.dial(ctx, p.target, p.cpuGen)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

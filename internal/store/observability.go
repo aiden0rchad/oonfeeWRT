@@ -438,6 +438,108 @@ SELECT id, child_node, child_mac, parent_node, parent_device_id,
 	return edges, truncated, nil
 }
 
+// WirelessAssociationsBetween returns the measured wireless association
+// intervals whose parent is one of parentIDs, valid at some point in
+// [from,to) and seen at or after from: the clients observed on those access
+// points during the window. Unlike TopologyEdgesBetween, other devices' and
+// wired edges cannot use up the limit. truncated says the limit cut the read.
+func (db *DB) WirelessAssociationsBetween(ctx context.Context, parentIDs []int64, from, to int64,
+	limit int) ([]model.TopologyEdge, bool, error) {
+	if from <= 0 || to <= from {
+		return nil, false, errors.New("store: association history requires 0 < from < to")
+	}
+	if limit <= 0 || limit > 100_000 {
+		return nil, false, errors.New("store: association history limit must be within 1..100000")
+	}
+	if len(parentIDs) == 0 || len(parentIDs) > 512 {
+		return nil, false, errors.New("store: association history needs 1..512 access points")
+	}
+	args := make([]any, 0, len(parentIDs)+4)
+	for _, id := range parentIDs {
+		args = append(args, id)
+	}
+	args = append(args, to, from, from, limit+1)
+	rows, err := db.sql.QueryContext(ctx, `
+SELECT id, child_node, child_mac, parent_node, parent_device_id,
+ parent_port, medium, confidence, valid_from, valid_to, last_seen,
+ evidence_json, ambiguity_json FROM topology_edges
+ WHERE medium = 'wireless' AND confidence = 'measured'
+ AND parent_device_id IN (?`+strings.Repeat(",?", len(parentIDs)-1)+`)
+ AND valid_from < ? AND (valid_to IS NULL OR valid_to > ?) AND last_seen >= ?
+ ORDER BY id LIMIT ?`, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	edges, err := scanTopologyEdges(rows)
+	if err != nil {
+		return nil, false, err
+	}
+	truncated := len(edges) > limit
+	if truncated {
+		edges = edges[:limit]
+	}
+	return edges, truncated, nil
+}
+
+// TopologyPortsUsedBetween is, for each of parentNodes, every port a link
+// from that parent named at some point in [from,to), and every local port an
+// uplink of that node (a link from it up to uplinkParent, the synthetic
+// Internet node, whose parent_port is the node's own WAN-side port) named:
+// distinct pairs only, so no row's evidence is decoded and the answer is
+// bounded by the parents' ports, not by how many links came and went. The
+// cable check (Phase 41) reads it for the parents it might propose a move
+// on, never for the site.
+func (db *DB) TopologyPortsUsedBetween(ctx context.Context, parentNodes []string, uplinkParent string, from, to int64) (map[string]map[string]bool, error) {
+	if from <= 0 || to <= from {
+		return nil, errors.New("store: port history requires 0 < from < to")
+	}
+	out := map[string]map[string]bool{}
+	if len(parentNodes) == 0 {
+		return out, nil
+	}
+	if len(parentNodes) > 512 {
+		return nil, errors.New("store: port history takes at most 512 parents")
+	}
+	in := "(?" + strings.Repeat(",?", len(parentNodes)-1) + ")"
+	args := make([]any, 0, 2*len(parentNodes)+5)
+	for _, node := range parentNodes {
+		args = append(args, node)
+	}
+	args = append(args, to, from, uplinkParent)
+	for _, node := range parentNodes {
+		args = append(args, node)
+	}
+	args = append(args, to, from)
+	// The parents' own side also gives "" for a wired link that named no
+	// port (the forwarding table could not place its address): such a link
+	// may have been on any port, so the cable check withholds moves there.
+	rows, err := db.sql.QueryContext(ctx, `
+SELECT parent_node, COALESCE(parent_port, '') FROM topology_edges
+ WHERE parent_node IN `+in+`
+ AND (parent_port <> '' OR medium <> 'wireless')
+ AND valid_from < ? AND (valid_to IS NULL OR valid_to > ?)
+UNION
+SELECT child_node, parent_port FROM topology_edges
+ WHERE parent_node = ? AND child_node IN `+in+`
+ AND parent_port IS NOT NULL AND parent_port <> ''
+ AND valid_from < ? AND (valid_to IS NULL OR valid_to > ?)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var node, port string
+		if err := rows.Scan(&node, &port); err != nil {
+			return nil, err
+		}
+		if out[node] == nil {
+			out[node] = map[string]bool{}
+		}
+		out[node][port] = true
+	}
+	return out, rows.Err()
+}
+
 func scanTopologyEdges(rows *sql.Rows) ([]model.TopologyEdge, error) {
 	defer rows.Close()
 	out := []model.TopologyEdge{}
@@ -632,10 +734,17 @@ func (db *DB) FinishRadioScan(ctx context.Context, scanID int64, status model.Ra
 		return err
 	}
 	for _, bss := range observations {
+		var above any // NULL when the scan did not say which side
+		if bss.SecondaryAbove != nil {
+			above = 0
+			if *bss.SecondaryAbove {
+				above = 1
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO radio_scan_bss (scan_id,bssid,ssid,mhz,channel,signal,width)
-VALUES (?,?,?,?,?,?,?)`, scanID, bss.BSSID, bss.SSID, bss.MHz,
-			bss.Channel, bss.Signal, bss.Width); err != nil {
+INSERT INTO radio_scan_bss (scan_id,bssid,ssid,mhz,channel,signal,width,secondary_above)
+VALUES (?,?,?,?,?,?,?,?)`, scanID, bss.BSSID, bss.SSID, bss.MHz,
+			bss.Channel, bss.Signal, bss.Width, above); err != nil {
 			return fmt.Errorf("store: record radio scan BSS: %w", err)
 		}
 	}
@@ -668,7 +777,7 @@ SELECT id,device_id,radio_key,started_at,finished_at,status,detail_json
 	}
 	scan.Detail = json.RawMessage(detail)
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT scan_id,bssid,ssid,mhz,channel,signal,width
+SELECT scan_id,bssid,ssid,mhz,channel,signal,width,secondary_above
   FROM radio_scan_bss WHERE scan_id=? ORDER BY signal DESC,bssid,mhz`, id)
 	if err != nil {
 		return scan, nil, err
@@ -677,9 +786,9 @@ SELECT scan_id,bssid,ssid,mhz,channel,signal,width
 	observations := []model.RadioScanBSS{}
 	for rows.Next() {
 		var bss model.RadioScanBSS
-		var signal, width sql.NullInt64
+		var signal, width, above sql.NullInt64
 		if err := rows.Scan(&bss.ScanID, &bss.BSSID, &bss.SSID, &bss.MHz,
-			&bss.Channel, &signal, &width); err != nil {
+			&bss.Channel, &signal, &width, &above); err != nil {
 			return scan, nil, err
 		}
 		if signal.Valid {
@@ -689,6 +798,10 @@ SELECT scan_id,bssid,ssid,mhz,channel,signal,width
 		if width.Valid {
 			v := int(width.Int64)
 			bss.Width = &v
+		}
+		if above.Valid {
+			v := above.Int64 != 0
+			bss.SecondaryAbove = &v
 		}
 		observations = append(observations, bss)
 	}

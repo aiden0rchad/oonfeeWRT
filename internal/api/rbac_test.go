@@ -31,27 +31,40 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"GET /api/v1/devices",
 		"GET /api/v1/devices/{id}",
 		"GET /api/v1/devices/{id}/series",
+		"GET /api/v1/devices/trends",
 		"GET /api/v1/devices/{id}/overhead",
+		"GET /api/v1/devices/{id}/ports",
+		"GET /api/v1/devices/{id}/wireguard",
 		"POST /api/v1/devices/{id}/focus",
 		"GET /api/v1/roaming/neighbours",
 		"GET /api/v1/site/mesh-health",
+		"GET /api/v1/site/roaming-status",
+		"GET /api/v1/site/steering-status",
 		"GET /api/v1/site",
 		"GET /api/v1/site/wlans/{id}",
 		"GET /api/v1/site/meshes/{id}",
 		"GET /api/v1/site/policies",
 		"GET /api/v1/stats/{kind}",
+		"GET /api/v1/reports/routers",
+		"GET /api/v1/reports/clients",
+		"GET /api/v1/reports/roams",
 		"GET /api/v1/clients",
 		"GET /api/v1/clients/{mac}/observability",
+		"GET /api/v1/clients/signal",
 		"GET /api/v1/events",
 		"GET /api/v1/events/{id}",
 		"GET /api/v1/topology",
 		"GET /api/v1/topology/history",
+		"GET /api/v1/topology/layout",
+		"GET /api/v1/topology/rack",
 		"GET /api/v1/radios",
+		"GET /api/v1/wifi-quality",
 		"GET /api/v1/dashboard",
 		"GET /api/v1/alerts",
 		"GET /api/v1/firmware",
 		"GET /api/v1/updates",
 		"GET /api/v1/integrations/adguard",
+		"GET /api/v1/integrations/adguard/history",
 		"GET /api/v1/speedtests",
 		"GET /api/v1/speedtests/{id}",
 		"GET /api/v1/live",
@@ -61,6 +74,11 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"POST /api/v1/devices/{id}/radios/{radio}/scan",
 		"POST /api/v1/speedtests",
 		"POST /api/v1/speedtests/{id}/cancel",
+		"PUT /api/v1/topology/layout",
+		"POST /api/v1/topology/pins",
+		"DELETE /api/v1/topology/pins/{id}",
+		"PUT /api/v1/topology/rack",
+		"DELETE /api/v1/topology/rack",
 	)
 	add(store.RoleAdmin,
 		"POST /api/v1/updates/check",
@@ -68,7 +86,9 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"POST /api/v1/devices/{id}/wireguard/check",
 		"POST /api/v1/devices/{id}/firmware/check",
 		"POST /api/v1/devices/{id}/poll-interval",
+		"POST /api/v1/devices/{id}/paused",
 		"POST /api/v1/devices/{id}/name",
+		"PUT /api/v1/devices/{id}/ports/order",
 		"POST /api/v1/devices/adopt",
 		"POST /api/v1/devices/inspect",
 		"POST /api/v1/devices/{id}/unadopt",
@@ -79,6 +99,7 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"POST /api/v1/devices/{id}/foreign/{section}/note",
 		"POST /api/v1/roaming/neighbours",
 		"POST /api/v1/site/name",
+		"POST /api/v1/site/internet-plan",
 		"POST /api/v1/site/wlans",
 		"POST /api/v1/site/wlans/{id}",
 		"DELETE /api/v1/site/wlans/{id}",
@@ -119,10 +140,23 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 	add(store.RoleOwner,
 		"POST /api/v1/integrations/adguard",
 		"DELETE /api/v1/integrations/adguard",
+		"PUT /api/v1/integrations/adguard/history",
+		"PUT /api/v1/speedtests/provider",
+		"PUT /api/v1/clients/sticky-threshold",
+		"PUT /api/v1/devices/{id}/ports/{key}/setting",
+		"PUT /api/v1/devices/{id}/wireguard/peer-setting",
 		"POST /api/v1/alerts/rules",
 		"PUT /api/v1/alerts/rules/{id}",
+		"PUT /api/v1/alerts/rules/{id}/enabled",
 		"DELETE /api/v1/alerts/rules/{id}",
 		"POST /api/v1/alerts/delivery",
+		"POST /api/v1/alerts/channels",
+		"PUT /api/v1/alerts/channels/{id}",
+		"DELETE /api/v1/alerts/channels/{id}",
+		"POST /api/v1/alerts/channels/{id}/test",
+		"POST /api/v1/alerts/push/key",
+		"POST /api/v1/alerts/push/subscriptions",
+		"PUT /api/v1/alerts/private-ntfy",
 		"GET /api/v1/accounts",
 		"GET /api/v1/backups",
 		"GET /api/v1/backups/{id}",
@@ -132,6 +166,19 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"DELETE /api/v1/accounts/{id}",
 		"POST /api/v1/accounts/{id}/password",
 		"GET /api/v1/accounts/{id}/sessions",
+		"GET /api/v1/tokens",
+		"POST /api/v1/tokens",
+		"DELETE /api/v1/tokens/{id}",
+		"GET /api/v1/mcp",
+		"PUT /api/v1/mcp",
+		"GET /api/v1/integrations/mqtt",
+		"POST /api/v1/integrations/mqtt",
+		"DELETE /api/v1/integrations/mqtt",
+		"PUT /api/v1/integrations/mqtt/enabled",
+		"PUT /api/v1/integrations/mqtt/discovery",
+		"POST /api/v1/integrations/mqtt/test",
+		"POST /api/v1/updates/install",
+		"POST /api/v1/updates/install/cancel",
 		"DELETE /api/v1/accounts/{id}/sessions/{session_id}",
 		"DELETE /api/v1/accounts/{id}/sessions",
 		"POST /api/v1/backups",
@@ -153,7 +200,7 @@ func TestProtectedRoutesHaveExhaustiveRoleChecks(t *testing.T) {
 	srv := &Server{}
 	routes := append(srv.protectedRoutes(), srv.reauthenticatedRoutes()...)
 	expected := expectedProtectedRouteRoles()
-	if len(routes) != len(expected) || len(routes) != 118 {
+	if len(routes) != len(expected) {
 		t.Fatalf("protected routes=%d expected=%d", len(routes), len(expected))
 	}
 	seen := make(map[string]bool, len(routes))
@@ -207,6 +254,10 @@ func TestEveryOwnerSensitiveMutationRequiresRecentReauthentication(t *testing.T)
 	want := map[string]bool{
 		"POST /api/v1/integrations/adguard":                  true,
 		"DELETE /api/v1/integrations/adguard":                true,
+		"PUT /api/v1/integrations/adguard/history":           true,
+		"PUT /api/v1/speedtests/provider":                    true,
+		"PUT /api/v1/clients/sticky-threshold":               true,
+		"PUT /api/v1/alerts/private-ntfy":                    true,
 		"POST /api/v1/accounts":                              true,
 		"PATCH /api/v1/accounts/{id}/role":                   true,
 		"PATCH /api/v1/accounts/{id}/enabled":                true,
@@ -222,6 +273,15 @@ func TestEveryOwnerSensitiveMutationRequiresRecentReauthentication(t *testing.T)
 		"POST /api/v1/restores/previews/{id}/cancel":         true,
 		"POST /api/v1/restores/previews/{id}/confirm":        true,
 		"POST /api/v1/restores/suppression/resume":           true,
+		"POST /api/v1/tokens":                                true,
+		"DELETE /api/v1/tokens/{id}":                         true,
+		"PUT /api/v1/mcp":                                    true,
+		"POST /api/v1/integrations/mqtt":                     true,
+		"DELETE /api/v1/integrations/mqtt":                   true,
+		"PUT /api/v1/integrations/mqtt/enabled":              true,
+		"PUT /api/v1/integrations/mqtt/discovery":            true,
+		"POST /api/v1/updates/install":                       true,
+		"POST /api/v1/updates/install/cancel":                true,
 	}
 	routes := (&Server{}).reauthenticatedRoutes()
 	if len(routes) != len(want) {
@@ -531,4 +591,23 @@ func loginAs(t *testing.T, h *harness, username string) {
 		t.Fatalf("login %s: status=%d body=%s", username, w.Code, w.Body.String())
 	}
 	h.csrf, _ = h.json(w)["csrf"].(string)
+}
+
+// A read that found nothing is an empty list; null is the mark of a read that
+// failed, which the dashboard words as "The event feed is unavailable". A new
+// install said exactly that about a feed that was only empty.
+func TestDashboardReportsNoEventsAsAnEmptyListNotAnUnavailableFeed(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	w := h.do(http.MethodGet, "/api/v1/dashboard", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(body["recent_events"]); got != "[]" {
+		t.Fatalf("recent_events = %s with no general events recorded, want []", got)
+	}
 }

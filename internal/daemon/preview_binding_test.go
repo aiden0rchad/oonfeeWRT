@@ -40,7 +40,7 @@ func bindingReload(t *testing.T, d *Daemon, id int64) *store.Device {
 
 func bindingPreview(t *testing.T, d *Daemon) *api.PreviewResult {
 	t.Helper()
-	p, err := d.Preview(context.Background())
+	p, err := d.Preview(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,6 +194,8 @@ func TestPreviewFingerprintsExcludePollingButBindProvisioningIdentity(t *testing
 		"credential":   func(d *store.Device) { d.CredEnc = []byte("new-secret") },
 		"capabilities": func(d *store.Device) { d.CapsJSON = `{"a":2}` },
 		"firmware":     func(d *store.Device) { d.FWRelease = "r2" },
+		// Not telemetry: a pause changes which devices a fleet apply touches.
+		"paused": func(d *store.Device) { pausedAt := int64(5); d.PausedAt = &pausedAt },
 	} {
 		t.Run(name, func(t *testing.T) {
 			changed := *base
@@ -314,7 +316,7 @@ func TestPreviewFailsWhenKeeperIsClosed(t *testing.T) {
 	if err := d.Keys.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Preview(context.Background()); !errors.Is(err, secrets.ErrClosed) {
+	if _, err := d.Preview(context.Background(), nil); !errors.Is(err, secrets.ErrClosed) {
 		t.Fatalf("Preview with closed Keeper = %v, want ErrClosed", err)
 	}
 }
@@ -676,7 +678,7 @@ func TestPerDeviceReplanRejectsLiveDriftBeforeWrite(t *testing.T) {
 		bindingCaps("Generic MAC80211"), string(capability.ClassA)); err != nil {
 		t.Fatal(err)
 	}
-	state, err := d.buildPreview(context.Background())
+	state, err := d.buildPreview(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

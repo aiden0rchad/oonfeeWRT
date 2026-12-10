@@ -126,6 +126,27 @@ func (e *ProtocolError) Error() string {
 	return fmt.Sprintf("ubus protocol error %d: %s", e.Code, e.Message)
 }
 
+// rpcErrObjectNotFound is uhttpd's ERROR_OBJECT. uhttpd looks the object up
+// before it checks the session or the ACL, so this means no daemon registered
+// the object on the router, granted or not.
+const rpcErrObjectNotFound = -32000
+
+// IsObjectNotFound reports uhttpd's "Object not found" answer.
+func IsObjectNotFound(err error) bool {
+	var p *ProtocolError
+	return errors.As(err, &p) && p.Code == rpcErrObjectNotFound
+}
+
+// rpcErrTimeout is uhttpd's ERROR_TIMEOUT: the object did not answer within
+// uhttpd's ubus timeout.
+const rpcErrTimeout = -32003
+
+// IsRequestTimeout reports uhttpd's "ubus request timed out" answer.
+func IsRequestTimeout(err error) bool {
+	var p *ProtocolError
+	return errors.As(err, &p) && p.Code == rpcErrTimeout
+}
+
 // IsPermanent reports whether retrying err could ever succeed. Callers use it
 // to decide between backoff and giving up with a clear message.
 func IsPermanent(err error) bool {

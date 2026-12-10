@@ -56,6 +56,11 @@ services:
       OONFEE_LISTEN: ":8080"
       # Secrets come from files, never env values (IMPLEMENTATION §11):
       OONFEE_PASSPHRASE_FILE: /run/secrets/oonfee-passphrase
+      # API tokens, backups and restores need TLS. Behind a reverse proxy, list
+      # only the proxy's own address so its X-Forwarded-Proto: https counts.
+      # Which address that is, and when Docker's bridge gateway is and is not
+      # safe to list: docs/installation/reverse-proxy.md#behind-docker-compose
+      # OONFEE_TRUSTED_PROXIES: "<the proxy's address>"
 
     # Matches the image's non-root user. Note this only sets the process uid —
     # it does not chown anything; the image ships /data already owned by 65532.

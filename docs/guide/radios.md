@@ -21,7 +21,7 @@ The channel plan lays out known radios, bands, current channels, and evidence
 that can support a placement decision. The per-radio table adds utilization,
 interference, airtime, retry/failure, signal, and a scan-derived channel score
 when those sources are available. The latest scan row shows its outcome and BSS
-count; v0.1.8 does not display the raw BSS inventory.
+count; **Neighbouring networks**, below the table, shows what that scan saw.
 
 <DocScreenshot
   src="radios-channel-plan" :width="1600" :height="1000"
@@ -66,6 +66,63 @@ Values can be:
 
 Do not compare an observed value with an unavailable one as though both were
 numbers.
+
+### Neighbouring networks
+
+::: info Unreleased after v0.1.8
+The Neighbouring networks scan-snapshot view is new after v0.1.8.
+:::
+
+For each radio whose latest stored scan completed, **Neighbouring networks**
+draws what that one scan saw. It is labelled **Snapshot, not continuous** with
+the scan time; a scan older than a day is marked so. Nothing here starts a scan
+or changes a channel.
+
+- **The chart** draws each network over the MHz it occupies, as high as its
+  signal. The radio's own channel is shaded, and a key beside the chart names
+  the marks. The width comes from the HT, VHT, HE and EHT operation details in
+  the scan. A 2.4 or 5 GHz network with a secondary channel above or below its
+  primary counts as 40 MHz. A network that reports 160 MHz outright counts as
+  160; one whose report could mean 160 or 80+80 (the HE "160" and VHT "80 with
+  a second centre" encodings) counts as 160 only when the two centre channels
+  show one contiguous block, and otherwise only its primary 80 MHz is counted.
+  On 5 and 6 GHz a bonded network is placed in the
+  standard channel block that holds its primary channel. A dashed outline means
+  the position is estimated and drawn centred on the primary channel: the scan
+  gave no width (it is counted as 40 MHz), a 2.4 GHz 40 MHz network was stored
+  without the side its second 20 MHz is on (scans taken before the controller
+  kept it; a 2.4 GHz 40 MHz network in a new scan is placed on its reported side), the width fits more than one block (6 GHz
+  320 MHz) or no standard block, or the primary is off the channel grid. A
+  hatched network had no signal reported. Every network that counts toward a
+  channel's value is drawn in full; the chart widens to fit it.
+- **The congestion strip** gives every enabled channel in the radio's band a
+  **scan congestion** value from 0 to 100, worked out from the networks that
+  overlap it and how strong they were. Higher is busier. It is not airtime and
+  not a percentage. 0 means no weighted overlap: nothing seen overlapping, or
+  only networks too weak to count. A restricted channel shows **–**; a channel
+  whose availability is not reported, and the radio's own channel when the
+  list leaves it out or the radio reports no list, show **?**. Neither is given
+  a value. Cells show the whole number below the value (49.9 shows as 49, so a
+  cell never looks a step busier than it is). Hovering over a cell, or moving
+  to it with the arrow keys, shows a tooltip with its exact value, its
+  networks, networks overlapping it, strongest signal and widths. The tooltip
+  stays while the pointer is on the cell or on the tooltip itself, opens above
+  the cell near the bottom of the window, and Escape closes it. The suggested
+  channel is always the enabled channel with the lowest value on this strip.
+  On a phone the strip
+  fits the screen as an overview, keeping **0**, **–** and **?** on the cells,
+  and a **Channel** picker chooses what the readout describes.
+- **Utilization measured by the radio** sits under the strip and is a
+  different reading: the radio's own measurement of how busy the channel it
+  is on was, on every poll. It is not labelled with a channel number, because
+  a sample from before a channel change describes the previous channel.
+- **Networks as a table** lists every network the scan returned, including any
+  that do not overlap the radio's channels.
+
+A radio without a dated completed scan is listed with the reason (no scan
+stored, the scan failed or has not finished, the scan has no finish time, or it
+cannot be scanned). The controller keeps one scan per radio, so there is no
+trend.
 
 ## Plan a channel change
 
@@ -133,7 +190,7 @@ and the scan has no intended persistent configuration change.
 |---|---|---|
 | Channel utilization | How busy the radio reports the channel during the sample | Which transmitter caused the activity or whether user traffic was harmed |
 | Interference | Controller-derived airtime not explained by its tracked TX/RX split | Complete interference spectrum or non-Wi-Fi source identity |
-| Scan BSS count and suggestion | How many BSS rows a terminal scan returned and the transparent overlap score derived from them | Raw BSS details, hidden transmitters, client-side visibility, or continuous occupancy |
+| Scan congestion and neighbouring networks | Which networks one scan heard on or overlapping each channel, how strong, and how wide | Hidden transmitters, non-Wi-Fi interference, how much the neighbours transmit, client-side visibility, or continuous occupancy |
 | Client RSSI | Signal at the AP for a client sample | Downlink signal at the client, throughput, or roaming readiness |
 | Retry-related values | Link quality when the driver exposes a trustworthy source | A complete fleet retry rate when the focused source is absent |
 

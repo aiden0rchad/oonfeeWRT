@@ -38,7 +38,7 @@ func (d *Daemon) RefreshACL(ctx context.Context, req api.RefreshACLRequest) (*ap
 	if dev.ManagementModeError != "" {
 		return nil, fmt.Errorf("daemon: %s: %s", dev.Name, dev.ManagementModeError)
 	}
-	acl, _, err := adoptionAccess(dev.EffectiveManagementMode())
+	acl, err := refreshAccess(dev.EffectiveManagementMode())
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +97,10 @@ func (d *Daemon) RefreshACL(ctx context.Context, req api.RefreshACLRequest) (*ap
 	if collector != nil {
 		collector.RefreshAccess(dev.ID)
 	}
+	// A reading taken under the old access says nothing about the new one.
+	d.steering.forget(dev.ID)
+	d.ports.forget(dev.ID)
+	d.wireGuard.forget(dev.ID)
 
 	controller, err = d.Connect(ctx, dev)
 	if err != nil {

@@ -1,0 +1,4 @@
+wg0	XMP4KDi6cmAgPkWQzgPQDhZj1B9qUWcUT1yV1r4hZqA=	198.51.100.23:51820
+wg0	RVadpX9Le/Ry16hk70eBRRyuY4P+6fsK5AxZqhzkdbc=	[2001:db8::17]:43122
+wg0	XuwNxBmqgze/cl8Cb9qceMHLHGQu6v+dbhES83eD6UI=	(none)
+wg1	lGsNbjPW8ugdjpb8K1BLVXYBv//Sa+S/2M2/xl28dHA=	192.0.2.44:51821

@@ -93,15 +93,8 @@ func verifySchemaV16(ctx context.Context, q schemaInspector) error {
 			{name: "status", typeName: "TEXT", notNull: 1},
 			{name: "detail_json", typeName: "TEXT", notNull: 1, defaultSQL: schemaDefault("'{}'")},
 		},
-		"radio_scan_bss": {
-			{name: "scan_id", typeName: "INTEGER", notNull: 1, primaryKey: 1},
-			{name: "bssid", typeName: "TEXT", notNull: 1, primaryKey: 2},
-			{name: "ssid", typeName: "TEXT", notNull: 1},
-			{name: "mhz", typeName: "INTEGER", notNull: 1, primaryKey: 3},
-			{name: "channel", typeName: "INTEGER", notNull: 1},
-			{name: "signal", typeName: "INTEGER"},
-			{name: "width", typeName: "INTEGER"},
-		},
+		// radio_scan_bss gained a column in migration 44, so its exact column
+		// list, CHECK and WITHOUT ROWID shape are attested in schema_v44.go.
 	}
 	for table, want := range tables {
 		if err := verifyTableColumns(ctx, q, table, want); err != nil {
@@ -155,7 +148,6 @@ func verifySchemaV16(ctx context.Context, q schemaInspector) error {
 		"topology_edges":         {checks: []string{"valid_to is null or valid_to >= valid_from", "last_seen >= valid_from", "valid_to is null or last_seen <= valid_to"}},
 		"topology_source_states": {checks: []string{"state in ('unknown','empty','observed','error')"}, fragments: []string{"without rowid"}},
 		"radio_scans":            {checks: []string{"status in ('pending','running','completed','failed')", "finished_at is null or finished_at >= started_at"}},
-		"radio_scan_bss":         {fragments: []string{"without rowid"}},
 	}
 	for table, want := range tableShapes {
 		var createSQL string

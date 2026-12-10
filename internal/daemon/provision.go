@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -35,17 +36,26 @@ import (
 const previewTimeout = 60 * time.Second
 
 // Preview reports what applying the site model would change, per device.
-func (d *Daemon) Preview(ctx context.Context) (*api.PreviewResult, error) {
+//
+// A paused device is not contacted: its row says it is paused and a fleet
+// apply leaves it out. includePaused names paused devices the operator
+// selected by hand, which are planned like any other; an apply that selects
+// one must have been previewed with it included, or its token will not match.
+func (d *Daemon) Preview(ctx context.Context, includePaused []int64) (*api.PreviewResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, previewTimeout)
 	defer cancel()
-	state, err := d.buildPreview(ctx)
+	state, err := d.buildPreview(ctx, includePaused)
 	if err != nil {
 		return nil, err
 	}
 	return state.result, nil
 }
 
-func (d *Daemon) buildPreview(ctx context.Context) (*previewState, error) {
+// errPreviewPaused is bound into a skipped row's fingerprint, so resuming the
+// device between preview and apply makes the preview stale.
+var errPreviewPaused = errors.New("polling of this device is paused; it was not contacted")
+
+func (d *Daemon) buildPreview(ctx context.Context, includePaused []int64) (*previewState, error) {
 	site, err := d.Store.Site(ctx)
 	if err != nil {
 		return nil, err
@@ -81,6 +91,21 @@ func (d *Daemon) buildPreview(ctx context.Context) (*previewState, error) {
 	if len(out.SiteErrors) == 0 {
 		for _, dev := range state.devices {
 			if !dev.Adopted() {
+				continue
+			}
+			if dev.Paused() && !slices.Contains(includePaused, dev.ID) {
+				// Nothing automatic contacts a paused device, and a fleet-wide
+				// preview is not a request about this one.
+				fingerprint, err := planStateFingerprint(siteFingerprint, dev, nil, nil, errPreviewPaused)
+				if err != nil {
+					return nil, err
+				}
+				out.Devices = append(out.Devices, api.DevicePreview{
+					DeviceID: dev.ID, Name: dev.Name, Role: dev.Role,
+					Functions: deviceFunctions(dev).Strings(), Changes: []api.Change{},
+					Paused: true,
+				})
+				state.planFingerprints[dev.ID] = fingerprint
 				continue
 			}
 			view, fingerprint, err := d.previewDeviceBound(ctx, site, siteFingerprint, dev)
@@ -269,7 +294,9 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 		return nil, api.ErrPreviewRequired
 	}
 	preflightCtx, cancel := context.WithTimeout(ctx, previewTimeout)
-	state, err := d.buildPreview(preflightCtx)
+	// Paused devices the request names are planned like any other: selecting
+	// one by hand is the operator asking for it.
+	state, err := d.buildPreview(preflightCtx, req.DeviceIDs)
 	cancel()
 	if err != nil {
 		return nil, err
@@ -286,8 +313,17 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 		want[id] = true
 	}
 	previewed := make(map[int64]api.DevicePreview, len(state.result.Devices))
+	fullFleet := 0
 	for _, row := range state.result.Devices {
 		previewed[row.DeviceID] = row
+		if !row.Paused {
+			fullFleet++
+		}
+	}
+	// A paused row was not contacted and has no plan; no apply writes to it.
+	// The operator left it out by pausing it, so it is not a partial fleet.
+	skip := func(dev *store.Device) bool {
+		return !dev.Adopted() || (len(want) > 0 && !want[dev.ID]) || previewed[dev.ID].Paused
 	}
 	if len(want) > 0 {
 		for id := range want {
@@ -295,9 +331,9 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 				return nil, fmt.Errorf("device %d was not part of this adopted-fleet preview; nothing was written", id)
 			}
 		}
-		if len(want) < len(previewed) && !req.AcknowledgePartialFleet {
+		if len(want) < fullFleet && !req.AcknowledgePartialFleet {
 			return nil, fmt.Errorf("the selected apply skips %d adopted device(s); acknowledge the partial-fleet risk or apply the full fleet; nothing was written",
-				len(previewed)-len(want))
+				fullFleet-len(want))
 		}
 	}
 	for _, row := range state.result.Devices {
@@ -337,7 +373,7 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 	if req.OperationID != "" {
 		devices := []store.ApplyOperationDevice{}
 		for _, dev := range state.devices {
-			if !dev.Adopted() || (len(want) > 0 && !want[dev.ID]) {
+			if skip(dev) {
 				continue
 			}
 			operationOrdinals[dev.ID] = len(devices)
@@ -352,9 +388,11 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 	}
 
 	out := &api.ApplyResult{Devices: []api.DeviceApply{}}
+	// wrote is set once a device of this apply may have been written.
+	wrote := false
 	err = d.TrackApply(ctx, 0, func(runCtx context.Context) error {
 		for _, dev := range state.devices {
-			if !dev.Adopted() || (len(want) > 0 && !want[dev.ID]) {
+			if skip(dev) {
 				continue
 			}
 			expected, ok := state.planFingerprints[dev.ID]
@@ -380,14 +418,19 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 			if errors.Is(applyErr, api.ErrPreviewStale) && len(out.Devices) == 0 {
 				return applyErr
 			}
-			out.Devices = append(out.Devices, res)
-			// An apply reconfigures the radios, which is the one thing the
-			// 15-minute interface cadence assumes does not happen between reads.
-			if res.Changes > 0 {
-				if c := d.collectorRef(); c != nil {
-					c.Rediscover(dev.ID)
+			if api.IsRouterWriteRefusal(applyErr) {
+				if !wrote {
+					return applyErr
 				}
+				// The API token went after an earlier device took its change.
+				// That device keeps it, and the queue stops here as it does
+				// on a failure; nothing was written to this device.
+				out.Aborted, out.AbortedAfter = true, out.Devices[len(out.Devices)-1].Name
+				out.Devices = append(out.Devices, res)
+				break
 			}
+			out.Devices = append(out.Devices, res)
+			wrote = wrote || res.Changes > 0
 			if res.Outcome != string(applyengine.Applied) {
 				// First failure stops the queue. Continuing would apply a
 				// half-consistent site — some APs on the new SSID, some on the old.
@@ -600,6 +643,15 @@ func (d *Daemon) applyDeviceBoundOperation(ctx context.Context, site model.Site,
 			return fmt.Errorf("site policy is no longer safely renderable: %w", problems[0])
 		}
 		out.Changes = len(plan.Plan.Ops)
+		if out.Changes > 0 {
+			// An API token revoked or expired while this apply waited, or
+			// while an earlier device was written, stops it here. Past this
+			// point the device runs to its confirm or rollback.
+			if err := api.CheckRouterWrite(applyCtx); err != nil {
+				out.Changes = 0
+				return fmt.Errorf("%w; nothing was written to %s", err, dev.Name)
+			}
+		}
 		if operationID != "" && out.Changes > 0 {
 			if err := d.Store.MarkApplyOperationDeviceApplying(applyCtx,
 				operationID, operationOrdinal, time.Now().Unix()); err != nil {
@@ -611,6 +663,18 @@ func (d *Daemon) applyDeviceBoundOperation(ctx context.Context, site model.Site,
 		out.Outcome = string(res.Outcome)
 		out.RouterOutcome = string(res.Outcome)
 		out.Reason = res.Reason
+		// An apply reconfigures the radios (or rolls them back), which is the
+		// one thing the 15-minute interface cadence assumes does not happen
+		// between reads. Done here, while TrackApply still quiesces this
+		// device: once it returns a poll may start, and one built from the old
+		// interface list and inventory would republish the withdrawn bands and
+		// record a per-radio split from a half-read reconfiguration.
+		if out.Changes > 0 {
+			if col := d.collectorRef(); col != nil {
+				col.Rediscover(dev.ID)
+			}
+			d.withdrawRadioEvidence(dev.ID)
+		}
 		return err
 	})
 	if retErr != nil {

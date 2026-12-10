@@ -1,0 +1,318 @@
+/* The property panel (design direction 4.3, 4.11, 4.12).
+ *
+ * Docked (>= 1280 px) it is a flex item of the shell's `.app-body` row, beside
+ * the content, so the content narrows instead of being covered; a hairline on
+ * its left, no shadow, no scrim. From 720 px it is the same panel fixed over the
+ * content with the scrim and the one elevation; below 720 px it fills the space
+ * under the top bar, whose back link is its 48 px header row.
+ *
+ * Line heights are the token pair written as a number, as in Dashboard.css, so
+ * a line grows with the text when only the text is enlarged. */
+
+.property-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+  outline: none;
+}
+
+.property-panel[data-mode='docked'] {
+  flex: 0 0 var(--panel-width);
+  width: var(--panel-width);
+  border-left: 1px solid var(--border);
+}
+
+.property-panel[data-mode='overlay'],
+.property-panel[data-mode='sheet'] {
+  position: fixed;
+  /* Below the top bar: its breadcrumb ("Devices / name") stays a working link. The shell publishes
+   * the bar's real bottom edge, which is lower than 48 px when a narrow title wraps. */
+  top: var(--app-topbar-offset, var(--app-topbar-height));
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  animation: property-panel-enter var(--motion-slow) var(--ease);
+}
+
+.property-panel[data-mode='overlay'] {
+  width: min(var(--panel-width), 100vw);
+  border-left: 1px solid var(--border);
+  box-shadow: var(--shadow-raised);
+}
+
+/* Full width: the panel covers the content area and leaves the expanded rail
+ * (184 px and its hairline) and a 16 px edge uncovered, so it reads as the
+ * panel grown, not a new page. */
+.property-panel[data-mode='overlay'][data-wide='true'] {
+  width: calc(100vw - 200px);
+}
+
+.property-panel[data-mode='sheet'] {
+  left: 0;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+@keyframes property-panel-enter {
+  from { transform: translateX(24px); opacity: 0; }
+}
+
+.property-panel-scrim {
+  position: fixed;
+  inset: var(--app-topbar-offset, var(--app-topbar-height)) 0 0 0;
+  z-index: 19;
+  background: var(--scrim);
+}
+
+/* Header, 64 px: the face, then previous, next and close. */
+.property-panel-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 64px;
+  padding: var(--space-3) var(--space-4) var(--space-3) var(--space-5);
+}
+
+.property-panel-glyph {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: var(--text-secondary);
+}
+
+.property-panel-glyph svg { width: 20px; height: 20px; }
+
+.property-panel-face { flex: 1 1 auto; min-width: 0; }
+
+.property-panel-name {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  line-height: 1.3333334;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A full-width sheet has the room: a long name wraps in full (an event code, a username) instead of being cut. */
+.property-panel[data-mode='sheet'] .property-panel-name { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; white-space: normal; }
+/* On a narrow or zoomed sheet the name keeps a readable width: previous, next and close wrap below it rather than
+ * squeezing the name to a letter per line. */
+.property-panel[data-mode='sheet'] .property-panel-header { flex-wrap: wrap; }
+.property-panel[data-mode='sheet'] .property-panel-face { flex-basis: 8rem; }
+/* Narrow or zoomed: the wrapped header gives the tab's content the height, with close and the arrows kept at their
+ * touch size, so the first rows of a tab are on the first screen. */
+@media (max-width: 22em) {
+  .property-panel[data-mode='sheet'] .property-panel-header { min-height: 0; row-gap: 0; padding-top: var(--space-2); padding-bottom: 0; }
+  .property-panel[data-mode='sheet'] .property-panel-content { padding: var(--space-3) var(--space-4); }
+}
+
+.property-panel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-3);
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.3333334;
+}
+
+.property-panel-meta .ui-status-word { color: var(--text-secondary); }
+.property-panel-meta .ui-status:not([data-tone='neutral']) .ui-status-word { color: inherit; }
+.property-panel-meta .ui-status[data-tone='critical'] { color: var(--critical); }
+.property-panel-meta .ui-status[data-tone='warning'] { color: var(--warning); }
+
+.property-panel-actions { display: flex; flex: none; gap: var(--space-1); }
+
+.property-panel-button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-2);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease), color var(--motion-fast) var(--ease);
+}
+
+.property-panel-button:hover:not([aria-disabled='true']) { background: var(--surface-2); color: var(--text-primary); }
+.property-panel-button:focus-visible { outline-offset: -2px; }
+/* Dimmed icon only: the focus outline of an end-of-list button keeps its full contrast (4.12). */
+.property-panel-button[aria-disabled='true'] { color: var(--text-muted); cursor: default; }
+.property-panel-button[aria-disabled='true'] svg { opacity: 0.55; }
+.property-panel-button[aria-pressed='true'] { background: var(--surface-2); color: var(--text-primary); }
+
+/* The tabs are the page tabs, with the panel's 16 px gutter. */
+.property-panel .page-tabs { flex: 0 0 auto; padding: 0 var(--space-5); }
+
+/* The gutter is reserved so a classic scrollbar appearing never narrows the content after layout: WebKit then rewraps
+ * a property value onto another line without growing its grid row, and the value runs over the next section. */
+.property-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-gutter: stable;
+}
+
+.property-panel-content {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-5);
+  overflow-wrap: anywhere;
+}
+
+.property-panel-content:focus-visible { outline-offset: -2px; }
+
+/* The footer: a form's actions and their two-step confirmations, always in reach however long the body. */
+.property-panel-footer {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-top: 1px solid var(--border);
+}
+
+.property-panel-sr,
+.prop-copy-message:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Sections: a 15 px heading, 24 px apart (16 px compact: the body's 12 px gap and the rest as padding) with a hairline between, never boxed. */
+.panel-section { display: grid; gap: var(--space-3); min-width: 0; }
+.panel-section + .panel-section { padding-top: calc(var(--section-gap) - var(--space-4)); border-top: 1px solid var(--border); }
+.panel-section-title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  line-height: 1.3333334;
+}
+
+/* The removal action sits apart at the bottom of Manage: 32 px above its hairline. */
+.panel-section.panel-section-apart { margin-top: calc(var(--space-7) - var(--space-4)); }
+
+/* The property list: label 128 px in 12 px secondary, value 13 px primary, rows of at least 28 px (24 px compact).
+ * When the list is narrower than about 22 of its own ems (a phone panel, sooner with enlarged text) each label sits
+ * above its value, so a value, its source and its time stay readable together (4.11). */
+.prop-list { display: grid; margin: 0; container: prop-list / inline-size; }
+.prop-row {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: baseline;
+  min-height: var(--prop-row-min);
+  padding-block: var(--space-2);
+}
+.prop-row dt { color: var(--text-secondary); font-size: var(--text-xs); line-height: 1.3333334; }
+.prop-row dd { min-width: 0; margin: 0; color: var(--text-primary); font-size: var(--text-sm); overflow-wrap: anywhere; }
+@container prop-list (max-width: 22em) {
+  .prop-row { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-1); }
+}
+
+.prop-copy { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); max-width: 100%; }
+.prop-mono { font-family: var(--font-mono); font-size: var(--text-xs); }
+.prop-copy-button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-2);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  opacity: 0;
+}
+/* Shown on hover and on focus, as 4.3 asks; always shown where there is no hover. */
+.prop-row:hover .prop-copy-button,
+.prop-copy-button:focus-visible { opacity: 1; }
+.prop-copy-button:hover { background: var(--surface-2); color: var(--text-primary); }
+.prop-copy-button:focus-visible { outline-offset: -2px; }
+.prop-copy-message { color: var(--text-secondary); font-size: var(--text-xs); }
+
+/* The vitals under the tabs (clients, CPU, load, memory, uptime): equal cells, a 12 px label over a 15 px / 600
+ * value, wrapping onto a second line in a narrow panel rather than squeezing a value into an ellipsis. */
+.panel-vitals { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.5rem, 1fr)); gap: var(--space-4); margin: 0; }
+.panel-vitals > div { min-width: 0; }
+.panel-vitals dt { color: var(--text-secondary); font-size: var(--text-xs); line-height: 1.3333334; }
+.panel-vitals dd {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3333334;
+  overflow-wrap: anywhere;
+}
+.panel-vitals-note { color: var(--text-secondary); font-size: var(--text-xs); line-height: 1.3333334; }
+/* Per-core CPU, a full-width row under the vitals, in secondary text: the overall share is what the eye should land on. */
+.panel-vitals > .panel-vitals-wide { grid-column: 1 / -1; }
+.panel-vitals dd.panel-vitals-cores { display: flex; flex-wrap: wrap; column-gap: var(--space-3); color: var(--text-secondary); font-size: var(--text-sm); font-weight: var(--weight-regular); }
+
+/* One range control for every chart of a tab; the same option buttons choose the poll interval. */
+.panel-range { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.panel-range-label { color: var(--text-secondary); font-size: var(--text-xs); }
+.panel-options { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.panel-options button {
+  min-height: 28px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-2);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: var(--text-xs);
+}
+.panel-options button:disabled { cursor: default; opacity: 0.55; }
+.panel-options button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); }
+
+@media (pointer: coarse) {
+  .property-panel-button { width: 44px; height: 44px; }
+  .prop-copy-button { width: 44px; height: 44px; opacity: 1; }
+  .panel-options button { min-width: 44px; min-height: 44px; }
+}
+
+@media (hover: none) {
+  .prop-copy-button { opacity: 1; }
+}
+
+@media (forced-colors: active) {
+  .property-panel[data-mode='docked'],
+  .property-panel[data-mode='overlay'] { border-left: 1px solid CanvasText; }
+  .property-panel[data-mode='sheet'] { border-top: 1px solid CanvasText; }
+  .property-panel-button[aria-disabled='true'] { color: GrayText; }
+  .panel-options button[aria-pressed='true'] { outline: 2px solid Highlight; }
+  .property-panel-button[aria-pressed='true'] { outline: 2px solid Highlight; }
+}
+
+/* A muted sentence in a panel section, and the per-device overrides of Manage. */
+.panel-note { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: 1.3333334; }
+/* A state mark and word with a time beside it, e.g. "paused 2 h ago": one centred row, because the status
+   takes its baseline from the mark and loose text beside it would drift as type grows. */
+.panel-state { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.panel-override { display: grid; gap: var(--space-2); }
+.panel-override-name { font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.panel-override-toggles { display: grid; gap: var(--space-1); font-size: var(--text-sm); }

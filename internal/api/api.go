@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/aiden0rchad/oonfeewrt/internal/diagnostics"
 	"github.com/aiden0rchad/oonfeewrt/internal/firmware"
 	"github.com/aiden0rchad/oonfeewrt/internal/integrations"
+	"github.com/aiden0rchad/oonfeewrt/internal/mqttpub"
 	"github.com/aiden0rchad/oonfeewrt/internal/restoreswap"
 	"github.com/aiden0rchad/oonfeewrt/internal/secrets"
 	"github.com/aiden0rchad/oonfeewrt/internal/speedtest"
@@ -62,6 +64,10 @@ type Fleet interface {
 	// ones this controller does not manage.
 	Broadcasting(deviceID int64) ([]collector.AP, bool)
 
+	// BroadcastingNow is Broadcasting only if the latest finished poll
+	// succeeded and read the BSS inventory; false otherwise.
+	BroadcastingNow(deviceID int64) ([]collector.AP, bool)
+
 	// IfaceSections maps a device's wireless interfaces to the UCI section that
 	// created each. False means no poll has read it — never "none have one".
 	IfaceSections(deviceID int64) (map[string]string, bool)
@@ -81,18 +87,32 @@ type Fleet interface {
 	// written it down yet.
 	LiveClients(deviceID int64) (int, bool)
 
+	// Vitals reports what the newest SUCCESSFUL poll of a device measured:
+	// uptime, 1-minute load, memory use and client count, with the poll's time.
+	// False means no poll has succeeded since the controller started. A failed
+	// poll neither clears nor replaces it, so the time says how old it is.
+	Vitals(deviceID int64) (DeviceVitals, bool)
+
 	// LiveStations is every BSS association the last poll saw on a device,
 	// grouped by lower-case MAC. Multiple observations for one MAC are retained
 	// because choosing one would invent an AP during a roam or stale driver read.
 	//
 	// From hostapd's get_clients, which runs at the BASELINE rate and already
 	// carries every MAC and its RSSI — the collector used to keep only the
-	// count. False means the read failed, never "nobody is associated".
+	// count. False means the read was incomplete, never "nobody is
+	// associated"; the set then holds only the sightings the answering BSSes
+	// made, which prove a MAC was there but not that it was nowhere else.
 	LiveStations(deviceID int64) (collector.LiveStationSet, bool)
 
 	// LivePresence is the latest authoritative reachability proof per client
 	// MAC. Inventory-only host hints and DHCP leases are never included.
 	LivePresence(deviceID int64) (collector.ClientPresenceState, bool)
+
+	// ClientSightings is what each presence source of a device knows about one
+	// lower-case MAC, from the same proofs as LivePresence: a source is listed
+	// once it has proved the MAC. False means the device has no presence state
+	// since the controller started. Read from memory; no router is asked.
+	ClientSightings(deviceID int64, mac string) ([]collector.ClientSighting, bool)
 }
 
 // Server serves /api/v1.
@@ -124,6 +144,29 @@ type Server struct {
 	// MeshHealth reports what every configured backhaul is doing. Optional,
 	// and free: it reads no device.
 	MeshHealth func(context.Context) (*MeshHealthResult, error)
+	// RoamingStatus compares desired, read-back and runtime 802.11r/k/v per
+	// SSID. Optional, and free: it reads no device.
+	RoamingStatus func(context.Context) (*RoamingStatusResult, error)
+	// SteeringStatus reports what a usteer the owner installed is doing on
+	// each access point. Optional, and free: it reads no device.
+	SteeringStatus func(context.Context) (*SteeringStatusResult, error)
+	// SwitchPorts reports one device's switch ports from the reads its polls
+	// already took (Phase 28a). Optional, and free: it reads no device.
+	// Returns ErrNoSuchDevice for an unknown id.
+	SwitchPorts func(context.Context, int64) (*SwitchPortsResult, error)
+	// PortVLANs reports, by port, one DSA switch's configured VLAN
+	// membership from the held netifd status (Phase 41). Only the cable
+	// check asks for it. Optional, and free: it reads no device; nil when
+	// the device's ports were never read.
+	PortVLANs func(context.Context, int64) (map[string]*PortVLANs, error)
+	// WireGuardPeers reports one device's last polled WireGuard read with
+	// each peer judged against its threshold (Phase 33). Optional, and free:
+	// it reads no device. Returns ErrNoSuchDevice for an unknown id.
+	WireGuardPeers func(context.Context, int64) (*WireGuardPeersResult, error)
+	// WireGuardTunnels gives the held WireGuard reads, routes and interface
+	// addresses of every adopted router, for the tunnel map (Phase 34).
+	// Optional, and free: it reads no device.
+	WireGuardTunnels func(context.Context) (*WireGuardTunnels, error)
 	// OnAir verifies the fleet is transmitting what it claims, by making each
 	// radio scan for the others. Optional, and deliberately not on any timer:
 	// a scan takes a radio off-channel.
@@ -133,12 +176,33 @@ type Server struct {
 	RadioScan RadioScanner
 	// SpeedTests runs bounded HTTP tests from this controller process. It has no
 	// Fleet reference and therefore cannot make a router management call.
-	SpeedTests      *speedtest.Manager
-	Alerts          *alerts.Manager
+	SpeedTests *speedtest.Manager
+	// speedTestNetwork is how a test reaches the owner's own LibreSpeed
+	// server; zero is the system resolver and dialer. Tests point it at a fake.
+	speedTestNetwork speedtest.Network
+	Alerts           *alerts.Manager
+	// MCPOff answers /mcp while assistant access is off: the daemon passes the
+	// handler that answers any address the controller does not serve, so an
+	// off /mcp cannot be told from no /mcp. Nil answers 404.
+	MCPOff          http.Handler
 	FirmwareChecker FirmwareChecker
 	UpdateChecker   UpdateChecker
-	AdGuardChecker  AdGuardChecker
-	WireGuard       WireGuardReader
+	// UpdateInstaller is set for standalone binary installations: it decides
+	// whether "Update now" is offered (a pinned signing key, a writable
+	// executable folder, a newer release). RequestUpdateHandoff asks the daemon
+	// to shut down and hand over to the verified new executable.
+	UpdateInstaller      *updates.Installer
+	RequestUpdateHandoff func() bool
+	AdGuardChecker       AdGuardChecker
+	// AdGuardHistory polls AdGuard Home's per-hour statistics on the owner's
+	// schedule, which is off by default (D32). It has no Fleet reference, so
+	// it cannot make a router call.
+	AdGuardHistory *integrations.AdGuardHistoryPoller
+	// MQTT publishes device state and alert transitions to the owner's
+	// broker while publishing is on (D31). It has no Fleet reference, so it
+	// cannot make a router call, and it never subscribes.
+	MQTT      *mqttpub.Publisher
+	WireGuard WireGuardReader
 	// Diagnostics packages bounded stored evidence only. The directory and log
 	// reader are supplied by the daemon; neither grants router access.
 	DiagnosticsDir string
@@ -164,12 +228,27 @@ type Server struct {
 	ControllerLogTail      func(int) ([]byte, []string, error)
 	Hub                    *Hub
 	Log                    *slog.Logger
+	// TrustedProxies are the peers allowed to state the client's scheme in
+	// X-Forwarded-Proto. Only "https" from one of them counts as a secure
+	// transport for API tokens, backups and restores; see secureTransport.
+	TrustedProxies []netip.Prefix
 
 	// Retrack re-registers a device with the collector after its polling
 	// settings change, so an interval override takes effect without a restart.
 	// Optional; without it the change lands in the database and applies on the
 	// next start, which is worse but not wrong.
 	Retrack func(deviceID int64)
+
+	// Park takes a device out of the poll loop without sending it anything.
+	// The pause calls it right after the pause commits, so taking the device
+	// out never depends on reading the row back. Optional, like Retrack.
+	Park func(deviceID int64)
+
+	// HoldForPause is taken around a pause's commit and released right
+	// after it, so a router call the daemon admits only after re-reading the
+	// pause (the live WireGuard helper check) cannot start once the pause has
+	// committed. Optional.
+	HoldForPause func(deviceID int64) (release func())
 
 	// Now is injectable for tests.
 	Now func() time.Time
@@ -179,6 +258,49 @@ type Server struct {
 
 	sessions *sessions
 	throttle *throttle
+	// tokenFailures throttles invalid API tokens per client address, and
+	// tokenRate bounds the request rate of each valid one. tokenKnown lets a
+	// live token skip the address throttle.
+	tokenFailures *throttle
+	tokenRate     *tokenRateLimiter
+	// mcpRate is the per-token call budget on /mcp (mcpCallBurst,
+	// mcpCallRate). /mcp does not use tokenRate, so every refusal of a live
+	// token's call is recorded.
+	mcpRate *tokenRateLimiter
+	// mcpInFlight bounds how many /mcp calls read a body or run at once.
+	mcpInFlight chan struct{}
+	// mcpPending bounds how many /mcp requests are between the setting check
+	// and their answer, token lookup and call record included.
+	mcpPending chan struct{}
+	// mcpToolRan, when set (tests only), runs after a tool has built its
+	// result and before the call's last checks.
+	mcpToolRan func()
+	// mcpFence orders answering on /mcp against turning access off: once
+	// access was seen on, a request's mcpGate holds the read side from its
+	// last check of the setting until its answer is flushed, and turning
+	// access off holds the write side across its store write, so no answer
+	// leaves after the change returns.
+	mcpFence   sync.RWMutex
+	tokenKnown *knownTokens
+	// tokenLookups bounds concurrent lookups of unrecognised API tokens.
+	tokenLookups chan struct{}
+	// mqttTests admits one broker test at a time.
+	mqttTests chan struct{}
+	// mqttChange orders MQTT setting changes (lockMQTTChange): each holds
+	// it from before its store write until the publisher has cut what the
+	// change revoked, so no change, not even one that finds nothing to
+	// change, is answered while an earlier change's old connection is still
+	// open. It is released before the response is written, so a slow client
+	// never holds up the next change.
+	mqttChange chan struct{}
+	// tokenInsecure spaces the audit rows of live tokens sent over plain HTTP.
+	tokenInsecure *insecureTokenAudits
+	// tokenFence orders API-token admission against revocation. Admission and
+	// the router-write recheck hold the read side across their store read and
+	// what they register; every change that revokes tokens holds the write
+	// side from before its store write until it has cancelled the in-flight
+	// principals. See fenceTokenRevocation.
+	tokenFence sync.RWMutex
 
 	// hashing bounds concurrent argon2id derivations; see hashSlots.
 	hashing chan struct{}
@@ -201,6 +323,8 @@ type Server struct {
 	afterDiagnosticGenerated   func(string)
 	backups                    *backupManager
 	backupCreate               backupCreateFunc
+	controllerUpdate           *controllerUpdateManager
+	controllerUpdateOnce       sync.Once
 	afterBackupSnapshot        func(string)
 	afterBackupCreated         func(string)
 	beforeBackupDownloadOpen   func(string)
@@ -216,6 +340,9 @@ type Server struct {
 	afterRestoreInspected      func(string)
 	afterRestorePrepared       func()
 	suppressionMu              sync.Mutex
+	// clientWitnesses remembers which device sources last saw each client a
+	// client_offline rule follows (client_offline.go).
+	clientWitnesses witnessMemory
 }
 
 // New builds a Server.
@@ -230,12 +357,22 @@ func New(db *store.DB, fleet Fleet, enroll Enroller, log *slog.Logger) *Server {
 	srv := &Server{
 		Store: db, Fleet: fleet, Enroll: enroll, Log: log, Now: time.Now,
 		ControllerVersion: "dev", ControllerStartedAt: time.Now(),
-		sessions:   newSessions(),
-		throttle:   newThrottle(),
-		hashing:    make(chan struct{}, hashSlots),
-		requests:   newRequestGate(),
-		operations: &operationGate{},
-		instanceID: instanceID,
+		sessions:      newSessions(),
+		throttle:      newThrottle(),
+		tokenFailures: newThrottle(),
+		tokenRate:     newTokenRateLimiter(apiTokenBurst, apiTokenRate),
+		mcpRate:       newTokenRateLimiter(mcpCallBurst, mcpCallRate),
+		mcpInFlight:   make(chan struct{}, mcpMaxInFlight),
+		mcpPending:    make(chan struct{}, mcpMaxPending),
+		tokenKnown:    newKnownTokens(),
+		tokenLookups:  make(chan struct{}, apiTokenLookupSlots),
+		tokenInsecure: &insecureTokenAudits{last: map[int64]time.Time{}},
+		hashing:       make(chan struct{}, hashSlots),
+		requests:      newRequestGate(),
+		operations:    &operationGate{},
+		mqttTests:     make(chan struct{}, 1),
+		mqttChange:    make(chan struct{}, 1),
+		instanceID:    instanceID,
 	}
 	srv.Hub = NewHub(fleet, log)
 	srv.Alerts = alerts.New(db, srv.alertEvidence, func() alerts.Keeper {
@@ -247,7 +384,30 @@ func New(db *store.DB, fleet Fleet, enroll Enroller, log *slog.Logger) *Server {
 	srv.Alerts.Now = srv.now
 	srv.FirmwareChecker = firmware.NewChecker()
 	srv.UpdateChecker = updates.NewChecker()
-	srv.AdGuardChecker = integrations.NewAdGuardChecker()
+	adguard := integrations.NewAdGuardChecker()
+	srv.AdGuardChecker = adguard
+	srv.AdGuardHistory = newAdGuardHistoryPoller(db, adguard, srv.now)
+	srv.AdGuardHistory.Log = log
+	srv.MQTT = mqttpub.New(log, func(ctx context.Context) (mqttpub.Setting, error) {
+		setting, err := db.LoadMQTTSetting(ctx)
+		return mqttpub.Setting{Config: setting.Config, Enabled: setting.Enabled, Revision: setting.Revision,
+			Retained: setting.Retained, Discovery: setting.Discovery, DiscoveryPrefix: setting.DiscoveryPrefix,
+			DiscoveryNode: setting.DiscoveryNode, DiscoveryRetainedPrefix: setting.DiscoveryRetainedPrefix,
+			DiscoveryRetained: setting.DiscoveryRetained}, err
+	}, srv.mqttDevices)
+	srv.MQTT.WAN = srv.mqttWAN
+	srv.MQTT.Retained = db.SetMQTTRetained
+	srv.MQTT.DiscoveryRetained = db.SetMQTTDiscoveryRetained
+	srv.MQTT.Now = srv.now
+	// Taken and called under the alert manager's lock: the publisher only
+	// queues, and only while publishing stays on under the same setting.
+	srv.Alerts.Transitions = func() func([]alerts.Incident) {
+		sink := srv.MQTT.AlertSink()
+		if sink == nil {
+			return nil
+		}
+		return func(incidents []alerts.Incident) { sink(mqttAlerts(incidents, srv.now())) }
+	}
 	runner, err := speedtest.NewHTTPRunner(speedtest.DefaultHTTPConfig())
 	if err != nil {
 		panic("api: invalid built-in speed-test configuration: " + err.Error())
@@ -256,11 +416,16 @@ func New(db *store.DB, fleet Fleet, enroll Enroller, log *slog.Logger) *Server {
 		return db.LogEvent(ctx, store.Event{Category: "audit", Severity: severity,
 			Event: event, Detail: map[string]any{
 				"job_id": job.ID, "username": job.ActorUsername,
-				"provider": job.Provider, "method": job.Method,
+				"provider": job.Provider, "endpoint": job.Endpoint, "method": job.Method,
 				"provenance": job.Provenance, "estimated_bytes": job.EstimatedBytes,
 				"plan_id": job.PlanID, "state": job.State,
 			}})
 	}, log)
+	// Each disclosure and each test reads the owner's provider (Phase 23).
+	srv.SpeedTests.Runners = srv.speedTestRunner
+	// A test created or finished never lands between a below-plan evaluation
+	// reading the latest completed test and saving what it decided.
+	srv.SpeedTests.Serialize = srv.Alerts.Exclusive
 	// One derivation at startup, with the shipped parameters, so that verifying
 	// an unknown username costs exactly what verifying a known one costs.
 	h, err := secrets.HashPassword([]byte("oonfeewrt-timing-equaliser"), secrets.DefaultParams())
@@ -287,6 +452,18 @@ func (s *Server) Sweep() {
 	now := s.now()
 	s.sessions.sweep(now)
 	s.throttle.sweep(now)
+	if s.tokenFailures != nil {
+		s.tokenFailures.sweep(now)
+	}
+	if s.tokenRate != nil {
+		s.tokenRate.sweep(now)
+	}
+	if s.mcpRate != nil {
+		s.mcpRate.sweep(now)
+	}
+	if s.tokenKnown != nil {
+		s.tokenKnown.sweep(now)
+	}
 	if s.diagnostics != nil {
 		s.diagnostics.sweep(now)
 	}
@@ -318,13 +495,20 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"DELETE /api/v1/account/sessions/{session_id}", store.RoleViewer, s.handleRevokeOwnSession},
 		{"GET /api/v1/accounts", store.RoleOwner, s.handleAccounts},
 		{"GET /api/v1/accounts/{id}/sessions", store.RoleOwner, s.handleAdminSessions},
+		{"GET /api/v1/tokens", store.RoleOwner, s.handleAPITokens},
+		{"GET /api/v1/mcp", store.RoleOwner, s.handleMCPAccess},
 
 		{"GET /api/v1/devices", store.RoleViewer, s.handleDevices},
+		{"GET /api/v1/devices/trends", store.RoleViewer, s.handleDeviceTrends},
 		{"GET /api/v1/devices/{id}", store.RoleViewer, s.handleDevice},
 		{"GET /api/v1/devices/{id}/series", store.RoleViewer, s.handleDeviceSeries},
 		{"GET /api/v1/devices/{id}/overhead", store.RoleViewer, s.handleOverhead},
+		{"GET /api/v1/devices/{id}/ports", store.RoleViewer, s.handleSwitchPorts},
+		{"PUT /api/v1/devices/{id}/ports/order", store.RoleAdmin, s.handleSetPortOrder},
+		{"PUT /api/v1/devices/{id}/ports/{key}/setting", store.RoleOwner, s.handleSetPortSetting},
 		{"POST /api/v1/devices/{id}/focus", store.RoleViewer, s.handleFocus},
 		{"POST /api/v1/devices/{id}/poll-interval", store.RoleAdmin, s.handlePollInterval},
+		{"POST /api/v1/devices/{id}/paused", store.RoleAdmin, s.handlePause},
 		{"POST /api/v1/devices/{id}/name", store.RoleAdmin, s.handleRename},
 		{"POST /api/v1/devices/adopt", store.RoleAdmin, s.handleAdopt},
 		{"POST /api/v1/devices/inspect", store.RoleAdmin, s.handleInspect},
@@ -337,6 +521,8 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"POST /api/v1/roaming/neighbours", store.RoleAdmin, s.handleNeighbours},
 		{"GET /api/v1/roaming/neighbours", store.RoleViewer, s.handleLastNeighbours},
 		{"GET /api/v1/site/mesh-health", store.RoleViewer, s.handleMeshHealth},
+		{"GET /api/v1/site/roaming-status", store.RoleViewer, s.handleRoamingStatus},
+		{"GET /api/v1/site/steering-status", store.RoleViewer, s.handleSteeringStatus},
 		{"POST /api/v1/site/verify-on-air", store.RoleOperator, s.handleOnAir},
 
 		{"GET /api/v1/site", store.RoleViewer, s.handleSite},
@@ -377,31 +563,56 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"GET /api/v1/discovery", store.RoleAdmin, s.handleScanPlan},
 		{"POST /api/v1/discovery/scan", store.RoleAdmin, s.handleScan},
 		{"GET /api/v1/stats/{kind}", store.RoleViewer, s.handleStats},
+		{"GET /api/v1/reports/routers", store.RoleViewer, s.handleRouterReport},
+		{"GET /api/v1/reports/clients", store.RoleViewer, s.handleClientReport},
+		{"GET /api/v1/reports/roams", store.RoleViewer, s.handleRoamReport},
 		{"GET /api/v1/clients", store.RoleViewer, s.handleClients},
 		{"GET /api/v1/clients/{mac}/observability", store.RoleViewer, s.handleClientObservability},
+		{"GET /api/v1/clients/signal", store.RoleViewer, s.handleSignalMatrix},
 		{"GET /api/v1/events", store.RoleViewer, s.handleEvents},
 		{"GET /api/v1/events/{id}", store.RoleViewer, s.handleEventDetail},
 		{"GET /api/v1/topology", store.RoleViewer, s.handleTopology},
 		{"GET /api/v1/topology/history", store.RoleViewer, s.handleTopologyHistory},
+		{"GET /api/v1/topology/layout", store.RoleViewer, s.handleTopologyLayout},
+		{"PUT /api/v1/topology/layout", store.RoleOperator, s.handleSaveTopologyLayout},
+		{"POST /api/v1/topology/pins", store.RoleOperator, s.handleSetTopologyPin},
+		{"DELETE /api/v1/topology/pins/{id}", store.RoleOperator, s.handleRemoveTopologyPin},
+		{"GET /api/v1/topology/rack", store.RoleViewer, s.handleRack},
+		{"PUT /api/v1/topology/rack", store.RoleOperator, s.handleSaveRack},
+		{"DELETE /api/v1/topology/rack", store.RoleOperator, s.handleRemoveRack},
 		{"GET /api/v1/radios", store.RoleViewer, s.handleRadios},
+		{"GET /api/v1/wifi-quality", store.RoleViewer, s.handleWiFiQuality},
 		{"POST /api/v1/devices/{id}/radios/{radio}/scan", store.RoleOperator, s.handleRadioScan},
 		{"GET /api/v1/dashboard", store.RoleViewer, s.handleDashboard},
 		{"GET /api/v1/alerts", store.RoleViewer, s.handleAlerts},
 		{"POST /api/v1/alerts/rules", store.RoleOwner, s.handleSaveAlertRule},
 		{"PUT /api/v1/alerts/rules/{id}", store.RoleOwner, s.handleSaveAlertRule},
+		{"PUT /api/v1/alerts/rules/{id}/enabled", store.RoleOwner, s.handleSetAlertRuleEnabled},
 		{"DELETE /api/v1/alerts/rules/{id}", store.RoleOwner, s.handleDeleteAlertRule},
 		{"POST /api/v1/alerts/delivery", store.RoleOwner, s.handleAlertDelivery},
+		{"POST /api/v1/alerts/channels", store.RoleOwner, s.handleSaveAlertChannel},
+		{"PUT /api/v1/alerts/channels/{id}", store.RoleOwner, s.handleSaveAlertChannel},
+		{"DELETE /api/v1/alerts/channels/{id}", store.RoleOwner, s.handleDeleteAlertChannel},
+		{"POST /api/v1/alerts/channels/{id}/test", store.RoleOwner, s.handleTestAlertChannel},
+		{"POST /api/v1/alerts/push/key", store.RoleOwner, s.handleAlertPushKey},
+		{"POST /api/v1/alerts/push/subscriptions", store.RoleOwner, s.handleSubscribeAlertPush},
 		{"GET /api/v1/firmware", store.RoleViewer, s.handleFirmware},
 		{"GET /api/v1/updates", store.RoleViewer, s.handleUpdates},
 		{"POST /api/v1/updates/check", store.RoleAdmin, s.handleCheckUpdates},
 		{"POST /api/v1/devices/{id}/firmware/check", store.RoleAdmin, s.handleFirmwareCheck},
 		{"GET /api/v1/integrations/adguard", store.RoleViewer, s.handleAdGuardConfig},
+		{"GET /api/v1/integrations/adguard/history", store.RoleViewer, s.handleAdGuardHistory},
+		{"GET /api/v1/integrations/mqtt", store.RoleOwner, s.handleMQTT},
+		{"POST /api/v1/integrations/mqtt/test", store.RoleOwner, s.handleMQTTTest},
 		{"POST /api/v1/integrations/adguard/check", store.RoleAdmin, s.handleAdGuardCheck},
 		{"POST /api/v1/devices/{id}/wireguard/check", store.RoleAdmin, s.handleWireGuardCheck},
+		{"GET /api/v1/devices/{id}/wireguard", store.RoleViewer, s.handleWireGuardPeers},
+		{"PUT /api/v1/devices/{id}/wireguard/peer-setting", store.RoleOwner, s.handleSetWireGuardPeerSetting},
 		{"GET /api/v1/speedtests", store.RoleViewer, s.handleSpeedTests},
 		{"POST /api/v1/speedtests", store.RoleOperator, s.handleStartSpeedTest},
 		{"GET /api/v1/speedtests/{id}", store.RoleViewer, s.handleSpeedTest},
 		{"POST /api/v1/speedtests/{id}/cancel", store.RoleOperator, s.handleCancelSpeedTest},
+		{"POST /api/v1/site/internet-plan", store.RoleAdmin, s.handleSetInternetPlan},
 		{"GET /api/v1/diagnostics", store.RoleAdmin, s.handleDiagnostics},
 		{"POST /api/v1/diagnostics", store.RoleAdmin, s.handleStartDiagnostics},
 		{"GET /api/v1/diagnostics/{id}", store.RoleAdmin, s.handleDiagnosticJob},
@@ -416,6 +627,19 @@ func (s *Server) protectedRoutes() []protectedRoute {
 	}
 }
 
+// sessionOnlyRoutes act on the browser session itself, so an API token is
+// refused on them whatever its role.
+var sessionOnlyRoutes = map[string]bool{
+	"POST /api/v1/logout":                          true,
+	"GET /api/v1/session":                          true,
+	"POST /api/v1/session/password":                true,
+	"POST /api/v1/session/reauth":                  true,
+	"GET /api/v1/account":                          true,
+	"GET /api/v1/account/sessions":                 true,
+	"DELETE /api/v1/account/sessions/{session_id}": true,
+	"GET /api/v1/live":                             true,
+}
+
 // reauthenticatedRoutes is the complete step-up policy. Keeping it separate
 // makes omission testable: every owner account mutation is registered here or
 // it is not registered at all.
@@ -423,6 +647,10 @@ func (s *Server) reauthenticatedRoutes() []protectedRoute {
 	return []protectedRoute{
 		{"POST /api/v1/integrations/adguard", store.RoleOwner, s.handleSaveAdGuard},
 		{"DELETE /api/v1/integrations/adguard", store.RoleOwner, s.handleDeleteAdGuard},
+		{"PUT /api/v1/integrations/adguard/history", store.RoleOwner, s.handleSetAdGuardHistory},
+		{"PUT /api/v1/speedtests/provider", store.RoleOwner, s.handleSetSpeedTestProvider},
+		{"PUT /api/v1/clients/sticky-threshold", store.RoleOwner, s.handleSetStickyThreshold},
+		{"PUT /api/v1/alerts/private-ntfy", store.RoleOwner, s.handleSetPrivateNtfy},
 		{"POST /api/v1/accounts", store.RoleOwner, s.handleCreateAccount},
 		{"PATCH /api/v1/accounts/{id}/role", store.RoleOwner, s.handleSetAccountRole},
 		{"PATCH /api/v1/accounts/{id}/enabled", store.RoleOwner, s.handleSetAccountEnabled},
@@ -438,6 +666,15 @@ func (s *Server) reauthenticatedRoutes() []protectedRoute {
 		{"POST /api/v1/restores/previews/{id}/cancel", store.RoleOwner, s.handleCancelRestorePreview},
 		{"POST /api/v1/restores/previews/{id}/confirm", store.RoleOwner, s.handleConfirmRestore},
 		{"POST /api/v1/restores/suppression/resume", store.RoleOwner, s.handleResumeRouterWrites},
+		{"POST /api/v1/tokens", store.RoleOwner, s.handleCreateAPIToken},
+		{"DELETE /api/v1/tokens/{id}", store.RoleOwner, s.handleRevokeAPIToken},
+		{"PUT /api/v1/mcp", store.RoleOwner, s.handleSetMCPAccess},
+		{"POST /api/v1/integrations/mqtt", store.RoleOwner, s.handleSaveMQTT},
+		{"DELETE /api/v1/integrations/mqtt", store.RoleOwner, s.handleDeleteMQTT},
+		{"PUT /api/v1/integrations/mqtt/enabled", store.RoleOwner, s.handleSetMQTTEnabled},
+		{"PUT /api/v1/integrations/mqtt/discovery", store.RoleOwner, s.handleSetMQTTDiscovery},
+		{"POST /api/v1/updates/install", store.RoleOwner, s.handleStartControllerUpdate},
+		{"POST /api/v1/updates/install/cancel", store.RoleOwner, s.handleCancelControllerUpdate},
 	}
 }
 
@@ -462,7 +699,11 @@ func (s *Server) Routes() http.Handler {
 
 	private := http.NewServeMux()
 	for _, route := range s.protectedRoutes() {
-		private.Handle(route.pattern, s.requireRole(route.role, route.handler))
+		handler := s.auditTokenWrites(route.pattern, route.handler)
+		if sessionOnlyRoutes[route.pattern] {
+			handler = requireSession(handler)
+		}
+		private.Handle(route.pattern, s.requireRole(route.role, handler))
 	}
 	for _, route := range s.reauthenticatedRoutes() {
 		private.Handle(route.pattern, s.requireRole(route.role,
@@ -470,6 +711,7 @@ func (s *Server) Routes() http.Handler {
 	}
 
 	mux.Handle("/api/v1/", s.requireAuth(private))
+	mux.Handle("/mcp", s.mcpHandler())
 	return noStore(s.instanceID, s.admitRequests(mux))
 }
 
@@ -510,6 +752,12 @@ func writeCodedErr(w http.ResponseWriter, status int, code, msg string) {
 const maxBody = 64 << 10
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeJSONLimit(w, r, v, maxBody)
+}
+
+// decodeJSONLimit is decodeJSON for the few routes whose bounded body is
+// larger than maxBody (the shared topology layout).
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 	// Requiring a JSON content type is complementary CSRF hardening, not
 	// pedantry: an HTML form can only send urlencoded, multipart or text/plain,
 	// so a cross-site form post cannot reach any handler that insists on JSON.
@@ -520,7 +768,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 			return false
 		}
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		writeCodedErr(w, http.StatusBadRequest, "invalid_request", "malformed request body")

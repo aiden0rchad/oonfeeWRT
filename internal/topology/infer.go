@@ -1,9 +1,13 @@
 package topology
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,6 +59,10 @@ type BridgeObservation struct {
 	DeviceID int64
 	Bridge   string
 	Entries  []FDBEntry
+	// FDBRead says this cycle's `brctl showmacs` of this bridge answered and
+	// parsed, so Entries is the bridge's whole forwarding table (an empty
+	// one included); false when only showstp answered.
+	FDBRead bool
 	// STP supplies BusyBox brctl's numeric-port to interface-name mapping.
 	// Nil means that mapping was not observed.
 	STP *STPState
@@ -79,6 +87,35 @@ type LLDPLink struct {
 	DeviceID  int64
 	Port      string
 	RemoteMAC string
+	// RemotePorts are the distinct remote port IDs this chassis was seen
+	// through on Port, as lldpd reported them, and UnnamedPorts how many of
+	// its records on Port gave no readable remote port ID (each may be a
+	// further port, so each counts as one). Links stay one per local port
+	// and chassis; two records of one chassis are still two neighbours.
+	RemotePorts  []string
+	UnnamedPorts int
+}
+
+// fdbPort is the whole port number of a `brctl showmacs` entry. BusyBox
+// prints only the low byte (the kernel's __fdb_entry.port_no, not port_hi)
+// while showstp prints the whole number, so the entry is on the one port
+// showstp names with that low byte; false when none or several share it.
+// Without showstp the number stands as printed (and no port is named).
+func fdbPort(stp *STPState, printed int) (int, bool) {
+	if stp == nil {
+		return printed, true
+	}
+	found, matched := 0, false
+	for _, p := range stp.Ports {
+		if p.Port&0xff != printed&0xff || matched && p.Port == found {
+			continue
+		}
+		if matched {
+			return 0, false
+		}
+		found, matched = p.Port, true
+	}
+	return found, matched
 }
 
 // Uplink proves an active default-route attachment. Device role alone never
@@ -285,7 +322,15 @@ func Infer(input InferenceInput) (InferenceResult, error) {
 			if child == parent {
 				continue
 			}
-			port := portNames[entry.Port]
+			// BusyBox showmacs prints only the low byte of a port number while
+			// showstp prints all of it: the entry is on the one named port with
+			// that low byte, or on no port the read can name.
+			full, placed := fdbPort(observation.STP, entry.Port)
+			port := ""
+			if placed {
+				port = portNames[full]
+				entry.Port = full
+			}
 			medium := "unknown"
 			attachment := ""
 			if port != "" && observation.PortMedia[entry.Port] != "" {
@@ -617,6 +662,13 @@ func edgeHasAssociation(edge model.TopologyEdge) bool {
 }
 
 func edgeEvidenceConfidence(edge model.TopologyEdge) string {
+	// An operator's pin is never measured or inferred, whatever else the
+	// edge carries: it is its own confidence, "pinned".
+	for _, evidence := range edge.Evidence {
+		if evidence.Kind == EvidenceManual {
+			return ConfidencePinned
+		}
+	}
 	if len(edge.Ambiguities) > 0 {
 		return "ambiguous"
 	}
@@ -774,6 +826,26 @@ func uniqueSorted(values []string) []string {
 }
 
 func deviceNode(mac string) string { return "device:" + mac }
+
+// DeviceNodeFor is the topology node of a managed device with this inventory
+// MAC, as the inference names it; "" for a MAC that does not parse.
+func DeviceNodeFor(mac string) string {
+	primary, err := canonicalMAC(mac)
+	if err != nil {
+		return ""
+	}
+	return deviceNode(primary)
+}
+
+// ClientNodeFor is the topology node of a client with this MAC; "" for a
+// MAC that does not parse.
+func ClientNodeFor(mac string) string {
+	canonical, err := canonicalMAC(mac)
+	if err != nil {
+		return ""
+	}
+	return "client:" + canonical
+}
 
 // IntervalChanges describes the minimum durable writes for a new inference.
 // Missing edges close only after a complete observation; a denied source may
@@ -1431,4 +1503,576 @@ func edgeSemanticSourcesAnswered(edge model.TopologyEdge,
 
 func sourceStateKey(deviceID int64, source string) string {
 	return strconv.FormatInt(deviceID, 10) + "\x00" + source
+}
+
+// WireGuard tunnels (Phase 34). A tunnel edge is a WireGuard peer of one
+// adopted router whose far end the controller can name: another adopted
+// router, or a host the same router saw at that address. It is drawn only on
+// evidence the edge carries and never claims more than "inferred": a peer
+// relationship read from configuration and runtime state is not a measured
+// physical connection, and a handshake is not proof it carries traffic.
+//
+// The far end is named by key first. `wg show all public-key` (Phase 41)
+// prints each interface's own public key, so an adopted router B is the far
+// end of router A's peer P only when P's public key is the own key of one of
+// B's WireGuard interfaces, from B's current read, and of no other router's
+// interface. A key held by two routers (a copied configuration) or A's own
+// key leaves P unresolved. The endpoint, a host-length allowed IP at that
+// interface's address and B listing A's key back are added to a key-bound
+// edge as evidence when they hold; none of them is needed, and none of them
+// alone binds anything: an endpoint is the last source address of the
+// peer's packets, which behind NAT is the NAT box's address, and default
+// tunnel subnets (10.0.0.1, 10.0.0.2) repeat across unrelated tunnels.
+//
+// Without a key match, an endpoint or allowed IP that points at an adopted
+// router leaves P unresolved with the reason (the key is not one of that
+// router's, or that router's keys were not read), and so do the vetoes: an
+// endpoint address held by two routers, an endpoint of a router with no
+// WireGuard interface, a link-local endpoint, an endpoint that is A's own
+// address, and an allowed IP that a router whose read is not current also
+// holds. A route wider than one host (10.66.0.0/24, 0.0.0.0/0) is never a
+// clue.
+//
+// A LAN host is never the far end. When no router clue points anywhere, the
+// endpoint lies in one of A's own (non-upstream, non-WireGuard) subnets, no
+// other router holds that address, P completed a recent handshake, and A's
+// neighbour table, read completely and recently, has exactly one recently
+// confirmed entry at that address on that subnet's interface, that entry is
+// kept as evidence on the unresolved leaf: it names the host that held the
+// address, and no read binds a key to a host (the key only rules out the
+// routers whose keys were read). Host hints and DHCP leases (static
+// /etc/ethers among them) only name the MAC; they are never evidence.
+// Every peer without a key match is a leaf marked unresolved, with the
+// reason, and never a link to a guessed end.
+
+const (
+	SourceWireGuard = "wg.show"
+	MediumTunnel    = "tunnel"
+	// TunnelEndPrefix starts the node of an unresolved far end.
+	TunnelEndPrefix         = "tunnel:"
+	EvidenceWireGuardPeer   = "wireguard_peer"
+	EvidenceTunnelEndpoint  = "tunnel_endpoint_address"
+	EvidenceTunnelAllowedIP = "tunnel_allowed_ip"
+	EvidenceTunnelReverse   = "tunnel_reverse_peer"
+	EvidenceTunnelKey       = "tunnel_public_key"
+	EvidenceTunnelClient    = "tunnel_client_address"
+	// TunnelHandshakeWindow is how close to its router's read, in seconds,
+	// a peer's latest handshake must be for a LAN client's endpoint to count
+	// as current: WireGuard renews a session every two minutes while it
+	// carries packets.
+	TunnelHandshakeWindow = 5 * 60
+)
+
+// TunnelDevice is what the controller holds about one adopted router.
+type TunnelDevice struct {
+	DeviceID int64
+	Node     string // device:<inventory MAC>
+	Name     string
+	// Read is true when the router's WireGuard read is current and its
+	// endpoints and allowed IPs were read: Interfaces and Peers are then
+	// its complete WireGuard state. Otherwise it can be a far end by
+	// address only, and offers no allowed-IP or reverse clue.
+	Read   bool
+	ReadAt int64 // Unix seconds of the read
+	// ClockOffset is the router's clock minus the controller's, in seconds,
+	// from the same poll as the read; nil when the clocks could not be
+	// compared. Handshake times are the router's: without it no handshake
+	// counts as recent.
+	ClockOffset *int64
+	Interfaces  []string
+	// KeysRead is true when the same current read also read the
+	// interfaces' own public keys; OwnKeys then maps each interface with
+	// a private key to its public key, and an interface missing from it
+	// has none.
+	KeysRead bool
+	OwnKeys  map[string]string
+	// VetoKeys are own keys from this router's last read when that read is
+	// not current (paused, failed or stale) but recent: they can only stop
+	// another router from being named by the same key, never name this one.
+	VetoKeys map[string]string
+	Peers    []TunnelPeer
+	// Host is the address the controller polls the router at, when that
+	// is an IP address.
+	Host      netip.Addr
+	Addresses []TunnelAddress
+	// Neighbors are the router's recently confirmed neighbour-table
+	// entries, from a complete read no older than the address window.
+	Neighbors []TunnelClient
+}
+
+// TunnelAddress is one interface address netifd reported.
+type TunnelAddress struct {
+	Interface string       // logical name, "wan"
+	Device    string       // netdev, "wg0"
+	Prefix    netip.Prefix // address and mask, "10.0.0.1/24"
+	Upstream  bool         // carries the default route
+}
+
+// TunnelPeer is one WireGuard peer as the router printed it.
+type TunnelPeer struct {
+	Interface, PublicKey string
+	Endpoint             netip.AddrPort // zero: "(none)"
+	EndpointUnreadable   bool
+	AllowedIPs           []netip.Prefix
+	LatestHandshake      int64 // Unix seconds on the router's clock; 0 never
+}
+
+// TunnelClient is one recently confirmed neighbour-table entry of a router
+// (ip neigh: reachable, delay or probe; never permanent or static).
+type TunnelClient struct {
+	Node    string // client:<mac>
+	Name    string // from host hints or leases when they name the MAC
+	Address netip.Addr
+	Device  string // netdev the entry is on, "br-lan"
+	Family  int
+	State   string
+}
+
+type TunnelInput struct {
+	At      int64 // Unix seconds
+	Devices []TunnelDevice
+}
+
+// TunnelLink is one peer of one router on the map: an edge from the router
+// (parent, port = its WireGuard interface) to the far end (child). ID is
+// stable for the peer; an unresolved far end is the node TunnelEndNode.
+type TunnelLink struct {
+	ID       string
+	Edge     model.TopologyEdge
+	Resolved bool
+	// Reason says why an unresolved far end is unresolved.
+	Reason string
+}
+
+// TunnelEndNode is the node of a peer whose far end is not resolved.
+func TunnelEndNode(deviceID int64, iface, publicKey string) string {
+	return TunnelEndPrefix + tunnelPeerRef(deviceID, iface, publicKey)
+}
+
+func tunnelPeerRef(deviceID int64, iface, publicKey string) string {
+	key, err := base64.StdEncoding.DecodeString(publicKey)
+	ref := publicKey
+	if err == nil {
+		ref = base64.RawURLEncoding.EncodeToString(key)
+	}
+	return strconv.FormatInt(deviceID, 10) + ":" + iface + ":" + ref
+}
+
+// tunnelCandidate is the one router whose WireGuard interface address an
+// allowed IP of the peer is.
+type tunnelCandidate struct {
+	device   *TunnelDevice
+	evidence []EdgeEvidence
+}
+
+// keyHolder is one router interface whose own key is a peer's key.
+type keyHolder struct {
+	device *TunnelDevice
+	iface  string
+}
+
+// InferTunnels resolves every peer of every router whose WireGuard read is
+// current. It reads no router; the order of the result is stable.
+func InferTunnels(input TunnelInput) []TunnelLink {
+	var out []TunnelLink
+	for i := range input.Devices {
+		local := &input.Devices[i]
+		if !local.Read {
+			continue
+		}
+		for _, peer := range local.Peers {
+			out = append(out, resolveTunnel(input, local, peer))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func resolveTunnel(input TunnelInput, local *TunnelDevice, peer TunnelPeer) TunnelLink {
+	localID := local.DeviceID
+	link := TunnelLink{ID: "wg:" + tunnelPeerRef(localID, peer.Interface, peer.PublicKey)}
+	peerEvidence := EdgeEvidence{Kind: EvidenceWireGuardPeer, Source: SourceWireGuard, DeviceID: localID,
+		Detail: tunnelPeerDetail(peer)}
+	edge := model.TopologyEdge{
+		ParentNode: local.Node, ParentDeviceID: &localID, ParentPort: peer.Interface,
+		Medium: MediumTunnel, ValidFrom: local.ReadAt * 1000, LastSeen: local.ReadAt * 1000,
+	}
+	unresolved := func(reason string, extra []EdgeEvidence) TunnelLink {
+		edge.ChildNode = TunnelEndNode(localID, peer.Interface, peer.PublicKey)
+		edge.Confidence = "ambiguous"
+		edge.Ambiguities = []string{"the far end of this tunnel is unresolved: " + reason}
+		sortEvidence(extra)
+		edge.Evidence = tunnelEvidence(append([]EdgeEvidence{peerEvidence}, extra...))
+		link.Edge, link.Reason = edge, reason
+		return link
+	}
+
+	endpoint := netip.Addr{}
+	if peer.Endpoint.IsValid() {
+		endpoint = peer.Endpoint.Addr().WithZone("")
+	}
+
+	// The key binding first: it alone names a router.
+	if local.KeysRead {
+		for _, iface := range slices.Sorted(maps.Keys(local.OwnKeys)) {
+			if local.OwnKeys[iface] == peer.PublicKey {
+				return unresolved(fmt.Sprintf("the peer's public key is %s's own key on %s", local.Name, iface), nil)
+			}
+		}
+	}
+	for _, iface := range slices.Sorted(maps.Keys(local.VetoKeys)) {
+		if local.VetoKeys[iface] == peer.PublicKey {
+			return unresolved(fmt.Sprintf("the peer's public key was %s's own key on %s at its last own-key read, "+
+				"which is not current, so the peer is not named", local.Name, iface), nil)
+		}
+	}
+	var holders []keyHolder
+	for i := range input.Devices {
+		far := &input.Devices[i]
+		if far.DeviceID == localID || !far.KeysRead {
+			continue
+		}
+		for _, iface := range slices.Sorted(maps.Keys(far.OwnKeys)) {
+			if far.OwnKeys[iface] == peer.PublicKey {
+				holders = append(holders, keyHolder{device: far, iface: iface})
+			}
+		}
+	}
+	var stale []string
+	for i := range input.Devices {
+		far := &input.Devices[i]
+		if far.DeviceID == localID {
+			continue
+		}
+		for _, iface := range slices.Sorted(maps.Keys(far.VetoKeys)) {
+			if far.VetoKeys[iface] == peer.PublicKey {
+				stale = append(stale, far.Name+" "+iface)
+			}
+		}
+	}
+	if len(stale) > 0 {
+		return unresolved("the peer's public key was the own key of "+strings.Join(stale, ", ")+" at its last read, which is not current, "+
+			"so the peer is not named (and no other router is named by the same key)", nil)
+	}
+	if len(holders) > 1 {
+		named := make([]string, 0, len(holders))
+		for _, h := range holders {
+			named = append(named, h.device.Name+" "+h.iface)
+		}
+		return unresolved("the peer's public key is the own key of more than one router interface ("+strings.Join(named, ", ")+"), so it names no one router", nil)
+	}
+	if len(holders) == 1 {
+		edge.ChildNode, edge.Confidence = holders[0].device.Node, "inferred"
+		edge.Evidence = tunnelEvidence(append([]EdgeEvidence{peerEvidence}, keyBoundEvidence(local, peer, endpoint, holders[0])...))
+		link.Edge, link.Resolved = edge, true
+		return link
+	}
+
+	// No key match. Vetoes first, then clues that point at a router, which
+	// can only say why the peer is not named.
+	if endpoint.IsValid() && (endpoint.IsLinkLocalUnicast() || endpoint.IsLinkLocalMulticast()) {
+		// A link-local address names a host only on the link it was seen
+		// on; with its zone gone it could match a router on another link.
+		return unresolved(fmt.Sprintf("the endpoint %s is a link-local address, which names no device beyond the link it was seen on", endpoint), nil)
+	}
+	if endpoint.IsValid() && deviceHasAddress(local, endpoint) {
+		return unresolved("the endpoint is one of "+local.Name+"'s own addresses", nil)
+	}
+	var owners []*TunnelDevice
+	if endpoint.IsValid() {
+		for i := range input.Devices {
+			if far := &input.Devices[i]; far.DeviceID != localID && deviceHasAddress(far, endpoint) {
+				owners = append(owners, far)
+			}
+		}
+	}
+	if len(owners) > 1 {
+		return unresolved(fmt.Sprintf("the endpoint %s is an address of more than one router (%s)", endpoint, deviceNames(owners)), nil)
+	}
+	if len(owners) == 1 && owners[0].Read && len(owners[0].Interfaces) == 0 {
+		return unresolved(fmt.Sprintf("the endpoint %s is %s's address, but it has no WireGuard interface, so the peer is probably a host behind it",
+			endpoint, owners[0].Name), nil)
+	}
+
+	// Host-length allowed IPs against the WireGuard interface addresses of
+	// routers whose read is current. A router whose read is not current has
+	// unknown interfaces: one holding the address at all is a veto.
+	candidates := map[int64]*tunnelCandidate{}
+	var conflicts []*TunnelDevice
+	for i := range input.Devices {
+		far := &input.Devices[i]
+		if far.DeviceID == localID {
+			continue
+		}
+		for _, prefix := range peer.AllowedIPs {
+			if !hostPrefix(prefix) {
+				continue
+			}
+			for _, address := range far.Addresses {
+				if address.Prefix.Addr() != prefix.Addr() {
+					continue
+				}
+				if !far.Read {
+					if !slices.Contains(conflicts, far) {
+						conflicts = append(conflicts, far)
+					}
+					continue
+				}
+				if !slices.Contains(far.Interfaces, address.Device) {
+					continue
+				}
+				c := candidates[far.DeviceID]
+				if c == nil {
+					c = &tunnelCandidate{device: far}
+					candidates[far.DeviceID] = c
+					c.evidence = append(c.evidence, allowedIPEvidence(local, far, prefix, address.Device))
+				}
+			}
+		}
+	}
+	if len(conflicts) > 0 {
+		return unresolved(fmt.Sprintf("an allowed IP of this peer is also an address of %s, whose WireGuard read is not current",
+			deviceNames(conflicts)), nil)
+	}
+	if len(candidates) > 1 {
+		var named []*TunnelDevice
+		for _, c := range candidates {
+			named = append(named, c.device)
+		}
+		return unresolved("the allowed IPs point at more than one router ("+deviceNames(named)+")", nil)
+	}
+	var pointed *TunnelDevice
+	var evidence []EdgeEvidence
+	var clue string
+	if len(owners) == 1 {
+		pointed, clue = owners[0], fmt.Sprintf("the endpoint %s is %s's address", endpoint, owners[0].Name)
+		evidence = append(evidence, endpointEvidence(local, owners[0], endpoint))
+	}
+	for _, c := range candidates {
+		if pointed != nil && pointed != c.device {
+			return unresolved(fmt.Sprintf("the endpoint %s is %s's address, but the allowed IP is %s's WireGuard address",
+				endpoint, pointed.Name, c.device.Name), append(evidence, c.evidence...))
+		}
+		if pointed == nil {
+			clue = fmt.Sprintf("an allowed IP of the peer is %s's WireGuard address", c.device.Name)
+		}
+		pointed = c.device
+		evidence = append(evidence, c.evidence...)
+	}
+	if pointed != nil {
+		if pointed.KeysRead {
+			return unresolved(fmt.Sprintf("%s, but the peer's public key matches none of the WireGuard keys read from %s at its last read (it may be a host behind it, or an old configuration)",
+				clue, pointed.Name), evidence)
+		}
+		return unresolved(fmt.Sprintf("%s, but %s's own public keys were not read, so the peer's key cannot be bound to it",
+			clue, pointed.Name), evidence)
+	}
+
+	if endpoint.IsValid() {
+		if subnet, ok := localSubnet(local, endpoint); ok {
+			var seen []TunnelClient
+			for _, n := range local.Neighbors {
+				if n.Address == endpoint && n.Device == subnet.Device &&
+					!slices.ContainsFunc(seen, func(s TunnelClient) bool { return s.Node == n.Node }) {
+					seen = append(seen, n)
+				}
+			}
+			switch {
+			case len(seen) > 1:
+				return unresolved(fmt.Sprintf("%s's neighbour table has more than one host at the endpoint %s", local.Name, endpoint), nil)
+			case len(seen) == 0:
+				return unresolved(fmt.Sprintf("the endpoint %s is in %s's subnet %s, but no recent, confirmed entry of %s's neighbour table on %s gives it a MAC address",
+					endpoint, local.Name, subnet.Prefix.Masked(), local.Name, subnet.Device), nil)
+			case !tunnelFresh(peer.LatestHandshake, local):
+				return unresolved(fmt.Sprintf("the endpoint %s is in %s's subnet, but the peer has no handshake within %d minutes of the read (or the router's clock could not be compared), so the endpoint may be an old one",
+					endpoint, local.Name, TunnelHandshakeWindow/60), nil)
+			}
+			client := seen[0]
+			checked, unread := 0, 0
+			for i := range input.Devices {
+				if far := &input.Devices[i]; far.DeviceID != localID {
+					if far.KeysRead {
+						checked++
+					} else {
+						unread++
+					}
+				}
+			}
+			// The entry names the host that held the endpoint address, and no
+			// read binds a key to a host, so the far end stays unresolved: the
+			// observation is kept as evidence, never as the peer's identity.
+			return unresolved(fmt.Sprintf("the endpoint %s is held by %s in %s's neighbour table, but no read binds the peer's public key to a host, so the far end is not named",
+				endpoint, client.Name, local.Name), []EdgeEvidence{{
+				Kind: EvidenceTunnelClient, Source: SourceNeighbors(client.Family), DeviceID: localID,
+				Detail: map[string]any{
+					"endpoint": endpoint.String(), "subnet": subnet.Prefix.Masked().String(), "subnet_interface": subnet.Interface,
+					"neighbor_node": client.Node, "neighbor_device": client.Device, "neighbor_state": client.State,
+					"routers_keys_read": checked, "routers_keys_unread": unread,
+					"summary": fmt.Sprintf("The peer's endpoint %s is in %s's own subnet %s (%s), the peer completed a handshake within %d minutes of the read, and %s's neighbour table, read recently, has exactly one confirmed entry there: %s (%s) on %s. "+
+						"The peer's key is not the own key of any of the %d other routers whose keys were read (%d not read). The entry names the LAN host seen at the endpoint address; the owner of the peer key is unknown.",
+						endpoint, local.Name, subnet.Prefix.Masked(), subnet.Interface, TunnelHandshakeWindow/60, local.Name, client.Name, client.State, client.Device, checked, unread),
+				},
+			}})
+		}
+	}
+	switch {
+	case peer.EndpointUnreadable:
+		return unresolved("the router could not print the peer's endpoint, and no allowed IP of it is a known tunnel address", nil)
+	case !endpoint.IsValid():
+		return unresolved("the router's latest read gives this peer no endpoint, and no allowed IP of it is a known tunnel address", nil)
+	}
+	return unresolved("no match in the available router and LAN records for this peer's endpoint or tunnel address", nil)
+}
+
+func deviceNames(devices []*TunnelDevice) string {
+	names := make([]string, 0, len(devices))
+	for _, d := range devices {
+		if !slices.Contains(names, d.Name) {
+			names = append(names, d.Name)
+		}
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
+}
+
+// tunnelFresh says a handshake time (the router's clock) is within the
+// window of d's read, judged on d's clock; false when the clocks could not
+// be compared.
+func tunnelFresh(handshake int64, d *TunnelDevice) bool {
+	if d.ClockOffset == nil || handshake <= 0 {
+		return false
+	}
+	at := d.ReadAt + *d.ClockOffset
+	return at-handshake <= TunnelHandshakeWindow && handshake-at <= TunnelHandshakeWindow
+}
+
+// hostPrefix is a one-address IPv4 or IPv6 prefix. An IPv4-mapped IPv6
+// prefix is an IPv6 route in wg and never names an IPv4 interface address.
+func hostPrefix(prefix netip.Prefix) bool {
+	return prefix.IsValid() && prefix.Bits() == prefix.Addr().BitLen() && !prefix.Addr().Is4In6()
+}
+
+// keyBoundEvidence is the evidence of a peer bound by key to h: the key
+// itself, then the endpoint, a host-length allowed IP at h's interface
+// address, and h listing local's key back, each only when it holds.
+func keyBoundEvidence(local *TunnelDevice, peer TunnelPeer, endpoint netip.Addr, h keyHolder) []EdgeEvidence {
+	far := h.device
+	evidence := []EdgeEvidence{{
+		Kind: EvidenceTunnelKey, Source: SourceWireGuard, DeviceID: far.DeviceID,
+		Detail: map[string]any{
+			"public_key": peer.PublicKey, "matched_device_id": far.DeviceID, "matched_interface": h.iface,
+			"summary": fmt.Sprintf("%s's own-key read gives its WireGuard interface %s the public key %s, and %s lists that key as a peer on %s.",
+				far.Name, h.iface, peer.PublicKey, local.Name, peer.Interface),
+		},
+	}}
+	if endpoint.IsValid() && deviceHasAddress(far, endpoint) {
+		evidence = append(evidence, endpointEvidence(local, far, endpoint))
+	}
+	for _, prefix := range peer.AllowedIPs {
+		if hostPrefix(prefix) && slices.ContainsFunc(far.Addresses, func(a TunnelAddress) bool {
+			return a.Device == h.iface && a.Prefix.Addr() == prefix.Addr()
+		}) {
+			evidence = append(evidence, allowedIPEvidence(local, far, prefix, h.iface))
+			break
+		}
+	}
+	if own, ok := local.OwnKeys[peer.Interface]; ok && local.KeysRead && far.Read {
+		for _, q := range far.Peers {
+			if q.Interface == h.iface && q.PublicKey == own {
+				evidence = append(evidence, EdgeEvidence{
+					Kind: EvidenceTunnelReverse, Source: SourceWireGuard, DeviceID: far.DeviceID,
+					Detail: map[string]any{"device_id": far.DeviceID, "interface": q.Interface, "public_key": q.PublicKey,
+						"summary": fmt.Sprintf("%s lists %s's own %s key as a peer on %s: each configuration names the other.",
+							far.Name, local.Name, peer.Interface, q.Interface)},
+				})
+				break
+			}
+		}
+	}
+	sortEvidence(evidence)
+	return evidence
+}
+
+func endpointEvidence(local, far *TunnelDevice, endpoint netip.Addr) EdgeEvidence {
+	where, _ := deviceAddressName(far, endpoint)
+	return EdgeEvidence{
+		Kind: EvidenceTunnelEndpoint, Source: SourceWireGuard, DeviceID: local.DeviceID,
+		Detail: map[string]any{
+			"endpoint": endpoint.String(), "matched_device_id": far.DeviceID, "matched": where,
+			"summary": fmt.Sprintf("%s's WireGuard read gives the peer the endpoint %s, which is %s's %s.", local.Name, endpoint, far.Name, where),
+		},
+	}
+}
+
+func allowedIPEvidence(local, far *TunnelDevice, prefix netip.Prefix, iface string) EdgeEvidence {
+	return EdgeEvidence{
+		Kind: EvidenceTunnelAllowedIP, Source: SourceWireGuard, DeviceID: local.DeviceID,
+		Detail: map[string]any{
+			"allowed_ip": prefix.String(), "matched_device_id": far.DeviceID, "matched_interface": iface,
+			"summary": fmt.Sprintf("%s's WireGuard read gives the peer the allowed IP %s, and netifd on %s reports that address on its WireGuard interface %s.",
+				local.Name, prefix, far.Name, iface),
+		},
+	}
+}
+
+func tunnelPeerDetail(peer TunnelPeer) map[string]any {
+	allowed := make([]string, 0, len(peer.AllowedIPs))
+	for _, prefix := range peer.AllowedIPs {
+		allowed = append(allowed, prefix.String())
+	}
+	endpoint := ""
+	switch {
+	case peer.Endpoint.IsValid():
+		endpoint = peer.Endpoint.String()
+	case peer.EndpointUnreadable:
+		endpoint = "unreadable"
+	}
+	return map[string]any{
+		"interface": peer.Interface, "public_key": peer.PublicKey, "endpoint": endpoint,
+		"allowed_ips": allowed, "latest_handshake": peer.LatestHandshake,
+	}
+}
+
+func tunnelEvidence(evidence []EdgeEvidence) []model.TopologyEvidence {
+	out := make([]model.TopologyEvidence, 0, len(evidence))
+	for _, e := range evidence {
+		id := e.DeviceID
+		out = append(out, model.TopologyEvidence{Kind: e.Kind, Source: e.Source, DeviceID: &id, Detail: e.Detail})
+	}
+	return out
+}
+
+func deviceHasAddress(d *TunnelDevice, addr netip.Addr) bool {
+	_, ok := deviceAddressName(d, addr)
+	return ok
+}
+
+// deviceAddressName says which of the router's addresses addr is.
+func deviceAddressName(d *TunnelDevice, addr netip.Addr) (string, bool) {
+	for _, address := range d.Addresses {
+		if address.Prefix.Addr() == addr {
+			return "address on " + address.Interface, true
+		}
+	}
+	if d.Host.IsValid() && d.Host.WithZone("") == addr {
+		return "controller address", true
+	}
+	return "", false
+}
+
+// localSubnet is the router's own non-upstream subnet holding addr, when
+// exactly one does: with overlapping subnets the interface is not known.
+func localSubnet(d *TunnelDevice, addr netip.Addr) (TunnelAddress, bool) {
+	var found []TunnelAddress
+	for _, address := range d.Addresses {
+		if !address.Upstream && address.Prefix.Bits() < address.Prefix.Addr().BitLen() && address.Prefix.Contains(addr) &&
+			!slices.Contains(d.Interfaces, address.Device) &&
+			!slices.ContainsFunc(found, func(f TunnelAddress) bool { return f.Device == address.Device }) {
+			found = append(found, address)
+		}
+	}
+	if len(found) != 1 {
+		return TunnelAddress{}, false
+	}
+	return found[0], true
 }

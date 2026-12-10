@@ -421,6 +421,187 @@ func TestQuiesceStopsPolling(t *testing.T) {
 	}
 }
 
+// The hold is the device's, not the poller's. A pause and resume while an
+// apply holds the device replaces the poller (Park, then Add), and the new one
+// must not poll a half-applied config, or publish after the apply withdrew its
+// radio evidence, until the apply releases.
+func TestQuiesceHoldsAcrossPauseAndResume(t *testing.T) {
+	rec := newRecorder()
+	c := startCollector(t, rec, fastOptions())
+	rec.next(t, 5*time.Second)
+
+	release := c.Quiesce(1)
+	c.Park(1)
+	if !c.Quiesced(1) {
+		t.Fatal("pausing the device dropped the apply's hold")
+	}
+	c.Add(Target{DeviceID: 1, MAC: "aa:bb:cc:dd:ee:ff", Name: "ap1", Connect: mockConnect(t)})
+	before := rec.count()
+	time.Sleep(400 * time.Millisecond) // several baseline intervals
+	if after := rec.count(); after != before {
+		t.Fatalf("the resumed poller polled %d times while the apply held the device", after-before)
+	}
+
+	release()
+	select {
+	case <-rec.ch:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the resumed poller did not poll after the hold was released")
+	}
+	if c.Quiesced(1) {
+		t.Fatal("the device is still quiesced after its only hold was released")
+	}
+}
+
+// Park unregisters the poller before it waits for the cycle in flight. A
+// Quiesce that starts in that window finds no registered poller, and must
+// still not return (letting the apply begin) until that cycle has unwound.
+func TestQuiesceWaitsForACycleParkIsDraining(t *testing.T) {
+	entered := make(chan struct{})
+	finish := make(chan struct{})
+	var finishOnce sync.Once
+	unblock := func() { finishOnce.Do(func() { close(finish) }) }
+	defer unblock()
+	var observed atomic.Int32
+	c := New(SinkFunc(func(context.Context, Snapshot) {
+		if observed.Add(1) == 1 {
+			close(entered)
+			<-finish // the sink ignores the abort, as an emission in progress does
+		}
+	}), fastOptions())
+	c.Add(Target{DeviceID: 1, MAC: "aa:bb:cc:dd:ee:ff", Name: "ap1", Connect: mockConnect(t)})
+	p := c.pollers[1]
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cycleDone := make(chan struct{})
+	go func() {
+		p.tick(ctx)
+		close(cycleDone)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("poll did not reach the sink")
+	}
+
+	parked := make(chan struct{})
+	go func() {
+		c.Park(1)
+		close(parked)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		c.mu.Lock()
+		_, registered := c.pollers[1]
+		c.mu.Unlock()
+		if !registered {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Park did not unregister the poller")
+		}
+	}
+
+	quiesced := make(chan func(), 1)
+	go func() { quiesced <- c.Quiesce(1) }()
+	select {
+	case <-quiesced:
+		t.Fatal("Quiesce returned while the parked poller's cycle was still in the sink")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unblock()
+	<-cycleDone
+	var release func()
+	select {
+	case release = <-quiesced:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Quiesce did not return after the parked cycle drained")
+	}
+	release()
+	<-parked
+}
+
+// Park shows the poller as draining before stop() closes done, and stop()
+// waits for an emission in progress. A Quiesce in that interval finds no
+// cycle holding cycleMu and returns; a cycle starting after it must already
+// see the hold rather than poll the device the apply now owns.
+func TestParkedPollerStartsNoCycleWhileStopWaits(t *testing.T) {
+	entered := make(chan struct{})
+	finish := make(chan struct{})
+	var finishOnce sync.Once
+	unblock := func() { finishOnce.Do(func() { close(finish) }) }
+	defer unblock()
+	var observed atomic.Int32
+	c := New(SinkFunc(func(context.Context, Snapshot) {
+		if observed.Add(1) == 1 {
+			close(entered)
+			<-finish
+		}
+	}), fastOptions())
+	var connects atomic.Int32
+	connect := mockConnect(t)
+	c.Add(Target{DeviceID: 1, MAC: "aa:bb:cc:dd:ee:ff", Name: "ap1", Connect: func(ctx context.Context) (*ubus.Client, error) {
+		connects.Add(1)
+		return connect(ctx)
+	}})
+	p := c.pollers[1]
+	// An emission holding emitMu with no cycle in flight: stop() waits on it.
+	emitted := make(chan struct{})
+	go func() {
+		p.emit(context.Background(), Snapshot{DeviceID: 1})
+		close(emitted)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the emission did not reach the sink")
+	}
+	parked := make(chan struct{})
+	go func() {
+		c.Park(1)
+		close(parked)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		c.mu.Lock()
+		_, draining := c.draining[1][p]
+		c.mu.Unlock()
+		if draining {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Park did not show the poller as draining")
+		}
+	}
+	release := c.Quiesce(1)
+	defer release()
+	// Both cycles with work due: a full poll (no interface list yet) and the
+	// router-log read. A cycle that ignored the hold would dial, and its
+	// emission would then wait on the one stop() is waiting on, so each must
+	// both finish while that emission is held and leave no connect behind.
+	p.mu.Lock()
+	p.ifaceAt, p.logAt = time.Time{}, time.Time{}
+	p.mu.Unlock()
+	for name, cycle := range map[string]func(context.Context){"full": p.tick, "aux": p.tickAux} {
+		ticked := make(chan struct{})
+		go func() {
+			cycle(context.Background())
+			close(ticked)
+		}()
+		select {
+		case <-ticked:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the %s cycle did not return while stop() waited: it started work for the device", name)
+		}
+		if n := connects.Load(); n != 0 {
+			t.Fatalf("the draining poller started a %s cycle (%d connects) after Quiesce returned", name, n)
+		}
+	}
+	unblock()
+	<-emitted
+	<-parked
+}
+
 func TestQuiesceWaitsForInFlightCycleAndBlocksLaterEmission(t *testing.T) {
 	enteredSink := make(chan struct{})
 	finishSink := make(chan struct{})
@@ -672,6 +853,36 @@ func TestEvidenceBasedWidening(t *testing.T) {
 	}
 }
 
+// An unknown load1 is neither busy nor idle evidence: it cannot widen the
+// interval, cannot recover it, and the poll duration still counts.
+func TestUnknownLoadIsNotEvidenceEitherWay(t *testing.T) {
+	c := New(newRecorder(), Options{
+		Baseline: time.Second, MaxInterval: time.Hour,
+		SlowPoll: 500 * time.Millisecond, LoadLimit: 5, Log: quiet(),
+	})
+	p := newPoller(c, Target{DeviceID: 1, MAC: "aa"})
+
+	// Decoded zero would read as calm; the flag says it was never measured.
+	unknown := Snapshot{Duration: time.Millisecond, LoadUnknown: [3]bool{true}}
+	p.widen = 0
+	p.succeed(unknown)
+	if p.widen != 0 {
+		t.Errorf("an unknown load widened the interval: widen = %d", p.widen)
+	}
+	p.widen = 3
+	p.succeed(unknown)
+	if p.widen != 3 {
+		t.Errorf("an unknown load counted as idle evidence: widen = %d, want 3", p.widen)
+	}
+
+	slow := Snapshot{Duration: time.Second, LoadUnknown: [3]bool{true}}
+	p.widen = 0
+	p.succeed(slow)
+	if p.widen != 1 {
+		t.Errorf("a slow poll with unknown load did not widen: widen = %d", p.widen)
+	}
+}
+
 // §4.4: ten devices at 60 s is one request every 6 s, not ten every 60 s.
 func TestStaggerSpreadsDevices(t *testing.T) {
 	c := New(newRecorder(), Options{Baseline: time.Minute, Log: quiet()})
@@ -734,6 +945,94 @@ func TestAddAndRemove(t *testing.T) {
 	c.Quiesce(999)()
 }
 
+// A pause promises the router nothing. Park must not hand the session back
+// (session.destroy is a request), must cut a poll already on the wire short
+// rather than wait it out, and nothing may be sent once it returns.
+func TestParkSendsTheRouterNothing(t *testing.T) {
+	connect := func(host string) Connect {
+		return func(ctx context.Context) (*ubus.Client, error) {
+			c := ubus.New(ubus.Options{Host: host})
+			if err := c.Login(ctx, "controller", "secret"); err != nil {
+				return nil, err
+			}
+			return c, nil
+		}
+	}
+
+	t.Run("established session", func(t *testing.T) {
+		var batches atomic.Int32
+		host, _, singles := pollRPCServer(t, func(_ http.ResponseWriter, n int32) bool {
+			batches.Store(n)
+			return false
+		})
+		rec := newRecorder()
+		c := New(rec, fastOptions())
+		c.Add(Target{DeviceID: 1, MAC: "aa", Name: "ap", Connect: connect(host)})
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		c.Start(ctx)
+		t.Cleanup(c.Stop)
+		if snap := rec.next(t, 5*time.Second); !snap.OK() {
+			t.Fatalf("precondition: first poll failed: %v", snap.Err)
+		}
+
+		c.Park(1)
+		sentSingles, sentBatches := singles.Load(), batches.Load()
+		time.Sleep(300 * time.Millisecond)
+		if got := singles.Load(); got != sentSingles {
+			t.Fatalf("%d requests outside a poll batch after Park; session.destroy is one", got-sentSingles)
+		}
+		if got := batches.Load(); got != sentBatches {
+			t.Fatalf("%d polls after Park", got-sentBatches)
+		}
+		if _, ok := c.Tier(1); ok {
+			t.Fatal("a parked device is still registered")
+		}
+	})
+
+	t.Run("poll in flight", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var batches atomic.Int32
+		host, _, singles := pollRPCServer(t, func(_ http.ResponseWriter, n int32) bool {
+			batches.Store(n)
+			if n == 1 {
+				close(entered)
+				<-release
+				return true
+			}
+			return false
+		})
+		c := New(newRecorder(), fastOptions())
+		c.Add(Target{DeviceID: 1, MAC: "aa", Name: "ap", Connect: connect(host)})
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		c.Start(ctx)
+		t.Cleanup(c.Stop)
+		<-entered
+
+		parked := make(chan struct{})
+		go func() {
+			c.Park(1)
+			close(parked)
+		}()
+		select {
+		case <-parked:
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatal("Park waited for a poll on the wire instead of cancelling it")
+		}
+		close(release)
+		time.Sleep(300 * time.Millisecond)
+		if got := singles.Load(); got != 1 {
+			t.Fatalf("%d requests outside a poll batch, want only the login", got)
+		}
+		if got := batches.Load(); got != 1 {
+			t.Fatalf("%d polls, want only the one Park cancelled", got)
+		}
+	})
+}
+
 func TestAddInvalidatesClientWhenSameDeviceConnectionChanges(t *testing.T) {
 	host, _, _ := pollRPCServer(t, nil)
 	client := loggedTestClient(t, host)
@@ -779,7 +1078,7 @@ func TestRefreshAccessForcesFreshLoginAndSlowSourceRetryAfterACLRefresh(t *testi
 	if !c.RefreshAccess(1) {
 		t.Fatal("registered device was not invalidated")
 	}
-	got, err := p.dial(context.Background(), p.target)
+	got, err := p.dial(context.Background(), p.target, p.cpuGen)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1046,6 +1345,52 @@ func TestRemoveIsABoundaryForInFlightSnapshotEmission(t *testing.T) {
 	}
 }
 
+func TestAddDoesNotHoldCollectorLockWhileDrainingSink(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	c := New(SinkFunc(func(context.Context, Snapshot) {
+		close(entered)
+		<-release
+	}), fastOptions())
+	target := Target{DeviceID: 7, MAC: "aa", ConnectionKey: "old"}
+	c.Add(target)
+	p := c.pollers[7]
+	emitted := make(chan struct{})
+	go func() { p.emit(context.Background(), Snapshot{DeviceID: 7}); close(emitted) }()
+	<-entered
+	added := make(chan struct{})
+	target.ConnectionKey = "new"
+	go func() { c.Add(target); close(added) }()
+	defer func() { close(release); <-emitted; <-added }()
+	// Wait until Add has replaced the identity and is draining the sink.
+	deadline := time.Now().Add(time.Second)
+	for {
+		p.mu.Lock()
+		changed := p.target.ConnectionKey == "new"
+		p.mu.Unlock()
+		if changed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Add never replaced the target")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-added:
+		t.Fatal("Add returned before the old emission finished")
+	default:
+	}
+	// An alert evaluation holds its rules lock while calling Tier. A sink
+	// waiting for those rules must not keep that evaluation behind Add.
+	read := make(chan struct{})
+	go func() { c.Tier(7); close(read) }()
+	select {
+	case <-read:
+	case <-time.After(time.Second):
+		t.Error("Add held the collector lock while waiting for the sink")
+	}
+}
+
 func TestStopIsIdempotent(t *testing.T) {
 	c := New(newRecorder(), fastOptions())
 	c.Stop() // never started
@@ -1127,6 +1472,61 @@ func TestUnreadableRequiredCallFailsThePoll(t *testing.T) {
 	if calls[0].optional {
 		t.Fatal("system.info is marked optional; an unreadable one would degrade " +
 			"rather than fail, and the zeroes would be recorded as data")
+	}
+}
+
+// A missing or null number is unknown, never a measured 0, and a real 0 stays 0.
+func TestDecodeInfoKeepsUnknownUptimeAndLoadApartFromZero(t *testing.T) {
+	tests := []struct {
+		name          string
+		raw           string
+		wantErr       bool
+		uptime        int64
+		uptimeUnknown bool
+		load          [3]float64
+		loadUnknown   [3]bool
+	}{
+		{name: "all measured", raw: `{"uptime":123,"load":[65536,32768,0]}`,
+			uptime: 123, load: [3]float64{1, .5, 0}},
+		{name: "uptime absent", raw: `{"load":[65536,0,0]}`,
+			uptimeUnknown: true, load: [3]float64{1, 0, 0}},
+		{name: "uptime null", raw: `{"uptime":null,"load":[65536,0,0]}`,
+			uptimeUnknown: true, load: [3]float64{1, 0, 0}},
+		{name: "uptime zero is a measurement", raw: `{"uptime":0,"load":[65536,0,0]}`,
+			load: [3]float64{1, 0, 0}},
+		{name: "load first element null", raw: `{"uptime":123,"load":[null,32768,0]}`,
+			uptime: 123, load: [3]float64{0, .5, 0}, loadUnknown: [3]bool{true}},
+		{name: "load later element null", raw: `{"uptime":123,"load":[65536,null,null]}`,
+			uptime: 123, load: [3]float64{1, 0, 0}, loadUnknown: [3]bool{false, true, true}},
+		{name: "load all zeros is a measurement", raw: `{"uptime":123,"load":[0,0,0]}`,
+			uptime: 123},
+		{name: "load shorter than three", raw: `{"uptime":123,"load":[65536]}`,
+			uptime: 123, load: [3]float64{1}, loadUnknown: [3]bool{false, true, true}},
+		{name: "load absent is rejected", raw: `{"uptime":123}`, wantErr: true},
+		{name: "load empty is rejected", raw: `{"uptime":123,"load":[]}`, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var snap Snapshot
+			err := decodeInfo([]byte(tc.raw), &snap)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("decoded cleanly, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.Uptime != tc.uptime || snap.UptimeUnknown != tc.uptimeUnknown {
+				t.Errorf("uptime = %d unknown=%v, want %d unknown=%v",
+					snap.Uptime, snap.UptimeUnknown, tc.uptime, tc.uptimeUnknown)
+			}
+			if snap.Load != tc.load || snap.LoadUnknown != tc.loadUnknown {
+				t.Errorf("load = %v unknown=%v, want %v unknown=%v",
+					snap.Load, snap.LoadUnknown, tc.load, tc.loadUnknown)
+			}
+		})
 	}
 }
 
@@ -1767,7 +2167,7 @@ func TestWDSStationInterfacesAreNotAskedAsAccessPoints(t *testing.T) {
 	c := New(newRecorder(), fastOptions())
 	c.Add(Target{DeviceID: 1, MAC: "aa", Name: "d", Connect: mockConnect(t)})
 	p := c.pollers[1]
-	client, err := p.dial(ctx, p.target)
+	client, err := p.dial(ctx, p.target, p.cpuGen)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -1804,6 +2204,47 @@ func TestWDSStationInterfacesAreNotAskedAsAccessPoints(t *testing.T) {
 		}
 	}
 	t.Error("an interface without a listed parent AP was dropped on its name alone")
+}
+
+// The discovery check runs on this poll's fresh lists, after the batch. A WDS
+// per-station netdev is listed by iwinfo.devices, has no mode and is never
+// asked, so counting it as a BSS that went unasked would hold every count on
+// the device unknown again, one step after the batch stopped asking it (#49).
+func TestAWDSStationInterfaceIsNotAMissingBSS(t *testing.T) {
+	ap := func(names ...string) []AP {
+		var out []AP
+		for _, n := range names {
+			out = append(out, AP{Iface: n})
+		}
+		return out
+	}
+	modes := map[string]string{"wlan0": "ap", "wlan1": "ap"}
+
+	s := Snapshot{IfacesFresh: true, Ifaces: []string{"wlan0", "wlan1", "wlan1.sta1"},
+		IfaceModes: modes, APs: ap("wlan0", "wlan1")}
+	if !s.apsMatchDiscovery() {
+		t.Error("a WDS per-station interface beside its AP was counted as a BSS nobody asked")
+	}
+
+	// From getWirelessDevices too, should a driver ever name one there.
+	s = Snapshot{radioInventoryOK: true, wirelessIfaces: []string{"wlan0", "wlan0.sta2"},
+		IfaceModes: modes, APs: ap("wlan0")}
+	if !s.apsMatchDiscovery() {
+		t.Error("a WDS per-station interface in the wireless inventory was counted as a missing BSS")
+	}
+
+	// Without its parent in the list the name proves nothing: still a gap.
+	s = Snapshot{IfacesFresh: true, Ifaces: []string{"wlan0", "wlan9.sta1"},
+		IfaceModes: modes, APs: ap("wlan0")}
+	if s.apsMatchDiscovery() {
+		t.Error("an unasked interface was excused on its name alone")
+	}
+	// And a real BSS that went unasked is still a gap.
+	s = Snapshot{IfacesFresh: true, Ifaces: []string{"wlan0", "wlan1", "wlan1.sta1"},
+		IfaceModes: modes, APs: ap("wlan0")}
+	if s.apsMatchDiscovery() {
+		t.Error("an AP that was never asked no longer makes the counts unknown")
+	}
 }
 
 func TestWDSStationParent(t *testing.T) {
@@ -1888,6 +2329,27 @@ func TestIfaceModeDecodeDoesNotCarryThePassphrase(t *testing.T) {
 	if len(snap.IfaceModes) != 2 {
 		t.Errorf("the decode kept %d entries, want exactly the two interfaces",
 			len(snap.IfaceModes))
+	}
+}
+
+// One interface name claimed by two radios cannot be attributed to either: a
+// last-write-wins map would count its stations under an arbitrary radio key.
+// A claim without a mode still counts as a claim.
+func TestIfaceRadioMapDropsAnInterfaceTwoRadiosClaim(t *testing.T) {
+	for name, second := range map[string]string{
+		"both with a mode":    `{"ifname":"wlan0","config":{"mode":"ap"}}`,
+		"second without mode": `{"ifname":"wlan0"}`,
+	} {
+		raw := []byte(`{"radio0":{"interfaces":[{"ifname":"wlan0","config":{"mode":"ap"}},
+		    {"ifname":"phy0-ap1","config":{"mode":"ap"}}]},
+		  "radio1":{"interfaces":[` + second + `]}}`)
+		var snap Snapshot
+		if err := decodeIfaceModes(raw, &snap); err != nil {
+			t.Fatal(err)
+		}
+		if _, mapped := snap.IfaceRadios["wlan0"]; mapped || snap.IfaceRadios["phy0-ap1"] != "radio0" {
+			t.Errorf("%s: iface radios = %v, want wlan0 unmapped and phy0-ap1 on radio0", name, snap.IfaceRadios)
+		}
 	}
 }
 
@@ -2079,7 +2541,7 @@ func TestAPsFreshComesFromTheAnswerNotTheIntent(t *testing.T) {
 	c := New(newRecorder(), fastOptions())
 	c.Add(Target{DeviceID: 1, MAC: "aa", Name: "d", Connect: mockConnect(t)})
 	p := c.pollers[1]
-	client, err := p.dial(ctx, p.target)
+	client, err := p.dial(ctx, p.target, p.cpuGen)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

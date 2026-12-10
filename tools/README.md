@@ -20,6 +20,9 @@ canonicalizing the compatibility `role`, then rebuilds the guard from both
 `functions_json` and `role` so a disagreement cannot bypass it. Schema 24 adds
 bounded controller alert rules, incidents, delivery state, and an encrypted
 webhook destination. Schema 25 adds the encrypted AdGuard Home connection.
+Schema 26 adds `devices.paused_at`, an operator's pause of polling. Schema 34
+adds the assistant access setting (off) and marks assistant tokens; every token
+that existed before it stays an ordinary script token.
 The v0.1.5 release remains a schema-23 checkpoint; v0.1.6 uses schema 25.
 The published `v0.1.0-rc.1`, v40 artifact, and
 their hardware evidence remain historical schema-17 checkpoints; they do not
@@ -40,7 +43,7 @@ go run ./tools/applyone /absolute/path/to/oonfeewrt.db DEVICE_HOST
 ```
 
 The first five open SQLite with `mode=ro` plus `query_only`. This source build
-requires schema 25 and `secret_state.scrub_complete=1`; they never migrate,
+requires schema 36 and `secret_state.scrub_complete=1`; they never migrate,
 finish a scrub or
 repair a colliding/partial observability table. Start the controller writable
 first when upgrading an older database.
@@ -92,6 +95,27 @@ stale, and a pre-v14 database backup may contain plaintext WLAN/mesh keys and
 secret-derived ownership hashes. Migration neither rewrites nor deletes old
 backups; protect them and require explicit operator confirmation before
 deletion.
+
+## `releasesign`
+
+Makes the signed release manifest that **Update from here** requires. It makes
+no network call and never touches a controller or router.
+
+```sh
+go run ./tools/releasesign keygen -out /offline/release.key   # prints the public key
+go run ./tools/releasesign manifest -tag vX.Y.Z -dir dist/     # oonfeewrt-release.json
+go run ./tools/releasesign sign -key /offline/release.key -dir dist/
+```
+
+Keep the private key offline and out of this repository. Pin the printed public
+key in release builds with `-ldflags "-X main.releaseSigningKey=<public key>"`;
+a build without it keeps **Update now** off. The release workflow takes it from
+the repository variable `OONFEE_RELEASE_SIGNING_KEY` and publishes the archives
+with the unsigned `oonfeewrt-release.json`. To make the release installable,
+download those files to the offline machine, run `sign` there, and upload only
+`oonfeewrt-release.json.sig` to the same release
+(`gh release upload vX.Y.Z dist/oonfeewrt-release.json.sig`). Until the
+signature is there, every controller refuses that release.
 
 ## `probe.py`
 

@@ -5,7 +5,7 @@ description: How oonfeeWRT is divided, where it runs, and how controller intent 
 
 # Architecture
 
-This page describes the architecture of **oonfeeWRT v0.1.8**. For the
+This page describes the architecture of the **unreleased branch after v0.1.8**. For the
 implementation record and historical design decisions, see
 [`ARCHITECTURE.md`](../ARCHITECTURE.md) and
 [`IMPLEMENTATION.md`](../IMPLEMENTATION.md).
@@ -15,7 +15,7 @@ v0.1.8 keeps schema 25 while normalizing null LLDP package lists and preserving
 authoritative UCI radio section keys on shared-PHY devices. v0.1.7 introduced
 the Precision shell and navigation; v0.1.6 introduced
 Reports, Alerts, firmware-catalogue and
-integration readers, browser-local topology layout, an isolated demo, and
+integration readers, editable topology, an isolated demo, and
 mobile presentation. Schema 24 persists alerts; schema 25 persists encrypted
 AdGuard settings. The optional manually installed rpcd helper is an explicit
 extension to the historical no-controller-code-on-router rule. It does not
@@ -76,30 +76,29 @@ The React/TypeScript interface is built into `ui/dist` and embedded in the Go
 binary. It talks to the controller over same-origin REST and WebSocket
 connections, so a normal deployment has no cross-origin configuration.
 
-The Precision sidebar introduced in v0.1.7 and retained in v0.1.8 groups Dashboard, Devices, Client Devices,
-Topology, Radios, Policy Engine, and Adopt a device under **Workspace**.
-Statistics, Reports, and Alerts form **Insights**. Firmware and Integrations
-are **Settings** tabs: canonical URLs use `/settings?section=firmware` and
-`/settings?section=integrations`, with legacy standalone aliases retained.
-Network is the default Settings tab; Diagnostics and Backup & Restore retain
-their role gates. Settings navigation never automatically runs an optional check.
-Settings, Accounts, and Logs form the Controller group, in that order, at the
-foot of the sidebar, followed by a compact profile shortcut to Accounts.
-Accounts opens My account for every signed-in role, with
-an additional Manage accounts tab for owners. These controls remain under
-Settings in v0.1.5; the move does not change their permissions. Statistics reads
+The redesigned interface (unreleased; the v0.1.7–v0.1.8 releases use the
+Precision sidebar) has an eight-destination rail: Dashboard, Devices, Clients,
+Topology, Radios, Policy, Insights (Statistics, Reports, Alerts and Logs as
+tabs) and Settings. Adoption is a sheet opened from Devices; `/adopt` still
+opens it. Settings sections have canonical URLs such as
+`/settings?section=firmware`, with the legacy `/firmware` and `/integrations`
+aliases retained. Site is the default section; Diagnostics, Backup and
+restore and Accounts (Manage accounts) keep their role gates. Settings
+navigation never automatically runs an optional check. My account opens from
+the avatar menu for every signed-in role; moving it does not change its
+permissions. Statistics reads
 retained WAN, system, exact-interface, and stable-radio rollups without raising a device's
 polling tier. What appears in each workspace depends on measured device
 capabilities; unavailable evidence is not silently replaced with zeroes.
-Principal routes share one PageHeader/action pattern and have responsive
-light/dark browser coverage.
+Every screen has one form: its title is the top bar's heading, and lists open
+a shared property panel. Principal routes have responsive light/dark browser
+coverage.
 
-Browser preferences are not controller desired state. Theme,
-navigation expansion, inventory view, and topology arrangement live locally
-when storage is available. Navigation expansion and topology arrangement use
-an account-scoped key; Current and History maps have separate positions.
-These preferences do not synchronize to another browser or survive clearing
-site data, and they never change router links or permissions.
+Theme, density and table columns are browser preferences, not router desired
+state. From schema 33, topology arrangement is shared controller state,
+visible to every account and editable by Operator and above. Arrangement and
+pins are included in portable backups; rack placement is included from schema
+43. Reset affects the site's shared drawing, never router links.
 
 The [isolated demo](../guide/demo.md) is built into `ui/demo-dist`, not the
 embedded `ui/dist`. Compile-time replacement excludes the real API, live

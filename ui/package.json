@@ -11,7 +11,7 @@
     "preview:demo": "vite preview --config vite.demo.config.ts",
     "test": "vitest run",
     "test:browser": "tsc -p tsconfig.e2e.json && playwright test",
-    "test:browser:install": "playwright install --with-deps --only-shell chromium",
+    "test:browser:install": "playwright install --with-deps --only-shell chromium && playwright install --with-deps webkit",
     "test:watch": "vitest"
   },
   "dependencies": {

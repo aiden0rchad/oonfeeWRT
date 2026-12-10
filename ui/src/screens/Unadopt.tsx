@@ -285,7 +285,7 @@ export function Unadopt({
                       margin: 0,
                       padding: 8,
                       overflowX: 'auto',
-                      background: 'var(--bg-inset, rgba(127,127,127,0.12))',
+                      background: 'var(--surface-2)',
                       color: 'var(--text-primary)',
                       fontSize: 11,
                     }}
@@ -392,6 +392,7 @@ export function Unadopt({
           />
           <TextAreaField
             label="SSH private key (optional)"
+            secret
             value={privateKey}
             autoComplete="off"
             spellCheck={false}

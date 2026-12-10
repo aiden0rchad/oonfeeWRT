@@ -1,0 +1,230 @@
+/* Wi-Fi quality (ap-wifi-v1): the device panel's reading and the summary and
+ * per-radio list the dashboard's expanded row shares. No colour judges a score
+ * (design direction 4.2). */
+
+.wifi-quality-panel > * + * {
+  margin-top: var(--space-3);
+}
+
+.wifi-quality-score {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+
+.wifi-quality-figure {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+
+.wifi-quality-of,
+.wifi-quality-note {
+  color: var(--text-secondary);
+}
+
+.wifi-quality-note {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+.wifi-quality-reason {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+
+.wifi-quality-observed {
+  display: block;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+/* The error state of design direction 4.10: a critical dot, what failed in
+ * primary text, the server's reason in secondary, Retry as a text button. */
+.wifi-quality-failure {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+}
+
+.wifi-quality-failed {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.wifi-quality-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--critical);
+  /* Centred on the first line's x-height rather than the line box. */
+  transform: translateY(-1px);
+}
+
+.wifi-quality-reason {
+  padding-left: calc(8px + var(--space-2));
+  overflow-wrap: anywhere;
+}
+
+.wifi-quality-retry {
+  /* Its text lines up with the reason's: the dot and gap, less its own padding. */
+  margin-left: 8px;
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-2);
+  background: transparent;
+  color: var(--accent-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.wifi-quality-retry:hover:not([data-busy]) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Busy: still focusable (the focus ring stays), but no longer drawn as a link. */
+.wifi-quality-retry[data-busy] {
+  color: var(--text-secondary);
+  cursor: progress;
+}
+
+@media (pointer: coarse) {
+  .wifi-quality-retry { min-height: 44px; }
+}
+
+@media (forced-colors: active) {
+  .wifi-quality-dot { forced-color-adjust: none; }
+}
+
+/* The first load, after 150 ms: static blocks where the reading will be
+ * (design direction 4.10). No spinner, no shimmer. */
+.wifi-quality-block {
+  display: block;
+  height: 12px;
+  border-radius: var(--radius-1);
+  background: var(--surface-2);
+}
+
+.wifi-quality-block + .wifi-quality-block {
+  margin-top: var(--space-3);
+}
+
+.wifi-quality-loading > .wifi-quality-note {
+  margin-top: var(--space-3);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.wifi-quality-method > summary {
+  width: fit-content;
+  max-width: 100%;
+  color: var(--accent-text);
+  cursor: pointer;
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+.wifi-quality-method-body {
+  margin-top: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+.wifi-quality-method-body > * {
+  margin: 0;
+}
+
+.wifi-quality-method-body > * + * {
+  margin-top: var(--space-2);
+}
+
+.wifi-quality-method-body ul {
+  padding-left: var(--space-5);
+}
+
+.wifi-quality-method-body b {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+
+@media (pointer: coarse) {
+  .wifi-quality-method > summary {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+
+.wifi-quality-radios {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wifi-quality-radios > li {
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--border);
+}
+
+.wifi-quality-radios > li > * + * {
+  margin-top: var(--space-2);
+}
+
+.wifi-quality-radio-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--space-4);
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+}
+
+.wifi-quality-radio-name {
+  font-weight: var(--weight-medium);
+}
+
+.wifi-quality-components {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: calc(16 / 12);
+}
+
+.wifi-quality-components > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.wifi-quality-components dt {
+  color: var(--text-secondary);
+}
+
+.wifi-quality-components dd {
+  margin: 0;
+  text-align: right;
+}

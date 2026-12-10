@@ -31,12 +31,19 @@ func (s *stubWireGuardReader) ReadWireGuard(_ context.Context, id int64) (integr
 	return integrations.WireGuardUnavailable(id, "No helper observation"), s.err
 }
 
+// adguardRevision is the AdGuard Home settings revision a form opened now
+// would hold.
+func adguardRevision(h *harness) int64 {
+	h.t.Helper()
+	return int64(h.json(h.do(http.MethodGet, "/api/v1/integrations/adguard/history", nil))["revision"].(float64))
+}
+
 func TestIntegrationConfigurationIsRedactedAndOnlyChecksContactService(t *testing.T) {
 	h := newHarness(t)
 	h.setup()
 	checker := &stubAdGuardChecker{}
 	h.srv.AdGuardChecker = checker
-	request := map[string]any{"url": "https://dns.example.test/", "username": "reader", "password": "PASSWORD-SENTINEL"}
+	request := map[string]any{"url": "https://dns.example.test/", "username": "reader", "password": "PASSWORD-SENTINEL", "revision": 0}
 	w := h.do(http.MethodPost, "/api/v1/integrations/adguard", request)
 	if w.Code != http.StatusOK {
 		t.Fatalf("save %d: %s", w.Code, w.Body)
@@ -59,7 +66,10 @@ func TestIntegrationConfigurationIsRedactedAndOnlyChecksContactService(t *testin
 	if result.SourceURL != "https://dns.example.test" || result.State != "partial" || result.DNSQueries != nil {
 		t.Fatalf("%+v", result)
 	}
-	w = h.do(http.MethodDelete, "/api/v1/integrations/adguard", nil)
+	if w := h.do(http.MethodDelete, "/api/v1/integrations/adguard", nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("delete without a revision: %d %s", w.Code, w.Body)
+	}
+	w = h.do(http.MethodDelete, fmt.Sprintf("/api/v1/integrations/adguard?revision=%d", adguardRevision(h)), nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", w.Code, w.Body)
 	}
@@ -72,16 +82,17 @@ func TestIntegrationConfigurationIsRedactedAndOnlyChecksContactService(t *testin
 func TestIntegrationCredentialsAreNotForwardedToChangedIdentity(t *testing.T) {
 	h := newHarness(t)
 	h.setup()
-	request := map[string]any{"url": "https://dns.example.test", "username": "reader", "password": "PASSWORD-SENTINEL"}
+	request := map[string]any{"url": "https://dns.example.test", "username": "reader", "password": "PASSWORD-SENTINEL", "revision": 0}
 	if w := h.do(http.MethodPost, "/api/v1/integrations/adguard", request); w.Code != http.StatusOK {
 		t.Fatal(w.Body)
 	}
 	delete(request, "password")
+	request["revision"] = adguardRevision(h)
 	if w := h.do(http.MethodPost, "/api/v1/integrations/adguard", request); w.Code != http.StatusOK {
 		t.Fatalf("unchanged origin should preserve password: %s", w.Body)
 	}
 	for _, field := range []string{"url", "username", "tls_fingerprint"} {
-		changed := map[string]any{"url": "https://dns.example.test", "username": "reader"}
+		changed := map[string]any{"url": "https://dns.example.test", "username": "reader", "revision": adguardRevision(h)}
 		switch field {
 		case "url":
 			changed[field] = "https://different.example.test"
@@ -94,7 +105,13 @@ func TestIntegrationCredentialsAreNotForwardedToChangedIdentity(t *testing.T) {
 			t.Fatalf("silently forwarded saved credentials on %s change", field)
 		}
 	}
+	// A form opened before the last save changes nothing.
+	stale := map[string]any{"url": "https://dns.example.test", "username": "reader", "password": "", "revision": 0}
+	if w := h.do(http.MethodPost, "/api/v1/integrations/adguard", stale); w.Code != http.StatusConflict {
+		t.Fatalf("stale connection form: %d %s", w.Code, w.Body)
+	}
 	request["password"] = ""
+	request["revision"] = adguardRevision(h)
 	if w := h.do(http.MethodPost, "/api/v1/integrations/adguard", request); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"has_password":false`) {
 		t.Fatal("explicit empty password not honored")
 	}

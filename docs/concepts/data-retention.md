@@ -30,6 +30,12 @@ serve it as static content.
 
 <span id="v0-1-7-retains-schema-25"></span>
 
+### Schema 43 on the unreleased branch
+
+This branch migrates schema 25 → 44 on first start. A v0.1.8 binary refuses
+the migrated database; keep a matching pre-upgrade recovery unit. The following
+schema-25 history describes v0.1.8.
+
 ### v0.1.8 retains schema 25
 
 v0.1.8 adds no migration over v0.1.6 or v0.1.7. v0.1.5 uses schema 23;
@@ -42,7 +48,10 @@ service connection or installs a helper.
 
 Alert incident retention is count-bounded, not an unlimited archive: pruning
 targets 500 incidents while retaining those referenced by active rules or
-pending delivery. The encoded alert state has a 2 MiB storage bound. Export
+pending delivery. The encoded alert state has a storage bound of 2 MiB plus
+64 KiB (schema 31 raised it from 2 MiB so that state stored before alert
+categories and urgency still fits once it gains them); ordinary saves keep 8 KiB
+of it free for the rewrite a portable restore makes. Export
 incident evidence through your approved support process when longer retention
 is required; do not infer a fixed number of days from this count limit.
 
@@ -57,15 +66,31 @@ An exported CSV is a local downloaded copy outside controller retention and
 access controls. Firmware and integration check results shown in a browser
 are not a durable firmware history, VPN history, or AdGuard query-log archive.
 
-### Browser-local appearance state
+AdGuard Home aggregate history (schema 37) is off until an Owner turns it on. It keeps one row per completed hour: the
+hour's start, its DNS-query count, its count blocked by filtering rules, and
+when it was read. Rows older than 90 days are removed by the ordinary pruning
+pass, so the table holds at most 2,160 rows. Removing the AdGuard Home
+connection, or saving one to a different server origin, deletes the stored
+hours. No domain, client or query-log entry is stored. See
+[Integrations](../guide/integrations.md#history).
 
-Since v0.1.7, the browser saves theme, navigation expansion, Devices Cards/List
-selection, and topology coordinates when permitted; v0.1.8 retains that state. Topology and
-navigation expansion are scoped to the account and controller origin; Current
-and History topology arrangements are separate. These preferences are not
-synced between browsers, stored in SQLite, included in portable backups, or
-configuration authority. Clearing site data removes them. The isolated demo
-uses its own origin and synthetic identities, not live controller storage.
+### Appearance state and shared topology
+
+Theme, density and table preferences remain browser-local where storage is
+available. Clearing site data removes those local preferences.
+
+From schema 33, the topology arrangement is stored on the controller and
+shared by all accounts on the site. Operator and above can arrange or reset
+it and edit pins and rack placement. The shared arrangement and pins are
+included in [portable backups](../operations/backups.md); rack placement is
+included from schema 43. A legacy browser arrangement can be offered for import.
+
+Automatic WireGuard collection reads peer public keys, endpoints, allowed IPs,
+handshake times and counters. Current reads are held in controller memory;
+peer counter rates are stored as telemetry, keyed by interface and public key,
+under the metric retention policy below. Tunnel endpoints and allowed IPs are
+current-map evidence held in memory, not historical topology records. No private or preshared key is read. The separate helper check is not
+a durable VPN history.
 
 ## Compatibility reports are not retained
 
@@ -152,9 +177,12 @@ evidence before MAC-targeted Preview can pass.
 | OpenWrt events per device | Newest 50,000 |
 | OpenWrt events across the controller | Newest 100,000 |
 | Controller and audit events | Newest 100,000, independent of router-log caps |
+| Assistant (MCP) call records (`mcp.call`) | Newest 20,000, separate from the other audit events |
 | Encoded event text/detail | 64 KiB per row |
 | Closed topology intervals | 31 days |
 | Current topology intervals | Kept while active; they have no expiry timestamp |
+| Wi-Fi association and roaming transitions | 30 days, and at most 200,000 rows across the controller, oldest first |
+| Router-log read coverage (spans read without a break) | Until the span ends more than 30 days ago |
 
 When per-device or global row-count caps truncate router-log evidence, the
 controller records a continuity gap rather than making the remaining history
@@ -167,6 +195,24 @@ first/latest source evidence; similar or unrelated warnings remain individual
 rows. This bounds controller SQLite rows, not the router's own `logd` output.
 Correct the upstream IPv6/prefix-delegation configuration or disable IPv6
 service on the affected LAN to stop the message at its source.
+
+Association and roaming transitions (schema 32) are copied out of the router
+log as it is read, so they outlive the 24-hour router-log rows. Either bound
+removes the oldest router time first, and the controller records how far it has
+removed: a client or roaming report that reaches back to that point says so and
+treats the time before it as a gap, never as present or away.
+
+The 200,000-row cap has not been checked against a busy real fleet. Over 30
+days it allows about 6,667 transitions a day across the controller. The only
+real event rate measured is one six-minute router capture
+(`docs/evidence/2026-08-17-pmf-wedge.log`): 12 hostapd station lines, which
+become 7 stored transitions because hostapd logs most changes twice. The mock
+router used in development emits no hostapd events, so it sized storage, not
+the rate: on the final schema 32, 200,000 synthetic rows take about 34 MB with
+all five of their indexes (about 172 bytes a row), and pruning 10,000 rows past
+the cap took about 80 ms on a development machine.
+A fleet that roams heavily reaches the cap before 30 days, and the reports
+then say where their history starts.
 
 Also since v0.1.1, startup condenses exact matching legacy raw rows in one
 transaction before the API serves requests. It retains their original
@@ -229,7 +275,8 @@ is created.
 | Surface | Retention |
 |---|---|
 | RF scans | Newest terminal result for each stable device/radio identity; pending/running work is preserved |
-| Controller-host speed tests | Newest three completed or failed attempts; an active attempt is separate |
+| Controller-host speed tests | Newest 500 completed or failed attempts, each with the contracted plan it ran under and the provider and endpoint it ran against; an active attempt is separate |
+| Speed-test provider | One setting row (provider, LibreSpeed server address, revision, who changed it and when); kept until an Owner changes it, carried by backup and restore |
 | Diagnostics jobs | Up to 20 job records; completed ZIP available for 15 minutes |
 | Portable backup exports | Up to five job records; completed download available for 15 minutes |
 | Restore uploads/previews | Up to five uploads and five previews; 30-minute working retention |

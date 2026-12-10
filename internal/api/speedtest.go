@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/speedtest"
+	"github.com/aiden0rchad/oonfeewrt/internal/store"
 )
 
 type startSpeedTestRequest struct {
@@ -38,6 +39,9 @@ type speedTestDisclosure struct {
 	RouterChanges         bool   `json:"router_changes"`
 	SaturationWarning     string `json:"saturation_warning"`
 	Privacy               string `json:"privacy"`
+	// ProviderNote is what the reader must know about the chosen provider
+	// before a run; empty for Cloudflare.
+	ProviderNote string `json:"provider_note"`
 }
 
 type speedTestsResponse struct {
@@ -46,6 +50,28 @@ type speedTestsResponse struct {
 	Test       speedTestDescriptor `json:"test"`
 	Limits     speedTestLimits     `json:"limits"`
 	Disclosure speedTestDisclosure `json:"disclosure"`
+	// The owner's provider setting. Test describes it, or is empty when the
+	// setting cannot be used.
+	Provider speedTestProviderView `json:"provider"`
+	// The contracted plan in force now. Each job carries the plan it ran under.
+	ContractedPlan speedtest.ContractedPlan `json:"contracted_plan"`
+	// What the below-plan alert would decide now, from the controller's own
+	// clock and rules, so the Dashboard never re-derives eligibility.
+	BelowPlanEvidence belowPlanEvidence `json:"below_plan_evidence"`
+}
+
+// belowPlanEvidence is the below-plan alert's evidence decision: whether a
+// test is usable, the completed test it judged (usable or not; null when
+// there is none), and otherwise why none is usable.
+type belowPlanEvidence struct {
+	Usable bool    `json:"usable"`
+	JobID  *string `json:"job_id"`
+	Reason string  `json:"reason"`
+}
+
+type internetPlanRequest struct {
+	DownloadMbps *float64 `json:"download_mbps"`
+	UploadMbps   *float64 `json:"upload_mbps"`
 }
 
 func (s *Server) handleSpeedTests(w http.ResponseWriter, r *http.Request) {
@@ -64,21 +90,83 @@ func (s *Server) handleSpeedTests(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not read speed tests")
 		return
 	}
-	d := s.SpeedTests.Descriptor()
-	writeJSON(w, http.StatusOK, speedTestsResponse{
-		Jobs: jobs, Active: active,
-		Test: speedTestDescriptor{Provider: d.Provider, Method: d.Method,
+	plan, err := s.Store.InternetPlan(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not read the contracted plan")
+		return
+	}
+	evidence, judged, err := s.speedBelowPlanEvidence(r.Context(), s.now())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not read the below-plan evidence")
+		return
+	}
+	below := belowPlanEvidence{Usable: evidence.Known, Reason: evidence.Reason}
+	if judged != "" {
+		below.JobID = &judged
+	}
+	// The setting and the disclosure are read under the lock a provider change
+	// is written under, so a Save between them cannot pair the old address
+	// with the new plan. An unusable setting leaves the disclosure empty,
+	// which the card shows as unavailable with Run disabled; Start refuses it
+	// too.
+	var setting store.SpeedTestProviderSetting
+	var settingErr error
+	var test speedTestDescriptor
+	d, err := s.SpeedTests.Describe(r.Context(), func() {
+		setting, settingErr = s.Store.SpeedTestProvider(r.Context())
+	})
+	if settingErr != nil && setting.Provider == "" {
+		writeErr(w, http.StatusInternalServerError, "could not read the speed-test provider")
+		return
+	}
+	if err == nil {
+		test = speedTestDescriptor{Provider: d.Provider, Method: d.Method,
 			PlanID:     d.PlanID(),
 			Provenance: d.Provenance, Endpoint: d.Endpoint, EstimatedBytes: d.EstimatedBytes,
 			DownloadEndpoint: d.DownloadEndpoint, UploadEndpoint: d.UploadEndpoint,
-			MaxDurationSeconds: int64(d.MaxDuration / time.Second)},
-		Limits: speedTestLimits{MaxHistory: speedtest.MaxHistory},
-		Disclosure: speedTestDisclosure{
-			VantagePoint: "controller-host", RouterManagementCalls: false, RouterChanges: false,
-			SaturationWarning: "Test traffic follows the controller host's normal route and may temporarily saturate the gateway/WAN.",
-			Privacy:           "Test requests and the controller host's public IP are visible to the provider; measurements remain in the controller database and are not submitted to a results endpoint.",
-		},
+			MaxDurationSeconds: int64(d.MaxDuration / time.Second)}
+	} else if settingErr == nil {
+		settingErr = err
+	}
+	writeJSON(w, http.StatusOK, speedTestsResponse{
+		Jobs: jobs, Active: active, ContractedPlan: plan, BelowPlanEvidence: below,
+		Test:       test,
+		Limits:     speedTestLimits{MaxHistory: speedtest.MaxHistory},
+		Provider:   providerView(setting, settingErr),
+		Disclosure: disclosureFor(test.Provider),
 	})
+}
+
+// handleSetInternetPlan stores the contracted download and upload rates. It is
+// controller data: nothing is rendered or sent to a router, and no Preview or
+// Apply is involved. The store audits the change with the write. The write
+// waits for any alert evaluation in progress, so a below-plan transition is
+// never saved from evidence read against the plan this write replaces.
+func (s *Server) handleSetInternetPlan(w http.ResponseWriter, r *http.Request) {
+	var req internetPlanRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if err := (speedtest.ContractedPlan{DownloadMbps: req.DownloadMbps, UploadMbps: req.UploadMbps}).Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sess, ok := sessionFrom(r.Context())
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "not signed in")
+		return
+	}
+	var plan speedtest.ContractedPlan
+	err := s.Alerts.Exclusive(func() (err error) {
+		plan, _, err = s.Store.SetInternetPlan(r.Context(), req.DownloadMbps, req.UploadMbps,
+			sess.adminID, sess.username, s.now().UnixMilli())
+		return err
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not save the contracted plan")
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
 }
 
 func (s *Server) handleStartSpeedTest(w http.ResponseWriter, r *http.Request) {
@@ -188,6 +276,9 @@ func (s *Server) CloseJobs(timeout time.Duration) bool {
 		ok = false
 	}
 	if s.restores != nil && !s.restores.close(remaining()) {
+		ok = false
+	}
+	if !s.controllerUpdates().close(remaining()) {
 		ok = false
 	}
 	return ok

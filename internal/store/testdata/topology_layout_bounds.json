@@ -1,0 +1,137 @@
+{
+ "comment": "Shared boundary cases for the shared topology layout, checked by internal/store and ui/src/screens/Topology.layout.ts. Node i (from 0) has id char*times + i as 4 digits, plus 'a'*pad on node 0, at (x, y) (default 20000, 20000). bytes is the UTF-8 length of the positions object as the controller stores it: JSON.stringify's text with U+2028 and U+2029 written as the escapes Go writes.",
+ "cases": [
+  {
+   "name": "2,000 nodes",
+   "count": 2000,
+   "char": "n",
+   "times": 1,
+   "valid": true,
+   "bytes": 60001
+  },
+  {
+   "name": "2,001 nodes",
+   "count": 2001,
+   "char": "n",
+   "times": 1,
+   "valid": false,
+   "bytes": 60031
+  },
+  {
+   "name": "id of 512 UTF-16 units, astral characters",
+   "count": 1,
+   "char": "😀",
+   "times": 254,
+   "valid": true,
+   "bytes": 1046
+  },
+  {
+   "name": "id of 513 UTF-16 units, astral characters",
+   "count": 1,
+   "char": "😀",
+   "times": 254,
+   "pad": 1,
+   "valid": false,
+   "bytes": 1047
+  },
+  {
+   "name": "id of 512 ASCII characters",
+   "count": 1,
+   "char": "a",
+   "times": 508,
+   "valid": true,
+   "bytes": 538
+  },
+  {
+   "name": "id of 513 ASCII characters",
+   "count": 1,
+   "char": "a",
+   "times": 508,
+   "pad": 1,
+   "valid": false,
+   "bytes": 539
+  },
+  {
+   "name": "id with a control character",
+   "count": 1,
+   "char": "\u0007",
+   "times": 1,
+   "valid": false,
+   "bytes": 36
+  },
+  {
+   "name": "coordinates at 0 and 20,000",
+   "count": 1,
+   "char": "c",
+   "times": 1,
+   "x": 0,
+   "y": 20000,
+   "valid": true,
+   "bytes": 27
+  },
+  {
+   "name": "coordinate above 20,000",
+   "count": 1,
+   "char": "c",
+   "times": 1,
+   "x": 20000.5,
+   "y": 1,
+   "valid": false,
+   "bytes": 29
+  },
+  {
+   "name": "negative coordinate",
+   "count": 1,
+   "char": "c",
+   "times": 1,
+   "x": -1,
+   "y": 1,
+   "valid": false,
+   "bytes": 24
+  },
+  {
+   "name": "ampersands count once, as JSON.stringify writes them",
+   "count": 1890,
+   "char": "&",
+   "times": 500,
+   "valid": true,
+   "bytes": 999811
+  },
+  {
+   "name": "exactly 1,000,000 bytes of multibyte JSON",
+   "count": 722,
+   "char": "€",
+   "times": 452,
+   "pad": 29,
+   "valid": true,
+   "bytes": 1000000
+  },
+  {
+   "name": "1,000,001 bytes of multibyte JSON",
+   "count": 722,
+   "char": "€",
+   "times": 452,
+   "pad": 30,
+   "valid": false,
+   "bytes": 1000001
+  },
+  {
+   "name": "exactly 1,000,000 bytes with U+2028, which the controller stores escaped",
+   "count": 1988,
+   "char": "\u2028",
+   "times": 79,
+   "pad": 35,
+   "valid": true,
+   "bytes": 1000000
+  },
+  {
+   "name": "1,000,001 bytes with U+2028, which the controller stores escaped",
+   "count": 1988,
+   "char": "\u2028",
+   "times": 79,
+   "pad": 36,
+   "valid": false,
+   "bytes": 1000001
+  }
+ ]
+}

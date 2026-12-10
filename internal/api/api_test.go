@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -39,6 +41,9 @@ type stubFleet struct {
 	// aps is what each device is broadcasting. Nil for a device means no poll
 	// has looked, which the API must report differently from "no BSS".
 	aps map[int64][]collector.AP
+	// apsStale marks devices whose latest poll did not read the inventory:
+	// BroadcastingNow is then false while Broadcasting keeps the old list.
+	apsStale map[int64]bool
 	// sections maps a device's interfaces to their UCI wifi-iface sections.
 	// Absent means no poll has read it, which must not read as "foreign".
 	sections map[int64]map[string]string
@@ -49,6 +54,15 @@ type stubFleet struct {
 	// the read failed, which must not read as "nobody is connected".
 	stations map[int64]collector.LiveStationSet
 	presence map[int64]collector.ClientPresenceState
+	// partialStations is a device whose last AP reads were incomplete: its
+	// positive sightings, returned with ok=false.
+	partialStations map[int64]collector.LiveStationSet
+	// vitals is each device's last successful poll. Absent means no poll has
+	// succeeded since the controller started.
+	vitals map[int64]DeviceVitals
+	// sightings is each device's per-source knowledge of client MACs. A
+	// device absent here has no presence state since the controller started.
+	sightings map[int64]map[string][]collector.ClientSighting
 }
 
 type recordingProvisioner struct {
@@ -63,7 +77,7 @@ type recordingProvisioner struct {
 	startOnce          sync.Once
 }
 
-func (p *recordingProvisioner) Preview(context.Context) (*PreviewResult, error) {
+func (p *recordingProvisioner) Preview(context.Context, []int64) (*PreviewResult, error) {
 	return &PreviewResult{}, nil
 }
 
@@ -90,6 +104,9 @@ func (p *recordingProvisioner) ApplySite(ctx context.Context, req ApplyRequest) 
 func (f *stubFleet) LiveStations(id int64) (collector.LiveStationSet, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if partial, ok := f.partialStations[id]; ok {
+		return partial, false
+	}
 	m, ok := f.stations[id]
 	return m, ok
 }
@@ -99,6 +116,13 @@ func (f *stubFleet) LivePresence(id int64) (collector.ClientPresenceState, bool)
 	defer f.mu.Unlock()
 	m, ok := f.presence[id]
 	return m, ok
+}
+
+func (f *stubFleet) ClientSightings(id int64, mac string) ([]collector.ClientSighting, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	byMAC, ok := f.sightings[id]
+	return byMAC[mac], ok
 }
 
 func activePresence(active collector.ClientPresence) collector.ClientPresenceState {
@@ -130,12 +154,24 @@ func (f *stubFleet) Broadcasting(id int64) ([]collector.AP, bool) {
 	return v, ok
 }
 
+func (f *stubFleet) BroadcastingNow(id int64) ([]collector.AP, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.apsStale[id] {
+		return nil, false
+	}
+	v, ok := f.aps[id]
+	return v, ok
+}
+
 func newStubFleet() *stubFleet {
 	return &stubFleet{focused: map[int64]int{}, tier: map[int64]collector.Tier{},
 		quiesced: map[int64]bool{}, clients: map[int64]*int{},
-		overhead: map[int64]collector.Overhead{},
-		degraded: map[int64][]collector.Degradation{},
-		presence: map[int64]collector.ClientPresenceState{}}
+		overhead:  map[int64]collector.Overhead{},
+		degraded:  map[int64][]collector.Degradation{},
+		presence:  map[int64]collector.ClientPresenceState{},
+		sightings: map[int64]map[string][]collector.ClientSighting{},
+		vitals:    map[int64]DeviceVitals{}}
 }
 
 func (f *stubFleet) Focus(deviceID int64) func() {
@@ -182,6 +218,19 @@ func (f *stubFleet) LiveClients(deviceID int64) (int, bool) {
 func (f *stubFleet) setClients(deviceID int64, n *int) {
 	f.mu.Lock()
 	f.clients[deviceID] = n
+	f.mu.Unlock()
+}
+
+func (f *stubFleet) Vitals(deviceID int64) (DeviceVitals, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.vitals[deviceID]
+	return v, ok
+}
+
+func (f *stubFleet) setVitals(deviceID int64, v DeviceVitals) {
+	f.mu.Lock()
+	f.vitals[deviceID] = v
 	f.mu.Unlock()
 }
 
@@ -253,6 +302,20 @@ func newHarness(t *testing.T) *harness {
 
 func (h *harness) do(method, path string, body any) *httptest.ResponseRecorder {
 	h.t.Helper()
+	req := h.request(method, path, body)
+	w := httptest.NewRecorder()
+	h.mux.ServeHTTP(w, req)
+	// Carry cookies forward the way a browser would.
+	if cs := w.Result().Cookies(); len(cs) > 0 {
+		h.cookies = cs
+	}
+	return w
+}
+
+// request builds what do sends: the harness's host, address, cookies and
+// CSRF header.
+func (h *harness) request(method, path string, body any) *http.Request {
+	h.t.Helper()
 	var r io.Reader
 	if body != nil {
 		blob, err := json.Marshal(body)
@@ -270,13 +333,7 @@ func (h *harness) do(method, path string, body any) *httptest.ResponseRecorder {
 	if h.csrf != "" {
 		req.Header.Set(csrfHeader, h.csrf)
 	}
-	w := httptest.NewRecorder()
-	h.mux.ServeHTTP(w, req)
-	// Carry cookies forward the way a browser would.
-	if cs := w.Result().Cookies(); len(cs) > 0 {
-		h.cookies = cs
-	}
-	return w
+	return req
 }
 
 func (h *harness) json(w *httptest.ResponseRecorder) map[string]any {
@@ -877,6 +934,48 @@ func TestStatsValidatesItsInput(t *testing.T) {
 	}
 }
 
+// An hourly answer ends at the last hour completed by to: a historical request
+// ending at 12:05 does not get the 12:00-13:00 hour, which holds readings from
+// after it.
+func TestStatsHourlyStopsAtTheLastCompletedHour(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	dev := h.seedDevice("ap1", true, nil)
+	ctx := context.Background()
+	hour := time.Now().Truncate(time.Hour).Add(-5 * time.Hour)
+	var rows []store.RollupRow
+	for ts := hour.Unix(); ts < hour.Add(2*time.Hour).Unix(); ts += 300 {
+		rows = append(rows, store.RollupRow{DeviceID: dev.ID, Kind: "sys_load1", TS: ts, Avg: 1, Min: 1, Max: 1, Cnt: 1})
+	}
+	if err := h.db.WriteRollups(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.FoldHourly(ctx, hour.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		to   time.Time
+		want []int64
+	}{
+		{hour.Add(time.Hour + 5*time.Minute), []int64{hour.Unix()}},
+		{hour.Add(2 * time.Hour), []int64{hour.Unix(), hour.Add(time.Hour).Unix()}},
+	} {
+		w := h.do(http.MethodGet, fmt.Sprintf("/api/v1/stats/sys_load1?device_id=%d&from=%d&to=%d&resolution=1h",
+			dev.ID, hour.Add(-time.Hour).Unix(), tc.to.Unix()), nil)
+		var got store.Series
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("stats: %d %s", w.Code, w.Body.String())
+		}
+		var ts []int64
+		for _, p := range got.Points {
+			ts = append(ts, p.TS)
+		}
+		if got.Res != "1h" || fmt.Sprint(ts) != fmt.Sprint(tc.want) {
+			t.Errorf("to %v: %s hours %v, want 1h hours %v", tc.to, got.Res, ts, tc.want)
+		}
+	}
+}
+
 // A browser tab that closes does not run cleanup, so focus must expire on its
 // own — a leaked focus means a router polled every five seconds forever.
 func TestFocusIsTimeBounded(t *testing.T) {
@@ -1067,6 +1166,24 @@ func TestDashboardWirelessTotalMatchesScopedClientRows(t *testing.T) {
 	if connections["wireless"] != d.WirelessClients {
 		t.Errorf("connection facet says %d wireless, dashboard says %d",
 			connections["wireless"], d.WirelessClients)
+	}
+}
+
+// A failed client count is zeros standing in for unknown; the dashboard JSON
+// must say so, or the UI shows "No clients connected" for a count not read.
+func TestDashboardSaysWhetherTheClientCountWasRead(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		body, err := json.Marshal(clientCounts{ScopedKnown: known})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["scoped_counts_known"] != known || got["active_devices"] != float64(0) {
+			t.Errorf("known=%v: %s", known, body)
+		}
 	}
 }
 
@@ -3505,6 +3622,37 @@ func TestClientsNoteNamesTheActualReasonTheRadioColumnsAreEmpty(t *testing.T) {
 	if !strings.Contains(unknown, "could not determine") {
 		t.Errorf("with no poll data the note was %q", unknown)
 	}
+
+	// One access point reports zero and another cannot say: the fleet-wide
+	// "no client is associated" would be a guess about the second one.
+	partial := note(func(h *harness, id int64) {
+		other := h.seedDevice("ap-other", true, nil) // a different name length, so a different MAC
+		zero := 0
+		h.fleet.clients = map[int64]*int{id: &zero, other.ID: nil}
+	})
+	if !strings.Contains(partial, "could not determine") {
+		t.Errorf("with one access point unknown the note was %q", partial)
+	}
+
+	// One access point reports clients and another cannot say: the rows
+	// without values may be on the second, so the note must not say they are
+	// not on a managed access point.
+	mixed := note(func(h *harness, id int64) {
+		other := h.seedDevice("ap-other", true, nil)
+		four := 4
+		h.fleet.clients = map[int64]*int{id: &four, other.ID: nil}
+	})
+	if strings.Contains(mixed, "not currently reported by a managed access point") ||
+		!strings.Contains(mixed, "1 of them could not say") {
+		t.Errorf("with one access point reporting clients and one unknown the note was %q", mixed)
+	}
+	// A station can be associated with no RSSI, and an ambiguous access point
+	// has its signal withheld: neither note may promise a signal per poll.
+	for _, n := range []string{some, mixed} {
+		if strings.Contains(n, "signal on every baseline poll") || !strings.Contains(n, "signal is also left out") {
+			t.Errorf("the note promises a signal on every poll: %q", n)
+		}
+	}
 }
 
 // A client associated RIGHT NOW must show as wireless, on the right AP, with
@@ -3624,8 +3772,8 @@ func TestClientsDoNotChooseAnAPFromCompetingFleetAssociations(t *testing.T) {
 	}
 	strong, weak := -41, -73
 	h.fleet.stations = map[int64]collector.LiveStationSet{
-		first.ID:  {mac: {{Iface: "phy0-ap0", Signal: &strong}}},
-		second.ID: {mac: {{Iface: "phy1-ap0", Signal: &weak}}},
+		first.ID:  {mac: {{Iface: "phy0-ap0", Signal: &strong, Band: "5g", BandUntil: now.Add(time.Hour)}}},
+		second.ID: {mac: {{Iface: "phy1-ap0", Signal: &weak, Band: "5g", BandUntil: now.Add(time.Hour)}}},
 	}
 
 	w := h.do(http.MethodGet, "/api/v1/clients", nil)
@@ -3647,6 +3795,202 @@ func TestClientsDoNotChooseAnAPFromCompetingFleetAssociations(t *testing.T) {
 	}
 	if client.DeviceID != nil || client.Signal != nil {
 		t.Fatalf("iteration selected an AP or RSSI: %+v", client)
+	}
+	// Both sightings say 5 GHz, and the band is still withheld: it belongs to
+	// an association, and there is no single association to give it from.
+	if client.Band != "" {
+		t.Fatalf("ambiguous association was given a band: %+v", client)
+	}
+}
+
+// A MAC sighted by an incomplete poll on another device is not proven to be on
+// one association only, so the complete device's band must not be given to it.
+func TestClientsWithholdBandWhenAnIncompletePollAlsoSightedTheClient(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	now := time.Now()
+	h.srv.Now = func() time.Time { return now }
+	complete := h.seedDevice("complete-ap", true, nil)
+	incomplete := h.seedDevice("incomplete-ap", true, nil)
+	const mac, alone = "02:00:00:ab:63:01", "02:00:00:ab:63:02"
+	if err := h.db.UpsertClients(context.Background(), []store.SeenClient{
+		{MAC: mac, Scope: store.ScopeLocal}, {MAC: alone, Scope: store.ScopeLocal},
+	}, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	until := now.Add(time.Minute)
+	h.fleet.mu.Lock()
+	h.fleet.stations = map[int64]collector.LiveStationSet{complete.ID: {
+		mac:   {{Iface: "phy1-ap0", Band: "5g", BandUntil: until}},
+		alone: {{Iface: "phy1-ap0", Band: "5g", BandUntil: until}},
+	}}
+	h.fleet.partialStations = map[int64]collector.LiveStationSet{incomplete.ID: {
+		mac: {{Iface: "phy0-ap0", Band: "2g", BandUntil: until}},
+	}}
+	h.fleet.presence[complete.ID] = activePresence(collector.ClientPresence{mac: now.Unix(), alone: now.Unix()})
+	h.fleet.mu.Unlock()
+
+	w := h.do(http.MethodGet, "/api/v1/clients?presence=&scope=", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("clients: %d %s", w.Code, w.Body.String())
+	}
+	var response struct {
+		Clients []clientView `json:"clients"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]clientView{}
+	for _, c := range response.Clients {
+		got[c.MAC] = c
+	}
+	if c := got[mac]; c.Band != "" || !c.AssociationAmbiguous || c.DeviceID != nil {
+		t.Errorf("client also sighted by an incomplete poll = %+v, want ambiguous with no band or AP", c)
+	}
+	if c := got[alone]; c.Band != "5g" || c.AssociationAmbiguous {
+		t.Errorf("client only the complete AP sighted = %+v, want 5g", c)
+	}
+}
+
+func TestClientsBandComesFromTheCurrentAssociationAndFiltersBeforePaging(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	now := time.Now()
+	h.srv.Now = func() time.Time { return now }
+	ap := h.seedDevice("tri-band-ap", true, nil)
+	other := h.seedDevice("other-ap", true, nil)
+	short := h.seedDevice("short-read-ap", true, nil)
+	const (
+		laptop  = "02:00:00:ab:62:01" // 5 GHz
+		glasses = "02:00:00:ab:62:02" // 6 GHz
+		roaming = "02:00:00:ab:62:03" // two BSSes on one device: ambiguous
+		unknown = "02:00:00:ab:62:04" // associated, radio band not established
+		wired   = "02:00:00:ab:62:05" // nothing reports it
+		lapsed  = "02:00:00:ab:62:06" // cached station, association proof outside the window
+		expired = "02:00:00:ab:62:07" // the inventory the band came from has expired
+		partial = "02:00:00:ab:62:08" // only a poll that missed a BSS reports it
+	)
+	var seen []store.SeenClient
+	for _, mac := range []string{laptop, glasses, roaming, unknown, wired, lapsed, expired, partial} {
+		seen = append(seen, store.SeenClient{MAC: mac, Scope: store.ScopeLocal})
+	}
+	if err := h.db.UpsertClients(context.Background(), seen, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	until := now.Add(time.Minute)
+	h.fleet.mu.Lock()
+	h.fleet.stations = map[int64]collector.LiveStationSet{
+		ap.ID: {
+			laptop:  {{Iface: "phy1-ap0", Band: "5g", BandUntil: until}},
+			glasses: {{Iface: "phy2-ap0", Band: "6g", BandUntil: until}},
+			roaming: {{Iface: "phy0-ap0", Band: "2g", BandUntil: until}, {Iface: "phy1-ap0", Band: "5g", BandUntil: until}},
+			lapsed:  {{Iface: "phy1-ap0", Band: "5g", BandUntil: until}},
+			expired: {{Iface: "phy1-ap0", Band: "5g", BandUntil: now}},
+		},
+		other.ID: {unknown: {{Iface: "phy0-ap0"}}},
+	}
+	h.fleet.partialStations = map[int64]collector.LiveStationSet{
+		short.ID: {partial: {{Iface: "phy0-ap0", Band: "2g", BandUntil: until}}},
+	}
+	// The stub's station cache has no age; presence is the timestamped proof.
+	fresh := now.Unix()
+	h.fleet.presence[ap.ID] = activePresence(collector.ClientPresence{
+		laptop: fresh, glasses: fresh, roaming: fresh, expired: fresh, wired: fresh, partial: fresh,
+		lapsed: now.Add(-clientActiveWindow - time.Minute).Unix(),
+	})
+	h.fleet.presence[other.ID] = activePresence(collector.ClientPresence{unknown: fresh})
+	h.fleet.mu.Unlock()
+
+	type page struct {
+		Clients []clientView `json:"clients"`
+		Total   int          `json:"total"`
+		Facets  struct {
+			Band []store.Facet `json:"band"`
+		} `json:"facets"`
+	}
+	get := func(query string) page {
+		t.Helper()
+		w := h.do(http.MethodGet, "/api/v1/clients?presence=&scope="+query, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("clients %s: %d %s", query, w.Code, w.Body.String())
+		}
+		var p page
+		if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	all := get("")
+	bands := map[string]string{}
+	for _, c := range all.Clients {
+		bands[c.MAC] = c.Band
+	}
+	want := map[string]string{laptop: "5g", glasses: "6g", roaming: "", unknown: "", wired: "", lapsed: "", expired: "", partial: ""}
+	if len(bands) != len(want) {
+		t.Fatalf("clients = %+v", all.Clients)
+	}
+	for mac, band := range want {
+		if bands[mac] != band {
+			t.Errorf("%s band = %q, want %q", mac, bands[mac], band)
+		}
+	}
+	// Each online client without a band says which evidence withheld it;
+	// the lapsed client is offline, where band does not apply.
+	reasons := map[string]string{}
+	for _, c := range all.Clients {
+		reasons[c.MAC] = c.BandUnknown
+	}
+	wantReasons := map[string]string{laptop: "", glasses: "", roaming: "ambiguous", unknown: "unjoined",
+		wired: "no_live_association", lapsed: "", expired: "expired", partial: "incomplete_read"}
+	for mac, reason := range wantReasons {
+		if reasons[mac] != reason {
+			t.Errorf("%s band_unknown = %q, want %q", mac, reasons[mac], reason)
+		}
+	}
+	facets := map[string]int{}
+	for _, f := range all.Facets.Band {
+		facets[f.Value] = f.Count
+	}
+	if facets["5g"] != 1 || facets["6g"] != 1 || facets["unknown"] != 6 || len(facets) != 3 {
+		t.Errorf("band facets = %v", facets)
+	}
+
+	notKnown := get("&band=unknown&connection=wireless")
+	got := []string{}
+	for _, c := range notKnown.Clients {
+		got = append(got, c.MAC)
+	}
+	sort.Strings(got)
+	if notKnown.Total != 4 || !slices.Equal(got, []string{roaming, unknown, lapsed, expired}) {
+		t.Fatalf("wireless clients without a band = %v (total %d)", got, notKnown.Total)
+	}
+
+	// The filter is applied in SQL with the same map the rows were given, and
+	// before paging: a one-row page still finds the one 6 GHz client, and the
+	// second page of a one-match filter is empty with the same total.
+	six := get("&band=6g&limit=1")
+	if six.Total != 1 || len(six.Clients) != 1 || six.Clients[0].MAC != glasses || six.Clients[0].Band != "6g" {
+		t.Fatalf("6 GHz filter = %+v", six)
+	}
+	if beyond := get("&band=5g&limit=1&offset=1"); beyond.Total != 1 || len(beyond.Clients) != 0 {
+		t.Fatalf("second page of the 5 GHz filter = %+v", beyond)
+	}
+	for _, bad := range []string{"all", "bogus", "5G"} {
+		if w := h.do(http.MethodGet, "/api/v1/clients?band="+bad, nil); w.Code != http.StatusBadRequest {
+			t.Errorf("band=%s: %d, want 400", bad, w.Code)
+		}
+	}
+
+	// One client's own record, by MAC in any case, with its band reason: what
+	// the panel reads for a client on no page of the current filters.
+	one := get("&mac=" + strings.ToUpper(expired))
+	if one.Total != 1 || len(one.Clients) != 1 || one.Clients[0].MAC != expired ||
+		one.Clients[0].BandUnknown != "expired" || len(one.Facets.Band) != 1 {
+		t.Fatalf("mac scope = %+v", one)
+	}
+	if w := h.do(http.MethodGet, "/api/v1/clients?mac=not-a-mac", nil); w.Code != http.StatusBadRequest {
+		t.Errorf("mac=not-a-mac: %d, want 400", w.Code)
 	}
 }
 

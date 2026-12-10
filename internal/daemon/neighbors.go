@@ -227,6 +227,16 @@ func (d *Daemon) DistributeNeighbours(ctx context.Context) (*api.NeighbourResult
 	obs := map[roaming.Target]*bssObservation{}
 	complete := true
 	for _, dev := range devices {
+		if dev.Paused() {
+			// A paused device is not contacted by anything automatic, and
+			// this cycle reads and writes routers. Its APs are still on the
+			// air, though, so the table is not the whole fleet: leaving it out
+			// as complete would strip its BSSes from every neighbour's list.
+			if dev.Adopted() && dev.Configurable() && deviceFunctions(dev).Wireless() {
+				complete = false
+			}
+			continue
+		}
 		row := d.readNeighbourState(ctx, dev, managed, obs)
 		if row == nil {
 			continue
@@ -290,11 +300,31 @@ func (d *Daemon) DistributeNeighbours(ctx context.Context) (*api.NeighbourResult
 			byDevice[row.DeviceID] = append(byDevice[row.DeviceID], tgt)
 		}
 	}
+	res.Lists = neighbourLists(obs, desired)
+	// Phase one may have outlasted the API token a manual run was made with,
+	// and a push may outlast it too, so each device's push is checked first.
+	// The first refusal stops the run: refused before any push, nothing was
+	// written; after one, the devices not yet pushed say so.
+	var refused error
+	pushed := false
 	for i := range res.Devices {
 		row := &res.Devices[i]
-		if targets := byDevice[row.DeviceID]; len(targets) > 0 {
-			d.pushNeighbours(ctx, devices, row, targets, desired, obs)
+		targets := byDevice[row.DeviceID]
+		if len(targets) == 0 {
+			continue
 		}
+		if refused == nil {
+			refused = api.CheckRouterWrite(ctx)
+		}
+		if refused != nil {
+			if !pushed {
+				return nil, refused
+			}
+			row.Error = fmt.Sprintf("neighbour lists were not pushed: %v", refused)
+			continue
+		}
+		d.pushNeighbours(ctx, devices, row, targets, desired, obs)
+		pushed = true
 	}
 
 	for _, row := range res.Devices {
@@ -302,6 +332,31 @@ func (d *Daemon) DistributeNeighbours(ctx context.Context) (*api.NeighbourResult
 		res.Unchanged += row.Unchanged
 	}
 	return res, nil
+}
+
+// neighbourLists keeps what the cycle computed for every BSS it read, for the
+// sticky-client inference. Sorted so two cycles over one fleet compare equal.
+func neighbourLists(obs map[roaming.Target]*bssObservation, desired map[roaming.Target][]roaming.Neighbour) []api.NeighbourList {
+	out := make([]api.NeighbourList, 0, len(desired))
+	for tgt, want := range desired {
+		o := obs[tgt]
+		if o == nil || !o.ok {
+			continue
+		}
+		list := api.NeighbourList{DeviceID: tgt.DeviceID, Iface: tgt.Iface, BSSID: o.own.BSSID, SSID: o.own.SSID,
+			Neighbours: make([]api.NeighbourRef, 0, len(want))}
+		for _, n := range want {
+			list.Neighbours = append(list.Neighbours, api.NeighbourRef{DeviceID: n.DeviceID, Iface: n.Iface, BSSID: n.BSSID, SSID: n.SSID})
+		}
+		out = append(out, list)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].DeviceID != out[j].DeviceID {
+			return out[i].DeviceID < out[j].DeviceID
+		}
+		return out[i].Iface < out[j].Iface
+	})
+	return out
 }
 
 func (d *Daemon) beginNeighbourReconcileOperation() (func(), bool) {

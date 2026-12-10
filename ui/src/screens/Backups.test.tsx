@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, api } from '../lib/api'
 import type {
@@ -195,7 +195,34 @@ describe('Backups', () => {
     })
   })
 
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+  it('round 2: failed exports show their reason under the state below 720 px; Download sits in the action slot', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} }))
+    const { size_bytes: _s, sha256: _h, schema_version: _v, controller_version: _c, ...rest } = completedJob('failed-job')
+    const failed: BackupJob = { ...rest, state: 'failed', error: 'snapshot could not be written' }
+    vi.mocked(api.backups).mockResolvedValue({ ...structuredClone(descriptor), jobs: [completedJob(), failed] })
+    render(<Backups session={session} />)
+    expect((await screen.findByText(/snapshot could not be written/)).className).toBe('history-reason')
+    expect(screen.getByRole('button', { name: /^Download \.oowrtbak/ }).closest('td')?.getAttribute('data-slot')).toBe('state')
+  })
+
+  it('round 3: the expiry and the whole failure reason with its phase are in the first cell at desktop width too', async () => {
+    const { size_bytes: _s, sha256: _h, schema_version: _v, controller_version: _c, ...rest } = completedJob('failed-job')
+    vi.mocked(api.backups).mockResolvedValue({ ...structuredClone(descriptor), jobs: [{ ...rest, state: 'failed', error: 'snapshot could not be written' }] })
+    render(<Backups session={session} />)
+    const reason = await screen.findByText('Encrypted backup ready to download. · snapshot could not be written')
+    expect(reason.closest('td')?.textContent).toMatch(/expires /)
+    expect(reason.getAttribute('title')).toBeNull()
+    expect(screen.queryByRole('columnheader', { name: /Detail|Expires/ })).toBeNull()
+  })
+
+  it('round 2: each Download names its backup', async () => {
+    vi.mocked(api.backups).mockResolvedValue({ ...structuredClone(descriptor), jobs: [completedJob(), { ...completedJob('second-job'), finished_at: 1_725_000_065_000, expires_at: 1_725_000_965_000 }] })
+    render(<Backups session={session} />)
+    const names = (await screen.findAllByRole('button', { name: /^Download \.oowrtbak/ })).map((b) => b.getAttribute('aria-label'))
+    expect(new Set(names).size).toBe(2)
+  })
 
   it('keeps sensitive details compact, then sends the exact reviewed plan and fresh acknowledgement', async () => {
     render(<Backups session={session} />)
@@ -250,7 +277,7 @@ describe('Backups', () => {
   it.each([
     ['mismatched', 'separate export passphrase', 'different export passphrase', /do not match/i],
     ['too short in Unicode code points', '💾'.repeat(8), '💾'.repeat(8), /at least 16 characters/i],
-    ['too large in UTF-8 bytes', '💾'.repeat(1_025), '💾'.repeat(1_025), /exceeds 4096 UTF-8 bytes/i],
+    ['too large in UTF-8 bytes', '💾'.repeat(1_025), '💾'.repeat(1_025), /exceeds 4,096 UTF-8 bytes/i],
   ])('clears a %s passphrase pair without sending it', async (_case, passphrase, confirmation, problem) => {
     render(<Backups session={session} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Review encrypted export' }))
@@ -273,7 +300,7 @@ describe('Backups', () => {
       download = { href: this.href, target: this.target, rel: this.rel, filename: this.download }
     })
     render(<Backups session={session} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Download .oowrtbak' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Download \.oowrtbak/ }))
     expect(download.href).toMatch(/\/api\/v1\/backups\/download-job\/download$/)
     expect(download).toMatchObject({ target: '_blank', rel: 'noopener', filename: '' })
     expect(api.backupDownloadURL).toHaveBeenCalledWith('download-job')
@@ -285,7 +312,7 @@ describe('Backups', () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     render(<Backups session={{ ...session, reauthenticated_until: null }} />)
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Download .oowrtbak' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Download \.oowrtbak/ }))
 
     expect(await screen.findByLabelText('Current password')).toBeTruthy()
     expect(api.backupDownloadURL).not.toHaveBeenCalled()
@@ -431,14 +458,13 @@ describe('Backups', () => {
     expect(api.startRestorePreview).not.toHaveBeenCalled()
   })
 
-  it('shows authenticated manifest and counts only inside the completed preview disclosure', async () => {
+  it('shows authenticated manifest and counts only for the completed preview', async () => {
     vi.mocked(api.restores).mockResolvedValue(restoreHistory([completedRestorePreview()]))
     render(<Backups session={session} />)
 
     expect(await screen.findByText(/v0.1.0 · schema 18 → 20 · 2 devices/)).toBeTruthy()
-    const previewNotice = screen.getByRole('group', { name: 'Information: Authenticated restore preview' })
-    expect(previewNotice.querySelector('details')?.open).toBe(false)
-    expect(screen.getByText('Credentials').closest('div')?.textContent).toContain('2')
+    const preview = screen.getByRole('group', { name: 'Authenticated restore preview' })
+    expect(within(preview).getByText('Credentials').closest('.settings-row')?.textContent).toContain('2')
     expect(screen.getByText(/Live controller state is still unchanged/)).toBeTruthy()
   })
 

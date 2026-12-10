@@ -17,6 +17,23 @@ func WiFiExperienceV1(rssiDBM int, retryPct, txFailPct *float64) (float64, bool)
 	return 0.45*rssi + 0.35*retry + 0.20*fail, true
 }
 
+// APQualityFormula names the per-radio reading APQualityV1 computes.
+const APQualityFormula = "ap-wifi-v1"
+
+// APQualityV1 is one radio's Wi-Fi quality from three stored inputs: the mean
+// wifi-v1 score of the clients placed on the radio, its channel utilisation
+// and its retry delta. Like wifi-v1 it is fixed-weight and returns false when
+// any input is missing or not a number: it never renormalises around a gap.
+func APQualityV1(clientExperience, utilizationPct, retryPct *float64) (float64, bool) {
+	if clientExperience == nil || utilizationPct == nil || retryPct == nil ||
+		!finitePercent(*clientExperience) || !finitePercent(*utilizationPct) || !finitePercent(*retryPct) {
+		return 0, false
+	}
+	return 0.50*clamp(*clientExperience, 0, 100) +
+		0.25*(100-clamp(*utilizationPct, 0, 100)) +
+		0.25*(100-clamp(*retryPct, 0, 100)), true
+}
+
 func finitePercent(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 func clamp(v, lo, hi float64) float64 {
@@ -51,7 +68,7 @@ type stationQualityState struct {
 // A first sample, roam, reset, or zero-packet interval is unavailable.
 func stationQualityDelta(prev, cur stationQualityCounters) (retry, failed float64, ok bool) {
 	delta, ok := stationQualityCounterDelta(prev, cur)
-	if !ok {
+	if !ok || delta.Packets == 0 {
 		return 0, 0, false
 	}
 	return float64(delta.PacketsRetry) * 100 / float64(delta.Packets+delta.PacketsRetry),
@@ -73,7 +90,9 @@ func stationQualityCounterDelta(prev, cur stationQualityCounters) (stationQualit
 		return stationQualityCounterDeltaResult{}, false
 	}
 	packets := cur.Packets - prev.Packets
-	if packets == 0 {
+	// Continuous idle counters are valid for a radio sum, but changed retry
+	// or failure counters without packets do not establish a usable interval.
+	if packets == 0 && (cur.Retries != prev.Retries || cur.Failed != prev.Failed) {
 		return stationQualityCounterDeltaResult{}, false
 	}
 	return stationQualityCounterDeltaResult{Packets: packets,
@@ -82,7 +101,7 @@ func stationQualityCounterDelta(prev, cur stationQualityCounters) (stationQualit
 
 func (s *Store) observeStationQuality(deviceID int64, mac string, cur stationQualityCounters, ts int64) (float64, float64, bool) {
 	delta, ok := s.observeStationQualityCounters(deviceID, mac, cur, ts)
-	if !ok {
+	if !ok || delta.Packets == 0 {
 		return 0, 0, false
 	}
 	return float64(delta.PacketsRetry) * 100 / float64(delta.Packets+delta.PacketsRetry),

@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api } from '../lib/api'
 import type { DiagnosticDescriptor, DiagnosticJob, DiagnosticJobState } from '../lib/api'
-import { ago } from '../components/Chart'
-import { Banner, Button, Card, Notice } from '../components/ui'
+import { dateTimeMs, decimal, duration, percent, volume } from '../lib/format'
+import { Banner, Button, Unknown } from '../components/ui'
+import { DataGrid } from '../components/DataGrid'
+import type { Column } from '../components/DataGrid'
+import { Disclosure, Group, HistorySubject } from '../components/SettingsParts'
+import { Age } from '../components/Quantity'
 
 const activeStates = new Set<DiagnosticJobState>(['queued', 'collecting', 'generating'])
 const terminalStates = new Set<DiagnosticJobState>(['completed', 'failed', 'cancelled'])
@@ -104,18 +108,6 @@ function errorText(error: unknown) {
     return error.body.message
   }
   return error instanceof Error ? error.message : String(error)
-}
-
-function agoMilliseconds(timestamp: number | undefined) {
-  return timestamp ? ago(Math.floor(timestamp / 1_000)) : 'never'
-}
-
-function formatBytes(value: number | undefined) {
-  if (value == null) return 'Size unavailable'
-  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1)} GB`
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} MB`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(0)} KB`
-  return `${value} B`
 }
 
 function mergeJob(current: DiagnosticDescriptor | null, job: DiagnosticJob) {
@@ -284,20 +276,31 @@ export function Diagnostics() {
     .filter((job) => job.id !== active?.id)
     .slice(0, descriptor?.limits.history ?? 0)
   const progress = active ? Math.max(0, Math.min(100, active.progress_percent)) : 0
+  const historyColumns: Column<DiagnosticJob>[] = [
+    { key: 'when', header: 'Finished', required: true, sortBy: (job) => job.finished_at ?? job.created_at,
+      render: (job) => <HistorySubject state={job.state} age={<Age ms={job.finished_at ?? job.created_at} />}
+        facts={<>{job.size_bytes == null ? <Unknown why="the controller did not report a size for this archive" /> : volume(job.size_bytes)}{job.expires_at ? ` · expires ${dateTimeMs(job.expires_at)}` : ''}</>}
+        failed={Boolean(job.error)}
+        detail={job.error ? `${job.phase || 'No phase reported'} · ${job.error}` : job.state === 'completed' ? undefined : job.phase || 'No phase reported'} /> },
+    { key: 'download', header: 'Download', width: 150, minWidth: 150, required: true,
+      render: (job) => {
+        if (job.state !== 'completed') return ''
+        const text = busy === `download:${job.id}` ? 'Preparing download…' : 'Download ZIP'
+        return <span className="history-download"><Button aria-label={`${text}, bundle ${job.state} ${dateTimeMs(job.finished_at ?? job.created_at, { seconds: true })}`} disabled={busy !== ''} onClick={() => void download(job)}>{text}</Button></span>
+      } },
+  ]
 
-  return <div className="diagnostics-page">
+  return <div className="diagnostics-page settings-sections">
     {descriptorIssue && <div role="alert"><Banner tone="critical">{descriptorIssue} Refresh before generating a bundle.</Banner></div>}
     {error && <div role="alert"><Banner tone="critical">
       Diagnostics unavailable: {error}. {descriptor ? 'Last confirmed descriptor and job state remain visible.' : ''}
     </Banner></div>}
 
-    <Card title="Diagnostics bundle" actions={<span className="diagnostics-mode">Stored evidence only</span>}>
-      {!descriptor && !descriptorIssue && !error ? <div role="status">Loading diagnostics disclosure…</div> : descriptor && <>
-        <Notice
-          tone="accent"
-          component="Stored diagnostics"
-          summary="Builds a redacted ZIP from evidence already stored by this controller."
-          details={<div className="diagnostics-disclosure">
+    <Group title="Diagnostics bundle" anchor="diagnostics-bundle"
+      description="Builds a redacted ZIP from evidence already stored by this controller. Stored evidence only: no router is contacted.">
+      {!descriptor && !descriptorIssue && !error ? <div role="status" className="settings-loading">Loading diagnostics disclosure…</div> : descriptor && <>
+        <Disclosure summary="What the bundle contains">
+          <div className="diagnostics-disclosure">
             <dl className="diagnostics-flags">
               <div><dt>Collection mode</dt><dd><code>mode={descriptor.mode}</code></dd></div>
               <div><dt>Router management calls</dt><dd><code>router_management_calls={String(descriptor.router_management_calls)}</code></dd></div>
@@ -308,26 +311,26 @@ export function Diagnostics() {
             <div><strong>Excluded secret classes</strong></div>
             <ul>{descriptor.excluded_secret_classes.map((secret) => <li key={secret}>{secret}</li>)}</ul>
             <div className="diagnostics-limit-note">
-              Limits: {descriptor.limits.devices} devices, {descriptor.limits.sources} sources, {descriptor.limits.events} events, {formatBytes(descriptor.limits.archive_bytes)} archive, {descriptor.limits.collection_timeout_seconds}s collection timeout, {descriptor.limits.retention_seconds}s retention.
+              Limits: {decimal(descriptor.limits.devices)} devices, {decimal(descriptor.limits.sources)} sources, {decimal(descriptor.limits.events)} events, {volume(descriptor.limits.archive_bytes)} archive, {duration(descriptor.limits.collection_timeout_seconds)} collection timeout, {duration(descriptor.limits.retention_seconds)} retention.
             </div>
             <div>
               Controller log: {descriptor.controller_log.available ? 'available' : 'unavailable'}.
               {descriptor.controller_log.gaps.length > 0 && ` Gaps: ${descriptor.controller_log.gaps.join('; ')}.`}
             </div>
-          </div>}
-          actions={<>
-            <Button kind="primary" disabled={busy !== '' || Boolean(active) || Boolean(error)} onClick={() => void start()}>
-              {busy === 'start' ? 'Starting…' : active ? 'Bundle in progress' : 'Generate stored-only bundle'}
-            </Button>
-            <Button disabled={busy !== ''} onClick={() => void refreshDescriptor()}>Refresh status</Button>
-          </>}
-        />
+          </div>
+        </Disclosure>
+        <div className="settings-actions">
+          <Button kind="primary" disabled={busy !== '' || Boolean(active) || Boolean(error)} onClick={() => void start()}>
+            {busy === 'start' ? 'Starting…' : active ? 'Bundle in progress' : 'Generate stored-only bundle'}
+          </Button>
+          <Button disabled={busy !== ''} onClick={() => void refreshDescriptor()}>Refresh status</Button>
+        </div>
 
         {active && <div className="diagnostics-active" aria-live="polite">
           <div className="diagnostics-active-heading">
             <div>
               <strong>Bundle in progress</strong>
-              <div>{active.phase || active.state} · started {agoMilliseconds(active.started_at ?? active.created_at)}</div>
+              <div>{active.phase || active.state} · started <Age ms={active.started_at ?? active.created_at} /></div>
             </div>
             <Button disabled={busy !== ''} onClick={() => void cancel()}>{busy === 'cancel' ? 'Cancelling…' : 'Cancel generation'}</Button>
           </div>
@@ -338,35 +341,26 @@ export function Diagnostics() {
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={progress}
-            aria-valuetext={`${active.phase || active.state}, ${progress}%`}
+            aria-valuetext={`${active.phase || active.state}, ${percent(progress)}`}
           ><span style={{ width: `${progress}%` }} /></div>
         </div>}
       </>}
-      {!descriptor && (descriptorIssue || error) && <div className="diagnostics-disabled-action">
+      {!descriptor && (descriptorIssue || error) && <div className="settings-actions">
         <Button kind="primary" disabled>Generate stored-only bundle</Button>
         <Button onClick={() => void refreshDescriptor()}>Refresh disclosure</Button>
       </div>}
-    </Card>
+    </Group>
 
-    <Card title="Recent bundles" pad={false}>
-      {history.length === 0 ? <div className="diagnostics-empty">
-        {descriptor ? 'No completed, failed or cancelled jobs yet.' : 'History unavailable.'}
-      </div> : <div className="diagnostics-history">
-        {history.map((job) => <div className="diagnostics-history-row" key={job.id}>
-          <div>
-            <div className="diagnostics-job-title"><strong>{job.state}</strong><span>{job.phase || 'No phase reported'}</span></div>
-            <div className="diagnostics-job-detail">
-              {agoMilliseconds(job.finished_at ?? job.created_at)} · {formatBytes(job.size_bytes)}
-              {job.expires_at ? ` · expires ${new Date(job.expires_at).toLocaleString()}` : ''}
-              {job.error ? ` · ${job.error}` : ''}
-            </div>
-          </div>
-          {job.state === 'completed' && <Button
-            disabled={busy !== ''}
-            onClick={() => void download(job)}
-          >{busy === `download:${job.id}` ? 'Preparing download…' : 'Download ZIP'}</Button>}
-        </div>)}
-      </div>}
-    </Card>
+    <Group title="Recent bundles" anchor="diagnostics-history">
+      {history.length === 0 ? <p className="settings-note">{descriptor ? 'No completed, failed or cancelled jobs yet.' : 'History unavailable.'}</p> : <DataGrid
+        tableLabel="Recent bundles"
+        noun="bundles"
+        rows={history}
+        rowKey={(job) => job.id}
+        columns={historyColumns}
+        list={{ state: 'download' }}
+        empty="No completed, failed or cancelled jobs yet."
+      />}
+    </Group>
   </div>
 }

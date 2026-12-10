@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -38,38 +37,32 @@ func TestAdGuardConfigAllowsExplicitLANButRejectsUnsafeTargets(t *testing.T) {
 	}
 }
 
-func TestAdGuardDialValidatesEveryDNSAnswerBeforeConnecting(t *testing.T) {
-	for _, addresses := range [][]net.IPAddr{
-		{{IP: net.ParseIP("0.0.0.1")}}, {{IP: net.ParseIP("255.255.255.255")}},
-		{{IP: net.ParseIP("10.0.0.2")}, {IP: net.ParseIP("169.254.169.254")}},
-		{{IP: net.ParseIP("127.0.0.1")}}, {{IP: net.ParseIP("fd00:ec2::254")}},
+// Every spelling of one origin normalizes to one string, which is what
+// decides whether a saved change keeps the stored history.
+func TestAdGuardConfigSpellsOneOriginOneWay(t *testing.T) {
+	for want, spellings := range map[string][]string{
+		"https://dns.example.test":      {"https://DNS.example.test", "https://dns.example.test:443/", "https://dns.example.test:0443"},
+		"https://dns.example.test:3000": {"https://dns.example.test:03000", "https://Dns.Example.Test:3000/"},
+		"https://[fd12::1]":             {"https://[fd12:0:0:0:0:0:0:1]", "https://[FD12::0001]:443", "https://[fd12::1]:00443/"},
+		"https://[fd12::1]:8443":        {"https://[fd12:0000::1]:8443"},
+		"https://10.0.0.2":              {"https://10.0.0.2:443"},
 	} {
-		called := false
-		_, err := dialAdGuard(context.Background(), "dns.example.test:443", func(context.Context, string) ([]net.IPAddr, error) { return addresses, nil }, func(context.Context, string, string) (net.Conn, error) { called = true; return nil, nil })
-		if err == nil || called {
-			t.Fatalf("unsafe DNS set connected: %+v", addresses)
+		for _, spelling := range spellings {
+			config := AdGuardConfig{URL: spelling}
+			if err := config.Normalize(); err != nil || config.URL != want {
+				t.Errorf("%s normalized to %q (%v), want %s", spelling, config.URL, err, want)
+			}
 		}
-	}
-	var lookedUp, dialed string
-	_, err := dialAdGuard(context.Background(), "dns.example.test:8443", func(_ context.Context, host string) ([]net.IPAddr, error) {
-		lookedUp = host
-		return []net.IPAddr{{IP: net.ParseIP("10.0.0.2")}}, nil
-	}, func(_ context.Context, _, address string) (net.Conn, error) {
-		dialed = address
-		return nil, errors.New("fixture stop")
-	})
-	if err == nil || lookedUp != "dns.example.test" || dialed != "10.0.0.2:8443" {
-		t.Fatalf("did not pin resolved address: %s %s %v", lookedUp, dialed, err)
 	}
 }
 
 func TestAdGuardTLSUsesNormalTrustOrExactExplicitPin(t *testing.T) {
-	if config := adGuardTLS(""); config.InsecureSkipVerify || config.MinVersion != tls.VersionTLS12 {
+	if config := serviceTLS(""); config.InsecureSkipVerify || config.MinVersion != tls.VersionTLS12 {
 		t.Fatal("default certificate verification weakened")
 	}
 	certificate := &x509.Certificate{Raw: []byte("certificate-fixture"), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
 	digest := sha256.Sum256(certificate.Raw)
-	config := adGuardTLS(hex.EncodeToString(digest[:]))
+	config := serviceTLS(hex.EncodeToString(digest[:]))
 	if !config.InsecureSkipVerify || config.VerifyConnection == nil {
 		t.Fatal("pin verifier missing")
 	}

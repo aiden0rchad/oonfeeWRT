@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiden0rchad/oonfeewrt/internal/api"
 	"github.com/aiden0rchad/oonfeewrt/internal/capability"
+	"github.com/aiden0rchad/oonfeewrt/internal/collector"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
 )
 
@@ -174,6 +175,43 @@ func (d *Daemon) reprobe(ctx context.Context, deviceID int64, auto bool) (*api.R
 	if err := d.Store.SetFirmware(ctx, deviceID, after.Board.Release); err != nil {
 		d.Log.Debug("could not record firmware after a probe",
 			"device", dev.MAC, "err", err)
+	}
+	// A changed usteer grant was proved on this probe's fresh session; the
+	// poller's session predates it (rpcd fixes a session's scope at login), so
+	// it is dropped, and a reading taken under the old access is forgotten.
+	// The same applies when the grant is unchanged but the held reading was
+	// refused: the poller may hold a token from a moment the ACL lacked it.
+	grant := after.State(capability.FeatSteeringRead)
+	held, ok := d.steering.get(deviceID)
+	refused := ok && (held.read.Local.Cause == collector.CausePermission ||
+		held.read.Remote.Cause == collector.CausePermission)
+	steeringStale := before == nil || before.State(capability.FeatSteeringRead) != grant ||
+		(grant == capability.Present && refused)
+	// A changed thermal grant needs a fresh session for the poll to use it,
+	// but says nothing about the usteer reading, which is kept.
+	thermalChanged := before == nil || before.State(capability.FeatThermalRead) != after.State(capability.FeatThermalRead)
+	if steeringStale || thermalChanged {
+		if c := d.collectorRef(); c != nil {
+			c.RefreshAccess(deviceID)
+		}
+	}
+	// A probe that confirms the read is no longer granted withdraws the last
+	// figure now, rather than leave it showing and counting until a poll.
+	if thermalChanged && after.State(capability.FeatThermalRead) != capability.Present {
+		d.withdrawTemp(deviceID, collector.ThermalNoGrantReason)
+	}
+	if steeringStale {
+		d.steering.forget(deviceID)
+	}
+	// Port reads describe the switch the old probe found. Even a probe that
+	// finds the same kind may follow a switch swap or a board change, so the
+	// held reads go and the next poll lists and reads the switch afresh.
+	d.ports.forget(deviceID)
+	if d.Samples != nil {
+		d.Samples.ForgetSwitchPorts(deviceID)
+	}
+	if c := d.collectorRef(); c != nil {
+		c.RediscoverSwitchPorts(deviceID)
 	}
 	// The collector target carries capability gates. Replace it from the stored
 	// row now so a re-probe takes effect without a controller restart.
