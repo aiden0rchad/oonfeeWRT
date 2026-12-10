@@ -249,6 +249,55 @@ func TestRadioQualityAggregatesEveryStationOrReportsUnavailable(t *testing.T) {
 	}
 }
 
+func TestRadioQualityAccountsForIdleStations(t *testing.T) {
+	for _, mode := range []string{"idle", "all idle", "missing", "reset", "roamed", "retry without packets"} {
+		t.Run(mode, func(t *testing.T) {
+			s := testStore()
+			first := snapshot(1, 10, 110)
+			first.RadiosKnown = true
+			first.IfaceRadios = map[string]string{"phy0-ap0": "radio0", "phy0-ap1": "radio0"}
+			first.Stations = []collector.Station{
+				{Iface: "phy0-ap0", MAC: "00:11:22:33:44:55", ConnectedTime: 10,
+					TXQualityKnown: true, PresenceKnown: true, TX: collector.Rate{Packets: 100, Retries: 10, Failed: 2}},
+				{Iface: "phy0-ap0", MAC: "00:11:22:33:44:66", ConnectedTime: 10,
+					TXQualityKnown: true, PresenceKnown: true, TX: collector.Rate{Packets: 50, Retries: 5, Failed: 1}},
+			}
+			second := first
+			second.At = at(20)
+			second.Uptime += 10
+			second.Stations = append([]collector.Station(nil), first.Stations...)
+			second.Stations[0].TX = collector.Rate{Packets: 180, Retries: 30, Failed: 4}
+			for i := range second.Stations {
+				second.Stations[i].ConnectedTime = 20
+			}
+			switch mode {
+			case "all idle":
+				second.Stations[0].TX = first.Stations[0].TX
+			case "missing":
+				second.Stations[1].TXQualityKnown = false
+			case "reset":
+				second.Stations[1].TX.Packets = 1
+			case "roamed":
+				second.Stations[1].Iface = "phy0-ap1"
+			case "retry without packets":
+				second.Stations[1].TX.Retries++
+			}
+			s.Observe(context.Background(), first)
+			s.Observe(context.Background(), second)
+			rows := s.Flush(at(120))
+			retry, ok := findKind(rows, KindRadioRetryDelta)
+			if ok != (mode == "idle") || (ok && retry.Avg != 20) {
+				t.Fatalf("radio retry=%+v, ok=%v", retry, ok)
+			}
+			for _, row := range rows {
+				if row.Key == second.Stations[1].MAC && (row.Kind == KindStaRetryDelta || row.Kind == KindStaTXFailDelta || row.Kind == KindStaExperienceWiFiV1) {
+					t.Fatalf("unavailable station quality emitted: %+v", row)
+				}
+			}
+		})
+	}
+}
+
 func TestPartialSameRadioAssoclistKeepsClientsButSuppressesAggregate(t *testing.T) {
 	s := testStore()
 	for _, ts := range []int64{10, 20} {

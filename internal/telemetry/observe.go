@@ -411,18 +411,21 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 			Packets: st.TX.Packets, Retries: st.TX.Retries, Failed: st.TX.Failed,
 		}, ts)
 		if ok {
+			if aggregate != nil {
+				aggregate.valid++
+				aggregate.packets += delta.Packets
+				aggregate.retries += delta.PacketsRetry
+				aggregate.failed += delta.PacketsFailed
+			}
+			if delta.Packets == 0 {
+				continue
+			}
 			retry := float64(delta.PacketsRetry) * 100 / float64(delta.Packets+delta.PacketsRetry)
 			failed := float64(delta.PacketsFailed) * 100 / float64(delta.Packets+delta.PacketsFailed)
 			gauge(KindStaRetryDelta, mac, retry)
 			gauge(KindStaTXFailDelta, mac, failed)
 			if experience, valid := WiFiExperienceV1(st.Signal, &retry, &failed); signalKnown && valid {
 				gauge(KindStaExperienceWiFiV1, mac, experience)
-			}
-			if aggregate != nil {
-				aggregate.valid++
-				aggregate.packets += delta.Packets
-				aggregate.retries += delta.PacketsRetry
-				aggregate.failed += delta.PacketsFailed
 			}
 		}
 	}
@@ -435,9 +438,10 @@ func (s *Store) Observe(_ context.Context, snap collector.Snapshot) {
 				float64(aggregate.signalTotal)/float64(aggregate.signalCount))
 		}
 		// A partial denominator is not a radio metric. If one associated station
-		// omitted its counters, rebased, roamed, or sent no packets, omit both.
+		// omitted its counters, rebased, or roamed, omit both. Continuous idle
+		// stations contribute zeros; an entirely idle radio has no retry rate.
 		if aggregate.quality != aggregate.stations || aggregate.valid != aggregate.quality ||
-			aggregate.valid == 0 {
+			aggregate.packets == 0 {
 			continue
 		}
 		gauge(KindRadioRetryDelta, radioKey,

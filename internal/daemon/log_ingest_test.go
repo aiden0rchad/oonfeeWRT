@@ -23,6 +23,45 @@ type fakeLogIngestStore struct {
 	failNext bool
 }
 
+func TestLogIngestRejectsFuturePageWithoutAdvancingState(t *testing.T) {
+	for _, timestamp := range []uint64{uint64(time.Unix(100, 0).Add(24*time.Hour).UnixMilli()) + 1, 8_640_000_000_000_001, math.MaxInt64} {
+		db := &fakeLogIngestStore{}
+		ingestor := newLogIngestor(db)
+		epoch := observability.LogEpoch{BootID: "boot", PID: 7}
+		rows := []observability.LogEntry{
+			{ID: 1, TimeMS: 100_000, Message: "ordinary row"},
+			{ID: 2, TimeMS: timestamp, Message: "hostapd: AP-STA-CONNECTED aa:bb:cc:11:22:33"},
+		}
+		if err := ingestor.record(context.Background(), 1, time.Unix(100, 0), epoch, rows); err == nil {
+			t.Fatalf("accepted future timestamp %d", timestamp)
+		}
+		if len(db.attempts) != 0 || len(ingestor.cursors) != 0 || ingestor.restored {
+			t.Fatalf("rejected page advanced state: db=%+v ingestor=%+v", db, ingestor)
+		}
+		rows[1].TimeMS = uint64(time.Unix(100, 0).Add(24 * time.Hour).UnixMilli())
+		if err := ingestor.record(context.Background(), 1, time.Unix(100, 0), epoch, rows); err != nil {
+			t.Fatalf("day-ahead boundary: %v", err)
+		}
+		if len(db.pages) != 1 || len(db.pages[0].Events) != 2 {
+			t.Fatalf("valid retry not stored: %+v", db.pages)
+		}
+	}
+}
+
+func TestLogStoreEventAmendsOriginalAttachmentAfterRepeat(t *testing.T) {
+	c := observability.NewAssociationCorrelator()
+	row := observability.LogEntry{TimeMS: 100_000, Message: "phy0-ap0: AP-STA-CONNECTED aa:bb:cc:11:22:33"}
+	_, original := logStoreEvent(1, 100_000, "boot", row, c)
+	row.TimeMS = 200_000
+	logStoreEvent(1, 200_000, "boot", row, c)
+	row.TimeMS = 200_050
+	row.Message += " auth_alg=ft"
+	_, amendment := logStoreEvent(1, 201_000, "boot", row, c)
+	if original == nil || amendment == nil || !amendment.AmendFast || amendment.AtMS != original.AtMS {
+		t.Fatalf("original=%+v amendment=%+v", original, amendment)
+	}
+}
+
 func (f *fakeLogIngestStore) AssociationSeed(context.Context) ([]store.AssociationEvent, error) {
 	return append([]store.AssociationEvent(nil), f.seed...), nil
 }

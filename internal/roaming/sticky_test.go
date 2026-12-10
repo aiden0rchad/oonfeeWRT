@@ -49,7 +49,7 @@ func TestJudge(t *testing.T) {
 				Candidates: []Candidate{{BSSID: "b", Reading: &Reading{DBm: -90}}, {BSSID: "c"}}},
 			want: StickyFlagged, wantDwell: 3 * bucket, wantRuled: []bool{true, false}},
 		{name: "a stale latest bucket is not judged",
-			in:   StickyInput{Buckets: buckets(now-3*bucket, -80, -80, -80, -80), Candidates: candidate},
+			in:   StickyInput{Buckets: buckets(now-3*bucket-1, -80, -80, -80, -80), Candidates: candidate},
 			want: StickyNoReading},
 		{name: "a bucket that has not ended by now is not judged",
 			in:   StickyInput{Buckets: buckets(now-bucket+1, -80, -80, -80, -80), Candidates: candidate},
@@ -79,5 +79,21 @@ func TestJudge(t *testing.T) {
 				t.Fatal("Judge wrote into its input")
 			}
 		})
+	}
+}
+
+func TestJudgeAllowsUnalignedFlushLag(t *testing.T) {
+	latest := int64(1_800_000_000_000)
+	for _, elapsed := range []int64{2*bucket + 1000, 3*bucket - 1000, 3*bucket + 1000} {
+		want := StickyFlagged
+		if elapsed > 3*bucket {
+			want = StickyNoReading
+		}
+		got := Judge(StickyInput{Now: latest + elapsed, BucketMS: bucket,
+			Buckets: buckets(latest, -85, -85, -85, -85, -85, -85), ThresholdDBm: -75,
+			MinDwellMS: 6 * bucket, Candidates: []Candidate{{DeviceID: 2}}})
+		if got.State != want {
+			t.Errorf("elapsed %d: state %s, want %s", elapsed, got.State, want)
+		}
 	}
 }

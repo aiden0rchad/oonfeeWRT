@@ -68,7 +68,7 @@ type stationQualityState struct {
 // A first sample, roam, reset, or zero-packet interval is unavailable.
 func stationQualityDelta(prev, cur stationQualityCounters) (retry, failed float64, ok bool) {
 	delta, ok := stationQualityCounterDelta(prev, cur)
-	if !ok {
+	if !ok || delta.Packets == 0 {
 		return 0, 0, false
 	}
 	return float64(delta.PacketsRetry) * 100 / float64(delta.Packets+delta.PacketsRetry),
@@ -90,7 +90,9 @@ func stationQualityCounterDelta(prev, cur stationQualityCounters) (stationQualit
 		return stationQualityCounterDeltaResult{}, false
 	}
 	packets := cur.Packets - prev.Packets
-	if packets == 0 {
+	// Continuous idle counters are valid for a radio sum, but changed retry
+	// or failure counters without packets do not establish a usable interval.
+	if packets == 0 && (cur.Retries != prev.Retries || cur.Failed != prev.Failed) {
 		return stationQualityCounterDeltaResult{}, false
 	}
 	return stationQualityCounterDeltaResult{Packets: packets,
@@ -99,7 +101,7 @@ func stationQualityCounterDelta(prev, cur stationQualityCounters) (stationQualit
 
 func (s *Store) observeStationQuality(deviceID int64, mac string, cur stationQualityCounters, ts int64) (float64, float64, bool) {
 	delta, ok := s.observeStationQualityCounters(deviceID, mac, cur, ts)
-	if !ok {
+	if !ok || delta.Packets == 0 {
 		return 0, 0, false
 	}
 	return float64(delta.PacketsRetry) * 100 / float64(delta.Packets+delta.PacketsRetry),

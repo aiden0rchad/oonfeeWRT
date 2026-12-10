@@ -270,6 +270,8 @@ func (c *AssociationCorrelator) Observe(deviceID int64, atMS uint64, log Wireles
 			if previous.Iface == "" {
 				previous.Iface = log.Iface
 			}
+			// A repeat is newer attachment evidence even when it adds no history row.
+			previous.AtMS = atMS
 			c.current[mac] = previous
 			to := previous
 			return AssociationEvent{Action: WirelessConnect, MAC: mac, To: &to, Repeat: true, AmendFast: amend}, true

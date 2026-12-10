@@ -109,7 +109,8 @@ type StickyVerdict struct {
 // report for five minutes may have left and come back, and dwell must not be
 // stretched across time nobody observed. A bucket before NotBefore ends it
 // too. The latest bucket must also be recent and complete (it ended by Now
-// and began at most two buckets before Now), so a client that left an hour
+// and began at most three buckets before Now, allowing an unaligned flush
+// ticker to store the next completed bucket), so a client that left an hour
 // ago is not judged on what it was then, and a clock that went back judges
 // nothing.
 //
@@ -134,7 +135,7 @@ func Judge(in StickyInput) StickyVerdict {
 		return out
 	}
 	latest := in.Buckets[n-1]
-	if latest.TS < in.Now-2*in.BucketMS || latest.TS+in.BucketMS > in.Now || latest.TS < in.NotBefore {
+	if latest.TS < in.Now-3*in.BucketMS || latest.TS+in.BucketMS > in.Now || latest.TS < in.NotBefore {
 		return out
 	}
 	avg := latest.AvgDBm
