@@ -4,6 +4,115 @@ oonfeeWRT keeps controller state in SQLite plus a separate keyring. Upgrade safe
 
 > **Outcome:** The controller runs v0.1.8 with its existing state intact, and you retain a verified recovery unit matching the version you may need to restore.
 
+## Upgrade from v0.1.8 or earlier {#upgrade-from-v018}
+
+::: info Unreleased after v0.1.8
+The automatic safety copy, `upgrade.sh`, and the steps below are new after
+v0.1.8. They apply to the first release after v0.1.8. Release v0.1.8 and
+earlier do not make a safety copy.
+:::
+
+The database migration is one-way. An older controller refuses a migrated
+database. Before it migrates, the new controller copies the database and the
+keyring aside, so you do not have to.
+
+Stop any Apply, backup, restore, or diagnostics job first. Keep your runtime
+passphrase file. It is never copied.
+
+### Docker Compose
+
+Run these in the directory that holds your `docker-compose.yml`. Replace
+`vX.Y.Z` with the release you are installing.
+
+```sh
+echo "OONFEE_VERSION=vX.Y.Z" >> .env
+docker compose pull
+docker compose up -d
+```
+
+If `.env` already has an `OONFEE_VERSION` line, edit that line instead of
+adding a second. Nothing else changes: the data volume and passphrase stay as
+they are.
+
+### Standalone binary
+
+Download the script, then run it. It needs `curl`, `tar`, and `sha256sum` or
+`shasum`.
+
+```sh
+curl --fail --location --output upgrade.sh \
+  https://raw.githubusercontent.com/aiden0rchad/oonfeeWRT/main/deploy/upgrade.sh
+sh upgrade.sh -v vX.Y.Z -b /usr/local/bin/oonfeewrtd
+```
+
+Leave out `-v` to install the latest release. Leave out `-b` to use the first
+`oonfeewrtd` on `PATH`. The script downloads the archive and `SHA256SUMS` over
+HTTPS and stops if the checksum does not match. It keeps the old binary as
+`oonfeewrtd.previous` next to the new one. It does not run the binary, read your
+data directory, or touch your service. Use `sudo` only if you cannot write to
+the binary's directory.
+
+Then restart the controller the way you normally start it (your service
+manager, or stop it and start it again in the terminal).
+
+### What happens on first start
+
+If the database is older than the new version, the controller:
+
+1. Writes a copy of the database and `keyring.json` to
+   `<data-dir>/pre-upgrade/schema-<old>-to-<new>-<UTC time>/`. The folder is
+   private (mode 0700) and the files are mode 0600. In the Compose image the
+   data directory is `/data`.
+2. Logs one line with the folder path and the old and new schema versions, and
+   records a `controller.pre_upgrade_copy` event in the audit log.
+3. Migrates the database.
+
+A new install makes no copy. The newest three copies are kept. If the copy
+cannot be made, for example because the disk is full, the controller does not
+start and does not change the database. The error names the folder it tried to
+write and the space it needs. Free the space and start it again.
+
+### Go back
+
+Do this only if the new version does not work for you. Changes made after the
+upgrade are lost, and router changes are not undone. Never run two controllers
+on the same data.
+
+Docker Compose. Set `OONFEE_VERSION` in `.env` back to the old tag, then stop
+the service and put the copy back. The image has no shell, so use a temporary
+container. Find the volume name with `docker volume ls` (it ends in
+`oonfee-data`). Replace `VOLUME` and `FOLDER`, the copy's name under
+`pre-upgrade`.
+
+```sh
+docker compose stop
+docker run --rm --user 65532:65532 -v VOLUME:/data alpine sh -c '
+  rm -f /data/oonfeewrt.db-wal /data/oonfeewrt.db-shm &&
+  cp -p /data/pre-upgrade/FOLDER/oonfeewrt.db /data/oonfeewrt.db &&
+  cp -p /data/pre-upgrade/FOLDER/keyring.json /data/keyring.json'
+docker compose up -d
+```
+
+Standalone binary. Stop the controller, then put the old binary back and
+restore the copy. `DATA` is your data directory and `FOLDER` is the folder the
+controller logged.
+
+```sh
+mv -f /usr/local/bin/oonfeewrtd.previous /usr/local/bin/oonfeewrtd
+rm -f DATA/oonfeewrt.db-wal DATA/oonfeewrt.db-shm
+cp -p DATA/pre-upgrade/FOLDER/oonfeewrt.db DATA/oonfeewrt.db
+cp -p DATA/pre-upgrade/FOLDER/keyring.json DATA/keyring.json
+```
+
+Start the controller again with the same passphrase file.
+
+### Later updates
+
+After this upgrade, a standalone binary can update from **Settings → Updates**
+(see [Update from here](#update-from-here)). That works only when the release
+was built with a signing key. The page says so when it was not. Docker Compose
+installs keep using the commands above.
+
 ::: info Development branch: controller release notices are not in published v0.1.8
 The current development branch adds **Settings → Updates**, a compact Settings
 badge, and a first-load notice when the daemon's build-stamped executable
