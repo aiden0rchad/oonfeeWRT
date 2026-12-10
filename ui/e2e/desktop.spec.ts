@@ -4475,7 +4475,9 @@ test('the windowed roaming table measures its wrapping rows', async ({ page }) =
   await steady('first pass')
   const rowHeight = (index: number) => scroller.locator(`tr[data-index="${index}"]`)
     .evaluate((tr) => Math.round(tr.getBoundingClientRect().height))
-  expect(await rowHeight(199)).toBeLessThan(await scroller.evaluate((el) => { el.scrollTop = 0 }).then(settle).then(() => rowHeight(0)))
+  // The short rows are shorter where the plain "on" pairs fit on shared lines. In a wider system font (WebKit on
+  // a Linux runner) they wrap to the same height as the tall rows, and the measurements above still have to hold.
+  expect(await rowHeight(199)).toBeLessThanOrEqual(await scroller.evaluate((el) => { el.scrollTop = 0 }).then(settle).then(() => rowHeight(0)))
 
   // A page key from the last row moves the focus by about a box of the short rows, not by a count taken from a tall
   // one, and back. The move is in body offsets: the row's place in the box and the grid's own scroll together.
