@@ -4477,7 +4477,11 @@ test('the windowed roaming table measures its wrapping rows', async ({ page }) =
     .evaluate((tr) => Math.round(tr.getBoundingClientRect().height))
   // The short rows are shorter where the plain "on" pairs fit on shared lines. In a wider system font (WebKit on
   // a Linux runner) they wrap to the same height as the tall rows, and the measurements above still have to hold.
-  expect(await rowHeight(199)).toBeLessThanOrEqual(await scroller.evaluate((el) => { el.scrollTop = 0 }).then(settle).then(() => rowHeight(0)))
+  const shortRow = await rowHeight(199)
+  const tallRow = await scroller.evaluate((el) => { el.scrollTop = 0 }).then(settle).then(() => rowHeight(0))
+  expect(shortRow).toBeLessThanOrEqual(tallRow)
+  // False only where the font wraps both kinds of row alike. Chromium on the same runner still has mixed heights.
+  const mixedHeights = shortRow < tallRow
 
   // A page key from the last row moves the focus by about a box of the short rows, not by a count taken from a tall
   // one, and back. The move is in body offsets: the row's place in the box and the grid's own scroll together.
@@ -4509,7 +4513,8 @@ test('the windowed roaming table measures its wrapping rows', async ({ page }) =
   await settle()
   const heightBefore = await scroller.evaluate((el) => el.scrollHeight)
   await page.clock.fastForward(30_000)
-  await expect.poll(() => scroller.evaluate((el) => el.scrollHeight)).toBeGreaterThan(heightBefore)
+  if (mixedHeights) await expect.poll(() => scroller.evaluate((el) => el.scrollHeight)).toBeGreaterThan(heightBefore)
+  else await settle()
   await steady('after a refresh')
 
   // A narrower window rewraps the rows: the grid measures them again before it paints.
