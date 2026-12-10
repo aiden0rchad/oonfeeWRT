@@ -177,6 +177,7 @@ type ResultKind = 'success' | 'attention'
 
 export interface ApplyFlowValue {
   preview: PreviewResult | null
+  previewReviewed: boolean
   busy: Busy
   err: string
   applied: string | null
@@ -250,6 +251,7 @@ export function ApplyFlowProvider({
   children: ReactNode
 }) {
   const [preview, setPreview] = useState<PreviewResult | null>(null)
+  const [reviewedPreview, setReviewedPreview] = useState<PreviewResult | null>(null)
   const previewGeneration = useRef(0)
   const [busy, setBusy] = useState<Busy>('')
   const [err, setErr] = useState('')
@@ -272,6 +274,10 @@ export function ApplyFlowProvider({
   const editGeneration = useRef(0)
   const applyEditGeneration = useRef(0)
   const [sheetOpen, setSheetOpen] = useState(false)
+  // A refreshed plan needs to be shown again, even if the server reuses its token.
+  useEffect(() => {
+    if (sheetOpen) setReviewedPreview(preview)
+  }, [sheetOpen, preview])
   const [siteProblems, setSiteProblems] = useState<string[]>([])
   // The bar message the operator dismissed. Only the bar hides it: the sheet still shows the error or result.
   const [dismissed, setDismissed] = useState<Dismissed>(noneDismissed)
@@ -432,7 +438,7 @@ export function ApplyFlowProvider({
   }, [])
 
   const runApply = useCallback(async () => {
-    if (!preview) return
+    if (!preview || (!sheetOpen && preview !== reviewedPreview)) return
     setDismissed(noneDismissed)
     setBusy('apply')
     setApplyInFlight(true)
@@ -529,7 +535,7 @@ export function ApplyFlowProvider({
     } finally {
       setBusy((current) => current === 'apply' ? '' : current)
     }
-  }, [preview, ackTraversal, ackFatal, ackCautions])
+  }, [preview, reviewedPreview, sheetOpen, ackTraversal, ackFatal, ackCautions])
 
   const checkStatus = useCallback(() => { setDismissed(noneDismissed); setRecoveringOperation(true) }, [])
   const closeReview = useCallback(() => setSheetOpen(false), [])
@@ -560,15 +566,15 @@ export function ApplyFlowProvider({
     void runPreview()
   }, [runPreview])
 
-  // A fully successful result leaves the bar on its own.
+  // Let the bar expire, but keep the result while the operator is reading Review.
   useEffect(() => {
-    if (resultKind !== 'success' || !applied) return
+    if (sheetOpen || resultKind !== 'success' || !applied) return
     const timer = window.setTimeout(() => {
       setApplied(null)
       setResultKind(null)
     }, applyResultVisibleMs)
     return () => window.clearTimeout(timer)
-  }, [resultKind, applied])
+  }, [sheetOpen, resultKind, applied])
 
   const value = useMemo<ApplyFlowValue>(() => {
     const pending = preview?.devices.reduce((n, d) => n + d.changes.length, 0) ?? 0
@@ -610,6 +616,7 @@ export function ApplyFlowProvider({
     const applyDisabled =
       busy !== '' ||
       !preview ||
+      (!sheetOpen && preview !== reviewedPreview) ||
       pending === 0 ||
       (preview.site_errors?.length ?? 0) > 0 ||
       preview.devices.some((d) => Boolean(d.error)) ||
@@ -621,7 +628,7 @@ export function ApplyFlowProvider({
     const writeState = deriveWriteState({ canWrite, applyInFlight, hasApplied, recoveringOperation, operationID, operation, applied, resultKind, staged })
     return {
       writeState, applyInFlight, hasApplied,
-      preview, busy, err, applied, resultKind,
+      preview, previewReviewed: preview != null && (sheetOpen || preview === reviewedPreview), busy, err, applied, resultKind,
       ackTraversal, ackFatal, ackCautions, setAckTraversal, setAckFatal, setAckCautions,
       operationID, dismissed, quietErr, operation, recoveringOperation, staged, sheetOpen, canWrite, readOnlyReason,
       siteProblems, setSiteProblems,
@@ -629,7 +636,7 @@ export function ApplyFlowProvider({
       runPreview, runApply, checkStatus, stage, openReview, previewChanges, closeReview, dismissResult,
     }
   }, [
-    preview, busy, err, applied, resultKind, ackTraversal, ackFatal, ackCautions, operationID, operation, applyInFlight, hasApplied,
+    preview, reviewedPreview, busy, err, applied, resultKind, ackTraversal, ackFatal, ackCautions, operationID, operation, applyInFlight, hasApplied,
     recoveringOperation, staged, sheetOpen, canWrite, readOnlyReason, siteProblems, dismissed, quietErr, applyInFlight, hasApplied,
     runPreview, runApply, checkStatus, stage, openReview, previewChanges, closeReview, dismissResult,
   ])
@@ -669,7 +676,7 @@ export function barStatus(flow: ApplyFlowValue): {
     if (index >= 0) {
       return { kind: 'progress', tone: 'neutral', text: `Applying to ${devices[index].device_name} (${index + 1} of ${devices.length}). Rollback armed.` }
     }
-    if (operation?.state === 'running') {
+    if (operation?.state === 'running' || flow.applyInFlight) {
       return { kind: 'progress', tone: 'neutral', text: 'Applying. Rollback armed.' }
     }
     void busy
@@ -705,6 +712,7 @@ export function applyReason(flow: ApplyFlowValue, where: 'bar' | 'sheet' = 'bar'
   if (flow.busy === 'apply') return REFRESHING_TEXT
   if (flow.busy === 'preview') return 'Preview is running.'
   if (!flow.preview) return 'Preview first: Apply works on a plan you have read.'
+  if (!flow.previewReviewed) return 'Open Review first: this plan has not been shown.'
   if (flow.pending === 0) return 'Nothing to apply.'
   if ((flow.preview.site_errors?.length ?? 0) > 0 || flow.preview.devices.some((d) => Boolean(d.error) || d.blocked)) {
     return where === 'sheet' ? 'Blocked: see the problems above.' : 'Blocked: see the problems in Review.'

@@ -1303,6 +1303,25 @@ describe('Opening an item on request', () => {
       await waitFor(() => expect(clientDialog('Kitchen sensor')).toBeTruthy())
     })
 
+    it('refreshes the hidden policy form from a palette lookup and saves a group without undoing a block or fixed IP', async () => {
+      let answer!: (page: ClientPage) => void
+      apiMocks.clients.mockImplementation((query: { mac?: string }) => query.mac
+        ? new Promise<ClientPage>((resolve) => { answer = resolve })
+        : Promise.resolve(clientPage([found])))
+      render(<Clients openClient={absent} />)
+      const panel = await screen.findByRole('dialog', { name: 'Left the page' })
+      await waitFor(() => expect(apiMocks.clients).toHaveBeenCalledWith(expect.objectContaining({ mac: absent.mac })))
+      const current = { ...absent, blocked: true, fixed_ip: '192.168.20.50' }
+      await act(async () => answer(clientPage([current])))
+      fireEvent.click(within(panel).getByRole('tab', { name: 'Manage' }))
+      expect((within(panel).getByRole('checkbox') as HTMLInputElement).checked).toBe(true)
+      expect((within(panel).getByLabelText('Fixed IPv4 (blank clears)') as HTMLInputElement).value).toBe('192.168.20.50')
+      apiMocks.saveClientPolicy.mockResolvedValue({ client: { ...current, group: 'office' }, note: '' })
+      fireEvent.change(within(panel).getByLabelText('Client group (blank clears)'), { target: { value: 'office' } })
+      fireEvent.click(within(panel).getByRole('button', { name: 'Save client policy' }))
+      await waitFor(() => expect(apiMocks.saveClientPolicy).toHaveBeenCalledWith(absent.mac, { group: 'office' }))
+    })
+
     it('opens, and switches, when the request changes later', async () => {
       render(<ClientPaletteHost />)
       await rowOf('Kitchen sensor')
@@ -1374,7 +1393,7 @@ describe('Opening an item on request', () => {
 
       fireEvent.click(within(dialog).getByLabelText('Block IPv4 and IPv6 managed-zone forwarded traffic'))
       fireEvent.click(within(dialog).getByRole('button', { name: 'Save client policy' }))
-      expect(apiMocks.saveClientPolicy).toHaveBeenCalledWith(found.mac, { blocked: true, fixed_ip: '', group: '' })
+      expect(apiMocks.saveClientPolicy).toHaveBeenCalledWith(found.mac, { blocked: true })
       await within(dialog).findByRole('button', { name: 'Saving…' })
 
       fireEvent.click(within(dialog).getByRole('tab', { name: 'Overview' }))

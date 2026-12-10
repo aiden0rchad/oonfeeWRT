@@ -50,7 +50,7 @@ export function channelDisclosure(kind: AlertChannelKind, host: string): string[
     return [`Sent: ${PUSH_SENT} The browser's device may show the message on its lock screen.`,
       `Push service: ${host} · Operator: ${operator || 'unknown'}. It sees the sender, the recipient, the send time and the delivery priority; the message text is encrypted.`]
   }
-  const facts = 'each incident\'s number, rule name, condition, urgency, category and start and recovery times, with the device name and measured value when the incident has them,'
+  const facts = 'each incident\'s number, rule name, condition, urgency, category and start and recovery times, with the device name and measured value when the incident has them, and, for port and WireGuard rules, port names, the MAC addresses seen on a ghost port, and each stale peer\'s interface with the first 8 characters of its public key,'
   return [kind === 'telegram'
     ? `When automatic alerts are on, this channel sends ${facts} to Telegram (api.telegram.org) for the chat you set. Telegram and everyone in that chat can read them.`
     : `When automatic alerts are on, this channel sends ${facts} to the ntfy server${host ? ` at ${host}` : ' you set'}, under your topic. The server's operator and anyone who can read that topic can read them.`]

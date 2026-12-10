@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { headline } from './dashboardHeadline'
 import type { Headline } from './dashboardHeadline'
-import { alertResponse, dashboard, device, feedEvent, incident, metric, rule, withWAN } from './dashboardTestData'
+import { alertResponse, dashboard, device, feedEvent as storedEvent, incident, metric, rule, withWAN } from './dashboardTestData'
 
 // A fixed clock, so "Last reply 14:05" does not depend on when the test runs.
 const now = new Date(2026, 10, 15, 14, 30, 0).getTime()
 const at = (hours: number, minutes: number) => new Date(2026, 10, 15, hours, minutes, 0).getTime()
+const feedEvent = (...args: Parameters<typeof storedEvent>) => ({ ...storedEvent(...args), TS: now / 1000 })
 
 const line = (over: Partial<Parameters<typeof headline>[0]> = {}): Headline => headline({
   data: dashboard(), devices: [device(1)], devicesLoaded: true,
@@ -13,6 +14,43 @@ const line = (over: Partial<Parameters<typeof headline>[0]> = {}): Headline => h
 })
 const offlineData = (offline: number, total = 6) =>
   dashboard({ devices: { total, online: total - offline, offline, pending: 0, paused: 0, unknown: 0 } })
+
+describe('current dashboard evidence', () => {
+  it('leaves warnings older than 24 hours out of the headline and attention list', () => {
+    const old = { ...feedEvent(1, 'warning'), TS: now / 1000 - 90 * 86400 }
+    expect(line({ data: dashboard({ recent_alert_events: [old], recent_events: [old] }) }))
+      .toMatchObject({ rule: 6, attention: { count: 0, items: [] } })
+    const boundary = { ...old, TS: now / 1000 - 86400 }
+    expect(line({ data: dashboard({ recent_alert_events: [boundary] }) }).rule).toBe(7)
+    expect(line({ data: dashboard({ recent_alert_events: [{ ...boundary, TS: boundary.TS - 1 }] }) }).rule).toBe(6)
+  })
+
+  it('withholds the clean headline for devices that have never been polled', () => {
+    const data = dashboard({ devices: { total: 3, online: 1, offline: 0, pending: 0, paused: 0, unknown: 2 } })
+    expect(line({ data, devices: [device(1), device(2, { status: 'unknown' }), device(3, { status: 'unknown' })] }))
+      .toMatchObject({ rule: 7, gates: ['2 devices have not been polled yet.'] })
+  })
+
+  it('reports a stale failed ping as past evidence and lets current offline devices take priority', () => {
+    const data = withWAN({ reachable: metric({ value: 0, status: 'last_observed', as_of: at(9, 0) }) })
+    expect(line({ data })).toMatchObject({
+      rule: 7, gates: ['The last internet check, at 09:00, got no reply; nothing measured since.'],
+    })
+    const offline = line({ data: { ...data, devices: offlineData(1).devices }, devices: [device(1, { status: 'offline' })] })
+    expect(offline.rule).toBe(3)
+    expect(offline.facts?.find((fact) => fact.key === 'internet')?.text).toBe('internet reachability not current')
+  })
+
+  it('counts one offline device once across its rule, incident and unreachable event', () => {
+    const result = line({
+      data: { ...offlineData(1), recent_alert_events: [{ ...feedEvent(1, 'warning', 'device.unreachable'), DeviceID: 1 }] },
+      devices: [device(1, { status: 'offline' })],
+      alerts: alertResponse({ evaluated_at: now / 1000, rules: [rule(7, 'firing')], incidents: [incident(1, 7)], counts: { open_incidents: 1 } }),
+    })
+    expect(result).toMatchObject({ rule: 3, more: null, attention: { count: 1 } })
+    expect(result.attention.items.map((item) => item.key)).toEqual(['offline:1'])
+  })
+})
 
 describe('headline rules, first match wins', () => {
   it('rule 1, gateway_uplinks via missingWAN: names the gateway with a fresh observation of no default route', () => {

@@ -1,16 +1,30 @@
 import { describe, expect, it } from 'vitest'
 import { attention, weightOf } from './dashboardAttention'
 import type { Attention } from './dashboardAttention'
-import { alertResponse, dashboard, device, feedEvent, incident, rule } from './dashboardTestData'
+import { alertResponse, dashboard, device, feedEvent as storedEvent, incident, rule } from './dashboardTestData'
 import type { EventRow } from './api'
 
 const now = Date.now()
+const feedEvent = (...args: Parameters<typeof storedEvent>) => ({ ...storedEvent(...args), TS: now / 1000 })
 const list = (over: Partial<Parameters<typeof attention>[0]> = {}): Attention => attention({
   data: dashboard(), devices: [device(1)], devicesLoaded: true, alerts: alertResponse(), alertsFailed: false, now, ...over,
 })
 const texts = (result: Attention) => result.items.map((item) => item.text)
 
 describe('attention', () => {
+  it('folds standalone offline incidents into the inventory row without hiding other device problems', () => {
+    const result = list({
+      devices: [device(1, { status: 'offline' })],
+      alerts: alertResponse({ incidents: [incident(1, 99)], counts: { open_incidents: 1 } }),
+      data: dashboard({ recent_alert_events: [
+        { ...feedEvent(1, 'warning', 'device.unreachable'), DeviceID: 1 },
+        { ...feedEvent(2, 'warning', 'device.unreachable'), DeviceID: 2 },
+        { ...feedEvent(3, 'warning', 'device.firmware_changed'), DeviceID: 1 },
+      ] }),
+    })
+    expect(result.items.map((item) => item.key)).toEqual(['offline:1', 'event:2', 'event:3'])
+    expect(result.count).toBe(3)
+  })
   it('is empty and complete only when every source was read and nothing is wrong', () => {
     const result = list()
     expect(result.items).toEqual([])
@@ -166,9 +180,9 @@ describe('attention', () => {
       list({ data: dashboard({ recent_alert_events: [event] }), devices }).items[0]
 
     it('reads the Detail message and names the device the event came from', () => {
-      const item = only(logEvent({ Detail: { message: 'Brief latency increase.' }, DeviceID: 2, TS: 99 }),
+      const item = only(logEvent({ Detail: { message: 'Brief latency increase.' }, DeviceID: 2, TS: now / 1000 }),
         [device(1), device(2, { name: 'attic-ap' })])
-      expect(item).toMatchObject({ text: 'Brief latency increase.', status: 'warning', device: 'attic-ap', at: 99, group: 'logs' })
+      expect(item).toMatchObject({ text: 'Brief latency increase.', status: 'warning', device: 'attic-ap', at: now / 1000, group: 'logs' })
     })
 
     it('falls back to the event label, with no device, when Detail has no usable message', () => {

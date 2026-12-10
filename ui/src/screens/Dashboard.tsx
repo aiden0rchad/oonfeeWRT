@@ -378,8 +378,8 @@ function FleetSummary({ data, devices, devicesLoaded, onNavigate, onOpenDevice }
           <ScreenLink to="statistics" onNavigate={onNavigate} className="dash-fleet-entry">
             <FleetGlyph kind="internet" />Internet
           </ScreenLink>
-          {reach === 'no-reply' && <StateWord tone="critical">no reply</StateWord>}
-          {reach === 'unknown' && <StateWord tone="unknown">unknown</StateWord>}
+          {reach === 'no-reply' && data.wan?.metrics?.reachable?.status === 'fresh' && <StateWord tone="critical">no reply</StateWord>}
+          {(reach === 'unknown' || data.wan?.metrics?.reachable?.status !== 'fresh') && <StateWord tone="unknown">unknown</StateWord>}
         </li>
         {gateways.map((gateway) => {
           const record = devices.find((device) => device.id === gateway.device_id)

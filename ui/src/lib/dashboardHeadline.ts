@@ -107,11 +107,13 @@ function facts(data: Dashboard): HeadlineFact[] {
     ? delay.value
     : null
   const state = reachability(reachable)
-  const internet = state === 'no-reply'
-    ? 'internet not answering'
-    : state === 'unknown'
-      ? `internet reachability unknown: ${unknownReachability(data.wan)}`
-      : delayValue != null ? `internet answering in ${latency(delayValue)}` : 'internet answering'
+  const internet = reachable?.status === 'last_observed'
+    ? 'internet reachability not current'
+    : state === 'no-reply'
+      ? 'internet not answering'
+      : state === 'unknown'
+        ? `internet reachability unknown: ${unknownReachability(data.wan)}`
+        : delayValue != null ? `internet answering in ${latency(delayValue)}` : 'internet answering'
 
   return [
     { key: 'devices', target: 'devices', text: devices },
@@ -180,7 +182,7 @@ export function headline({ data, devices, devicesLoaded, alerts, alertsFailed, n
   }
 
   // 2: wan.metrics.reachable, through reachability().
-  if (reachability(reachable) === 'no-reply') {
+  if (reachability(reachable) === 'no-reply' && reachable?.status === 'fresh') {
     return result(2, `The internet is not answering.${replyEvidence(data, now)}`, [])
   }
 
@@ -233,7 +235,11 @@ export function headline({ data, devices, devicesLoaded, alerts, alertsFailed, n
 
   // Gates that only decide between "no problems" and "nothing wrong in what could be checked".
   const gates: string[] = []
-  if (reachability(reachable) !== 'reachable') {
+  if (reachability(reachable) === 'no-reply' && reachable?.status === 'last_observed') {
+    gates.push(reachable.as_of != null
+      ? `The last internet check, at ${timeOfDay(reachable.as_of / 1000, now)}, got no reply; nothing measured since.`
+      : 'The last internet check got no reply; nothing measured since.')
+  } else if (reachability(reachable) !== 'reachable') {
     gates.push(`Internet reachability is unknown: ${unknownReachability(data.wan)}.`)
   } else if (reachable?.status !== 'fresh') {
     gates.push(reachable?.as_of
@@ -241,6 +247,7 @@ export function headline({ data, devices, devicesLoaded, alerts, alertsFailed, n
       : 'Internet reachability is not current.')
   }
   if (deviceStateMismatch(d)) gates.push('The reported device counts do not match the inventory total.')
+  else if (d.unknown > 0) gates.push(`${plural(d.unknown, 'device has', 'devices have')} not been polled yet.`)
   gates.push(...sources)
 
   // What is left in the list here can only be warning and error events.
