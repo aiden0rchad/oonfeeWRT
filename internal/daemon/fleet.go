@@ -618,7 +618,10 @@ func (d *Daemon) stopMaintainer() error {
 // rather than by time. Telemetry is unbounded in time, which is why that goes
 // through the ring instead.
 func (d *Daemon) recordClients(ctx context.Context, s collector.Snapshot) {
-	if len(s.Hosts) == 0 {
+	// Completeness does not matter here: a station that was listed is a
+	// positive sighting whatever another BSS failed to answer.
+	stations, _ := s.LiveStations()
+	if len(s.Hosts) == 0 && len(stations) == 0 {
 		return
 	}
 	// The device's own interfaces show up in its ARP table. Listing a router as
@@ -630,19 +633,97 @@ func (d *Daemon) recordClients(ctx context.Context, s collector.Snapshot) {
 			own[strings.ToLower(iface.MAC)] = true
 		}
 	}
+	withoutGateway := d.noAdoptedGateway(ctx)
 	seen := make([]store.SeenClient, 0, len(s.Hosts))
+	hosts := make(map[string]bool, len(s.Hosts))
 	for _, h := range s.Hosts {
 		if own[h.MAC] {
 			continue
 		}
+		hosts[h.MAC] = true
 		ipv4, scope := classifyHostIPv4(s, h.IPv4)
 		c := store.SeenClient{DeviceID: s.DeviceID, MAC: h.MAC, Name: h.Name,
 			IPv4: ipv4, Scope: scope}
+		if withoutGateway {
+			c.InventoryScope = scopeWithoutGateway(s, scope, joinedClient(stations[h.MAC]))
+		}
 		seen = append(seen, c)
+	}
+	if withoutGateway {
+		// An access point that is not the router often has no neighbour entry
+		// for its own stations, so the association is all there is to go on.
+		// No DeviceID: this is an inventory row, and the per-device
+		// observation MAC policy reads is made from addresses only.
+		for mac, sightings := range stations {
+			if hosts[mac] || own[mac] || !joinedClient(sightings) {
+				continue
+			}
+			seen = append(seen, store.SeenClient{MAC: mac, Scope: store.ScopeLocal})
+		}
 	}
 	if err := d.Store.UpsertClients(ctx, seen, s.At.Unix()); err != nil {
 		d.Log.Error("could not record clients", "device", s.MAC, "err", err)
 	}
+}
+
+// noAdoptedGateway reports whether the fleet has adopted devices and none of
+// them is a gateway, managed or monitor only. False when that cannot be read,
+// or when an adopted device's stored functions are invalid, since it may be
+// the gateway: the rules for a fleet with a gateway then stand.
+func (d *Daemon) noAdoptedGateway(ctx context.Context) bool {
+	devices, err := d.Store.Devices(ctx)
+	if err != nil {
+		d.Log.Warn("could not tell whether a gateway is adopted; client scopes follow the default route", "err", err)
+		return false
+	}
+	adopted := false
+	for _, dev := range devices {
+		if !dev.Adopted() {
+			continue
+		}
+		adopted = true
+		if dev.FunctionError != "" || model.DeviceFunctionsOf(dev.Functions, dev.Role).Routes() {
+			return false
+		}
+	}
+	return adopted
+}
+
+// joinedClient reports whether a MAC is on an access point's network as a
+// client. A station hostapd has not authorized may still be sending a wrong
+// password, and a 4-address station is a wireless bridge's backhaul.
+func joinedClient(sightings []collector.LiveStation) bool {
+	for _, st := range sightings {
+		if st.Authorized && !st.WDS {
+			return true
+		}
+	}
+	return false
+}
+
+// scopeWithoutGateway is a host's inventory scope in a fleet with no adopted
+// gateway, "" when the device's own answer stands.
+//
+// "Upstream" is read from the interface that carries the device's default
+// route. On a router that is the far side. On an access point it is the LAN
+// itself, because the router is reached through it, so every client of that
+// network came out upstream and was left out of every count. Having joined one
+// of our own access points proves a client is on this network. A host that is
+// only a neighbour on the device's sole network is on neither side of
+// anything: it may be a wired client, or the router. A device with a second
+// network keeps its answer, because it may be routing between the two.
+func scopeWithoutGateway(s collector.Snapshot, scope string, joined bool) string {
+	if joined {
+		return store.ScopeLocal
+	}
+	names := map[string]bool{}
+	for _, n := range s.Networks {
+		names[n.Name] = true
+	}
+	if scope == store.ScopeUpstream && len(names) == 1 {
+		return store.ScopeUnknown
+	}
+	return ""
 }
 
 // classifyHostIPv4 considers every address reported for one MAC. Upstream

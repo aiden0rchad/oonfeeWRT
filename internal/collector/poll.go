@@ -1042,8 +1042,10 @@ func decodeAPClients(iface string) func(json.RawMessage, *Snapshot) error {
 		var v struct {
 			Freq    int `json:"freq"`
 			Clients *map[string]struct {
-				Signal *int  `json:"signal"`
-				Assoc  *bool `json:"assoc"`
+				Signal     *int  `json:"signal"`
+				Assoc      *bool `json:"assoc"`
+				Authorized bool  `json:"authorized"`
+				WDS        bool  `json:"wds"`
 			} `json:"clients"`
 		}
 		if err := json.Unmarshal(raw, &v); err != nil {
@@ -1086,7 +1088,8 @@ func decodeAPClients(iface string) func(json.RawMessage, *Snapshot) error {
 			if !*c.Assoc {
 				continue
 			}
-			ap.Stations[strings.ToLower(mac)] = LiveStation{Iface: iface, Signal: c.Signal}
+			ap.Stations[strings.ToLower(mac)] = LiveStation{Iface: iface, Signal: c.Signal,
+				Authorized: c.Authorized, WDS: c.WDS}
 		}
 		if unverified {
 			ap.stationsUnverified = true

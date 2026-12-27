@@ -2,11 +2,17 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/collector"
+	"github.com/aiden0rchad/oonfeewrt/internal/model"
 	"github.com/aiden0rchad/oonfeewrt/internal/observability"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
 )
@@ -214,5 +220,251 @@ func TestLiveVitalsFollowOnlySuccessfulFullPolls(t *testing.T) {
 	d.purgeDeviceState(dev.ID)
 	if _, ok := d.liveVitals(dev.ID); ok {
 		t.Fatal("a removed device kept its vitals for a reused ID to inherit")
+	}
+}
+
+// Several access points behind a router that does not run OpenWrt: each one
+// reaches the router through its LAN, so its only network carries the default
+// route and used to make every client "upstream".
+func TestClientsCountWhenNoGatewayIsAdopted(t *testing.T) {
+	ctx := context.Background()
+	d := openDaemon(t)
+	adopted := int64(1)
+	const router, wired = "02:00:00:00:f0:01", "02:00:00:00:f0:02"
+	const backhaul, refused = "02:00:00:00:b0:01", "02:00:00:00:b0:02"
+	at := time.Now()
+
+	snapshot := func(n int, stations map[string]collector.LiveStation, hosts ...collector.Host) collector.Snapshot {
+		mac := fmt.Sprintf("02:00:00:00:00:%02x", n)
+		dev := &store.Device{MAC: mac, Host: fmt.Sprintf("192.0.2.%d", 10+n), Name: fmt.Sprintf("ap-%d", n),
+			Role: "ap", Functions: []string{"ap", "switch"}, ManagementMode: "monitor_only", AdoptedAt: &adopted}
+		if err := d.Store.UpsertDevice(ctx, dev); err != nil {
+			t.Fatal(err)
+		}
+		return collector.Snapshot{DeviceID: dev.ID, MAC: mac, Name: dev.Name, At: at,
+			Tier: collector.Baseline, APsFresh: true,
+			Networks: []collector.Network{{Name: "lan", CIDR: dev.Host + "/24", Upstream: true}},
+			Hosts:    append([]collector.Host{{MAC: router, IPv4: []string{"192.0.2.1"}}}, hosts...),
+			APs:      []collector.AP{{Iface: "phy0-ap0", Stations: stations}},
+		}
+	}
+	station := func(n int) string { return fmt.Sprintf("02:00:00:00:c0:%02x", n) }
+	var snapshots []collector.Snapshot
+	for n := 1; n <= 7; n++ {
+		stations := map[string]collector.LiveStation{station(n): {Iface: "phy0-ap0", Authorized: true}}
+		if n == 7 {
+			stations[backhaul] = collector.LiveStation{Iface: "phy0-ap0", Authorized: true, WDS: true}
+			stations[refused] = collector.LiveStation{Iface: "phy0-ap0"}
+		}
+		// Every access point also hears of the next one's client, and of a
+		// wired device, as neighbours. Its own client has no neighbour entry
+		// on the even ones.
+		hosts := []collector.Host{
+			{MAC: station(n%7 + 1), IPv4: []string{fmt.Sprintf("192.0.2.%d", 100+n%7+1)}},
+			{MAC: wired, IPv4: []string{"192.0.2.200"}},
+		}
+		if n%2 == 1 {
+			hosts = append(hosts, collector.Host{MAC: station(n), IPv4: []string{fmt.Sprintf("192.0.2.%d", 100+n)}})
+		}
+		snapshots = append(snapshots, snapshot(n, stations, hosts...))
+	}
+	scopes := func() map[string]string {
+		t.Helper()
+		clients, err := d.Store.Clients(ctx, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, c := range clients {
+			out[c.MAC] = c.Scope
+		}
+		return out
+	}
+
+	// What a controller from before this rule stored.
+	for _, mac := range []string{station(1), wired, router} {
+		if err := d.Store.UpsertClients(ctx, []store.SeenClient{{MAC: mac, IPv4: "192.0.2.9", Scope: store.ScopeUpstream}}, at.Unix()-60); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Twice, in both orders: which access point is polled last must not matter.
+	sink := d.sink()
+	for i := range snapshots {
+		sink.Observe(ctx, snapshots[i])
+	}
+	for i := len(snapshots) - 1; i >= 0; i-- {
+		sink.Observe(ctx, snapshots[i])
+	}
+	got := scopes()
+	for n := 1; n <= 7; n++ {
+		if got[station(n)] != store.ScopeLocal {
+			t.Errorf("station %d scope=%q, want local", n, got[station(n)])
+		}
+	}
+	for _, mac := range []string{router, wired} {
+		if got[mac] != store.ScopeUnknown {
+			t.Errorf("neighbour %s scope=%q, want unknown", mac, got[mac])
+		}
+	}
+	if scope, ok := got[backhaul]; ok {
+		t.Errorf("the WDS backhaul was recorded as a client (%q)", scope)
+	}
+	if scope, ok := got[refused]; ok {
+		t.Errorf("a station that never got past the password was recorded as a client (%q)", scope)
+	}
+	var counts struct {
+		Wireless int  `json:"wireless_clients"`
+		Complete bool `json:"wireless_clients_complete"`
+		Active   int  `json:"active_devices"`
+		Known    int  `json:"known_devices"`
+		Upstream int  `json:"upstream_devices"`
+	}
+	dashboard := ownerGet(t, d, "/api/v1/dashboard")
+	if err := json.Unmarshal(dashboard, &counts); err != nil || counts.Wireless != 7 || !counts.Complete ||
+		counts.Active != 7 || counts.Known != 7 || counts.Upstream != 0 {
+		t.Fatalf("dashboard counts=%+v err=%v, want 7 clients on this network and none upstream", counts, err)
+	}
+
+	// A gateway, even monitor only, brings back the ordinary rules.
+	gateway := &store.Device{MAC: "02:00:00:00:00:99", Host: "192.0.2.254", Name: "router", Role: "gateway",
+		Functions: []string{"gateway"}, ManagementMode: "monitor_only", AdoptedAt: &adopted}
+	if err := d.Store.UpsertDevice(ctx, gateway); err != nil {
+		t.Fatal(err)
+	}
+	const fresh = "02:00:00:00:c0:77"
+	s := snapshots[0]
+	s.Hosts = []collector.Host{{MAC: fresh, IPv4: []string{"192.0.2.177"}}}
+	s.APs = []collector.AP{{Iface: "phy0-ap0", Stations: map[string]collector.LiveStation{
+		fresh: {Iface: "phy0-ap0", Authorized: true}, "02:00:00:00:c0:78": {Iface: "phy0-ap0", Authorized: true}}}}
+	d.recordClients(ctx, s)
+	got = scopes()
+	if _, ok := got["02:00:00:00:c0:78"]; got[fresh] != store.ScopeUpstream || ok {
+		t.Fatalf("with a gateway adopted: scopes=%v, want the unchanged classification", got)
+	}
+}
+
+// ownerGet creates the owner account and reads one path as them.
+func ownerGet(t *testing.T, d *Daemon, path string) []byte {
+	t.Helper()
+	do := func(method, path, body string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host, req.RemoteAddr = "127.0.0.1:8080", "127.0.0.1:1234"
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for _, cookie := range cookies {
+			req.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		d.http.Handler.ServeHTTP(w, req)
+		return w
+	}
+	setup := do(http.MethodPost, "/api/v1/setup", `{"username":"owner","password":"a-sufficiently-long-password"}`, nil)
+	if setup.Code != http.StatusCreated {
+		t.Fatalf("setup=%d %s", setup.Code, setup.Body)
+	}
+	w := do(http.MethodGet, path, "", setup.Result().Cookies())
+	if w.Code != http.StatusOK {
+		t.Fatalf("%s=%d %s", path, w.Code, w.Body)
+	}
+	return w.Body.Bytes()
+}
+
+func TestScopeWithoutGatewayKeepsAnUpstreamBehindARoutingDevice(t *testing.T) {
+	s := collector.Snapshot{Networks: []collector.Network{
+		{Name: "lan", CIDR: "192.0.2.1/24"}, {Name: "wan", CIDR: "198.51.100.2/24", Upstream: true},
+	}}
+	if scope := scopeWithoutGateway(s, store.ScopeUpstream, false); scope != "" {
+		t.Fatalf("scope=%q: a second network may be a real upstream side", scope)
+	}
+	if scope := scopeWithoutGateway(s, store.ScopeUpstream, true); scope != store.ScopeLocal {
+		t.Fatalf("scope=%q, want local for a client that joined", scope)
+	}
+	// No address is no determination, so it withdraws nothing.
+	if scope := scopeWithoutGateway(collector.Snapshot{Networks: s.Networks[:1]}, store.ScopeUnknown, false); scope != "" {
+		t.Fatalf("scope=%q for a host without an address, want the device's own answer", scope)
+	}
+}
+
+// A label from joining an access point must never become policy authority, not
+// even when that same device, with its row and its observations, becomes the
+// managed gateway.
+func TestScopeWithoutGatewayNeverAuthorizesMACPolicy(t *testing.T) {
+	ctx := context.Background()
+	d := openDaemon(t)
+	adopted := int64(1)
+	dev := &store.Device{MAC: "02:00:00:00:00:01", Host: "192.0.2.11", Name: "ap", Role: "ap",
+		Functions: []string{"ap", "switch"}, ManagementMode: "managed", AdoptedAt: &adopted}
+	if err := d.Store.UpsertDevice(ctx, dev); err != nil {
+		t.Fatal(err)
+	}
+	const neighbour, quiet = "02:00:00:00:c0:01", "02:00:00:00:c0:02"
+	d.recordClients(ctx, collector.Snapshot{DeviceID: dev.ID, MAC: dev.MAC, At: time.Now(), APsFresh: true,
+		Networks: []collector.Network{{Name: "lan", CIDR: "192.0.2.11/24", Upstream: true}},
+		Hosts:    []collector.Host{{MAC: neighbour, IPv4: []string{"192.0.2.101"}}},
+		APs: []collector.AP{{Iface: "phy0-ap0", Stations: map[string]collector.LiveStation{
+			neighbour: {Iface: "phy0-ap0", Authorized: true}, quiet: {Iface: "phy0-ap0", Authorized: true}}}},
+	})
+	clients, err := d.Store.Clients(ctx, 0, 0)
+	if err != nil || len(clients) != 2 || clients[0].Scope != store.ScopeLocal || clients[1].Scope != store.ScopeLocal {
+		t.Fatalf("clients=%+v err=%v, want both local in the inventory", clients, err)
+	}
+	dev.Role, dev.Functions = "gateway", []string{"gateway", "ap"}
+	if err := d.Store.UpsertDevice(ctx, dev); err != nil {
+		t.Fatal(err)
+	}
+	for mac, want := range map[string]string{neighbour: "observed as upstream", quiet: "has not been observed"} {
+		problems, err := d.Store.PolicyMACScopeProblems(ctx, model.Site{}, mac)
+		if err != nil || len(problems) != 1 || !strings.Contains(problems[0].Error(), want) {
+			t.Errorf("%s: problems=%v err=%v, want a refusal that it %s", mac, problems, err, want)
+		}
+	}
+}
+
+func TestNoAdoptedGateway(t *testing.T) {
+	ctx := context.Background()
+	adopted := int64(1)
+	ap := store.Device{MAC: "02:00:00:00:00:01", Host: "192.0.2.11", Name: "ap", Role: "ap",
+		Functions: []string{"ap"}, ManagementMode: "managed", AdoptedAt: &adopted}
+	gateway := store.Device{MAC: "02:00:00:00:00:02", Host: "192.0.2.1", Name: "router", Role: "gateway",
+		Functions: []string{"gateway"}, ManagementMode: "monitor_only"}
+	gatewayAdopted := gateway
+	gatewayAdopted.AdoptedAt = &adopted
+	for _, tc := range []struct {
+		name    string
+		devices []store.Device
+		breakDB func(*testing.T, *Daemon)
+		want    bool
+	}{
+		{name: "nothing adopted", devices: []store.Device{gateway}},
+		{name: "access point", devices: []store.Device{ap}, want: true},
+		{name: "gateway not adopted yet", devices: []store.Device{ap, gateway}, want: true},
+		{name: "monitor-only gateway", devices: []store.Device{ap, gatewayAdopted}},
+		{name: "gateway with invalid stored functions", devices: []store.Device{ap, gatewayAdopted}, breakDB: func(t *testing.T, d *Daemon) {
+			if _, err := d.Store.SQL().ExecContext(ctx, `UPDATE devices SET functions_json='[]' WHERE mac=?`, gateway.MAC); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "devices cannot be read", devices: []store.Device{ap}, breakDB: func(t *testing.T, d *Daemon) {
+			if err := d.Store.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := openDaemon(t)
+			for i := range tc.devices {
+				dev := tc.devices[i]
+				if err := d.Store.UpsertDevice(ctx, &dev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.breakDB != nil {
+				tc.breakDB(t, d)
+			}
+			if got := d.noAdoptedGateway(ctx); got != tc.want {
+				t.Fatalf("noAdoptedGateway=%v, want %v", got, tc.want)
+			}
+		})
 	}
 }

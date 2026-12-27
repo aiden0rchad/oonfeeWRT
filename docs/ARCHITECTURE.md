@@ -1038,6 +1038,13 @@ name match, but never a first-interface guess. An ambiguous or unreadable
 mapping stays unknown and preserves the prior cache. Custom policy-routing
 rules are not inferred from the main table.
 
+**With no gateway adopted**, managed or monitor-only, no polled device has the
+two sides the table tells apart: an access point's default route leaves through
+the LAN itself. The inventory then takes a station that has joined an adopted
+access point (hostapd `authorized`, not `wds`) as `local`, and a neighbour that
+would be `upstream` on a device's only network as `unknown`. The per-device
+observation that MAC policy reads keeps the table's answer.
+
 `unknown` is a real answer and must not collapse into `local`. A host that has
 not been shown to be on this network must not be counted as one — that is the
 same three-state rule as everywhere else, applied to a question where guessing

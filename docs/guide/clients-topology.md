@@ -113,8 +113,20 @@ Possible explanations for a missing or partial row include:
 
 **This network** means the controller has evidence that a client is local to
 the managed Gateway. **Upstream** and **Unknown** clients can remain useful for
-inventory and topology. Its observations alone cannot authorize exact-MAC
-firewall sets, direct-MAC Secure rules, block intent, or fixed IPv4 intent.
+inventory and topology.
+
+If no gateway is adopted, for example because the router does not run OpenWrt,
+an access point reaches the router through its LAN, so the interface with its
+default route is not an upstream side. A client that has joined an adopted
+access point then counts as **This network**. A host known only as a neighbour
+on a device's one network is **Unknown**: it may be a wired client or the
+router itself. A device with a second IPv4 network may be routing, so its
+neighbours keep the ordinary rule. A 4-address (WDS) link is not a client.
+
+Inventory scope alone cannot authorize exact-MAC firewall sets, direct-MAC
+Secure rules, block intent, or fixed IPv4 intent. A **This network** label that
+comes from joining an access point is not stored as a source observation, so it
+does not count even if that access point is later adopted as the Gateway.
 
 Schema 23 preserves source-relative client observations by `(device_id, MAC)`.
 MAC policy requires a stored **local** observation from the currently adopted
