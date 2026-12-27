@@ -742,3 +742,189 @@ func TestLogIngestKeepsOneAssociationRowPerChangeFromARealCapture(t *testing.T) 
 		t.Fatalf("station lines=%d association rows=%d amends=%d", lines, rows, amends)
 	}
 }
+
+func TestLogIngestExplainsKeyFailuresACompletedFastRoamFollows(t *testing.T) {
+	const failed = "hostapd: phy1-ap0: nl80211: kernel reports: key addition failed"
+	const joined = "hostapd: phy1-ap0: AP-STA-CONNECTED 02:00:00:00:c0:01 auth_alg=ft"
+	key := func(id uint32, at uint64) observability.LogEntry {
+		return observability.LogEntry{ID: id, TimeMS: at, Priority: 27, Message: failed}
+	}
+	line := func(id uint32, at uint64, message string) observability.LogEntry {
+		return observability.LogEntry{ID: id, TimeMS: at, Priority: 29, Message: message}
+	}
+	for _, tc := range []struct {
+		name  string
+		pages [][]observability.LogEntry
+		// want is the severity of each key failure, in log order.
+		want []string
+	}{
+		{"one failure, then the join", [][]observability.LogEntry{
+			{key(1, 100_000), line(2, 100_020, "hostapd: phy1-ap0: STA 02:00:00:00:c0:01 IEEE 802.11: associated (aid 1)"), line(3, 100_040, joined)},
+		}, []string{"info"}},
+		{"burst before one join", [][]observability.LogEntry{
+			{key(1, 100_000), key(2, 100_010), line(3, 101_000, joined)},
+		}, []string{"info", "info"}},
+		{"join in the next read", [][]observability.LogEntry{
+			{line(1, 90_000, "ordinary"), key(2, 100_000)}, {key(2, 100_000), line(3, 100_500, joined)},
+		}, []string{"info"}},
+		{"no join", [][]observability.LogEntry{
+			{key(1, 100_000), line(2, 101_000, "hostapd: phy1-ap0: STA 02:00:00:00:c0:01 IEEE 802.11: deauthenticated due to local deauth request")},
+		}, []string{"error"}},
+		{"join too late, with its own failure", [][]observability.LogEntry{
+			{key(1, 100_000), key(2, 141_000), line(3, 141_010, joined)},
+		}, []string{"error", "info"}},
+		{"join by a full handshake", [][]observability.LogEntry{
+			{key(1, 100_000), line(2, 100_040, "hostapd: phy1-ap0: AP-STA-CONNECTED 02:00:00:00:c0:01 auth_alg=open")},
+		}, []string{"error"}},
+		{"join on another interface", [][]observability.LogEntry{
+			{key(1, 100_000), line(2, 100_040, "hostapd: phy0-ap0: AP-STA-CONNECTED 02:00:00:00:c0:01 auth_alg=ft")},
+		}, []string{"info"}},
+		{"join after the window", [][]observability.LogEntry{
+			{key(1, 100_000), line(2, 102_001, joined)},
+		}, []string{"error"}},
+		{"failure after the join", [][]observability.LogEntry{
+			{line(1, 100_000, joined), key(2, 100_040)},
+		}, []string{"error"}},
+		// hostapd offers the key before the join and again after it. Only the
+		// first refusal is expected; the second leaves the client without one.
+		{"refused again after the join", [][]observability.LogEntry{
+			{key(1, 100_000), line(2, 100_040, joined), key(3, 100_050)},
+			{key(3, 100_050), line(4, 101_000, strings.Replace(joined, "c0:01", "c0:02", 1))},
+		}, []string{"info", "error"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			d := openDaemon(t)
+			adopted := int64(1)
+			var ids []int64
+			for _, mac := range []string{"02:00:00:00:00:01", "02:00:00:00:00:02"} {
+				dev := &store.Device{MAC: mac, Host: "192.0.2." + mac[len(mac)-1:], Name: mac, Role: "ap", AdoptedAt: &adopted}
+				if err := d.Store.UpsertDevice(ctx, dev); err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, dev.ID)
+			}
+			ingestor := newLogIngestor(d.Store)
+			epoch := observability.LogEpoch{BootID: "11111111-2222-4333-8444-555555555555", PID: 81}
+			// A failure at another access point long before the join here is
+			// not explained by it.
+			if err := ingestor.record(ctx, ids[1], time.UnixMilli(100_000), epoch,
+				[]observability.LogEntry{key(1, 60_000)}); err != nil {
+				t.Fatal(err)
+			}
+			for _, page := range tc.pages {
+				if err := ingestor.record(ctx, ids[0], time.UnixMilli(int64(page[len(page)-1].TimeMS)), epoch, page); err != nil {
+					t.Fatal(err)
+				}
+			}
+			events, err := d.Store.QueryEvents(ctx, "", "", 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for i := len(events) - 1; i >= 0; i-- {
+				event := events[i]
+				blob, _ := json.Marshal(event.Detail)
+				var detail map[string]any
+				if json.Unmarshal(blob, &detail) != nil || detail["message"] != failed {
+					continue
+				}
+				if *event.DeviceID == ids[1] {
+					if event.Severity != "error" {
+						t.Errorf("the other access point's failure is %q", event.Severity)
+					}
+					continue
+				}
+				got = append(got, event.Severity)
+				explained := detail["explanation"] != nil
+				if explained != (event.Severity == "info") || detail["priority"] != float64(27) || event.InIface != "phy1-ap0" {
+					t.Errorf("severity=%q iface=%q detail=%v", event.Severity, event.InIface, detail)
+				}
+			}
+			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("severities=%v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLogIngestAbandonedFastRoams(t *testing.T) {
+	const failed = "hostapd: phy0-ap0: nl80211: kernel reports: key addition failed"
+	const noKey = "hostapd: FT: Unsupported KCK length 0"
+	const joined = "hostapd: phy1-ap0: AP-STA-CONNECTED 02:00:00:00:c0:01 auth_alg=ft"
+	const driver = "hostapd: nl80211: nl80211_recv_beacons->nl_recvmsgs failed: -5"
+	attempt := []observability.LogEntry{{ID: 1, TimeMS: 100_000, Priority: 27, Message: failed}, {ID: 2, TimeMS: 100_040, Priority: 28, Message: noKey},
+		{ID: 3, TimeMS: 100_045, Priority: 27, Message: driver}}
+	// The same attempt after a fast join on its own interface: the refused key
+	// is the one a joined client needed.
+	afterJoin := append([]observability.LogEntry{{ID: 1, TimeMS: 99_990, Priority: 29,
+		Message: "hostapd: phy0-ap0: AP-STA-CONNECTED 02:00:00:00:c0:02 auth_alg=ft"}}, attempt...)
+	for i := range afterJoin {
+		afterJoin[i].ID = uint32(i + 1)
+	}
+	join := func(at uint64, message string) []observability.LogEntry {
+		return []observability.LogEntry{{ID: 1, TimeMS: at, Priority: 29, Message: message}}
+	}
+	for _, tc := range []struct {
+		name      string
+		attempt   []observability.LogEntry
+		joinFirst bool
+		join      []observability.LogEntry
+		want      string
+	}{
+		{"attempt read first", attempt, false, join(100_050, joined), "info,info"},
+		{"join read first", attempt, true, join(100_050, joined), "info,info"},
+		{"join too late", attempt, false, join(103_000, joined), "error,warning"},
+		{"join before", attempt, true, join(99_000, joined), "error,warning"},
+		{"ordinary join", attempt, false, join(100_050, strings.Replace(joined, "=ft", "=open", 1)), "error,warning"},
+		{"key refused after its own join", afterJoin, false, join(100_050, joined), "error,info"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, d, adopted := context.Background(), openDaemon(t), int64(1)
+			var ids []int64
+			for _, mac := range []string{"02:00:00:00:00:01", "02:00:00:00:00:02"} {
+				dev := &store.Device{MAC: mac, Host: "192.0.2." + mac[len(mac)-1:], Name: mac, Role: "ap", AdoptedAt: &adopted}
+				if err := d.Store.UpsertDevice(ctx, dev); err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, dev.ID)
+			}
+			epoch := observability.LogEpoch{BootID: "11111111-2222-4333-8444-555555555555", PID: 81}
+			steps := []struct {
+				id   int64
+				rows []observability.LogEntry
+			}{{ids[0], tc.attempt}, {ids[1], tc.join}}
+			if tc.joinFirst {
+				steps[0], steps[1] = steps[1], steps[0]
+			}
+			for _, step := range steps {
+				// A new ingestor each time: a controller restart between the
+				// two reads must not matter.
+				if err := newLogIngestor(d.Store).record(ctx, step.id, time.UnixMilli(110_000), epoch, step.rows); err != nil {
+					t.Fatal(err)
+				}
+			}
+			events, err := d.Store.QueryEvents(ctx, "", "", 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, event := range events {
+				blob, _ := json.Marshal(event.Detail)
+				var detail map[string]any
+				_ = json.Unmarshal(blob, &detail)
+				message, _ := detail["message"].(string)
+				got[message] = event.Severity
+				if message == failed && (detail["joined_device_id"] == float64(ids[1])) != (event.Severity == "info") {
+					t.Errorf("detail=%v", detail)
+				}
+			}
+			if got[driver] != "error" {
+				t.Errorf("another hostapd error was stored as %q", got[driver])
+			}
+			if s := got[failed] + "," + got[noKey]; s != tc.want {
+				t.Fatalf("severities=%s, want %s", s, tc.want)
+			}
+		})
+	}
+}

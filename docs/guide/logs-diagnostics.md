@@ -59,6 +59,31 @@ A useful incident filter sequence:
 
 v0.1.8 does not provide a device or free-text search filter on the Logs page.
 
+### "Key addition failed" during fast roaming
+
+With 802.11r, hostapd offers Linux a client's key before the client has joined.
+Linux refuses it then, and hostapd logs
+`nl80211: kernel reports: key addition failed` as an error. It offers the key
+again once the client has joined. A client may also try several bands or access
+points at once and keep one; the others can log the same error, or the warning
+`FT: Unsupported KCK length 0`.
+
+If a client completes a fast roam on any adopted access point within two
+seconds after such a line, the controller stores the line as information and
+its panel says why. The router's own text and priority are unchanged. The lines
+name no client, so this is a likely reason, not a certain one: a failed attempt
+by one client can be followed by another client's fast roam.
+
+The line keeps its severity when no such roam follows, when the roam is only in
+a log not read yet, or when the key is refused within two seconds after a fast
+roam on the same interface. The comparison uses the routers' own clocks, so
+between access points it needs them to agree.
+
+On Marvell `mwlwifi` radios with protected management frames on, the same line
+has come shortly before the radio hung. The errors the hang itself logs keep
+their severity. See
+[configuration is present but no BSS comes on air](../reference/troubleshooting.md#wrt3200acm-configuration-is-present-but-no-bss-comes-on-air).
+
 ## Understand router-log coverage
 
 Coverage describes which router-log intervals the controller can establish.
