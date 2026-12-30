@@ -91,14 +91,8 @@ func decideLANPortRoles(
 		return decision
 	}
 	tokens := tokenizePorts(current)
-	releasedUnknown := map[string]bool{}
-	for port := range decision.Records {
-		if !lanPortKnown(caps, port) && !portPresent(tokens, port) {
-			releasedUnknown[port] = true
-		}
-	}
-	tokens = decision.releaseLANPorts(tokens, desired, existing, bridge, names)
-	tokens = decision.moveLANAccessPorts(tokens, roles, desired, releasedUnknown)
+	tokens = decision.releaseLANPorts(tokens, desired, caps, existing, names)
+	tokens = decision.moveLANAccessPorts(tokens, roles, desired, caps)
 	if strings.Join(portTokens(tokens), " ") != strings.Join(current, " ") {
 		decision.Patch = &Patch{
 			Config: "network", Section: sections[0],
@@ -240,8 +234,9 @@ func (decision *lanPortDecision) keepAppliedLANPortRoles(
 }
 
 func (decision *lanPortDecision) releaseLANPorts(
-	tokens []bridgePort, desired map[string]model.Network, existing Existing, bridge string, names []string,
+	tokens []bridgePort, desired map[string]model.Network, caps *capability.Registry, existing Existing, names []string,
 ) []bridgePort {
+	bridge := caps.Ports.Bridge
 	// Releases run first: a restored management member can make an access move safe.
 	for _, port := range sortedRecordPorts(decision.Records) {
 		if _, ok := desired[port]; ok {
@@ -254,6 +249,15 @@ func (decision *lanPortDecision) releaseLANPorts(
 					"section %s (VLAN %s). VLAN 1 was left alone and the removal record was dropped",
 					port, record.raw, section, vlan)})
 			delete(decision.Records, port)
+			continue
+		}
+		// A port the board no longer lists, or lists as WAN, is not put back: in
+		// VLAN 1 it would pass for a management member on the next render. The
+		// record waits for the port to return, or for un-adopt.
+		if !portPresent(tokens, port) && !lanPortKnown(caps, port) {
+			decision.Omissions = append(decision.Omissions, Omission{WLAN: port,
+				Reason: fmt.Sprintf("port %s was not put back in VLAN 1: the device does not report it as a "+
+					"LAN port. Its recorded token %s is kept", port, record.raw)})
 			continue
 		}
 		if !portPresent(tokens, port) {
@@ -277,7 +281,7 @@ func (decision *lanPortDecision) releaseLANPorts(
 }
 
 func (decision *lanPortDecision) moveLANAccessPorts(
-	tokens []bridgePort, roles []model.PortRole, desired map[string]model.Network, releasedUnknown map[string]bool,
+	tokens []bridgePort, roles []model.PortRole, desired map[string]model.Network, caps *capability.Registry,
 ) []bridgePort {
 	for _, role := range roles {
 		port := role.Port
@@ -288,11 +292,10 @@ func (decision *lanPortDecision) moveLANAccessPorts(
 
 		if portPresent(tokens, port) {
 			next := withoutPort(tokens, port)
-			if len(next) == 0 || countUntagged(tokens, releasedUnknown) == 0 ||
-				countUntagged(next, releasedUnknown) == 0 {
+			if countUntagged(next, caps) == 0 {
 				decision.Omissions = append(decision.Omissions, Omission{WLAN: net.Name,
-					Reason: fmt.Sprintf("port %s was not made an access port%s: removing it would empty VLAN 1, "+
-						"leave no untagged member, or VLAN 1 has only tagged members. "+
+					Reason: fmt.Sprintf("port %s was not made an access port%s: it would leave VLAN 1, the "+
+						"management LAN, with no untagged port that this device reports. "+
 						"Leave another LAN port untagged on VLAN 1 first", port, networkClause(net))})
 				delete(decision.Records, port)
 				continue
@@ -321,7 +324,9 @@ func foreignUntaggedLANPort(existing Existing, bridge, port string, names []stri
 		if vals[".type"] != "bridge-vlan" || vals["device"] != bridge || vals[OwnershipTag] == "1" || vid == 1 {
 			continue
 		}
-		for _, member := range tokenizePorts(strings.Fields(vals["ports"])) {
+		// netifd ignores an option-shaped ports value, so it is no membership.
+		members, _ := portsList(vals)
+		for _, member := range tokenizePorts(members) {
 			if member.name == port && member.untagged {
 				return name, vals["vlan"]
 			}
@@ -331,7 +336,7 @@ func foreignUntaggedLANPort(existing Existing, bridge, port string, names []stri
 }
 
 // A deferred release must outlive renames and network removal. Keep its record
-// on one emitted section, or retain the old carrier until VLAN 1 can be edited.
+// on one emitted section, or keep the old carrier until the port can go back.
 func (decision *lanPortDecision) preserveRecords(doc *Doc, existing Existing, caps *capability.Registry) {
 	var names []string
 	for name, vals := range existing.In("network") {
@@ -342,22 +347,35 @@ func (decision *lanPortDecision) preserveRecords(doc *Doc, existing Existing, ca
 		}
 	}
 	sort.Strings(names)
-	if caps == nil || caps.Ports.Bridge == "" {
-		for _, name := range names {
+	bridge := ""
+	if caps != nil {
+		bridge = caps.Ports.Bridge
+	}
+	emitted := map[string]bool{}
+	for _, sec := range doc.Sections {
+		emitted[sec.Config+"."+sec.Name] = true
+	}
+	for _, name := range names {
+		vals := existing.In("network")[name]
+		if emitted["network."+name] && vals["device"] != bridge {
+			decision.Omissions = append(decision.Omissions, Omission{WLAN: name, Kind: KindCaution,
+				Reason: fmt.Sprintf("network.%s moves from bridge %s to %s and loses its VLAN 1 removal records. "+
+					"Put these entries back in VLAN 1 of %s by hand: %s",
+					name, vals["device"], bridge, vals["device"], vals[VLAN1PortsTag])})
+		} else if bridge == "" || vals["device"] != bridge {
 			doc.Retain = append(doc.Retain, SectionRef{Config: "network", Name: name})
 			decision.Omissions = append(decision.Omissions, Omission{WLAN: name, Kind: KindUndetermined,
-				Reason: fmt.Sprintf("LAN bridge is unknown; network.%s was retained to preserve "+
-					"its VLAN 1 removal records: %s", name, existing.In("network")[name][VLAN1PortsTag])})
+				Reason: fmt.Sprintf("this device does not report bridge %s as its LAN bridge; network.%s was "+
+					"retained to preserve its VLAN 1 removal records: %s", vals["device"], name, vals[VLAN1PortsTag])})
 		}
-		return
 	}
-	if len(decision.Records) == 0 {
+	if bridge == "" || len(decision.Records) == 0 {
 		return
 	}
 	carrier := -1
 	for i, sec := range doc.Sections {
 		if sec.Config == "network" && sec.Type == "bridge-vlan" && sec.Values[OwnershipTag] == "1" &&
-			sec.Values["device"] == caps.Ports.Bridge &&
+			sec.Values["device"] == bridge &&
 			(carrier < 0 || sec.Name < doc.Sections[carrier].Name) {
 			carrier = i
 		}
@@ -369,17 +387,36 @@ func (decision *lanPortDecision) preserveRecords(doc *Doc, existing Existing, ca
 		}
 		return
 	}
+	// No VLAN of ours is left to carry them. Keep each old section, but only
+	// with the ports still waiting: one that went back to VLAN 1 must leave.
 	for _, name := range names {
 		vals := existing.In("network")[name]
-		if vals["device"] != caps.Ports.Bridge {
+		if vals["device"] != bridge {
 			continue
 		}
+		lists := map[string][]string{}
 		for _, token := range tokenizePorts(strings.Fields(vals[VLAN1PortsTag])) {
 			if _, pending := decision.Records[token.name]; pending {
-				doc.Retain = append(doc.Retain, SectionRef{Config: "network", Name: name})
-				break
+				lists[VLAN1PortsTag] = append(lists[VLAN1PortsTag], token.raw)
+				delete(decision.Records, token.name)
 			}
 		}
+		if len(lists) == 0 {
+			continue
+		}
+		members, _ := portsList(vals)
+		for _, member := range tokenizePorts(members) {
+			if portPresent(tokenizePorts(lists[VLAN1PortsTag]), member.name) {
+				lists["ports"] = append(lists["ports"], member.raw)
+			}
+		}
+		doc.Sections = append(doc.Sections, Section{
+			Config: "network", Type: "bridge-vlan", Name: name,
+			Values: map[string]string{
+				"device": bridge, "vlan": vals["vlan"], "local": "1", OwnershipTag: "1",
+			},
+			Lists: lists, Manages: []string{"ports"},
+		})
 	}
 }
 
@@ -505,10 +542,13 @@ func withoutPort(tokens []bridgePort, name string) []bridgePort {
 	return out
 }
 
-func countUntagged(tokens []bridgePort, ignored map[string]bool) int {
+// countUntagged counts the untagged members the board reports, its WAN port
+// included: an access point's uplink may be in the LAN bridge. Another name may
+// be a port the device no longer has, so it does not vouch for management.
+func countUntagged(tokens []bridgePort, caps *capability.Registry) int {
 	n := 0
 	for _, token := range tokens {
-		if token.untagged && !ignored[token.name] {
+		if token.untagged && (token.name == caps.Ports.WAN || lanPortKnown(caps, token.name)) {
 			n++
 		}
 	}

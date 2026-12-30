@@ -282,10 +282,12 @@ still permit restoration.
 
 The record follows the port when its network or VLAN number changes. A deferred
 release moves its record to another emitted owned VLAN section, or keeps the
-old section when none is emitted. An unknown bridge name also preserves the
-carrier section. The last management-port check does not count newly restored
-ports that are no longer in the board's LAN list, but does count other existing
-members such as a manually added NIC.
+old section, with only the waiting ports, when none is emitted. An unknown bridge name also preserves the
+carrier section. A port the device no longer reports as a LAN port is not put
+back: its record is kept, and Preview names it, until the port returns or the
+device is un-adopted. The last management-port check counts only untagged
+ports the device reports, so a network card you added to VLAN 1 by hand does not
+count.
 
 A network with no wired ports on this device is reported in Preview. Its
 bridge-VLAN has no ports list; a stale list is deleted instead of writing an

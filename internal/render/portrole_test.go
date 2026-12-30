@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/applyengine"
+	"github.com/aiden0rchad/oonfeewrt/internal/capability"
 	"github.com/aiden0rchad/oonfeewrt/internal/model"
 )
 
@@ -123,7 +124,7 @@ func TestAccessRefusesToRemoveLastUntaggedVLAN1Port(t *testing.T) {
 	if got := strings.Join(sectionsIn(doc, "network")["oowrt_bv50"].Lists["ports"], " "); got != "lan1:t lan2:t lan3:t lan4:t" {
 		t.Fatalf("refused access still untagged the port: %q", got)
 	}
-	if len(rep.Omissions) != 1 || !strings.Contains(rep.Omissions[0].Reason, "no untagged member") {
+	if len(rep.Omissions) != 1 || !strings.Contains(rep.Omissions[0].Reason, "with no untagged port") {
 		t.Fatalf("omissions = %+v", rep.Omissions)
 	}
 }
@@ -343,7 +344,7 @@ func TestRemovalRecordFollowsNetworkAndVLANChanges(t *testing.T) {
 func TestAccessRefusesForeignMembershipAndAllTaggedManagement(t *testing.T) {
 	for _, foreign := range []bool{false, true} {
 		existing := vlan1WithPorts("lan1:t lan4:t")
-		reason := "only tagged"
+		reason := "with no untagged port"
 		if foreign {
 			existing = vlan1WithPorts("lan1 lan4")
 			existing.Configs["network"]["guest_manual"] = map[string]string{".type": "bridge-vlan", "device": "br-lan", "vlan": "10", "ports": "lan4:t", ListsKey: "ports"}
@@ -444,7 +445,7 @@ func TestRefusedAccessReleasesItsRemovalRecord(t *testing.T) {
 func TestNetworkWithoutWiredPortsConvergesThroughPlan(t *testing.T) {
 	for _, stale := range []bool{false, true} {
 		t.Run(map[bool]string{false: "absent", true: "stale"}[stale], func(t *testing.T) {
-			existing := vlan1WithPorts("extra_nic lan1 lan2 lan3 lan4")
+			existing := vlan1WithPorts("wan lan1 lan2 lan3 lan4") // an access point with its uplink in the bridge
 			site := accessSite()
 			if stale {
 				doc, _ := renderPorts(t, site, existing)
@@ -620,7 +621,7 @@ func TestUnknownBridgeRetainsRemovalRecordsWithoutDesiredNetworks(t *testing.T) 
 		}
 		sawOmission := false
 		for _, omission := range rep.Omissions {
-			sawOmission = sawOmission || (strings.Contains(omission.Reason, "bridge is unknown") &&
+			sawOmission = sawOmission || (strings.Contains(omission.Reason, "does not report bridge") &&
 				strings.Contains(omission.Reason, "lan4:u*"))
 		}
 		if !sawOmission {
@@ -629,28 +630,118 @@ func TestUnknownBridgeRetainsRemovalRecordsWithoutDesiredNetworks(t *testing.T) 
 	}
 }
 
-func TestReleasedUnknownPortDoesNotProtectLastManagementMember(t *testing.T) {
-	for _, extraNIC := range []bool{false, true} {
-		existing := vlan1WithPorts("lan1")
-		if extraNIC {
-			existing.Configs["network"]["their_bv1"]["ports"] += " usb0"
-		}
-		existing.Configs["network"]["oowrt_bv50"] = map[string]string{
-			".type": "bridge-vlan", "device": "br-lan", "vlan": "50", OwnershipTag: "1",
-			"ports": "lan3:u*", VLAN1PortsTag: "lan3:u*", ListsKey: "ports " + VLAN1PortsTag,
-		}
-		caps := netCaps()
-		caps.Ports.LAN = []string{"lan1"}
-		site := accessSite(model.PortRole{
-			DeviceID: 7, Port: "lan1", Mode: model.PortRoleAccess, NetworkID: 1,
+// A port the board stopped listing is not put back, on this render or a later
+// one: in VLAN 1 it would pass for the untagged member that lets the last real
+// port leave. Its record waits until the port returns.
+func TestRecordOfAnUnlistedPortWaitsForThePort(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		wan  string
+	}{{name: "gone"}, {name: "now WAN", wan: "lan3"}} {
+		t.Run(test.name, func(t *testing.T) {
+			site := accessSite(model.PortRole{DeviceID: 7, Port: "lan3", Mode: model.PortRoleAccess, NetworkID: 1})
+			render := func(caps *capability.Registry, existing Existing) (Doc, Report) {
+				t.Helper()
+				doc, rep, err := Render(site, gateway(), caps, existing)
+				if err != nil || rep.HasConflicts() {
+					t.Fatalf("render: %v %+v", err, rep.Conflicts)
+				}
+				return doc, rep
+			}
+			existing := vlan1WithPorts("lan1:u* lan3:u*")
+			doc, _ := render(netCaps(), existing)
+			existing = appliedPorts(existing, doc)
+
+			caps := netCaps()
+			caps.Ports.LAN = []string{"lan1"}
+			if test.wan != "" {
+				caps.Ports.WAN = test.wan
+			}
+			site.PortRoles = []model.PortRole{{DeviceID: 7, Port: "lan1", Mode: model.PortRoleAccess, NetworkID: 1}}
+			for i := range 2 {
+				doc, rep := render(caps, existing)
+				if len(doc.Patches) != 0 {
+					t.Fatalf("render %d changed VLAN 1: %+v", i, doc.Patches)
+				}
+				if i == 1 && len(doc.Plan(existing).Ops) != 0 {
+					t.Fatalf("second render=%+v", doc.Plan(existing).Ops)
+				}
+				named := false
+				for _, omission := range rep.Omissions {
+					named = named || strings.Contains(omission.Reason, "lan3:u*")
+				}
+				if !named {
+					t.Fatalf("render %d does not name the kept token: %+v", i, rep.Omissions)
+				}
+				existing = appliedPorts(existing, doc)
+			}
+			site.PortRoles = nil
+			doc, _ = render(netCaps(), existing)
+			if len(doc.Patches) != 1 || strings.Join(doc.Patches[0].Lists["ports"], " ") != "lan1:u* lan3:u*" {
+				t.Fatalf("returned port was not restored: %+v", doc.Patches)
+			}
 		})
-		decision := decideLANPortRoles(site, gateway(), caps, existing)
-		_, access := decision.Access["lan1"]
-		if access != extraNIC {
-			t.Fatalf("extra NIC=%v access=%v decision=%+v", extraNIC, access, decision)
+	}
+}
+
+func TestOptionShapedForeignPortsAreNoMembership(t *testing.T) {
+	site := accessSite(model.PortRole{DeviceID: 7, Port: "lan4", Mode: model.PortRoleAccess, NetworkID: 1})
+	existing := vlan1WithPorts("lan1:u* lan4:u*")
+	doc, _ := renderPorts(t, site, existing)
+	existing = appliedPorts(existing, doc)
+	existing.Configs["network"]["manual10"] = map[string]string{".type": "bridge-vlan", "device": "br-lan", "vlan": "10", "ports": "lan4"}
+	site.PortRoles = nil
+	doc, _ = renderPorts(t, site, existing)
+	if len(doc.Patches) != 1 || strings.Join(doc.Patches[0].Lists["ports"], " ") != "lan1:u* lan4:u*" {
+		t.Fatalf("patches=%+v, want the port back: netifd ignores that option", doc.Patches)
+	}
+}
+
+func TestRecordsOnAnotherBridgeAreNotDroppedUnread(t *testing.T) {
+	existing := vlan1WithPorts("lan1:u*")
+	for _, vid := range []string{"50", "99"} {
+		existing.Configs["network"]["oowrt_bv"+vid] = map[string]string{".type": "bridge-vlan", "device": "br-old", "vlan": vid,
+			OwnershipTag: "1", "ports": "lan4:u*", VLAN1PortsTag: "lan4:t", ListsKey: "ports " + VLAN1PortsTag}
+	}
+	doc, rep := renderPorts(t, accessSite(), existing)
+	if len(doc.Retain) != 1 || doc.Retain[0].Name != "oowrt_bv99" {
+		t.Fatalf("retain=%+v, want only the section this render does not write", doc.Retain)
+	}
+	said := map[string]bool{}
+	for _, omission := range rep.Omissions {
+		said[omission.WLAN] = strings.Contains(omission.Reason, "lan4:t")
+	}
+	if !said["oowrt_bv50"] || !said["oowrt_bv99"] {
+		t.Fatalf("omissions=%+v, want both sections and the token named", rep.Omissions)
+	}
+}
+
+// A name the board does not report may be a port that is gone, so it does not
+// let the last reported port leave. A bridged WAN port is a real way in.
+func TestOnlyReportedPortsCountAsManagementMembers(t *testing.T) {
+	for other, leaves := range map[string]bool{"old_lan2": false, "wan": true, "lan2": true, "lan2:t": false} {
+		site := accessSite(model.PortRole{DeviceID: 7, Port: "lan4", Mode: model.PortRoleAccess, NetworkID: 1})
+		doc, _ := renderPorts(t, site, vlan1WithPorts(other+" lan4"))
+		if (len(doc.Patches) == 1) != leaves {
+			t.Errorf("VLAN 1 %q: patches=%+v, want lan4 to leave: %v", other+" lan4", doc.Patches, leaves)
 		}
-		if decision.Patch == nil || !strings.Contains(strings.Join(decision.Patch.Lists["ports"], " "), "lan3:u*") {
-			t.Fatal("missing port's token was not restored")
-		}
+	}
+}
+
+// With no VLAN section left to write, a kept section holds only the port that
+// still waits. The one that went back to VLAN 1 must not stay in it.
+func TestKeptSectionDropsAPortThatWentBack(t *testing.T) {
+	existing := vlan1WithPorts("lan1:u*")
+	existing.Configs["network"]["oowrt_bv50"] = map[string]string{".type": "bridge-vlan", "device": "br-lan", "vlan": "50",
+		OwnershipTag: "1", "ports": "lan2:t lan3:u* old_lan4:u*", VLAN1PortsTag: "lan3:u* old_lan4:u*", ListsKey: "ports " + VLAN1PortsTag}
+	site := accessSite()
+	site.Networks = nil
+	doc, _ := renderPorts(t, site, existing)
+	kept := sectionsIn(doc, "network")["oowrt_bv50"]
+	if got := strings.Join(kept.Lists["ports"], " ") + "|" + strings.Join(kept.Lists[VLAN1PortsTag], " "); got != "old_lan4:u*|old_lan4:u*" {
+		t.Fatalf("kept section=%q", got)
+	}
+	if len(doc.Patches) != 1 || strings.Join(doc.Patches[0].Lists["ports"], " ") != "lan1:u* lan3:u*" {
+		t.Fatalf("patches=%+v", doc.Patches)
 	}
 }
