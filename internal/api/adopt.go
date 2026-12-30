@@ -305,10 +305,11 @@ type UnadoptResult struct {
 	ACLRemoved           bool     `json:"acl_removed"`
 	FootprintRemains     bool     `json:"footprint_remains"`
 	Residue              []string `json:"residue,omitempty"`
+	Notes                []string `json:"notes,omitempty"`
 	CleanupCommands      []string `json:"cleanup_commands,omitempty"`
 	Errors               []string `json:"errors,omitempty"`
-	// NeedsOperator marks the case where phase 1 succeeded and phase 2 could
-	// not run for want of the device's admin credential.
+	// NeedsOperator marks the case where cleanup needs the admin credential.
+	// Phase 1 may retain sections carrying unrestorable VLAN 1 records.
 	NeedsOperator bool `json:"needs_operator_credential"`
 	// Error carries the call's overall failure when there IS one, so that a
 	// non-2xx response can still be this whole report rather than a bare

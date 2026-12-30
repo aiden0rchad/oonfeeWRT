@@ -452,7 +452,7 @@ func (d *Daemon) Unadopt(ctx context.Context, req api.UnadoptRequest) (*api.Unad
 		}
 	}
 
-	a := &adoption.Adopter{ACL: deploy.ACL}
+	a := &adoption.Adopter{ACL: deploy.ACL, ForceUnadopt: req.Force}
 	var rep *adoption.UnadoptReport
 	var uerr error
 	if controller == nil {
@@ -472,6 +472,7 @@ func (d *Daemon) Unadopt(ctx context.Context, req api.UnadoptRequest) (*api.Unad
 		out.ACLRemoved = rep.ACLRemoved
 		out.FootprintRemains = rep.FootprintRemains
 		out.Residue = rep.Residue()
+		out.Notes = rep.Notes
 		out.CleanupCommands = rep.CleanupCommands()
 		for _, e := range rep.Errors {
 			out.Errors = append(out.Errors, e.Error())

@@ -275,7 +275,21 @@ device, or another managed device, is connected through.
 When Apply removes a port from VLAN 1, it records the exact original token on
 the owned access VLAN. Switching back to Trunk clears the role and restores
 that token. A port the controller never removed is never added to VLAN 1.
-The record follows the port when its network or VLAN number changes.
+If the operator has since made that port untagged on another VLAN, an untagged
+record is discarded with a notice naming the port, token, section and VLAN;
+VLAN 1 is left alone. Tagged foreign membership and tagged recorded tokens
+still permit restoration.
+
+The record follows the port when its network or VLAN number changes. A deferred
+release moves its record to another emitted owned VLAN section, or keeps the
+old section when none is emitted. An unknown bridge name also preserves the
+carrier section. The last management-port check does not count newly restored
+ports that are no longer in the board's LAN list, but does count other existing
+members such as a manually added NIC.
+
+A network with no wired ports on this device is reported in Preview. Its
+bridge-VLAN has no ports list; a stale list is deleted instead of writing an
+empty UCI array.
 
 Access is refused if the port also belongs to an operator-owned VLAN other
 than VLAN 1, or if removing it would leave management without an untagged
@@ -291,8 +305,20 @@ change the router.
 
 Un-adopt appends recorded tokens missing from VLAN 1 before deleting owned
 network sections, in the same commit. It leaves existing tokens and their
-order intact. If VLAN 1 is ambiguous or its ports are not a UCI list, cleanup
-continues and lists the ports needing manual repair.
+order intact. It also leaves a port alone when its recorded token is untagged
+and the operator has since made it untagged on another VLAN. That is an
+informational note, with the exact token, rather than advice to repair the port.
+
+If VLAN 1 is ambiguous or its ports are not a UCI list, the initial call keeps
+sections carrying unrestorable records until the administrator credential is
+supplied or removal is forced. This preserves the records across a controller
+restart. The final report names each port and exact token needing manual
+repair, after the network commit succeeds. A discarded transaction produces
+no repair advice because the access membership is still intact.
+
+Manual cleanup commands show each remaining network section's removal records
+before deleting it. Inspect them and add the appropriate entries to VLAN 1
+before deletion, observing the foreign-untagged membership rule above.
 
 ## Coexist with LuCI and existing UCI
 

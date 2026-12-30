@@ -223,6 +223,14 @@ func renderNetwork(n model.Network, dev model.Device, caps *capability.Registry,
 	// that port already does on VLAN 1. An access role is the exception: the
 	// chosen port is emitted as :u* here and omitted from every other panel
 	// VLAN. decideLANPortRoles is what makes that safe for VLAN 1.
+	wiredPorts := bridgeVLANPorts(caps, access, n.ID)
+	lists := map[string][]string{}
+	if len(wiredPorts) > 0 {
+		lists["ports"] = wiredPorts
+	} else {
+		omissions = append(omissions, Omission{WLAN: n.Name,
+			Reason: "network " + n.Name + " has no wired port on this device"})
+	}
 	out = append(out, Section{
 		Config: "network", Type: "bridge-vlan",
 		Name: fmt.Sprintf("%s_bv%d", NamePrefix, n.VLAN),
@@ -237,7 +245,7 @@ func renderNetwork(n model.Network, dev model.Device, caps *capability.Registry,
 			OwnershipTag: "1",
 		},
 		// A list, not a joined string — see Section.Lists.
-		Lists: map[string][]string{"ports": bridgeVLANPorts(caps, access, n.ID)},
+		Lists: lists, Manages: []string{"ports"},
 	})
 
 	functions := dev.EffectiveFunctions()

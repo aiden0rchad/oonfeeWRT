@@ -467,8 +467,9 @@ func Render(site model.Site, dev model.Device, caps *capability.Registry, existi
 				for _, port := range sortedRecordPorts(portDecision.Records) {
 					token := portDecision.Records[port]
 					target, access := portDecision.Access[port]
-					if (access && target == n.ID) || (!access && portPresent(tokenizePorts(strings.Fields(existing.In("network")[sec.Name][VLAN1PortsTag])), port)) {
+					if access && target == n.ID {
 						sec.Lists[VLAN1PortsTag] = append(sec.Lists[VLAN1PortsTag], token)
+						delete(portDecision.Records, port)
 					}
 				}
 				rep.Conflicts = append(rep.Conflicts,
@@ -485,6 +486,7 @@ func Render(site model.Site, dev model.Device, caps *capability.Registry, existi
 			members = append(members, m)
 		}
 	}
+	portDecision.preserveRecords(&doc, existing, caps)
 	rep.Omissions = append(rep.Omissions, portDecision.Omissions...)
 	if portDecision.Patch != nil {
 		addPatch(&doc, &rep, *portDecision.Patch)

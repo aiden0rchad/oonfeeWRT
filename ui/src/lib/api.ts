@@ -1742,6 +1742,7 @@ export interface UnadoptResult {
   residue?: string[]
   /** Exact stock-OpenWrt commands for residue left on the device. */
   cleanup_commands?: string[]
+  notes?: string[]
   errors?: string[]
   needs_operator_credential: boolean
   /** The call's overall failure, when there was one. Present on a non-2xx that

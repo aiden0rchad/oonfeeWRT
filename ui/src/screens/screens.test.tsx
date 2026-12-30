@@ -4958,6 +4958,76 @@ describe('Unadopt', () => {
     expect(screen.queryByText(/Configuration hand-back was not proved complete/)).toBeNull()
   })
 
+  it('keeps the recorded token visible through credentialed cleanup', async () => {
+    const pending = 'port lan4 on br-lan (token lan4:u*) remains recorded in network.oowrt_bv50 until the operator credential is supplied or removal is forced'
+    const final = 'port lan4 on br-lan (token lan4:u*) was not restored to VLAN 1 and may be in no VLAN; put it back by hand'
+    const inspect = 'uci -q get network.oowrt_bv50.oonfeewrt_vlan1_ports'
+    const deleting = 'uci -q delete network.oowrt_bv50'
+    api.unadopt.mockResolvedValueOnce({
+      removed_from_inventory: false,
+      reverted_sections: 0,
+      config_revert_complete: false,
+      config_remains: ['network.oowrt_bv50'],
+      login_removed: false,
+      acl_removed: false,
+      footprint_remains: true,
+      needs_operator_credential: true,
+      residue: [pending],
+      cleanup_commands: [
+        "# Add any recorded entries below to the VLAN 1 section's ports before deleting this section.",
+        inspect,
+        deleting,
+        'uci commit network',
+      ],
+    })
+    await attemptRemoval()
+    expect(await screen.findByText(/Configuration carrying recorded VLAN 1 port tokens is retained/)).toBeTruthy()
+    expect(screen.queryByText(/Phase 1 finished/)).toBeNull()
+    expect(screen.getByText(pending)).toBeTruthy()
+    const recipe = screen.getByText(/uci -q get network.oowrt_bv50.oonfeewrt_vlan1_ports/).textContent!
+    expect(recipe.indexOf(inspect)).toBeLessThan(recipe.indexOf(deleting))
+    expect(recipe.startsWith('# Add any recorded entries')).toBe(true)
+
+    api.unadopt.mockResolvedValueOnce({
+      removed_from_inventory: true,
+      reverted_sections: 1,
+      config_revert_complete: true,
+      config_remains: [],
+      login_removed: true,
+      acl_removed: true,
+      footprint_remains: false,
+      needs_operator_credential: false,
+      residue: [final],
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Supply the credential' }))
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'router-password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Remove completely' }))
+    expect(await screen.findByText(final)).toBeTruthy()
+    expect(screen.queryByText(pending)).toBeNull()
+    expect(screen.getByText(/Cleanup needs attention on the device/)).toBeTruthy()
+    expect(api.unadopt.mock.calls[1][1]).toMatchObject({ username: 'root', password: 'router-password' })
+  })
+
+  it('shows a foreign VLAN port note without recommending repair', async () => {
+    const note = 'port lan4 with recorded token lan4:u* is untagged in operator-owned section manual10 (VLAN 10); VLAN 1 was left alone'
+    api.unadopt.mockResolvedValueOnce({
+      removed_from_inventory: true,
+      reverted_sections: 1,
+      config_revert_complete: true,
+      login_removed: true,
+      acl_removed: true,
+      footprint_remains: false,
+      needs_operator_credential: false,
+      residue: [],
+      notes: [note],
+    })
+    await attemptRemoval()
+    expect(await screen.findByText(note)).toBeTruthy()
+    expect(screen.getByText(/Nothing of ours is left/)).toBeTruthy()
+    expect(screen.queryByText(/put it back by hand/)).toBeNull()
+    expect(screen.queryByText('Left on the device')).toBeNull()
+  })
+
   // The speed bump has to be re-earned. Someone who ticks the forced-removal
   // confirmation, thinks better of it, and retries with a corrected password was
   // one click from a forced removal the instant the second attempt failed —

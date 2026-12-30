@@ -638,7 +638,7 @@ func applyOps(existing Existing, ops []applyengine.Op) Existing {
 		}
 		switch op.Kind {
 		case applyengine.OpAdd:
-			values := map[string]string{".type": op.Type}
+			values := map[string]string{".type": op.Type, ListsKey: ""}
 			for key, value := range op.Values {
 				values[key] = value
 			}
@@ -654,6 +654,22 @@ func applyOps(existing Existing, ops []applyengine.Op) Existing {
 				delete(sections[op.Section], op.Option)
 			}
 		}
+		values := sections[op.Section]
+		if values == nil {
+			continue
+		}
+		listed := strings.Fields(values[ListsKey])
+		if op.Kind == applyengine.OpDelete {
+			listed = slices.DeleteFunc(listed, func(key string) bool { return key == op.Option })
+		}
+		for key, list := range op.Lists {
+			values[key] = strings.Join(list, " ")
+			if !slices.Contains(listed, key) {
+				listed = append(listed, key)
+			}
+		}
+		sort.Strings(listed)
+		values[ListsKey] = strings.Join(listed, " ")
 	}
 	return existing
 }

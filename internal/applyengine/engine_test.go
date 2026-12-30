@@ -296,7 +296,7 @@ func TestStagedSectionsCarryOwnershipTag(t *testing.T) {
 	c := dial(t)
 	seed(t, c, "oonfeewrt_probe", "BASE5")
 
-	if _, err := fastEngine().Apply(ctx, c, plan("oonfeewrt_probe", "`GED"),
+	if _, err := fastEngine().Apply(ctx, c, plan("oonfeewrt_probe", "TAGGED"),
 		func(context.Context, *ubus.Client) error { return nil }); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -305,6 +305,9 @@ func TestStagedSectionsCarryOwnershipTag(t *testing.T) {
 		t.Fatalf("fresh: %v", err)
 	}
 	defer fresh.Destroy(ctx)
+	if got := marker(t, fresh, "oonfeewrt_probe"); got != "TAGGED" {
+		t.Fatalf("marker=%q, want TAGGED", got)
+	}
 
 	var out struct {
 		Values map[string]string `json:"values"`
