@@ -75,8 +75,8 @@ name no client, so this is a likely reason, not a certain one: a failed attempt
 by one client can be followed by another client's fast roam.
 
 The line keeps its severity when no such roam follows, when the roam is only in
-a log not read yet, or when the key is refused within two seconds after a fast
-roam on the same interface. The comparison uses the routers' own clocks, so
+a log not read yet, or when the key is refused within two seconds after a client
+joined on the same interface. The comparison uses the routers' own clocks, so
 between access points it needs them to agree.
 
 On Marvell `mwlwifi` radios with protected management frames on, the same line

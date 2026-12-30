@@ -74,15 +74,17 @@ type AssociationRecord struct {
 // among them, the cursor after it and what it proves about log continuity.
 // Wireless says the page holds a hostapd station line, whether or not the
 // correlator made a transition of it: from then on the router is one whose
-// log a roam count needs. FastRoam says it holds a completed fast transition
-// or a line one may explain (explainFastRoamLines).
+// log a roam count needs. FastRoamFrom and FastRoamThrough, when set, are the
+// event seconds of the first and last line on the page that completes a fast
+// transition or that one may explain (explainFastRoamLines).
 type LogPage struct {
 	Events       []Event
 	Associations []AssociationRecord
 	Cursor       IngestCursor
 	Coverage     CoverageStep
 	Wireless     bool
-	FastRoam     bool
+
+	FastRoamFrom, FastRoamThrough int64
 }
 
 // Conditions, in the event detail, of the two lines hostapd logs for
@@ -97,50 +99,64 @@ const (
 	// transition followed at once: information.
 	ConditionFastRoamFollowed = "wifi_fast_roam_followed"
 
+	// DetailStationJoined and DetailFastJoin mark, in the event detail, a line
+	// by which a client joined, and one that says it did so by a fast
+	// transition (auth_alg=ft). The association history cannot answer that: it
+	// keeps a join read out of order without the mark, and a repeat not at all.
+	DetailStationJoined = "station_joined"
+	DetailFastJoin      = "fast_join"
+
 	// fastRoamWindowMS is how soon that fast transition must have followed.
 	// The lines name no client, so the window is short.
 	fastRoamWindowMS = 2_000
-	// fastRoamLookbackMS bounds the lines a page may still explain: two
-	// access points' logs are read at different times.
-	fastRoamLookbackMS = 60 * 60 * 1000
 
 	fastRoamFollowedNote = "Probably harmless. hostapd logs this during 802.11r fast roaming when it offers a client's " +
 		"key before the client has joined, which Linux refuses, or when a client tries several bands or access points and " +
 		"keeps one. A client completed a fast roam on an adopted access point within two seconds after this line. The " +
-		"line does not name its client, so that may have been another one."
+		"line does not name its client, so that may have been another one. On Marvell mwlwifi radios with protected " +
+		"management frames on, the same line has come shortly before the radio hung: look for driver timeouts after it."
 )
 
 // explainFastRoamLines turns the lines of fast-transition attempts into
 // information when a fast transition completed right after them, on any
-// adopted access point. It reads both sides from the store, since the join
-// may be on the next page or in another access point's log, read earlier or
-// later. The router's own text and priority stay in the detail, and a line
-// with no such join keeps its severity.
+// adopted access point. It reads both sides from the stored log lines, since
+// the join may be on the next page or in another access point's log, read
+// earlier or later. from and through are the event seconds of the page's own
+// such lines: only an attempt in that range, or within the window before it,
+// can have gained an explanation. The router's own text and priority stay in
+// the detail, and a line with no such join keeps its severity.
 //
-// A key refused just after a fast transition on the same interface is not
-// explained: hostapd offers the key again once the client has joined, and a
-// refusal then is a real failure.
-func explainFastRoamLines(ctx context.Context, tx *sql.Tx, cursor IngestCursor) error {
-	since := cursor.UpdatedAt - fastRoamLookbackMS
+// A key refused just after a client joined on the same interface is not
+// explained: hostapd sets the key again once the client has joined, and a
+// refusal then is a real failure. Lines of one router are ordered by row, as
+// the log was, so two in one millisecond are not confused.
+func explainFastRoamLines(ctx context.Context, tx *sql.Tx, source string, from, through int64) error {
 	if _, err := tx.ExecContext(ctx, `
 UPDATE events SET severity='info',
   detail_json=json_set(detail_json,'$.condition',?,'$.explanation',?,'$.joined_device_id',j.device_id,
-    '$.joined_iface',j.iface,'$.joined_source_time_ms',j.at_ms)
- FROM (SELECT e.id AS event_id, a.device_id, a.iface, min(a.at_ms) AS at_ms
-         FROM events e JOIN association_events a
-           ON a.at_ms BETWEEN json_extract(e.detail_json,'$.source_time_ms')
-                          AND json_extract(e.detail_json,'$.source_time_ms')+?
-        WHERE e.ts>=? AND e.source=? AND e.severity IN ('error','warning')
+    '$.joined_iface',j.in_iface,'$.joined_source_time_ms',j.at_ms)
+ FROM (SELECT e.id AS event_id, a.device_id, a.in_iface, min(json_extract(a.detail_json,'$.source_time_ms')) AS at_ms
+         FROM events e JOIN events a
+           ON a.ts BETWEEN e.ts AND e.ts+?/1000
+          AND json_extract(a.detail_json,'$.source_time_ms')
+              BETWEEN json_extract(e.detail_json,'$.source_time_ms')
+                  AND json_extract(e.detail_json,'$.source_time_ms')+?
+        WHERE e.ts BETWEEN ?-?/1000 AND ? AND e.source=? AND e.severity IN ('error','warning')
           AND json_extract(e.detail_json,'$.condition') IN (?,?)
-          AND a.fast_transition=1 AND a.device_id IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM association_events own
-                WHERE own.device_id=e.device_id AND own.iface=e.in_iface AND own.fast_transition=1
-                  AND own.at_ms BETWEEN json_extract(e.detail_json,'$.source_time_ms')-?
-                                    AND json_extract(e.detail_json,'$.source_time_ms'))
+          AND a.source=e.source AND a.device_id IS NOT NULL AND json_extract(a.detail_json,'$.fast_join')
+          AND (a.device_id!=e.device_id OR a.id>e.id)
+          AND NOT EXISTS (SELECT 1 FROM events own
+                WHERE own.ts BETWEEN e.ts-?/1000 AND e.ts AND own.source=e.source
+                  AND own.device_id=e.device_id AND own.in_iface=e.in_iface AND own.id<e.id
+                  AND json_extract(own.detail_json,'$.station_joined')
+                  AND json_extract(own.detail_json,'$.source_time_ms')
+                      BETWEEN json_extract(e.detail_json,'$.source_time_ms')-?
+                          AND json_extract(e.detail_json,'$.source_time_ms'))
         GROUP BY e.id) AS j
  WHERE events.id=j.event_id`,
-		ConditionFastRoamFollowed, fastRoamFollowedNote, fastRoamWindowMS, since/1000, cursor.Source,
-		ConditionKeyAddFailed, ConditionFTKeyMissing, fastRoamWindowMS); err != nil {
+		ConditionFastRoamFollowed, fastRoamFollowedNote, fastRoamWindowMS, fastRoamWindowMS,
+		from, fastRoamWindowMS, through, source, ConditionKeyAddFailed, ConditionFTKeyMissing,
+		fastRoamWindowMS, fastRoamWindowMS); err != nil {
 		return fmt.Errorf("store: explain fast-roam lines: %w", err)
 	}
 	return nil
@@ -227,8 +243,8 @@ VALUES (?,?,?,?,?,?,(SELECT id FROM devices WHERE id=?),?,?,?,
 				return fmt.Errorf("store: record association: %w", err)
 			}
 		}
-		if page.FastRoam {
-			if err := explainFastRoamLines(ctx, tx, cursor); err != nil {
+		if page.FastRoamFrom > 0 {
+			if err := explainFastRoamLines(ctx, tx, cursor.Source, page.FastRoamFrom, page.FastRoamThrough); err != nil {
 				return err
 			}
 		}

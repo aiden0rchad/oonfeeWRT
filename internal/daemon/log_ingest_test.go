@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -926,5 +927,108 @@ func TestLogIngestAbandonedFastRoams(t *testing.T) {
 				t.Fatalf("severities=%s, want %s", s, tc.want)
 			}
 		})
+	}
+}
+
+// What decides a line is what the routers logged, not the order their logs
+// were read in, how long ago, or what the association history kept of it.
+func TestLogIngestExplainsFastRoamLinesInAnyReadOrder(t *testing.T) {
+	const failed = "hostapd: phy1-ap0: nl80211: kernel reports: key addition failed"
+	const mac = "02:00:00:00:c0:01"
+	key := func(at uint64) observability.LogEntry {
+		return observability.LogEntry{TimeMS: at, Priority: 27, Message: failed}
+	}
+	// hostapd logs two lines for each join; only the second names the method.
+	join := func(at uint64, iface, client, auth string) []observability.LogEntry {
+		return []observability.LogEntry{
+			{TimeMS: at - 5, Priority: 30, Message: "hostapd: " + iface + ": STA " + client + " IEEE 802.11: associated (aid 1)"},
+			{TimeMS: at, Priority: 29, Message: "hostapd: " + iface + ": AP-STA-CONNECTED " + client + " auth_alg=" + auth},
+		}
+	}
+	page := func(parts ...any) []observability.LogEntry {
+		var out []observability.LogEntry
+		for _, part := range parts {
+			switch part := part.(type) {
+			case observability.LogEntry:
+				out = append(out, part)
+			case []observability.LogEntry:
+				out = append(out, part...)
+			}
+		}
+		for i := range out {
+			out[i].ID = uint32(i + 1)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name string
+		// logs is one page from each of two access points; readAt is when the
+		// controller reads them.
+		logs   [2][]observability.LogEntry
+		readAt int64
+		want   map[string]string
+	}{
+		{"refused after its own join, then a roam back", [2][]observability.LogEntry{
+			page(join(101_000, "phy0-ap0", mac, "ft")),
+			page(join(100_000, "phy1-ap0", mac, "ft"), key(100_020)),
+		}, 110_000, map[string]string{"1/100020": "error"}},
+		{"there and back between two reads", [2][]observability.LogEntry{
+			page(join(90_000, "phy1-ap0", mac, "ft"), key(109_980), join(110_000, "phy1-ap0", mac, "ft")),
+			page(key(99_980), join(100_000, "phy1-ap0", mac, "ft")),
+		}, 120_000, map[string]string{"0/109980": "info", "1/99980": "info"}},
+		{"an old backlog", [2][]observability.LogEntry{
+			page(key(100_000), join(100_050, "phy1-ap0", mac, "ft")), page(),
+		}, 100_000 + 5*60*60*1000, map[string]string{"0/100000": "info"}},
+		{"a full-handshake join a later fast one amends", [2][]observability.LogEntry{
+			page(key(50_000), join(50_040, "phy1-ap0", mac, "open"), key(100_000), join(100_050, "phy1-ap0", mac, "ft")), page(),
+		}, 110_000, map[string]string{"0/50000": "error", "0/100000": "info"}},
+		{"refused after a full handshake while another client roams", [2][]observability.LogEntry{
+			page(join(100_000, "phy1-ap0", mac, "open"), key(100_100)),
+			page(join(101_000, "phy1-ap0", "02:00:00:00:c0:02", "ft")),
+		}, 110_000, map[string]string{"0/100100": "error"}},
+	} {
+		for _, order := range [][2]int{{0, 1}, {1, 0}} {
+			t.Run(fmt.Sprintf("%s, access point %d first", tc.name, order[0]), func(t *testing.T) {
+				ctx, d, adopted := context.Background(), openDaemon(t), int64(1)
+				ids := map[int64]int{}
+				var devices [2]int64
+				for i := range devices {
+					dev := &store.Device{MAC: fmt.Sprintf("02:00:00:00:00:%02x", i+1), Host: fmt.Sprintf("192.0.2.%d", i+1),
+						Name: fmt.Sprintf("ap-%d", i), Role: "ap", AdoptedAt: &adopted}
+					if err := d.Store.UpsertDevice(ctx, dev); err != nil {
+						t.Fatal(err)
+					}
+					devices[i], ids[dev.ID] = dev.ID, i
+				}
+				ingestor := newLogIngestor(d.Store)
+				epoch := observability.LogEpoch{BootID: "11111111-2222-4333-8444-555555555555", PID: 81}
+				for _, i := range order {
+					if len(tc.logs[i]) == 0 {
+						continue
+					}
+					if err := ingestor.record(ctx, devices[i], time.UnixMilli(tc.readAt), epoch, tc.logs[i]); err != nil {
+						t.Fatal(err)
+					}
+				}
+				events, err := d.Store.QueryEvents(ctx, "", "", 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := map[string]string{}
+				for _, event := range events {
+					blob, _ := json.Marshal(event.Detail)
+					var detail struct {
+						Message string `json:"message"`
+						At      int64  `json:"source_time_ms"`
+					}
+					if json.Unmarshal(blob, &detail) == nil && detail.Message == failed {
+						got[fmt.Sprintf("%d/%d", ids[*event.DeviceID], detail.At)] = event.Severity
+					}
+				}
+				if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+					t.Fatalf("severities=%v, want %v", got, tc.want)
+				}
+			})
+		}
 	}
 }
