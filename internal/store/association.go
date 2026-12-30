@@ -129,7 +129,10 @@ const (
 // A key refused just after a client joined on the same interface is not
 // explained: hostapd sets the key again once the client has joined, and a
 // refusal then is a real failure. Lines of one router are ordered by row, as
-// the log was, so two in one millisecond are not confused.
+// the log was, so two in one millisecond are not confused, and compared only
+// within one boot: a router without a battery clock starts each boot at the
+// same time. Joins are client events; asking for the category first keeps a
+// storm of refused keys from being compared with itself.
 func explainFastRoamLines(ctx context.Context, tx *sql.Tx, source string, from, through int64) error {
 	if _, err := tx.ExecContext(ctx, `
 UPDATE events SET severity='info',
@@ -143,11 +146,13 @@ UPDATE events SET severity='info',
                   AND json_extract(e.detail_json,'$.source_time_ms')+?
         WHERE e.ts BETWEEN ?-?/1000 AND ? AND e.source=? AND e.severity IN ('error','warning')
           AND json_extract(e.detail_json,'$.condition') IN (?,?)
-          AND a.source=e.source AND a.device_id IS NOT NULL AND json_extract(a.detail_json,'$.fast_join')
-          AND (a.device_id!=e.device_id OR a.id>e.id)
+          AND a.source=e.source AND a.category='client' AND a.device_id IS NOT NULL
+          AND json_extract(a.detail_json,'$.fast_join')
+          AND (a.device_id!=e.device_id OR (a.id>e.id AND a.source_boot=e.source_boot))
           AND NOT EXISTS (SELECT 1 FROM events own
                 WHERE own.ts BETWEEN e.ts-?/1000 AND e.ts AND own.source=e.source
                   AND own.device_id=e.device_id AND own.in_iface=e.in_iface AND own.id<e.id
+                  AND own.category='client' AND own.source_boot=e.source_boot
                   AND json_extract(own.detail_json,'$.station_joined')
                   AND json_extract(own.detail_json,'$.source_time_ms')
                       BETWEEN json_extract(e.detail_json,'$.source_time_ms')-?

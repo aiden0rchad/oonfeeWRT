@@ -1032,3 +1032,32 @@ func TestLogIngestExplainsFastRoamLinesInAnyReadOrder(t *testing.T) {
 		}
 	}
 }
+
+// A router without a battery clock starts each boot at the same time, so a
+// join after a reboot can carry a time just after a failure before it.
+func TestLogIngestDoesNotExplainAFailureFromAnEarlierBoot(t *testing.T) {
+	ctx, d, adopted := context.Background(), openDaemon(t), int64(1)
+	dev := &store.Device{MAC: "02:00:00:00:00:01", Host: "192.0.2.1", Name: "ap", Role: "ap", AdoptedAt: &adopted}
+	if err := d.Store.UpsertDevice(ctx, dev); err != nil {
+		t.Fatal(err)
+	}
+	ingestor := newLogIngestor(d.Store)
+	for i, step := range []struct {
+		boot string
+		line observability.LogEntry
+	}{
+		{"11111111-2222-4333-8444-555555555555", observability.LogEntry{ID: 1, TimeMS: 100_000, Priority: 27,
+			Message: "hostapd: phy1-ap0: nl80211: kernel reports: key addition failed"}},
+		{"66666666-7777-4888-9999-aaaaaaaaaaaa", observability.LogEntry{ID: 1, TimeMS: 100_900, Priority: 29,
+			Message: "hostapd: phy1-ap0: AP-STA-CONNECTED 02:00:00:00:c0:01 auth_alg=ft"}},
+	} {
+		epoch := observability.LogEpoch{BootID: step.boot, PID: 81}
+		if err := ingestor.record(ctx, dev.ID, time.UnixMilli(int64(200_000+i*7_200_000)), epoch, []observability.LogEntry{step.line}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := d.Store.QueryEvents(ctx, "", "error", 10)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("errors=%+v err=%v, want the failure from before the reboot kept", events, err)
+	}
+}
