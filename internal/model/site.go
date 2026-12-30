@@ -8,6 +8,7 @@
 package model
 
 import (
+	"encoding/hex"
 	"net/netip"
 	"regexp"
 	"sort"
@@ -57,6 +58,17 @@ const (
 // NeedsKey reports whether the mode requires a passphrase.
 func (m SecurityMode) NeedsKey() bool {
 	return m == SecSAE || m == SecSAEMixed || m == SecPSK2
+}
+
+// validKey reports whether the access point can start a network with this key:
+// a passphrase of 8 to 63 characters, or a raw key of 64 hexadecimal digits,
+// which WPA3 has no use for.
+func validKey(mode SecurityMode, key string) bool {
+	if len(key) == 64 {
+		_, err := hex.DecodeString(key)
+		return err == nil && mode == SecPSK2
+	}
+	return len(key) >= 8 && len(key) <= 63
 }
 
 // PMF is protected management frames. WPA3 requires it; WPA2 may offer it.
@@ -488,6 +500,12 @@ func (s Site) Validate() []error {
 		}
 		if w.Security.Mode.NeedsKey() && w.Security.Key == "" {
 			errs = append(errs, errf("WLAN %q uses %s but has no key", w.SSID, w.Security.Mode))
+		} else if w.Security.Mode.NeedsKey() && !validKey(w.Security.Mode, w.Security.Key) {
+			if len(w.Security.Key) == 64 && w.Security.Mode != SecPSK2 {
+				errs = append(errs, errf("WLAN %q needs a password of 8 to 63 characters; WPA3 cannot use a 64-digit key", w.SSID))
+			} else {
+				errs = append(errs, errf("WLAN %q needs a password of 8 to 63 characters, or with WPA2 a key of 64 hexadecimal digits; with any other the network does not start", w.SSID))
+			}
 		}
 	}
 	for _, m := range s.Meshes {

@@ -75,7 +75,8 @@ This picture shows the earlier layout.
 2. Choose **Add a WLAN**, or select **Edit** for the WLAN you intend to change.
 3. Enter the SSID exactly as clients should see it.
 4. Select a security mode supported by every target AP/client combination.
-5. Enter a passphrase when the mode requires one.
+5. Enter a passphrase of 8 to 63 characters when the mode requires one. WPA2
+   also takes a key of 64 hexadecimal digits.
 6. Choose the client network and AP group.
 7. Set band and roaming options conservatively for a mixed fleet.
 8. Save desired state.
