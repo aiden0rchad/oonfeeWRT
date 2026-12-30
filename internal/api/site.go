@@ -226,6 +226,14 @@ type ApplyResult struct {
 	// in the queue were not touched.
 	Aborted      bool   `json:"aborted"`
 	AbortedAfter string `json:"aborted_after,omitempty"`
+	// Remaining are the devices of a stopped run that were never started and
+	// still have changes waiting. An apply of just these continues the run.
+	Remaining []RemainingDevice `json:"remaining,omitempty"`
+}
+
+type RemainingDevice struct {
+	DeviceID int64  `json:"device_id"`
+	Name     string `json:"name"`
 }
 
 // ---- wire types for the model ----

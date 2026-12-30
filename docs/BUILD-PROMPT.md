@@ -92,8 +92,8 @@ already-landed contracts while finishing a milestone:
   selected device before the first write, revalidate each plan at its device
   lock, require separate traversal/driver/caution/partial-fleet acknowledgments,
   run Gateway last and abort later devices on first failure. Execution detaches
-  from HTTP cancellation under one `ApplyDrain` deadline; per-device quiesce
-  waits through in-flight sink emission. Ownership-ledger failure after confirm
+  from HTTP cancellation, with a full `ApplyDrain` budget for each device;
+  per-device quiesce waits through in-flight sink emission. Ownership-ledger failure after confirm
   is an error saying the device applied but controller recording failed;
 - schema 13 stores a keyed, secret-free durable Apply receipt. Require a
   lowercase UUID, reject different-request reuse, return same-request replay

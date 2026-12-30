@@ -189,6 +189,23 @@ describe('while an apply runs, and after it', () => {
     expect(apply().disabled).toBe(false)
   })
 
+  it('continues with the devices a stopped run never started, leaving out the one that failed', async () => {
+    const failed = device({ changes: [change], error: 'could not reach this device' })
+    const waiting = device({ device_id: 2, name: 'Workspace access point', changes: [change] })
+    api.preview.mockResolvedValueOnce(preview([device({ changes: [change] }), waiting])).mockResolvedValue(preview([failed, waiting]))
+    api.applySite.mockResolvedValue({ aborted: true, aborted_after: 'Studio gateway',
+      devices: [{ device_id: 1, name: 'Studio gateway', outcome: 'reverted', reason: 'health check failed', changes: 1 }],
+      remaining: [{ device_id: 2, name: 'Workspace access point' }] })
+    render(<Probe />)
+    fireEvent.click(screen.getByText('test: preview'))
+    await screen.findAllByText('Studio gateway')
+    fireEvent.click(within(sheet()!).getByRole('button', { name: /^Apply/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with the other 1' }))
+    await waitFor(() => expect(api.applySite).toHaveBeenCalledTimes(2))
+    expect(api.applySite.mock.calls[0][0].device_ids).toBeUndefined()
+    expect(api.applySite.mock.calls[1][0]).toMatchObject({ device_ids: [2], acknowledge_partial_fleet: true })
+  })
+
   it('keeps successful results and per-device outcomes in an open Review beyond eight seconds', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     api.preview.mockResolvedValueOnce(preview([device()])).mockResolvedValueOnce(preview([device({ changes: [] })]))

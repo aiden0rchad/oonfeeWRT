@@ -390,7 +390,7 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 	out := &api.ApplyResult{Devices: []api.DeviceApply{}}
 	// wrote is set once a device of this apply may have been written.
 	wrote := false
-	err = d.TrackApply(ctx, 0, func(runCtx context.Context) error {
+	err = d.trackFleet(ctx, func(runCtx context.Context) error {
 		for _, dev := range state.devices {
 			if skip(dev) {
 				continue
@@ -399,17 +399,21 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 			if !ok {
 				return api.ErrPreviewStale
 			}
-			if row := previewed[dev.ID]; len(row.Changes) > 0 {
-				if deadline, ok := runCtx.Deadline(); ok &&
-					time.Until(deadline) < applyengine.MinApplyBudget() {
-					reason := fmt.Sprintf("not enough apply-drain budget remains to start %s safely: a rollback-confirm cycle needs at least %s",
-						dev.Name, applyengine.MinApplyBudget())
-					out.Devices = append(out.Devices, api.DeviceApply{
-						DeviceID: dev.ID, Name: dev.Name, Outcome: "error", Reason: reason,
-					})
-					out.Aborted, out.AbortedAfter = true, dev.Name
-					break
-				}
+			if len(previewed[dev.ID].Changes) > 0 && d.Config.ApplyDrain < applyengine.MinApplyBudget() {
+				reason := fmt.Sprintf("not enough apply-drain budget remains to start %s safely: a rollback-confirm cycle needs at least %s",
+					dev.Name, applyengine.MinApplyBudget())
+				out.Devices = append(out.Devices, api.DeviceApply{
+					DeviceID: dev.ID, Name: dev.Name, Outcome: "error", Reason: reason,
+				})
+				out.Aborted, out.AbortedAfter = true, dev.Name
+				break
+			}
+			if d.applies.isClosing() {
+				// The device before this one was seen through to its end.
+				reason := "the controller is stopping; nothing was written to this device"
+				out.Devices = append(out.Devices, api.DeviceApply{DeviceID: dev.ID, Name: dev.Name, Outcome: "error", Reason: reason})
+				out.Aborted, out.AbortedAfter = true, dev.Name
+				break
 			}
 			res, applyErr := d.applyDeviceBoundOperation(runCtx, state.site, dev,
 				req.AcknowledgeTraversal, state.siteFingerprint,
@@ -443,6 +447,18 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if out.Aborted {
+		started := map[int64]bool{}
+		for _, row := range out.Devices {
+			started[row.DeviceID] = true
+		}
+		for _, dev := range state.devices {
+			if !skip(dev) && !started[dev.ID] && len(previewed[dev.ID].Changes) > 0 {
+				out.Remaining = append(out.Remaining, api.RemainingDevice{DeviceID: dev.ID, Name: dev.Name})
+			}
+		}
 	}
 
 	// An apply that reconfigures a BSS restarts it, and a restarted BSS comes

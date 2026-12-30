@@ -1038,11 +1038,9 @@ state), never by hand-editing. Traversal-sensitive changes require a separate
 acknowledgment but remain rollback-protected; there is no unsafe
 apply-without-rollback path.
 
-The fleet run is detached from request cancellation once admitted and has one
-outer `ApplyDrain` deadline. Nested device runs inherit that deadline rather
-than buying another full budget, and a device does not start unless enough time
-remains for a complete rollback-confirm cycle. Shutdown waits for tracked
-applies. Per-device `Quiesce` first waits for any running collector cycle
+The fleet run is detached from request cancellation once admitted. It has no
+deadline of its own: each device gets a full `ApplyDrain` budget. Shutdown ends
+the run between two devices and waits for the one in progress. Per-device `Quiesce` first waits for any running collector cycle
 through sink emission; release wakes an immediate poll. A confirmed or
 already-matching result is not logged/returned as clean success until ownership
 recording succeeds. Ledger failure preserves the device outcome in the reason,

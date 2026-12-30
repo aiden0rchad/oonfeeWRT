@@ -705,11 +705,11 @@ ownership-ledger change after Preview therefore produces a stale-preview
 refusal before a router write; each device is checked again immediately before
 its own write.
 
-Once the fleet run is admitted it is detached from HTTP request cancellation
-under one bounded `ApplyDrain` deadline. This is required because an armed
-router rollback timer outlives a closed browser connection. Shutdown waits for
-tracked applies; a later device is not started unless enough of the outer
-deadline remains for a complete rollback-confirm cycle. Schema 13 closes the
+Once the fleet run is admitted it is detached from HTTP request cancellation.
+This is required because an armed router rollback timer outlives a closed
+browser connection. Each device gets a full `ApplyDrain` budget, so the size of
+the fleet does not decide how far a run gets. A controller that stops finishes
+the device it is on and starts no other; shutdown waits for that one. Schema 13 closes the
 response-observability gap: the caller supplies a UUID bound idempotently to
 the request, parent and per-device write boundaries are durable, and a status
 endpoint recovers running or terminal results. A live browser reload recovered

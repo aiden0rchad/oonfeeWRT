@@ -218,6 +218,11 @@ export interface ApplyFlowValue {
   operationNeedsAttention: boolean
   runPreview: () => Promise<void>
   runApply: () => Promise<void>
+  /** Devices a stopped run never started, that still have changes. */
+  remaining: PreviewDevice[]
+  remainingDisabled: boolean
+  /** Applies to `remaining` only. */
+  runRemaining: () => Promise<void>
   checkStatus: () => void
   stage: () => void
   /** Opens the review sheet; with no preview yet it runs one. */
@@ -437,7 +442,7 @@ export function ApplyFlowProvider({
     }
   }, [])
 
-  const runApply = useCallback(async () => {
+  const submitApply = useCallback(async (only: number[] = []) => {
     if (!preview || (!sheetOpen && preview !== reviewedPreview)) return
     setDismissed(noneDismissed)
     setBusy('apply')
@@ -459,6 +464,7 @@ export function ApplyFlowProvider({
         acknowledge_traversal: ackTraversal,
         acknowledge_driver_risk: ackFatal,
         acknowledge_cautions: ackCautions,
+        ...(only.length > 0 ? { device_ids: only, acknowledge_partial_fleet: true } : {}),
       })
       setApplyInFlight(false)
       resultMessage = applyResultMessage(res)
@@ -613,18 +619,24 @@ export function ApplyFlowProvider({
           .map((f) => ({ device: d.name, ...f })),
       ) ?? []
 
-    const applyDisabled =
+    const disabledFor = (devices: PreviewDevice[]) =>
       busy !== '' ||
       !preview ||
       (!sheetOpen && preview !== reviewedPreview) ||
-      pending === 0 ||
+      devices.every((d) => d.changes.length === 0) ||
       (preview.site_errors?.length ?? 0) > 0 ||
-      preview.devices.some((d) => Boolean(d.error)) ||
-      preview.devices.some((d) => d.blocked) ||
+      devices.some((d) => Boolean(d.error)) ||
+      devices.some((d) => d.blocked) ||
       (traversal.length > 0 && !ackTraversal) ||
       (cautions.length > 0 && !ackCautions) ||
       (fatal.length > 0 && !ackFatal) ||
       !canWrite
+    const applyDisabled = disabledFor(preview?.devices ?? [])
+    const notStarted = new Set(operation?.result?.remaining?.map((d) => d.device_id))
+    const remaining = preview?.devices.filter((d) => notStarted.has(d.device_id) && d.changes.length > 0) ?? []
+    const remainingDisabled = disabledFor(remaining)
+    const runApply = () => submitApply()
+    const runRemaining = () => submitApply(remaining.map((d) => d.device_id))
     const writeState = deriveWriteState({ canWrite, applyInFlight, hasApplied, recoveringOperation, operationID, operation, applied, resultKind, staged })
     return {
       writeState, applyInFlight, hasApplied,
@@ -633,12 +645,13 @@ export function ApplyFlowProvider({
       operationID, dismissed, quietErr, operation, recoveringOperation, staged, sheetOpen, canWrite, readOnlyReason,
       siteProblems, setSiteProblems,
       pending, changedDevices, traversal, cautions, fatal, applyDisabled, showOperation, operationNeedsAttention,
+      remaining, remainingDisabled, runRemaining,
       runPreview, runApply, checkStatus, stage, openReview, previewChanges, closeReview, dismissResult,
     }
   }, [
     preview, reviewedPreview, busy, err, applied, resultKind, ackTraversal, ackFatal, ackCautions, operationID, operation, applyInFlight, hasApplied,
     recoveringOperation, staged, sheetOpen, canWrite, readOnlyReason, siteProblems, dismissed, quietErr, applyInFlight, hasApplied,
-    runPreview, runApply, checkStatus, stage, openReview, previewChanges, closeReview, dismissResult,
+    runPreview, submitApply, checkStatus, stage, openReview, previewChanges, closeReview, dismissResult,
   ])
 
   return <ApplyFlowContext.Provider value={value}>{children}</ApplyFlowContext.Provider>
@@ -1111,6 +1124,11 @@ export function ReviewSheet() {
             <Button onClick={() => void flow.runPreview()} disabled={busy !== '' || !canWrite}>
               {busy === 'preview' ? 'Checking every device…' : 'Preview changes'}
             </Button>
+            {flow.remaining.length > 0 && flow.remaining.length < flow.changedDevices && (
+              <Button onClick={() => void flow.runRemaining()} disabled={flow.remainingDisabled}>
+                Continue with the other {flow.remaining.length}
+              </Button>
+            )}
             <Button
               kind="primary"
               disabled={flow.applyDisabled}
