@@ -409,6 +409,9 @@ func (s *Server) handleAdopt(w http.ResponseWriter, r *http.Request) {
 	// MAC, model and class. Logging it here too would double every adoption in
 	// the audit trail. The FAILURE event above is logged here on purpose: the
 	// Enroller returns early and never gets to record one.
+	// The new router's state, and its discovery message while discovery is
+	// on, go out now rather than at the next sweep.
+	s.MQTT.Refresh()
 	writeJSON(w, http.StatusCreated, res)
 }
 
@@ -443,6 +446,9 @@ func (s *Server) handleUnadopt(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.siteMu.Unlock()
 	res, err := s.Enroll.Unadopt(r.Context(), req)
+	// Whatever the outcome, a router no longer in the inventory has its
+	// state and discovery message cleared now rather than at the next sweep.
+	s.MQTT.Refresh()
 	if errors.Is(err, ErrOperatorRequired) {
 		// Not a failure. Phase 1 ran; phase 2 needs a credential the controller
 		// deliberately does not hold. 409 so a client can tell this from both

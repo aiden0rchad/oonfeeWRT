@@ -133,6 +133,14 @@ func inspect(ctx context.Context, artifactPath, scratchParent string,
 	if err := scratch.checkDatabaseIdentity(); err != nil {
 		return preview, err
 	}
+	// Before the writable open: migration writes to this database, and a
+	// trigger in the artifact would run with it.
+	if err := store.ProbeNoTriggers(ctx, "sqlite", scratch.databasePath()); err != nil {
+		if contextErr := canceledError(err); contextErr != nil {
+			return preview, contextErr
+		}
+		return preview, errors.New("restore preview: the backup's database defines a trigger; it was not made by this controller")
+	}
 
 	db, err := store.Open(ctx, "sqlite", scratch.databasePath(), keeper)
 	if err != nil {

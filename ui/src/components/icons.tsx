@@ -1,21 +1,16 @@
 export type NavigationIconName =
   | 'dashboard'
-  | 'statistics'
-  | 'reports'
-  | 'alerts'
-  | 'firmware'
-  | 'integrations'
-  | 'topology'
-  | 'radios'
   | 'devices'
   | 'clients'
+  | 'topology'
+  | 'radios'
   | 'policy'
+  | 'insights'
   | 'settings'
-  | 'accounts'
-  | 'adopt'
-  | 'logs'
   | 'expand'
   | 'collapse'
+  | 'menu'
+  | 'close'
 
 export function NavigationIcon({ name }: { name: NavigationIconName }) {
   const content = (() => {
@@ -26,29 +21,6 @@ export function NavigationIcon({ name }: { name: NavigationIconName }) {
           <rect x="13.5" y="3.5" width="7" height="4.5" rx="1.25" />
           <rect x="13.5" y="11" width="7" height="9.5" rx="1.25" />
           <rect x="3.5" y="13.5" width="7" height="7" rx="1.25" />
-        </>
-      case 'statistics':
-        return <>
-          <path d="M4.5 19.5V13M10 19.5V9M15.5 19.5V5.5M21 19.5V10.5" />
-          <path d="m4.5 9 5.5-4 5.5 2.2L21 3" />
-        </>
-      case 'reports':
-        return <>
-          <path d="M5 3.5h10l4 4v13H5Z M15 3.5v4h4" />
-          <path d="M8 17v-4M12 17v-6M16 17v-3" />
-        </>
-      case 'alerts':
-        return <>
-          <path d="M5 17h14l-2-3V9a5 5 0 0 0-10 0v5Z M10 20h4 M12 2v2" />
-        </>
-      case 'firmware':
-        return <>
-          <rect x="6" y="6" width="12" height="12" rx="2" />
-          <path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m12 0h3M3 15h3m12 0h3M9 12h6m-3-3v6" />
-        </>
-      case 'integrations':
-        return <>
-          <path d="m9 9 6 6M7 4l-3 3a4 4 0 0 0 6 6l2-2M17 20l3-3a4 4 0 0 0-6-6l-2 2" />
         </>
       case 'topology':
         return <>
@@ -82,26 +54,16 @@ export function NavigationIcon({ name }: { name: NavigationIconName }) {
           <path d="M12 2.8 19 5.7v5.6c0 4.5-2.8 8-7 9.9-4.2-1.9-7-5.4-7-9.9V5.7L12 2.8Z" />
           <path d="m8.8 12 2.1 2.1 4.4-4.6" />
         </>
+      case 'insights':
+        return <>
+          <path d="M4 3.5V20h16.5" />
+          <path d="m7.5 15 3.5-4.5 3 2.5 5-6.5" />
+        </>
       case 'settings':
         return <>
           <circle cx="12" cy="12" r="4" />
           <circle cx="12" cy="12" r="1.25" fill="currentColor" stroke="none" />
           <path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1" />
-        </>
-      case 'accounts':
-        return <>
-          <circle cx="9" cy="8" r="3.5" />
-          <path d="M2.5 20v-2a6.5 6.5 0 0 1 13 0v2M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14a5 5 0 0 1 3.5 4.8V20" />
-        </>
-      case 'adopt':
-        return <>
-          <rect x="3.5" y="7" width="13.5" height="12" rx="2" />
-          <path d="M7 15h4M19 3.5v7M15.5 7h7" />
-        </>
-      case 'logs':
-        return <>
-          <path d="M6 3.5h8l4 4V20.5H6Z" />
-          <path d="M14 3.5v4h4M9 11h6M9 14.5h6M9 18h4" />
         </>
       case 'expand':
         return <>
@@ -113,6 +75,10 @@ export function NavigationIcon({ name }: { name: NavigationIconName }) {
           <rect x="3.5" y="4" width="17" height="16" rx="2" />
           <path d="M8 4v16M15 9l-3 3 3 3" />
         </>
+      case 'menu':
+        return <path d="M4 7h16M4 12h16M4 17h16" />
+      case 'close':
+        return <path d="M6 6l12 12M18 6 6 18" />
     }
   })()
 

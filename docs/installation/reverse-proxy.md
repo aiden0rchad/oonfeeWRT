@@ -84,6 +84,44 @@ Then:
 
 When `X-Forwarded-Proto` is `https`, oonfeeWRT marks both session and CSRF cookies `Secure`. The session cookie is also `HttpOnly` and `SameSite=Strict`.
 
+::: info Unreleased after v0.1.8
+The `-trusted-proxies` flag and `OONFEE_TRUSTED_PROXIES` setting are new
+after v0.1.8.
+:::
+
+API tokens (assistant tokens on `/mcp` included), backups and restores need TLS end to end. oonfeeWRT accepts them over plain HTTP only from a direct loopback client that sends no forwarding headers. A proxied request counts as TLS only when the proxy's socket address is loopback or listed in `OONFEE_TRUSTED_PROXIES` (or `-trusted-proxies`) and it sends exactly one `X-Forwarded-Proto: https`; anything else gets `426 secure_transport_required`. Forwarding headers from any other address are ignored. A prefix broader than `/16` (IPv4) or `/64` (IPv6) is refused at startup.
+
+Trust only the proxy's address. Anyone who can connect from a trusted address can claim HTTPS for a plain-HTTP request, and then API tokens, the token-creation response, backup downloads and restore passphrases cross the network in the clear. Do not log the `Authorization` header or the body of the token-creation response at the proxy.
+
+Token audit records name the socket peer, which behind a proxy is the proxy. When a trusted proxy sends `X-Forwarded-For`, its right-most entry is recorded beside it as `forwarded_for`.
+
+### Behind Docker Compose
+
+Inside the container a request never arrives from loopback, even from a proxy on the same host. The safe arrangement is to run the proxy as another Compose service on a private network with a fixed address, publish only the proxy, and trust that one address:
+
+```yaml
+services:
+  proxy:
+    # your Caddy (or other) proxy service, publishing 443
+    networks:
+      oonfee-proxy:
+        ipv4_address: 172.30.0.2
+  oonfeewrt:
+    networks:
+      - oonfee-proxy
+    environment:
+      OONFEE_TRUSTED_PROXIES: "172.30.0.2"
+networks:
+  oonfee-proxy:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+```
+
+Keep the controller's own port published on host loopback only (the default) or remove its `ports:` entry.
+
+Trusting Docker's bridge gateway instead, for a proxy on the host that reaches the published port, is safe only on rootful Docker on Linux with the port published on host loopback (the default `OONFEE_HTTP_BIND`) over IPv4. On Docker Desktop, on rootless Docker, with a LAN `OONFEE_HTTP_BIND`, or with IPv6 forwarded to the container, Docker's port forwarding makes connections from other machines arrive from that same gateway, so any of them could claim HTTPS. If you do use it, read the gateway of the Compose project's network with `docker network inspect <project>_default`; it is usually not docker0's `172.17.0.1`.
+
 ## Proxy requirements
 
 If you use a proxy other than Caddy, preserve:

@@ -53,10 +53,16 @@ func (p *poller) topologyBridgeList() []string {
 	return append([]string(nil), p.topologyBridges...)
 }
 
+// TopologyInterval is how often a poll reads the topology sources, the
+// neighbour and bridge forwarding tables among them, unless an interface
+// refetch brings the read forward. Presence proofs from those tables are at
+// most this old plus a poll when the device is healthy.
+const TopologyInterval = rediscoverInterval
+
 func (p *poller) needTopology() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.topologyAt.IsZero() || p.c.now().Sub(p.topologyAt) >= rediscoverInterval ||
+	return p.topologyAt.IsZero() || p.c.now().Sub(p.topologyAt) >= TopologyInterval ||
 		(!p.ifaceRefetchAt.IsZero() && !p.c.now().Before(p.ifaceRefetchAt))
 }
 
@@ -236,7 +242,7 @@ func decodeTopologyFDB(bridge string) func(json.RawMessage, *Snapshot) error {
 			return err
 		}
 		observation := s.topologyBridge(bridge)
-		observation.Entries = rows
+		observation.Entries, observation.FDBRead = rows, true
 		s.topologyEvidence(topology.SourceBridgeFDB, len(rows))
 		return nil
 	}

@@ -86,7 +86,20 @@ func TestEmbeddedUIAppAssetsAndCaching(t *testing.T) {
 	if response := request("/" + assets[0]); response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
 		t.Fatal("hashed assets lost immutable caching")
 	}
+	// A nested client route resolves the build's relative asset URLs below itself: the page at
+	// /devices/5/ports asks for /devices/5/assets/…, which must be the script, not index.html.
+	if response := request("/devices/5/" + assets[0]); response.Code != http.StatusOK ||
+		!strings.Contains(response.Header().Get("Content-Type"), "javascript") ||
+		response.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Fatalf("relative asset under a nested route: status=%d type=%q", response.Code, response.Header().Get("Content-Type"))
+	}
+	if response := request("/devices/5/ports"); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "<div id=\"root\">") {
+		t.Fatal("nested client route did not get the app")
+	}
 	if response := request("/api/v1/does-not-exist"); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "<html") {
 		t.Fatal("unknown API route fell back to the SPA")
+	}
+	if response := request("/api/v1/" + assets[0]); response.Code != http.StatusNotFound {
+		t.Fatal("an API path ending in an embedded asset was served the asset")
 	}
 }

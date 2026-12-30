@@ -1,5 +1,7 @@
 # oonfeeWRT — Implementation Specification
 
+> The unreleased branch includes opt-in ntfy, Telegram and browser Web Push delivery.
+
 > **v0.1.6 supersession (2026-09-12):** Dated contracts and proof below
 > remain historical evidence. v0.1.6 uses schema 25; historical
 > v0.1.5/schema-23 artifacts remain unchanged. The current
@@ -8,7 +10,7 @@
 > editable topology, firmware metadata, and read-only integrations. A manually
 > installed on-demand rpcd helper is the narrow exception to old blanket
 > no-device-code wording; ordinary adoption stays agent-free. Firmware
-> execution, SNMP, Web Push, Telegram-specific delivery, localization, and VM
+> execution, SNMP, localization, and VM
 > nesting are not completed features. No new screenshot or demo is hardware
 > validation of an optional operation. The helper remains experimental source;
 > SDK builds and real-router helper tests are still required.
@@ -96,7 +98,8 @@ match exactly. The React Dashboard renders these semantics.
 The authenticated `/api/v1/speedtests` start/status/cancel/history surface uses
 a bounded controller-host runner: Cloudflare direct endpoints, method
 `controller-http-single-stream-v1`, 10 MiB download, 5 MiB upload, five idle
-latency probes, 30-second timeout, one active job and three terminal rows.
+latency probes, 30-second timeout, one active job and 500 terminal rows (D21),
+each carrying the contracted plan in force when it was created.
 The descriptor exposes endpoint/provenance/data estimate/privacy/saturation and
 a deterministic `plan_id` before acknowledgement. Material impact stays beside
 the Run action and exact details remain available in a nonmodal popover.
@@ -304,6 +307,7 @@ v0.1.5 installs and ships no flow package or application identity.
 | SQLite driver | `modernc.org/sqlite` | pure Go (D3) |
 | HTTP router | stdlib `net/http` (1.22+ pattern mux) | zero deps, auditable |
 | WebSocket | `github.com/coder/websocket` | maintained, minimal |
+| MQTT publish | `github.com/pascaldekloe/mqtt` | MQTT 3.1.1 client, no dependencies of its own, CC0; publish only (D31) |
 | Secrets | `golang.org/x/crypto`: argon2id KDF + chacha20poly1305 | credential store |
 | UI | React 19 + TypeScript + Vite, static build, embedded via `embed.FS` | current implementation; 1.5 MB gz budget |
 | Charts | uPlot | fastest at dense time-series; matches UI-SPEC |
@@ -531,6 +535,7 @@ CREATE TABLE series (
 CREATE TABLE rollup_5m (
   series_id INTEGER NOT NULL, ts INTEGER NOT NULL,   -- slot start, unix
   avg REAL, min REAL, max REAL, cnt INTEGER NOT NULL,
+  poll_first INTEGER, poll_last INTEGER,              -- span of the polls that wrote it (v29); NULL unknown
   PRIMARY KEY (series_id, ts)
 ) WITHOUT ROWID;
 CREATE TABLE rollup_1h (
@@ -538,6 +543,10 @@ CREATE TABLE rollup_1h (
   avg REAL, min REAL, max REAL, cnt INTEGER NOT NULL,
   PRIMARY KEY (series_id, ts)
 ) WITHOUT ROWID;
+CREATE TABLE poll_generation (                       -- v29: raised once per daemon start;
+  id INTEGER PRIMARY KEY CHECK (id = 1),             -- poll identities are generation << 32 | sequence
+  generation INTEGER NOT NULL CHECK (generation > 0)
+);
 
 -- ===== events =====
 CREATE TABLE events (
@@ -1289,15 +1298,15 @@ conveniences:
 ## 9. UI implementation notes
 
 Structure mirrors UI-SPEC's navigation map; one route per screen, shared
-components: `DataGrid` (TanStack core + virtualizer, column persistence in
+components: `DataGrid` (one table with filter chips whose counts say whether
+they cover the table or only the loaded page, and column persistence in
 localStorage), `TimeChart` (uPlot wrapper: crosshair, min/max band rendering,
-rollup switching keyed to the range selector), `SlideOver`, `FilterRail`
-(options with live counts from aggregate endpoints — never counted client-side
-from the loaded page).
+rollup switching keyed to the range selector), `PropertyPanel` (docked, overlay
+or full-screen by width) and `Sheet` (tasks and editors).
 
-Design tokens: copy the CSS custom-property block from UI-SPEC §3 verbatim into
-`ui/src/lib/tokens.css`. The categorical palette there is validated — do not
-substitute hues without re-running the palette validator.
+Design tokens live in `ui/src/lib/tokens.css`; UI-SPEC §3 lists them. The
+categorical palette there is validated — do not substitute hues without
+re-running the palette validator.
 
 Dashboard chart: implement option **B** (stacked panels, shared crosshair) as
 default with the "Combined axes" toggle rendering option A, per UI-SPEC §4's

@@ -1,0 +1,64 @@
+Component: curated OUI vendor table for the inferred client type
+Embedded file: internal/clienttype/oui.txt (compiled into the controller binary)
+Source: IEEE Registration Authority, MA-L public listing
+Source URL: https://standards-oui.ieee.org/oui/oui.csv
+Retrieved: 2026-11-21
+Source SHA-256: cf496dd3162c406d4479dac5598abb86434444083ebb680084bd3da4e31f109f
+Source rows read: 40538
+Generator: tools/ouitable (go run ./tools/ouitable -csv oui.csv -retrieved YYYY-MM-DD)
+Curated input: tools/ouitable/vendors.tsv
+
+What is taken from the listing: for each organisation named in vendors.tsv,
+the MA-L assignments (24-bit prefixes) registered to it and the organisation
+name as the listing spells it. Nothing else: no addresses, no other
+organisations, no MA-M or MA-S blocks. The table holds 64 organisations and
+1646 assignments of the 40538 rows read.
+
+Size: the embedded table is 16607 bytes. The controller binary built with the
+release flags (CGO_ENABLED=0, -trimpath, -buildvcs=false, -ldflags "-s -w
+-buildid=") grows by 50736 bytes with Phase 11's Go code: the table, the
+classifier, and the type filter in the API and store (go1.26.11 darwin/arm64,
+2026-11-21: 18461074 bytes from the Go code of commit 8c6fc92, 18511810 from
+Phase 11's, both embedding the same UI build).
+
+What is the project's own: the choice of organisations, the kind each one is
+taken to suggest, and the note shown beside a guess (vendors.tsv), and the
+hostname rules in internal/clienttype/clienttype.go. These are covered by the
+repository's LICENSE.
+
+Availability: the IEEE publishes the MA-L public listing free of charge for
+anyone to download, without a licence text or terms attached to the file.
+Being downloadable is not by itself permission to redistribute, so the basis
+for shipping the subset is stated separately below.
+
+Basis for redistribution: what is copied is facts only, a 24-bit prefix and
+the name of the organisation the IEEE assigned it to, for 64 organisations
+the project chose. No street addresses, no selection or arrangement of the
+IEEE's, and no text of the IEEE's beyond the organisation names are copied.
+The project treats such registry facts as not covered by copyright and ships
+them under that reading, as the purpose of the public listing (letting anyone
+map a prefix to its assignee) also suggests. This is the project's reading,
+not legal advice, and it has not been reviewed by counsel. If the IEEE
+attaches terms to the listing, re-check this basis before the next refresh.
+
+The IEEE remains the authority for these assignments; an organisation's
+assignment can change, and the listing is refreshed daily, so the embedded
+copy is a snapshot of the date above.
+
+Refreshing, in order:
+  1. Download the listing with the command in tools/ouitable/main.go.
+  2. go run ./tools/ouitable -csv /tmp/oui.csv -retrieved YYYY-MM-DD, then
+     review the diff of internal/clienttype/oui.txt. The generator stops,
+     rather than writing a table, when vendors.tsv is empty, when an
+     organisation in it matches no row, when a selected assignment is claimed
+     by more than one MA-L row (curated or not), or when an assignment has the
+     locally administered or group bit set. It replaces the table in one
+     rename, so a failed run leaves the old table in place.
+  3. go test ./internal/clienttype/ (the realistic fixture's counts).
+  4. Update this file's date, hash, counts and Size from the header the
+     generator writes into oui.txt, rebuilding the controller with the
+     release flags with and without internal/clienttype to remeasure.
+  5. Editing this file changes its pinned hash: put the new SHA-256 in
+     IEEE_OUI_SHA256 in tools/generate-third-party-licenses.py, run
+     python3 tools/generate-third-party-licenses.py to regenerate
+     third_party/THIRD_PARTY_LICENSES, then run it again with --check.

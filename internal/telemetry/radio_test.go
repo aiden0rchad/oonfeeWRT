@@ -249,6 +249,55 @@ func TestRadioQualityAggregatesEveryStationOrReportsUnavailable(t *testing.T) {
 	}
 }
 
+func TestRadioQualityAccountsForIdleStations(t *testing.T) {
+	for _, mode := range []string{"idle", "all idle", "missing", "reset", "roamed", "retry without packets"} {
+		t.Run(mode, func(t *testing.T) {
+			s := testStore()
+			first := snapshot(1, 10, 110)
+			first.RadiosKnown = true
+			first.IfaceRadios = map[string]string{"phy0-ap0": "radio0", "phy0-ap1": "radio0"}
+			first.Stations = []collector.Station{
+				{Iface: "phy0-ap0", MAC: "00:11:22:33:44:55", ConnectedTime: 10,
+					TXQualityKnown: true, PresenceKnown: true, TX: collector.Rate{Packets: 100, Retries: 10, Failed: 2}},
+				{Iface: "phy0-ap0", MAC: "00:11:22:33:44:66", ConnectedTime: 10,
+					TXQualityKnown: true, PresenceKnown: true, TX: collector.Rate{Packets: 50, Retries: 5, Failed: 1}},
+			}
+			second := first
+			second.At = at(20)
+			second.Uptime += 10
+			second.Stations = append([]collector.Station(nil), first.Stations...)
+			second.Stations[0].TX = collector.Rate{Packets: 180, Retries: 30, Failed: 4}
+			for i := range second.Stations {
+				second.Stations[i].ConnectedTime = 20
+			}
+			switch mode {
+			case "all idle":
+				second.Stations[0].TX = first.Stations[0].TX
+			case "missing":
+				second.Stations[1].TXQualityKnown = false
+			case "reset":
+				second.Stations[1].TX.Packets = 1
+			case "roamed":
+				second.Stations[1].Iface = "phy0-ap1"
+			case "retry without packets":
+				second.Stations[1].TX.Retries++
+			}
+			s.Observe(context.Background(), first)
+			s.Observe(context.Background(), second)
+			rows := s.Flush(at(120))
+			retry, ok := findKind(rows, KindRadioRetryDelta)
+			if ok != (mode == "idle") || (ok && retry.Avg != 20) {
+				t.Fatalf("radio retry=%+v, ok=%v", retry, ok)
+			}
+			for _, row := range rows {
+				if row.Key == second.Stations[1].MAC && (row.Kind == KindStaRetryDelta || row.Kind == KindStaTXFailDelta || row.Kind == KindStaExperienceWiFiV1) {
+					t.Fatalf("unavailable station quality emitted: %+v", row)
+				}
+			}
+		})
+	}
+}
+
 func TestPartialSameRadioAssoclistKeepsClientsButSuppressesAggregate(t *testing.T) {
 	s := testStore()
 	for _, ts := range []int64{10, 20} {
@@ -274,5 +323,98 @@ func TestPartialSameRadioAssoclistKeepsClientsButSuppressesAggregate(t *testing.
 		if row, ok := findKind(rows, kind); ok {
 			t.Errorf("partial radio emitted %s: %+v", kind, row)
 		}
+	}
+}
+
+func TestRadioClientsAreStoredUnderTheStableRadioKey(t *testing.T) {
+	observe := func(s *Store, secondCounted bool) []Rollup {
+		for _, ts := range []int64{10, 20} {
+			snap := snapshot(1, ts, 100+ts)
+			snap.APsFresh, snap.RadiosKnown = true, true
+			snap.IfaceRadios = map[string]string{"phy0-ap0": "radio0", "phy0-ap1": "radio0", "phy1-ap0": "radio1"}
+			snap.Radios = []radio.LiveState{{InventoryRadio: radio.InventoryRadio{Key: "radio0"}},
+				{InventoryRadio: radio.InventoryRadio{Key: "radio1"}}}
+			two, three := 2, 3
+			snap.APs = []collector.AP{{Iface: "phy0-ap0", Clients: &two}, {Iface: "phy0-ap1", Clients: &three}, {Iface: "phy1-ap0"}}
+			if secondCounted {
+				snap.APs[2].Clients = &two
+			}
+			s.Observe(context.Background(), snap)
+		}
+		var out []Rollup
+		for _, row := range s.Flush(at(120)) {
+			if row.Kind == KindRadioClients {
+				out = append(out, row)
+			}
+		}
+		return out
+	}
+	got := map[string]float64{}
+	for _, row := range observe(testStore(), true) {
+		got[row.Key] = row.Avg
+	}
+	// Two SSIDs on radio0 add up under radio0; no runtime interface is a key.
+	if len(got) != 2 || got["radio0"] != 5 || got["radio1"] != 2 {
+		t.Fatalf("radio clients = %v, want radio0=5 radio1=2", got)
+	}
+	// One BSS without a count makes the device's split unknown: nothing, not a dip.
+	if rows := observe(testStore(), false); len(rows) != 0 {
+		t.Fatalf("incomplete counts recorded: %+v", rows)
+	}
+}
+
+// Every full poll records whether it split its clients per radio, split or
+// not, so a bucket can tell its polls apart from the polls of any one series.
+func TestEveryPollRecordsWhetherItSplitClientsPerRadio(t *testing.T) {
+	s := testStore()
+	two := 2
+	for i, split := range []bool{true, false, true} {
+		ts := int64(10 + 10*i)
+		snap := snapshot(1, ts, 100+ts)
+		snap.APsFresh, snap.RadiosKnown = true, true
+		snap.IfaceRadios = map[string]string{"phy0-ap0": "radio0"}
+		snap.Radios = []radio.LiveState{{InventoryRadio: radio.InventoryRadio{Key: "radio0"}}}
+		snap.APs = []collector.AP{{Iface: "phy0-ap0"}}
+		if split {
+			snap.APs[0].Clients = &two
+		}
+		s.Observe(context.Background(), snap)
+	}
+	rows := s.Flush(at(120))
+	polls, ok := findKind(rows, KindPollRadioSplit)
+	clients, _ := findKind(rows, KindRadioClients)
+	if !ok || polls.Key != "" || polls.Cnt != 3 || polls.Min != 0 || polls.Max != 1 || clients.Cnt != 2 {
+		t.Fatalf("poll record %+v ok=%v, radio clients %+v: want 3 polls, one without a split, beside 2 counts", polls, ok, clients)
+	}
+}
+
+// The device total is recorded only from a complete count: one BSS that did
+// not answer leaves no sample, never the sum of the ones that did.
+func TestDeviceClientsAreRecordedOnlyWhenEveryBSSWasCounted(t *testing.T) {
+	observe := func(thirdCounted bool) []Rollup {
+		s := testStore()
+		for _, ts := range []int64{10, 20} {
+			snap := snapshot(1, ts, 100+ts)
+			snap.APsFresh = true
+			two, three := 2, 3
+			snap.APs = []collector.AP{{Iface: "phy0-ap0", Clients: &two}, {Iface: "phy0-ap1", Clients: &three}, {Iface: "phy1-ap0"}}
+			if thirdCounted {
+				snap.APs[2].Clients = &two
+			}
+			s.Observe(context.Background(), snap)
+		}
+		var out []Rollup
+		for _, row := range s.Flush(at(120)) {
+			if row.Kind == KindDeviceClients {
+				out = append(out, row)
+			}
+		}
+		return out
+	}
+	if rows := observe(true); len(rows) != 1 || rows[0].Key != "" || rows[0].Avg != 7 {
+		t.Fatalf("complete count: device total rows = %+v, want one of 7 with an empty key", rows)
+	}
+	if rows := observe(false); len(rows) != 0 {
+		t.Fatalf("incomplete count recorded a device total: %+v", rows)
 	}
 }

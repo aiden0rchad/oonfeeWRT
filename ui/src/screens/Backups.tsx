@@ -13,8 +13,12 @@ import type {
   RestoreUpload,
   SessionInfo,
 } from '../lib/api'
-import { ago } from '../components/Chart'
-import { Banner, Button, Card, Field, Notice } from '../components/ui'
+import { dateTimeIso, dateTimeMs, decimal, duration, percent, volume } from '../lib/format'
+import { Banner, Button, Field, Notice, Unknown } from '../components/ui'
+import { DataGrid } from '../components/DataGrid'
+import type { Column } from '../components/DataGrid'
+import { Disclosure, Group, HistorySubject, Row } from '../components/SettingsParts'
+import { Age } from '../components/Quantity'
 
 const planID = 'controller-backup-export-v1'
 const activeStates = new Set<BackupJobState>(['queued', 'snapshotting', 'encrypting'])
@@ -110,14 +114,14 @@ function descriptorProblem(value: unknown) {
 function passphraseProblem(passphrase: string, confirmation: string, descriptor: BackupDescriptor) {
   if (passphrase.length > descriptor.limits.max_export_passphrase_bytes ||
     confirmation.length > descriptor.limits.max_export_passphrase_bytes) {
-    return `The export passphrase exceeds ${descriptor.limits.max_export_passphrase_bytes} UTF-8 bytes. Nothing has run.`
+    return `The export passphrase exceeds ${decimal(descriptor.limits.max_export_passphrase_bytes)} UTF-8 bytes. Nothing has run.`
   }
   if (passphrase !== confirmation) return 'The export passphrases do not match. Nothing has run.'
   if ([...passphrase].length < descriptor.limits.min_export_passphrase_characters) {
-    return `Use at least ${descriptor.limits.min_export_passphrase_characters} characters. Nothing has run.`
+    return `Use at least ${decimal(descriptor.limits.min_export_passphrase_characters)} characters. Nothing has run.`
   }
   if (new TextEncoder().encode(passphrase).byteLength > descriptor.limits.max_export_passphrase_bytes) {
-    return `The export passphrase exceeds ${descriptor.limits.max_export_passphrase_bytes} UTF-8 bytes. Nothing has run.`
+    return `The export passphrase exceeds ${decimal(descriptor.limits.max_export_passphrase_bytes)} UTF-8 bytes. Nothing has run.`
   }
   return ''
 }
@@ -125,14 +129,6 @@ function passphraseProblem(passphrase: string, confirmation: string, descriptor:
 function errorText(error: unknown) {
   if (error instanceof ApiError && record(error.body) && typeof error.body.error === 'string') return error.body.error
   return error instanceof Error ? error.message : String(error)
-}
-
-function formatBytes(value: number | undefined) {
-  if (value == null) return 'Size unavailable'
-  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1)} GB`
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} MB`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(0)} KB`
-  return `${value} B`
 }
 
 function mergeJob(current: BackupDescriptor | null, job: BackupJob) {
@@ -334,12 +330,26 @@ function BackupExport({ session }: { session: SessionInfo }) {
   const progress = active ? Math.max(0, Math.min(100, active.progress_percent)) : 0
   const reauthenticated = hasRecentReauthentication()
 
-  return <div className="diagnostics-page backup-page">
+  const historyColumns: Column<BackupJob>[] = [
+    { key: 'when', header: 'Finished', required: true, sortBy: (job) => job.finished_at ?? job.created_at,
+      render: (job) => <HistorySubject state={job.state} age={<Age ms={job.finished_at ?? job.created_at} />}
+        facts={<>{job.size_bytes == null ? <Unknown why="the controller did not report a size for this artifact" /> : volume(job.size_bytes)}{job.expires_at ? ` · expires ${dateTimeMs(job.expires_at)}` : ''}</>}
+        failed={Boolean(job.error)}
+        detail={job.error ? `${job.phase} · ${job.error}` : job.state === 'completed'
+          ? [job.schema_version ? `schema ${job.schema_version}` : '', job.controller_version].filter(Boolean).join(' · ') || undefined
+          : job.phase} /> },
+    { key: 'download', header: 'Download', width: 170, minWidth: 170, required: true,
+      render: (job) => job.state === 'completed'
+        ? <span className="history-download"><Button aria-label={`Download .oowrtbak, backup ${job.state} ${dateTimeMs(job.finished_at ?? job.created_at, { seconds: true })}`} disabled={busy !== ''} onClick={() => download(job)}>Download .oowrtbak</Button></span>
+        : '' },
+  ]
+
+  return <div className="backup-page settings-sections">
     {descriptorIssue && <div role="alert"><Banner tone="critical">{descriptorIssue} Refresh before exporting.</Banner></div>}
     {error && <div role="alert"><Banner tone="critical">Backup unavailable: {error}</Banner></div>}
     {notice && <div role="status"><Banner tone="accent">{notice}</Banner></div>}
 
-    {reauthReason && !reauthenticated && <Card title="Confirm owner identity">
+    {reauthReason && !reauthenticated && <Group title="Confirm owner identity" anchor="backups-reauth">
       <Notice
         component="Owner reauthentication"
         summary="Enter your current controller password. The blocked action will not run automatically."
@@ -353,15 +363,13 @@ function BackupExport({ session }: { session: SessionInfo }) {
           </Button>
         </form>}
       />
-    </Card>}
+    </Group>}
 
-    <Card title="Controller backup export" actions={<span className="diagnostics-mode">Encrypted · no router calls</span>}>
+    <Group title="Controller backup export" anchor="backups-export"
+      description="Encrypted · no router calls. Creates an encrypted, transactionally consistent controller backup with a separate export passphrase.">
       {!descriptor && !descriptorIssue && !error ? <div role="status">Loading backup disclosure…</div> : descriptor && <>
-        <Notice
-          tone="accent"
-          component="Portable controller backup"
-          summary="Creates an encrypted, transactionally consistent controller backup with a separate export passphrase."
-          details={<div className="diagnostics-disclosure">
+        <Disclosure summary="What the backup includes">
+          <div className="diagnostics-disclosure">
             <dl className="diagnostics-flags">
               <div><dt>Router management calls</dt><dd><code>{String(descriptor.disclosure.router_management_calls)}</code></dd></div>
               <div><dt>Router changes</dt><dd><code>{String(descriptor.disclosure.router_changes)}</code></dd></div>
@@ -374,18 +382,18 @@ function BackupExport({ session }: { session: SessionInfo }) {
             <ul>{descriptor.descriptor.excludes.map((item) => <li key={item}>{item}</li>)}</ul>
             <div>{descriptor.descriptor.snapshot}</div>
             <div>{descriptor.descriptor.encryption}</div>
-            <div>Completed artifacts remain downloadable for {descriptor.limits.retention_seconds} seconds.</div>
-          </div>}
-          actions={<>
-            <Button kind="primary" disabled={busy !== '' || Boolean(active) || Boolean(error)} onClick={() => {
-              setReviewing(true)
-              setError('')
-              setNotice('')
-              if (!hasRecentReauthentication()) requireReauthentication('export')
-            }}>{active ? 'Export in progress' : reviewing ? 'Export plan open' : 'Review encrypted export'}</Button>
-            <Button disabled={busy !== ''} onClick={() => void refresh()}>Refresh status</Button>
-          </>}
-        />
+            <div>Completed artifacts remain downloadable for {duration(descriptor.limits.retention_seconds)}.</div>
+          </div>
+        </Disclosure>
+        <div className="settings-actions">
+          <Button kind="primary" disabled={busy !== '' || Boolean(active) || Boolean(error)} onClick={() => {
+            setReviewing(true)
+            setError('')
+            setNotice('')
+            if (!hasRecentReauthentication()) requireReauthentication('export')
+          }}>{active ? 'Export in progress' : reviewing ? 'Export plan open' : 'Review encrypted export'}</Button>
+          <Button disabled={busy !== ''} onClick={() => void refresh()}>Refresh status</Button>
+        </div>
 
         {reviewing && <Notice
           component="Backup export review"
@@ -427,34 +435,28 @@ function BackupExport({ session }: { session: SessionInfo }) {
             <Button disabled={busy !== ''} onClick={() => void cancel()}>{busy === 'cancel' ? 'Cancelling…' : 'Cancel export'}</Button>
           </div>
           <div className="diagnostics-progress" role="progressbar" aria-label="Controller backup export progress"
-            aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} aria-valuetext={`${active.phase}, ${progress}%`}>
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} aria-valuetext={`${active.phase}, ${percent(progress)}`}>
             <span style={{ width: `${progress}%` }} />
           </div>
         </div>}
       </>}
-      {!descriptor && (descriptorIssue || error) && <div className="diagnostics-disabled-action">
+      {!descriptor && (descriptorIssue || error) && <div className="settings-actions">
         <Button kind="primary" disabled>Create encrypted backup</Button>
         <Button onClick={() => void refresh()}>Refresh disclosure</Button>
       </div>}
-    </Card>
+    </Group>
 
-    <Card title="Recent encrypted backups" pad={false}>
-      {history.length === 0 ? <div className="diagnostics-empty">{descriptor ? 'No completed, failed or cancelled exports yet.' : 'History unavailable.'}</div>
-        : <div className="diagnostics-history">{history.map((job) => <div className="diagnostics-history-row" key={job.id}>
-          <div><div className="diagnostics-job-title"><strong>{job.state}</strong><span>{job.phase}</span></div>
-            <div className="diagnostics-job-detail">
-              {ago(Math.floor((job.finished_at ?? job.created_at) / 1_000))} · {formatBytes(job.size_bytes)}
-              {job.schema_version ? ` · schema ${job.schema_version}` : ''}
-              {job.controller_version ? ` · ${job.controller_version}` : ''}
-              {job.expires_at ? ` · expires ${new Date(job.expires_at).toLocaleString()}` : ''}
-              {job.error ? ` · ${job.error}` : ''}
-            </div>
-          </div>
-          {job.state === 'completed' && <Button disabled={busy !== ''} onClick={() => download(job)}>
-            Download .oowrtbak
-          </Button>}
-        </div>)}</div>}
-    </Card>
+    <Group title="Recent encrypted backups" anchor="backups-history">
+      {history.length === 0 ? <p className="settings-note">{descriptor ? 'No completed, failed or cancelled exports yet.' : 'History unavailable.'}</p> : <DataGrid
+        tableLabel="Recent encrypted backups"
+        noun="backups"
+        rows={history}
+        rowKey={(job) => job.id}
+        columns={historyColumns}
+        list={{ state: 'download' }}
+        empty="No completed, failed or cancelled exports yet."
+      />}
+    </Group>
   </div>
 }
 
@@ -630,10 +632,10 @@ function restoreDescriptorProblem(value: unknown) {
 function restorePassphraseProblem(passphrase: string, descriptor: RestoreDescriptor, runtime = false) {
   const bytes = new TextEncoder().encode(passphrase).byteLength
   if (bytes > descriptor.limits.max_export_passphrase_bytes) {
-    return `The passphrase exceeds ${descriptor.limits.max_export_passphrase_bytes} UTF-8 bytes. Nothing has run.`
+    return `The passphrase exceeds ${decimal(descriptor.limits.max_export_passphrase_bytes)} UTF-8 bytes. Nothing has run.`
   }
   if (!runtime && [...passphrase].length < descriptor.limits.min_export_passphrase_characters) {
-    return `Use at least ${descriptor.limits.min_export_passphrase_characters} characters. Nothing has run.`
+    return `Use at least ${decimal(descriptor.limits.min_export_passphrase_characters)} characters. Nothing has run.`
   }
   if (runtime && !passphrase) return 'Enter the destination controller runtime passphrase. Nothing has run.'
   return ''
@@ -660,8 +662,8 @@ function restoreSuppressionProblem(value: unknown) {
 }
 
 function ReconnectAfterRestore({ intent }: { intent: RestoreIntent }) {
-  return <div className="diagnostics-page restore-reconnect" aria-live="assertive">
-    <Card title="Reconnect to the controller">
+  return <div className="restore-reconnect settings-sections" aria-live="assertive">
+    <Group title="Reconnect to the controller" anchor="backups-reconnect">
       <Notice
         tone="accent"
         component="Controller restore accepted"
@@ -675,14 +677,14 @@ function ReconnectAfterRestore({ intent }: { intent: RestoreIntent }) {
         defaultOpen
         actions={<Button kind="primary" onClick={() => window.location.reload()}>Try reconnecting</Button>}
       />
-    </Card>
+    </Group>
   </div>
 }
 
 export function Backups({ session }: { session: SessionInfo }) {
   const [accepted, setAccepted] = useState<RestoreIntent | null>(null)
   if (accepted) return <ReconnectAfterRestore intent={accepted} />
-  return <div className="backup-restore-page">
+  return <div className="backup-restore-page settings-sections">
     <BackupExport session={session} />
     <ControllerRestore session={session} onAccepted={setAccepted} />
   </div>
@@ -866,7 +868,7 @@ function ControllerRestore({ session, onAccepted }: {
     const file = artifact
     clearSecrets()
     if (!file.name.endsWith('.oowrtbak') || file.size <= 0 || file.size > descriptor.limits.max_upload_bytes) {
-      setFormIssue(`Choose a non-empty .oowrtbak file no larger than ${formatBytes(descriptor.limits.max_upload_bytes)}.`)
+      setFormIssue(`Choose a non-empty .oowrtbak file no larger than ${volume(descriptor.limits.max_upload_bytes)}.`)
       return
     }
     setBusy('upload')
@@ -1081,13 +1083,13 @@ function ControllerRestore({ session, onAccepted }: {
   const completed = preview?.state === 'completed' ? preview : null
   const reauthenticated = recentlyReauthenticated()
 
-  return <div className="restore-section">
+  return <div className="restore-section settings-sections">
     {descriptorIssue && <div role="alert"><Banner tone="critical">{descriptorIssue} Refresh before uploading.</Banner></div>}
     {error && <div role="alert"><Banner tone="critical">Controller restore unavailable: {error}</Banner></div>}
     {notice && <div role="status"><Banner tone="accent">{notice}</Banner></div>}
     {formIssue && <div role="alert"><Banner tone="critical">{formIssue}</Banner></div>}
 
-    {reauthReason && !reauthenticated && <Card title="Confirm owner identity for restore">
+    {reauthReason && !reauthenticated && <Group title="Confirm owner identity for restore" anchor="restore-reauth">
       <Notice
         component="Owner reauthentication"
         summary="Enter your current controller account password. The blocked restore action will not run automatically."
@@ -1102,24 +1104,25 @@ function ControllerRestore({ session, onAccepted }: {
           </Button>
         </form>}
       />
-    </Card>}
+    </Group>}
 
-    {suppression && <Card title="Router-write status">
-      <Notice
-        tone={suppression.active ? 'warning' : 'accent'}
+    {suppression && <Group title="Router-write status" anchor="restore-suppression">
+      {!suppression.active ? <>
+        <p className="settings-note">No restore-based router-write suppression is active.</p>
+        <Disclosure summary="About this status">This status comes from the controller restore-suppression endpoint.</Disclosure>
+      </> : <Notice
+        tone="warning"
         component="Restore safety gate"
-        summary={suppression.active
-          ? 'Router writes are suppressed after a controller restore. They stay blocked until an owner explicitly resumes them.'
-          : 'No restore-based router-write suppression is active.'}
-        details={suppression.active ? <div className="diagnostics-disclosure">
+        summary="Router writes are suppressed after a controller restore. They stay blocked until an owner explicitly resumes them."
+        details={<div className="diagnostics-disclosure">
           <div><code>restore_id={suppression.restore_id}</code></div>
-          <div>Recorded {new Date(suppression.created_at).toLocaleString()} · {suppression.reason}</div>
+          <div>Recorded {dateTimeIso(suppression.created_at)} · {suppression.reason}</div>
           <div>Resuming immediately re-enables automatic 802.11k neighbour maintenance. The reconciler may write hostapd RRM neighbour state; restored desired configuration is still not automatically Applied.</div>
-        </div> : 'This status comes from the controller restore-suppression endpoint.'}
-        actions={suppression.active ? <Button kind="primary" disabled={busy !== ''} onClick={openResume}>
+        </div>}
+        actions={<Button kind="primary" disabled={busy !== ''} onClick={openResume}>
           Review router-write resumption
-        </Button> : undefined}
-      />
+        </Button>}
+      />}
       {resumeOpen && suppression.active && <Notice
         tone="critical"
         component="Resume router writes"
@@ -1143,27 +1146,27 @@ function ControllerRestore({ session, onAccepted }: {
           </div>
         </form>}
       />}
-    </Card>}
+    </Group>}
 
-    <Card title="Controller restore" actions={<span className="diagnostics-mode">Preview first · no router calls</span>}>
+    <Group title="Controller restore" anchor="restore-controller"
+      description="Preview first · no router calls. Upload an encrypted .oowrtbak, authenticate it, and inspect a disposable migration before any restore is offered.">
       {busy === 'load' && !descriptor && !descriptorIssue && !error
         ? <div role="status">Loading restore disclosure…</div>
         : descriptor && <>
-          <Notice
-            tone="accent"
-            component="Portable controller restore"
-            summary="Upload an encrypted .oowrtbak, authenticate it, and inspect a disposable migration before any restore is offered."
-            details={<div className="diagnostics-disclosure">
+          <Disclosure summary="What upload and preview do">
+            <div className="diagnostics-disclosure">
               <div>{descriptor.disclosure.summary}</div>
               <dl className="diagnostics-flags">
                 <div><dt>Upload/preview controller changes</dt><dd><code>{String(descriptor.disclosure.live_controller_changes)}</code></dd></div>
                 <div><dt>Router management calls</dt><dd><code>{String(descriptor.disclosure.router_management_calls)}</code></dd></div>
                 <div><dt>Automatic router Apply</dt><dd><code>{String(descriptor.disclosure.automatic_router_apply)}</code></dd></div>
               </dl>
-              <div>Maximum artifact: {formatBytes(descriptor.limits.max_upload_bytes)}. Preview expires after {descriptor.limits.retention_seconds} seconds; confirmation has a {descriptor.limits.confirmation_timeout_seconds}-second limit.</div>
-            </div>}
-            actions={<Button disabled={busy !== ''} onClick={() => void load()}>Refresh restore state</Button>}
-          />
+              <div>Maximum artifact: {volume(descriptor.limits.max_upload_bytes)}. Preview expires after {decimal(descriptor.limits.retention_seconds)} seconds; confirmation has a {decimal(descriptor.limits.confirmation_timeout_seconds)}-second limit.</div>
+            </div>
+          </Disclosure>
+          <div className="settings-actions">
+            <Button disabled={busy !== ''} onClick={() => void load()}>Refresh restore state</Button>
+          </div>
 
           <form className="restore-upload-form" onSubmit={uploadArtifact}>
             <label className="restore-file-field">
@@ -1178,19 +1181,20 @@ function ControllerRestore({ session, onAccepted }: {
               {busy === 'upload' ? 'Uploading…' : 'Upload encrypted backup'}
             </Button>
           </form>
-          {upload && <Notice
-            component="Stored encrypted upload"
-            summary={`${formatBytes(upload.size_bytes)} encrypted artifact · expires ${new Date(upload.expires_at).toLocaleString()}`}
-            details={<div className="diagnostics-disclosure">
-              <div><code>sha256={upload.sha256}</code></div>
-              <div>Uploading does not decrypt the artifact or change live controller state.</div>
-            </div>}
-            actions={!active && !completed ? <Button kind="primary" disabled={busy !== ''} onClick={() => {
+          {upload && <div className="restore-block">
+            <p className="restore-block-line">{`${volume(upload.size_bytes)} encrypted artifact · expires ${dateTimeMs(upload.expires_at)}`}</p>
+            <Disclosure summary="Stored encrypted upload">
+              <div className="diagnostics-disclosure">
+                <div><code>sha256={upload.sha256}</code></div>
+                <div>Uploading does not decrypt the artifact or change live controller state.</div>
+              </div>
+            </Disclosure>
+            {!active && !completed && <div className="settings-actions"><Button kind="primary" disabled={busy !== ''} onClick={() => {
               clearSecrets()
               if (!recentlyReauthenticated()) requireReauthentication('preview')
               else setPreviewOpen(true)
-            }}>Authenticate and preview</Button> : undefined}
-          />}
+            }}>Authenticate and preview</Button></div>}
+          </div>}
 
           {previewOpen && upload && <Notice
             component="Restore preview authentication"
@@ -1222,7 +1226,7 @@ function ControllerRestore({ session, onAccepted }: {
             </div>
             <div className="diagnostics-progress" role="progressbar" aria-label="Controller restore preview progress"
               aria-valuemin={0} aria-valuemax={100} aria-valuenow={preview.progress_percent}
-              aria-valuetext={`${preview.phase}, ${preview.progress_percent}%`}>
+              aria-valuetext={`${preview.phase}, ${percent(preview.progress_percent)}`}>
               <span style={{ width: `${preview.progress_percent}%` }} />
             </div>
             {pollStopped && <div className="diagnostics-limit-note">Automatic status polling stopped after an error. Refresh explicitly; no retry ran.</div>}
@@ -1235,27 +1239,26 @@ function ControllerRestore({ session, onAccepted }: {
             details="No controller database was replaced and no router was contacted. Upload or preview again only as a new explicit action."
           />}
 
-          {completed && completed.manifest && completed.counts && <Notice
-            tone="accent"
-            component="Authenticated restore preview"
-            summary={`${completed.manifest.controller_version} · schema ${completed.source_schema} → ${completed.target_schema} · ${completed.counts.devices} devices`}
-            details={<div className="diagnostics-disclosure">
-              <dl className="restore-preview-counts">
-                <div><dt>Devices</dt><dd>{completed.counts.devices}</dd></div>
-                <div><dt>Credentials</dt><dd>{completed.counts.credentials}</dd></div>
-                <div><dt>Owned sections</dt><dd>{completed.counts.owned_sections}</dd></div>
-                <div><dt>WLANs</dt><dd>{completed.counts.wlans}</dd></div>
-                <div><dt>Meshes</dt><dd>{completed.counts.meshes}</dd></div>
-              </dl>
-              <div>Created {new Date(completed.manifest.created_at).toLocaleString()} · database {formatBytes(completed.manifest.database_size_bytes)}</div>
+          {completed && completed.manifest && completed.counts && <div className="restore-block" role="group" aria-label="Authenticated restore preview">
+            <h3 className="restore-block-title">Authenticated restore preview</h3>
+            <p className="restore-block-line">{`${completed.manifest.controller_version} · schema ${completed.source_schema} → ${completed.target_schema} · ${decimal(completed.counts.devices)} devices`}</p>
+            <div className="restore-preview-counts">
+              <Row label="Devices">{decimal(completed.counts.devices)}</Row>
+              <Row label="Credentials">{decimal(completed.counts.credentials)}</Row>
+              <Row label="Owned sections">{decimal(completed.counts.owned_sections)}</Row>
+              <Row label="WLANs">{decimal(completed.counts.wlans)}</Row>
+              <Row label="Meshes">{decimal(completed.counts.meshes)}</Row>
+            </div>
+            <div className="diagnostics-disclosure restore-preview-notes">
+              <div>Created {dateTimeIso(completed.manifest.created_at)} · database {volume(completed.manifest.database_size_bytes)}</div>
               <div><code>plan_id={completed.plan_id}</code></div>
               <div>This is an authenticated disposable preview. Live controller state is still unchanged.</div>
               {suppression?.active && <div>Confirmation is blocked by the prior restore safety gate. Resume router writes, or keep the gate and do not restore.</div>}
-            </div>}
-            actions={suppression?.active
+            </div>
+            <div className="settings-actions">{suppression?.active
               ? <Button disabled>Restore blocked by safety gate</Button>
-              : <Button kind="primary" disabled={busy !== ''} onClick={openConfirmation}>Review controller restore</Button>}
-          />}
+              : <Button kind="primary" disabled={busy !== ''} onClick={openConfirmation}>Review controller restore</Button>}</div>
+          </div>}
 
           {confirmOpen && completed && <Notice
             tone="critical"
@@ -1301,10 +1304,10 @@ function ControllerRestore({ session, onAccepted }: {
             </form>}
           />}
         </>}
-      {!descriptor && (descriptorIssue || error) && <div className="diagnostics-disabled-action">
+      {!descriptor && (descriptorIssue || error) && <div className="settings-actions">
         <Button kind="primary" disabled>Upload encrypted backup</Button>
         <Button disabled={busy !== ''} onClick={() => void load()}>Refresh restore disclosure</Button>
       </div>}
-    </Card>
+    </Group>
   </div>
 }

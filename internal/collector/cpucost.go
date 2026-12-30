@@ -49,6 +49,29 @@ package collector
 // but not attributable CPU milliseconds per poll; applying the class-A figure
 // there would still be a guess wearing a measurement's clothes. Classes with
 // no per-poll control measurement report no figure and say why.
+//
+// # Not yet re-measured since Phase 26
+//
+// Phase 26 added to every full poll an rpcd file.read of /proc/stat
+// (cpustat.go) with a file.read of the kernel boot ID on each side of it.
+// All three ride the poll's own batch: no request of their own, though their
+// bytes count toward the size at which ubus.Batch splits a batch. These
+// figures predate them and have not been re-measured on hardware, so they
+// are a floor for today's poll, not its cost. On the mock router
+// (tools/mock_ubus.py, an Apple-silicon laptop, 2026-11-26) the /proc/stat
+// read added about 10 µs to a 17-call batch's median round trip (inside
+// run-to-run noise), 127 request bytes and 227–341 response bytes (2–4
+// cores); each boot ID read is about 144 request and 95 response bytes.
+// That is the mock's Python cost, not a router's: it says nothing about rpcd
+// or the kernel generating /proc/stat on a small CPU, and a real /proc/stat
+// carries a long per-interrupt "intr" line the mock does not. Re-measure with
+// the control experiment above before changing these constants.
+//
+// Phase 32 added the thermal-zone reads (thermal.go) to the same batch; they
+// are not in these figures either. On the same mock, two zone reads added
+// 326 request and 136 response bytes per poll and no measurable round-trip
+// time; a real sensor driver can block inside temp_show, which the mock
+// cannot show.
 
 // cpuPerPoll is device CPU milliseconds per poll, by device class and tier.
 // Absent means never measured on that class.
@@ -65,7 +88,9 @@ const CPUBasis = "derived from a control measurement on class-A hardware " +
 	"(5.33 ms of device CPU per baseline poll, 6.65 ms per focused poll, " +
 	"2026-08-14) applied to this device's actual poll rate — not sampled live, " +
 	"because the quantity is ~50x below the device's own idle CPU and could " +
-	"not be distinguished from noise"
+	"not be distinguished from noise; measured before polls also read " +
+	"/proc/stat for CPU use and the thermal zones for temperature, small " +
+	"file reads not yet re-measured"
 
 // CPUUnmeasured is the reason given when the device's class has no measurement.
 const CPUUnmeasured = "the attributable-CPU cost of a poll has only been " +

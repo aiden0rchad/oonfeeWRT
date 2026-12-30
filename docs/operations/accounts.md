@@ -6,37 +6,22 @@ Controller accounts are local to oonfeeWRT. They are separate from router logins
 
 ## Find account controls
 
-v0.1.8 keeps the dedicated **Accounts** workspace introduced in v0.1.6
-at `/accounts`. It sits between **Settings** and **Logs** in the bottom
-**Controller** sidebar group. Opening it shows **My account** for every signed-in
-role; only owners also see **Manage accounts**.
+Open the avatar menu and select **My account** for your identity, password
+and sessions. Owners manage other accounts under **Settings → Accounts**.
+API tokens are under **Settings → API tokens**.
 
-The compact profile below **Logs** is a second shortcut to Accounts. It shows
-the signed-in username and role when the sidebar is expanded, and an initial
-when collapsed; its accessible name still identifies the account and role.
-It does not switch users or create an additional session. On mobile, open
-the navigation drawer to reach this profile.
-
-The procedures below use v0.1.8 navigation. Older v0.1.5 keeps
-the same account controls inside Settings:
-
-| Task | v0.1.6–v0.1.8 | v0.1.5 |
-|---|---|---|
-| Own identity, password, and sessions | **Accounts → My account** | **Settings → My account** |
-| Create or manage other accounts and sessions | **Accounts → Manage accounts** | **Settings → Accounts** |
-
-These navigation refinements do not change permissions or account data.
-In v0.1.8, **Settings** contains **Network**, **Firmware**, **Integrations**,
-**Diagnostics** for administrators/owners, and **Backup & Restore** for owners.
-Firmware and Integrations were standalone workspaces in v0.1.6. A direct link
-to an unauthorized Settings section returns to Network; it does not grant
-access or leave the browser's Back button in a redirect loop.
+Settings opens at **Site**. **Networks**, **Wireless**, and **Access point
+groups** are separate sections. General and Audit events are under
+**Insights → Logs**. The procedures below use this unreleased branch's
+navigation; v0.1.8 uses the earlier Accounts workspace.
 
 <DocScreenshot
   src="accounts-profile" :width="1600" :height="1000"
   alt="Accounts My account tab with profile, password, and active-session controls"
-  caption="Accounts → My account keeps your own identity, password, and sessions together. The Manage accounts tab is available only to owners."
+  caption="Your identity, password and sessions are now under the avatar menu → My account. Owners manage other users under Settings → Accounts."
 />
+
+This picture shows the earlier layout.
 
 ## Prerequisites and impact
 
@@ -53,7 +38,7 @@ Roles are hierarchical: each higher role includes the lower role's permissions.
 | Role | Intended use | Important permissions |
 |---|---|---|
 | **Read-only** (`viewer` internally) | Read-only monitoring | Read dashboards, devices, clients, topology, radios, policy/site state, General events, and own account/sessions. May request focused polling while viewing a device. |
-| **Operator** | Day-to-day transient operations | Read-only access plus acknowledged RF scans, on-air verification, and controller-host speed-test start/cancel. |
+| **Operator** | Day-to-day transient operations | Read-only access plus shared topology arrangement, pins and rack edits, acknowledged RF scans, on-air verification, and controller-host speed-test start/cancel. |
 | **Administrator** | Device and network management | Operator access plus discovery/inspection, management-mode selection, adoption/un-adoption, ACL refresh, optional LLDP for managed devices, reprobe, desired-state and named-policy-set editing, Preview/Apply, policy and client intent, polling settings, and diagnostics bundles. |
 | **Owner** | Controller custody | Administrator access plus controller-account administration and encrypted backup/restore, including the post-restore write gate. |
 
@@ -66,9 +51,9 @@ Only the Owner edits alert rules/delivery or saves/removes AdGuard credentials;
 the latter connection changes also require recent password confirmation.
 See the [permission matrix](../concepts/permissions.md#additional-development-permissions).
 
-Browser appearance preferences are not account privileges. Topology layout
-and navigation expansion are scoped to the account in that browser; resetting
-a layout does not change another user's drawing, permissions, or router state.
+The topology layout is stored on the controller and shared by all accounts.
+Operator and above can arrange/reset it and edit pins and rack placement.
+Reset changes the site's drawing for everyone, without changing router state.
 
 ## Account rules
 
@@ -96,11 +81,13 @@ Use a unique password for each person. Do not create one shared “admin” acco
 <DocScreenshot
   src="accounts-manage" :width="1600" :height="1000"
   alt="Accounts Manage accounts tab with the account form and role selector"
-  caption="Accounts → Manage accounts starts new users at Read-only. The description below Role changes with the selection so owners can compare privileges before creating an account."
+  caption="Settings → Accounts starts new users at Read-only. The description below Role changes with the selection so owners can compare privileges before creating an account."
 />
 
+This picture shows the earlier layout.
+
 1. Sign in as an owner.
-2. Open **Accounts → Manage accounts**.
+2. Open **Settings → Accounts**.
 3. In **Create account**, enter the username.
 4. Choose **Read-only**, **Operator**, **Administrator**, or **Owner**. New
    accounts default to Read-only. The description below
@@ -117,15 +104,14 @@ The account mutation and its audit event are committed together. If the mutation
 Use a separate private browser window so you do not disturb the owner session:
 
 1. Sign in as the new user.
-2. Expand the sidebar, or open its mobile drawer, and confirm the bottom
-   profile shows the correct username and role.
-3. Open **Accounts → My account** and verify the role.
+2. Open the avatar menu and confirm the username and role.
+3. Open **avatar menu → My account** and verify the role.
 4. Confirm the navigation and controls match the role matrix. A forbidden API operation remains forbidden even if stale UI state displayed a control.
 5. Sign out of the test window.
 
 ## Change an account's role
 
-1. Open **Accounts → Manage accounts** as an owner.
+1. Open **Settings → Accounts** as an owner.
 2. Find the account and select **Role**.
 3. Choose the new role.
 4. Review the privilege change, reauthenticate if requested, and confirm.
@@ -138,7 +124,7 @@ The last enabled owner cannot be demoted. Create and verify another owner first 
 
 Disabling preserves the account and audit identity while preventing authentication.
 
-1. Open **Accounts → Manage accounts**.
+1. Open **Settings → Accounts**.
 2. Select **Disable** or **Enable** beside the account.
 3. Review and confirm after any required reauthentication.
 
@@ -146,7 +132,7 @@ The last enabled owner cannot be disabled. Disabled and deleted accounts deliber
 
 ## Reset another account's password
 
-1. Open **Accounts → Manage accounts**.
+1. Open **Settings → Accounts**.
 2. Select **Reset password** for the account.
 3. Enter and repeat the new password.
 4. Reauthenticate as the owner if requested.
@@ -157,7 +143,7 @@ Password changes revoke that account's sessions so an old session cannot outlive
 
 ## Change your own password
 
-1. Open **Accounts → My account**.
+1. Open **avatar menu → My account**.
 2. Enter the current password.
 3. Enter and repeat the new password.
 4. Select **Change password**.
@@ -176,14 +162,14 @@ Current limits:
 
 ### Your own sessions
 
-1. Open **Accounts → My account**.
+1. Open **avatar menu → My account**.
 2. Review peer address, creation, last use, expiry, and the current-session marker.
 3. Select **Revoke** for an unfamiliar or no-longer-needed session.
 4. Confirm. Revoking the current session signs this browser out.
 
 ### Another user's sessions
 
-1. Open **Accounts → Manage accounts** as an owner.
+1. Open **Settings → Accounts** as an owner.
 2. Select **Sessions** for the account.
 3. Revoke one session or all sessions.
 4. Reauthenticate and confirm when requested.
@@ -194,12 +180,30 @@ Session revocation cancels requests associated with that session, including its 
 
 Deletion is soft: it disables the row, removes its password verifier, retains its username for audit identity, and prevents reuse.
 
-1. Open **Accounts → Manage accounts**.
+1. Open **Settings → Accounts**.
 2. Select **Delete**.
 3. Review the username carefully.
 4. Reauthenticate and confirm.
 
 The last enabled owner cannot be deleted.
+
+## API tokens
+
+::: info Unreleased after v0.1.8
+API tokens and their Settings controls below are new after v0.1.8.
+:::
+
+Use an API token for a script or integration instead of sharing an account password.
+
+1. Open **Settings → API tokens** as an owner.
+2. Select **Create a token**, enter a name, and keep the role at **Read only** unless the script must change something.
+3. Choose how long it lasts (90 days by default, at most 365) and select **Create token**.
+4. Confirm your password if prompted.
+5. Copy the token. It is shown once; the controller keeps only a digest. Select **I have stored the token** when it is saved.
+
+Send it as `Authorization: Bearer <token>`, over HTTPS or from the controller host itself; the controller refuses tokens sent over plain HTTP from another machine, and refuses to create one over it. A live token that arrives over plain HTTP is recorded as an `auth.api_token_insecure_transport` audit event; revoke it, since its secret crossed the network in the clear. A token never acts above its owner's current role and cannot reach any route that asks for a password confirmation. To withdraw one, open it from the list and select **Revoke**; anything using it is refused from its next request, and an apply it started stops before its next router. Changing, disabling or deleting the owning account, or changing its password, revokes all of that account's tokens. See [Permissions](../concepts/permissions.md#api-tokens) for the full boundary.
+
+To let an AI assistant read a summary of the network, create the token with **For** set to **Assistant** after turning on assistant access. Read [Assistant access](../guide/assistant-access.md) first: it lists what an assistant can see, all of which goes to the assistant's provider.
 
 ## Authentication protections
 

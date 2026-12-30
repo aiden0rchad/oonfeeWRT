@@ -8,10 +8,10 @@ adoption never equals applying network configuration.
 
 ## The device lifecycle
 
-::: info Device views retained in v0.1.8
-v0.1.6 introduced illustrated **Cards** and **List** views, device search,
-and status filtering. Adoption, management-mode fences, and configuration approval
-remain unchanged.
+::: info Device views
+On the unreleased branch after v0.1.8, the illustrated **Cards** and **List**
+views, and the fleet summary above the list, were replaced by one table. Adoption, management-mode fences, and
+configuration approval are unchanged.
 :::
 
 1. **Discover or add** an address.
@@ -26,18 +26,21 @@ remain unchanged.
 
 ## Find your way around the inventory
 
-In v0.1.8, start with the fleet summary, then use **Search devices**
-to match a name, address, firmware, or adopted function. Combine it with the
-status selector to narrow the loaded infrastructure inventory. The summary
-describes the fleet; **Showing … of … devices** describes the current filters.
-An unavailable inventory is not reported as an empty fleet.
+Use **Search devices** to match a name, address, firmware, adopted function or
+management mode. Combine it with the **Status** filter to narrow the list. The
+table's count describes the rows that match the current filters. An unavailable
+inventory is not reported as an empty fleet: the table says it could not load
+and offers Retry, and a failed refresh keeps the last rows with the time they
+were loaded.
 
-**Cards** emphasizes identity, status, management mode, and functions. **List**
-provides the denser column view for comparisons. The selected view is remembered
-in this browser when storage is available. It does not change the device or
-your controller permissions. Both views open the same device details.
+On a screen narrower than 720 px the table becomes a list of rows with the same
+facts: name and state on the first line, role and clients on the second (for a device that is not online, how old its last poll is instead of clients). The list has no column headers, so sorting
+and the **Columns** menu belong to the table on wider screens: sort by any
+column header, and drag or hide columns from **Columns**; the choice is
+remembered in this browser when storage is available. It does not change the
+device or your controller permissions.
 
-Illustrations represent known adopted functions, not detected manufacturers or
+The glyphs represent known adopted functions, not detected manufacturers or
 exact physical models. A combined Gateway/Switch is still one device. Use the
 identity and stored board/capability information in its details when exact
 hardware matters.
@@ -185,7 +188,29 @@ first-device runbook.
 
 ## Read the Devices list
 
-The list is the fleet-level view. Use status and last-seen time together:
+The list is the fleet-level view: one row per device, with the last poll's
+vitals in the row so a fleet can be compared without opening each device.
+
+| Column | What it shows |
+|--------|---------------|
+| **Name** | State dot, glyph (gateway, switch, access point or unknown), name, and a flag when the device is Monitor only or its management mode is invalid. When the device is not online the state (offline, pending or unknown) is written after the name in its colour; an online device carries the word for screen readers only. There is no separate Status column; use the **Status** filter to narrow by state. |
+| **Role** | The device's functions, for example "Gateway · Access point · Switch". |
+| **Clients** | Stations associated with the access point at the last poll. |
+| **Load** | One-minute load average, two decimals. It is not a percentage: the core count is not known. |
+| **Memory** | Share of memory in use, shown in the warning colour at 90% and above. |
+| **Uptime** | Time since boot, two largest units. |
+| **Trend, 24 h** | A small line without an axis: for a gateway, download rate on its WAN interface; for an access point, associated clients. A switch has no trend. |
+| **Firmware**, **Address**, **Last seen** | Hidden by default; add them from **Columns**. |
+
+Every value in the vitals columns is from the device's last successful poll,
+not from a live feed. A value that could not be measured shows "—" with the
+reason on hover or focus; it is never shown as zero. A device that has never
+been polled since the controller started shows "—" in all four vitals columns.
+When a device is not online, the Uptime cell shows how old the poll is
+("polled 3 h ago") and the other values are dimmed, because they describe the
+device as it was then.
+
+Use status and last-seen time together:
 
 - **Online** means management evidence is fresh enough for the current
   collection cadence.
@@ -196,7 +221,7 @@ The list is the fleet-level view. Use status and last-seen time together:
 - **Monitor only** names an intentional write boundary, not an offline or
   degraded state.
 
-Open a row for the detail workspace.
+Open a row, by click or with Enter or Space, for the detail workspace.
 
 <DocScreenshot
   src="devices-inventory" :width="1600" :height="1000"
@@ -223,6 +248,80 @@ The detail view can include:
 - controller requests, bytes, polls, and router CPU attributed to management;
 - controller-installed package accounting;
 - ownership state and reviewed change or un-adoption actions.
+
+### Read a switch's ports
+
+::: info Unreleased after v0.1.8
+The device Ports tab described below is new after v0.1.8.
+:::
+
+A device with a switch function has a **Ports** tab; one without has none.
+It draws each port as a box, in name order (WAN first), with the caption
+"Schematic: order by name, not physical position". A filled box has a link,
+an empty one has none, a struck one is switched off, and a dashed one is
+**unknown**: the router refused or failed the read, the last reading is more
+than 20 minutes old (two missed five-minute reads plus the longest backed-off
+poll), or the switch did not say. Select an unknown port, or
+its "Unknown" value in the table, to see why. The controller never guesses a
+state for it.
+
+The table below lists each port's state and, on DSA switches, what the
+bridge has seen connected to it and its recent traffic; a swconfig switch
+reports link state only, and the page says so. **Open ports page** shows the
+same at full width at `/devices/<id>/ports`.
+
+If the drawing's order differs from the case, an Administrator or Owner can
+choose **Change port order**, move ports earlier or later, and save. The order
+is kept on this controller and recorded in the audit log; nothing is sent to
+the router. **Reset to name order** undoes it. If someone else changed the
+order meanwhile, nothing is saved and the order now saved is shown first.
+
+The reads are already allowed by the shipped access lists; a router on an
+older list shows the ports as unknown with the reason, and the fix is the
+acknowledged ACL refresh below.
+
+### Read a device's WireGuard peers
+
+::: info Unreleased after v0.1.8
+Automatic WireGuard peer collection and per-peer stale thresholds below are
+new after v0.1.8. The separate helper-backed check already existed.
+:::
+
+The **WireGuard** tab of a device shows its peers as the polls last read them,
+about every 5 minutes, through stock rpcd: `/usr/bin/wg show interfaces`,
+`/usr/bin/wg show all latest-handshakes`, `/usr/bin/wg show all transfer`,
+`/usr/bin/wg show all endpoints`, `/usr/bin/wg show all allowed-ips` and
+`/usr/bin/wg show all public-key`, exactly those six command lines and nothing
+that can print a private or preshared key (`public-key` prints each
+interface's own public key only). The last three feed the WireGuard tunnels
+on the topology (Clients and topology guide); a router on the access list from
+before they were added still shows its peers here, and the acknowledged ACL
+refresh adds the missing reads. Opening the tab reads no router. Each peer is listed by public
+key on its interface with its latest handshake, its received and sent bytes
+and a 24-hour traffic trend; select a peer for its full key, its traffic rate
+over 6 hours to 30 days, and its stale threshold.
+
+- **No WireGuard interfaces on this router**: the router answered and lists none.
+- **No peers configured**: WireGuard interfaces exist, none has a peer.
+- **WireGuard read unavailable**: the read failed, with the reason: `wg` is
+  not at `/usr/bin/wg` (OpenWrt's `wireguard-tools` package), the access list
+  does not allow the read, an interface came or went during the read, the
+  router did not answer, or it answered but a reading the poll needs was
+  refused or unreadable. This says nothing about whether WireGuard or peers exist.
+
+A handshake age is not proof of connectivity: a peer with no traffic does not
+handshake, so an old handshake can be an idle tunnel. No peer is called down.
+A peer is judged only against a **stale threshold** the Owner sets on that peer
+(off by default, saved on the controller and recorded in the audit log;
+nothing is sent to the router). A peer with a threshold and no handshake yet
+counts as past it. Judgements feed an alert only through a
+[WireGuard handshake rule](./alerts.md), which is off until one is created.
+
+Rates come from the byte counters of two reads in a row of the same router
+boot: there is no rate on a peer's first read, after a counter reset, after a
+restart, or across missed reads. A router on an access list older than this
+release shows the read as unavailable; the fix is the acknowledged ACL refresh
+below, whose preview names the three commands.
 
 ### Read the effective WAN series
 
@@ -367,3 +466,36 @@ from the controller.
 - [Safety and ownership model](../concepts/safety.md)
 - [Requirements and compatibility](../reference/requirements.md)
 - [Clients and topology](./clients-topology.md)
+
+## CPU use and temperature
+
+::: info Unreleased after v0.1.8
+CPU busy-time readings from `/proc/stat` and thermal-zone temperature readings
+are new after v0.1.8.
+:::
+
+Open a device's overview for its current CPU and temperature readings. CPU use
+is busy time between two comparable `/proc/stat` reads, with per-core values
+where available. The first poll, restart or gap can show a settling state.
+Temperature is the hottest valid kernel thermal zone in degrees Celsius.
+The adoption ACL must allow the thermal reads; older devices need an
+acknowledged access refresh. Missing or refused readings stay unknown.
+These observations do not change CPU settings, fans or thermal limits.
+
+## Wi-Fi quality and clients per band
+
+::: info Unreleased after v0.1.8
+The per-access-point Wi-Fi quality score and per-band client counts below
+are new after v0.1.8.
+:::
+
+On an access point's overview, **Clients by band** groups the latest radio
+client counts by band; an unknown band remains unknown. **Wi-Fi quality**
+also appears in the Dashboard access-point table, out of 100. It uses stored
+five-minute buckets: 50% client experience, 25% utilization headroom and 25%
+retry headroom. An access point takes its lowest measured radio score;
+missing required inputs leave it unknown, without redistributing weights.
+The inputs are recorded while a screen focuses the access point; the view
+shows the observation time and client coverage. This is a Wi-Fi measurement,
+not an overall device-health score or proof of Internet service. Viewing the
+score does not apply configuration or repair the network.

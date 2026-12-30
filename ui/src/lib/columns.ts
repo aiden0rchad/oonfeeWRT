@@ -8,12 +8,18 @@
  * merely reviewed — see columns.check.ts.
  */
 
-/** A grid's column preferences: what is hidden, and in what order. */
+/** A grid's column preferences: what is hidden, in what order, and how wide. */
 export interface ColumnPrefs {
   hidden: string[]
   /** Column keys in display order. Keys not listed keep their built-in order
    *  and follow the listed ones — see orderColumns. */
   order: string[]
+  /** Columns that are hidden by default and that the operator turned on.
+   *  Absent in preferences stored before such columns existed. */
+  shown?: string[]
+  /** Widths in px set by dragging a header edge, by column key. Absent in
+   *  preferences stored before columns could be resized. */
+  widths?: Record<string, number>
 }
 
 /** The shape orderColumns needs. Structural, so components/ui.tsx's Column<T>
@@ -92,7 +98,13 @@ export function parsePrefs(raw: string | null): ColumnPrefs {
     if (Array.isArray(parsed)) return { hidden: strings(parsed), order: [] }
     if (parsed && typeof parsed === 'object') {
       const o = parsed as Record<string, unknown>
-      return { hidden: strings(o.hidden), order: strings(o.order) }
+      // Fields this build does not know are dropped, not fatal. The two newer
+      // fields are added only when stored, so older preferences keep their shape.
+      const prefs: ColumnPrefs = { hidden: strings(o.hidden), order: strings(o.order) }
+      if (Array.isArray(o.shown)) prefs.shown = strings(o.shown)
+      const widths = widthsOf(o.widths)
+      if (widths) prefs.widths = widths
+      return prefs
     }
     return empty
   } catch {
@@ -102,4 +114,38 @@ export function parsePrefs(raw: string | null): ColumnPrefs {
 
 function strings(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+}
+
+/** Stored widths: finite positive numbers by key; anything else is dropped. */
+function widthsOf(v: unknown): Record<string, number> | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const out: Record<string, number> = {}
+  for (const [key, value] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) out[key] = Math.round(value)
+  }
+  return out
+}
+
+/**
+ * Whether a column is drawn, given the preferences.
+ *
+ * A required column always is. A column hidden by default is drawn only once
+ * the operator turned it on (`shown`); any other column is drawn unless hidden.
+ */
+export function columnVisible(
+  column: { key: string; required?: boolean; defaultHidden?: boolean },
+  prefs: ColumnPrefs,
+): boolean {
+  if (column.required) return true
+  if (prefs.hidden.includes(column.key)) return false
+  return !column.defaultHidden || (prefs.shown ?? []).includes(column.key)
+}
+
+/** Preferences after the operator shows or hides one column. */
+export function toggleColumn(prefs: ColumnPrefs, key: string, visible: boolean): ColumnPrefs {
+  const hidden = prefs.hidden.filter((k) => k !== key)
+  const shown = (prefs.shown ?? []).filter((k) => k !== key)
+  if (visible) shown.push(key)
+  else hidden.push(key)
+  return { ...prefs, hidden, shown }
 }

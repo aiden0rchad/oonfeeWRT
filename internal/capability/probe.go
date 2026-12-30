@@ -32,6 +32,8 @@ func Probe(ctx context.Context, c *ubus.Client) (*Registry, error) {
 	probeAccounting(ctx, c, r)
 	probeMesh(ctx, c, r)
 	probeUplink(ctx, c, r)
+	probeSteering(ctx, c, r)
+	probeThermal(ctx, c, r)
 
 	return r, nil
 }
@@ -65,6 +67,85 @@ func probeRadioScanAccess(ctx context.Context, c *ubus.Client, r *Registry) {
 		return
 	}
 	r.Set(FeatRadioScan, Present)
+}
+
+// probeSteering records only whether this session is granted the two usteer
+// reads; it asks nothing of usteer. Inspection runs before the operator picks
+// a device function, often with the administrator credential, so a usteer
+// call here would reach devices that end up monitor-only. Whether usteer is
+// running is the poll's finding, read only for managed wireless devices.
+//
+// A confirmed denial is NotObservable (refresh controller access). A check
+// that failed is Unknown: nothing is known about the grant either way.
+func probeSteering(ctx context.Context, c *ubus.Client, r *Registry) {
+	for _, method := range []string{"local_info", "remote_info"} {
+		var answer struct {
+			Access *bool `json:"access"`
+		}
+		err := c.Call(ctx, "session", "access", map[string]any{
+			"scope": "ubus", "object": "usteer", "function": method,
+		}, &answer)
+		if err == nil && answer.Access == nil {
+			err = errors.New("the reply has no access boolean")
+		}
+		if err != nil {
+			r.Set(FeatSteeringRead, Unknown)
+			r.Note("usteer access undetermined: session.access could not be read (%v). "+
+				"Nothing was asked of usteer; the next probe checks again", err)
+			return
+		}
+		if !*answer.Access {
+			r.Set(FeatSteeringRead, NotObservable)
+			r.Note("usteer status is not readable with the current controller access: it does "+
+				"not grant usteer.%s. Refreshing controller access adds the read; "+
+				"this is not evidence that usteer is absent", method)
+			return
+		}
+	}
+	r.Set(FeatSteeringRead, Present)
+}
+
+// probeThermal records whether this session may list the thermal zones and
+// read one zone's temperature and name, asking rpcd's session.access on the
+// file scope; it reads no sysfs file. These are exactly the paths the poll
+// asks for: the zones' real directory under /sys/devices/virtual/thermal, so
+// no symlink is involved on any rpcd release and a revoked half of the grant
+// fails here. rpcd matches the concrete path against the ACL's globs with
+// fnmatch (session.c), so zone 0 stands for the granted pattern
+// (phase-32/refs/SOURCES.md).
+func probeThermal(ctx context.Context, c *ubus.Client, r *Registry) {
+	for _, check := range [][2]string{
+		{"/sys/devices/virtual/thermal", "list"},
+		// One zone of each granted pattern: one digit and two digits.
+		{"/sys/devices/virtual/thermal/thermal_zone0/temp", "read"},
+		{"/sys/devices/virtual/thermal/thermal_zone0/type", "read"},
+		{"/sys/devices/virtual/thermal/thermal_zone10/temp", "read"},
+		{"/sys/devices/virtual/thermal/thermal_zone10/type", "read"},
+	} {
+		var answer struct {
+			Access *bool `json:"access"`
+		}
+		err := c.Call(ctx, "session", "access", map[string]any{
+			"scope": "file", "object": check[0], "function": check[1],
+		}, &answer)
+		if err == nil && answer.Access == nil {
+			err = errors.New("the reply has no access boolean")
+		}
+		if err != nil {
+			r.Set(FeatThermalRead, Unknown)
+			r.Note("thermal-zone access undetermined: session.access could not be read (%v). "+
+				"The poll still tries the read; the next probe checks again", err)
+			return
+		}
+		if !*answer.Access {
+			r.Set(FeatThermalRead, NotObservable)
+			r.Note("temperature is not readable with the current controller access: it does not "+
+				"grant %s on %s. Refreshing controller access adds the read; this is not "+
+				"evidence that the router has no sensor", check[1], check[0])
+			return
+		}
+	}
+	r.Set(FeatThermalRead, Present)
 }
 
 func probeBoard(ctx context.Context, c *ubus.Client, r *Registry) error {
@@ -240,6 +321,24 @@ func commandCapability(ctx context.Context, c *ubus.Client, command string,
 
 func anyOutput(string) bool { return true }
 
+// swconfigListState is `swconfig list` as a capability. The pinned CLI prints
+// nothing and exits 0 both when there is no switch and when its netlink setup
+// fails (swlib.c:813-816, swlib_priv_init), so an answer that names no switch
+// cannot rule one out: only a missing binary (rpcd's not-found, or exit 127,
+// the shell's "command not found") is Absent.
+func swconfigListState(ctx context.Context, c *ubus.Client) State {
+	var out commandResult
+	err := c.Call(ctx, "file", "exec", map[string]any{"command": "/sbin/swconfig", "params": []string{"list"}}, &out)
+	switch {
+	case err == nil && out.Code == 0 && strings.Contains(out.Stdout, "Found:"):
+		return Present
+	case err == nil && out.Code == 127, err != nil && isNotFound(err):
+		return Absent
+	default:
+		return NotObservable
+	}
+}
+
 func switchPortState(dsa, legacy State) State {
 	if dsa == Present || legacy == Present {
 		return Present
@@ -304,8 +403,7 @@ func probeSwitchAndFirewall(ctx context.Context, c *ubus.Client, r *Registry) {
 	}
 	r.Set(FeatDSA, dsa)
 
-	legacy := commandCapability(ctx, c, "/sbin/swconfig", []string{"list"},
-		func(stdout string) bool { return strings.Contains(stdout, "Found:") })
+	legacy := swconfigListState(ctx, c)
 	r.Set(FeatSwitchPorts, switchPortState(dsa, legacy))
 	if legacy == Present {
 		r.Note("legacy swconfig switch detected; read-only port state and counters " +

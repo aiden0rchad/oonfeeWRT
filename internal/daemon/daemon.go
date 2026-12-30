@@ -36,9 +36,19 @@ import (
 // takes it as an argument so it does not force a driver on its dependents.
 const driverName = "sqlite"
 
+// clientPresenceCache is one device's presence proofs. sources holds each
+// source's current set, seenBy each source's newest proof per MAC (retained
+// like the inventory, so a departed client keeps its last-seen time and the
+// source that gave it), answered when each source last answered, failed
+// when a read of each source last failed (never before its last answer, so a
+// clock stepped back cannot make a failure look older than that answer), and
+// recovered when each source first answered after its latest failure.
 type clientPresenceCache struct {
-	sources  map[string]collector.ClientPresence
-	lastSeen collector.ClientPresence
+	sources   map[string]collector.ClientPresence
+	seenBy    map[string]collector.ClientPresence
+	answered  map[string]int64
+	failed    map[string]int64
+	recovered map[string]int64
 }
 
 // Daemon is a running controller.
@@ -56,6 +66,9 @@ type Daemon struct {
 	restoreRestart         chan RestartRequest
 	restoreRestartOnce     sync.Once
 	restoreRestartAccepted atomic.Bool
+	updateHandoff          chan struct{}
+	updateHandoffOnce      sync.Once
+	updateTrial            atomic.Bool
 	suppressionMu          sync.RWMutex
 	suppression            restoreswap.Suppression
 	lifetimeCtx            context.Context
@@ -98,20 +111,32 @@ type Daemon struct {
 	// operation may cross the other's boundary.
 	telemetryLifecycle sync.Mutex
 
+	// trackMu serialises Track, so that its read of a device's pause and the
+	// poller registration that follows are one step. See Track.
+	trackMu sync.Mutex
+
+	// livePause orders a pause's commit against the live WireGuard helper
+	// check (ReadWireGuard): the check holds its device's read lock from its
+	// last pause check through its router call, and a pause takes the write
+	// lock around its commit. So a check either finishes before the pause
+	// commits or sees it, and never starts a router call after it.
+	livePause livePauseGate
+
 	// api is built in routes(), which Open calls; it is kept so the maintenance
 	// tick can sweep expired sessions.
 	api *api.Server
 
 	mu        sync.Mutex
 	collector *collector.Collector
-	// lastClients is the newest associated-station count per device. A nil
-	// value means the device was asked and could not answer, which is not the
-	// same as having no entry.
-	lastClients map[int64]*int
+	// lastVitals is the uptime, load, memory and client count of each device's
+	// newest SUCCESSFUL poll, with that poll's time. A failed poll does not
+	// replace the entry; it withdraws the client total and per-radio split
+	// (withdrawRadioEvidence), which are claims about now. No entry means no
+	// successful poll since this process started.
+	lastVitals map[int64]api.DeviceVitals
 	// lastStations is which clients the last poll saw associated, per device,
-	// keyed by lower-case MAC. A nil entry is "asked and could not find out",
-	// distinct from having no entry at all.
-	lastStations map[int64]collector.LiveStationSet
+	// keyed by lower-case MAC, and whether that poll's AP reads were complete.
+	lastStations map[int64]liveStationRecord
 	// lastPresence keeps authoritative client reachability timestamps. Host
 	// hints and DHCP leases are deliberately absent: they are inventory and can
 	// remain after a client leaves.
@@ -132,6 +157,17 @@ type Daemon struct {
 	// because it describes right now: a stale interface list read back from
 	// disk would answer "is this up" with something that was once true.
 	meshes meshStore
+	// roaming retains the read-back and hostapd counters behind the 802.11r/k/v
+	// status, in RAM for the same reason.
+	roaming roamingStore
+	// steering retains each device's last usteer reading, in RAM for the
+	// same reason.
+	steering steeringStore
+	// ports retains each switch's last port reads (Phase 28a), in RAM for the
+	// same reason.
+	ports portsStore
+	// wireGuard retains each device's last WireGuard read (Phase 33), in RAM.
+	wireGuard wireGuardStore
 
 	maint         *telemetry.Maintainer
 	maintDone     chan struct{}
@@ -225,8 +261,10 @@ func open(ctx context.Context, cfg Config, log *slog.Logger,
 	d := &Daemon{Config: cfg, Log: log, controllerLog: controllerLog, processLock: instanceLock, ln: ln, resolver: net.DefaultResolver,
 		startedAt: time.Now(),
 		Samples:   telemetry.New(telemetry.Options{}), lifetimeCtx: ctx,
-		restoreOwnerInstanceID: instanceID, restoreRestart: make(chan RestartRequest, 1)}
+		restoreOwnerInstanceID: instanceID, restoreRestart: make(chan RestartRequest, 1),
+		updateHandoff: make(chan struct{}, 1)}
 	pendingRestore, err := restoreswap.HasPending(cfg.DataDir)
+	d.updateTrial.Store(cfg.UpdateTrialID != "")
 	if err != nil {
 		ln.Close()
 		return nil, fmt.Errorf("daemon: inspect pending controller restore: %w", err)
@@ -255,11 +293,31 @@ func open(ctx context.Context, cfg Config, log *slog.Logger,
 		ln.Close()
 		return nil, err
 	}
+	// Migration is one-way, so copy an older database and its keyring aside
+	// first. A copy that cannot be made stops the start before anything changes.
+	preUpgrade, err := store.PreUpgradeCopy(ctx, driverName, cfg.DBPath(), secrets.DefaultPath(cfg.DataDir))
+	if err != nil {
+		d.Keys.Close()
+		ln.Close()
+		return nil, err
+	}
+	if preUpgrade != nil {
+		log.Info("copied the database and keyring aside before upgrading; to go back, restore them from this folder",
+			"path", preUpgrade.Dir, "from_schema", preUpgrade.From, "to_schema", preUpgrade.To)
+	}
 	db, err := store.Open(ctx, driverName, cfg.DBPath(), d.Keys)
 	if err != nil {
 		d.Keys.Close()
 		ln.Close()
 		return nil, err
+	}
+	if preUpgrade != nil {
+		_ = db.LogEvent(ctx, store.Event{
+			Category: "audit", Severity: "info", Event: "controller.pre_upgrade_copy",
+			Detail: map[string]any{
+				"path": preUpgrade.Dir, "from_schema": preUpgrade.From, "to_schema": preUpgrade.To,
+			},
+		})
 	}
 	// Recovery is daemon lifecycle policy, not a side effect of opening the
 	// database. Read-only diagnostic tools also open this store; letting one of
@@ -320,11 +378,30 @@ func open(ctx context.Context, cfg Config, log *slog.Logger,
 		log.Info("condensed repeated IPv6 RA warnings at startup", "events", compactedEvents)
 	}
 	d.Store = db
+	// Every start draws its poll identities above every earlier start's, so a
+	// rollup window written before a restart or a clock step is merged with,
+	// not mistaken for, this run's (store.WriteRollups).
+	generation, err := db.NextPollGeneration(ctx)
+	if err == nil {
+		err = d.Samples.SetPollGeneration(generation)
+	}
+	if err != nil {
+		db.Close()
+		d.Keys.Close()
+		ln.Close()
+		return nil, fmt.Errorf("daemon: start poll generation: %w", err)
+	}
 	if err := d.recordAppliedRestore(ctx); err != nil {
 		db.Close()
 		d.Keys.Close()
 		ln.Close()
 		return nil, err
+	}
+	if err := d.recordUpdateOutcome(ctx, cfg.UpdateTrialID); err != nil {
+		db.Close()
+		d.Keys.Close()
+		ln.Close()
+		return nil, fmt.Errorf("daemon: record controller update outcome: %w", err)
 	}
 
 	handler, err := d.routes()
@@ -413,6 +490,14 @@ func (d *Daemon) Serve(ctx context.Context) error {
 			return err
 		}
 		return &RestoreRestartError{Request: request}
+	case <-d.updateHandoff:
+		d.Log.Info("controller update handoff requested; shutting down")
+		err := d.shutdown()
+		<-errc
+		if err != nil {
+			return err
+		}
+		return ErrUpdateHandoff
 	}
 }
 

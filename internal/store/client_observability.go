@@ -24,6 +24,11 @@ type ObservabilityRollup struct {
 	Min      float64
 	Max      float64
 	Cnt      int
+	// PollFirst and PollLast span the polls that wrote the row (see
+	// RollupRow); both 0 when it has no identity: written before schema 29,
+	// by readings from no poll, or read from the hourly table.
+	PollFirst int64
+	PollLast  int64
 }
 
 // ObservabilityRollupQuery selects durable rollups without exposing a general
@@ -35,6 +40,9 @@ type ObservabilityRollupQuery struct {
 	Key       *string
 	From      int64 // Unix milliseconds, inclusive.
 	To        int64 // Unix milliseconds, exclusive.
+	// Hourly forces the hourly table: for a range that begins before
+	// five-minute retention ends, where that table can no longer answer whole.
+	Hourly bool
 }
 
 // ClientIncidentWindow says one device was on a client's observed topology
@@ -72,7 +80,7 @@ func (db *DB) QueryObservabilityRollups(ctx context.Context, q ObservabilityRoll
 
 	table := "rollup_5m"
 	resolution, bucketMS = "5m", observabilityFiveMinuteMS
-	if q.To-q.From > 7*24*60*60*1000 {
+	if q.Hourly || q.To-q.From > 7*24*60*60*1000 {
 		table, resolution, bucketMS = "rollup_1h", "1h", observabilityHourlyMS
 	}
 	// The response timeline begins at the first complete stored bucket start in
@@ -87,7 +95,12 @@ func (db *DB) QueryObservabilityRollups(ctx context.Context, q ObservabilityRoll
 	fromBucket := fromBucketMS / 1000
 	toBucket := (q.To / bucketMS * bucketMS) / 1000
 
-	query := `SELECT s.device_id, s.kind, s.key, r.ts, r.avg, r.min, r.max, r.cnt
+	// Hourly rows fold several flushes together and carry no poll span.
+	polls := `COALESCE(r.poll_first, 0), COALESCE(r.poll_last, 0)`
+	if table == "rollup_1h" {
+		polls = `0, 0`
+	}
+	query := `SELECT s.device_id, s.kind, s.key, r.ts, r.avg, r.min, r.max, r.cnt, ` + polls + `
  FROM ` + table + ` r JOIN series s ON s.id=r.series_id
  WHERE r.ts >= ? AND r.ts < ? AND s.kind IN (` + placeholders(len(q.Kinds)) + `)`
 	args := make([]any, 0, 2+len(q.Kinds)+len(q.DeviceIDs)+1)
@@ -117,13 +130,45 @@ func (db *DB) QueryObservabilityRollups(ctx context.Context, q ObservabilityRoll
 		var row ObservabilityRollup
 		var tsSeconds int64
 		if err := dbRows.Scan(&row.DeviceID, &row.Kind, &row.Key, &tsSeconds,
-			&row.Avg, &row.Min, &row.Max, &row.Cnt); err != nil {
+			&row.Avg, &row.Min, &row.Max, &row.Cnt, &row.PollFirst, &row.PollLast); err != nil {
 			return nil, "", 0, err
 		}
 		row.TS = tsSeconds * 1000
 		rows = append(rows, row)
 	}
 	return rows, resolution, bucketMS, dbRows.Err()
+}
+
+// SeriesMaxima is, per key, the highest value one device's series of kind
+// held in any five-minute bucket wholly in [from, to) (Unix ms), computed in
+// SQLite. Five-minute buckets are kept 14 days by default, so a range of up
+// to a week sees every reading the hourly fold may not have reached yet.
+func (db *DB) SeriesMaxima(ctx context.Context, deviceID int64, kind string, from, to int64) (map[string]float64, error) {
+	if deviceID <= 0 || kind == "" || from <= 0 || to <= from {
+		return nil, errors.New("store: series maxima need a device, a kind and 0 < from < to")
+	}
+	fromBucket, ok := ceilMultiple(from, observabilityFiveMinuteMS)
+	if !ok {
+		return map[string]float64{}, nil
+	}
+	toBucket := to / observabilityFiveMinuteMS * observabilityFiveMinuteMS
+	rows, err := db.sql.QueryContext(ctx, `SELECT s.key, MAX(r.max) FROM rollup_5m r JOIN series s ON s.id=r.series_id
+ WHERE s.device_id=? AND s.kind=? AND r.ts >= ? AND r.ts < ? AND r.cnt > 0 GROUP BY s.key`,
+		deviceID, kind, fromBucket/1000, toBucket/1000)
+	if err != nil {
+		return nil, fmt.Errorf("store: query series maxima: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]float64{}
+	for rows.Next() {
+		var key string
+		var v float64
+		if err := rows.Scan(&key, &v); err != nil {
+			return nil, err
+		}
+		out[key] = v
+	}
+	return out, rows.Err()
 }
 
 // ClientEventsBetween returns exact durable rows sourced for one client plus

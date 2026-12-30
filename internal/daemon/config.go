@@ -3,9 +3,13 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+
+	"github.com/aiden0rchad/oonfeewrt/internal/updates"
 )
 
 // Environment variables, per IMPLEMENTATION §11's runtime contract.
@@ -13,6 +17,15 @@ const (
 	EnvDataDir        = "OONFEE_DATA_DIR"
 	EnvListen         = "OONFEE_LISTEN"
 	EnvPassphraseFile = "OONFEE_PASSPHRASE_FILE"
+	// EnvTrustedProxies lists the reverse proxies, as addresses or CIDR
+	// prefixes separated by commas, whose "X-Forwarded-Proto: https" counts
+	// as TLS for API tokens, backups and restores. Loopback is always one.
+	EnvTrustedProxies = "OONFEE_TRUSTED_PROXIES"
+	// EnvUpdateSource replaces the official release location for testing
+	// against a local fake release server. Plain http is accepted only for a
+	// loopback address. It changes where release bytes come from, never what
+	// is trusted: an update still needs a manifest signed by the pinned key.
+	EnvUpdateSource = "OONFEE_UPDATE_SOURCE"
 
 	// EnvPassphraseRejected is not a setting. It is a name an operator might
 	// reasonably guess, and finding it set is a strong signal that a secret is
@@ -39,6 +52,15 @@ type Config struct {
 	// InstallKind is build metadata supplied by the executable, never an
 	// environment setting.
 	InstallKind string
+	// ReleaseSigningKey is the base64 Ed25519 public key pinned at build time
+	// (D34). Like Version it is build metadata, never an environment setting.
+	// Empty means no key is pinned, and the controller never updates itself.
+	ReleaseSigningKey string
+	// UpdateTrialID is set when this process is a new version started by an
+	// update and still being health-checked by the old one.
+	UpdateTrialID string
+	// UpdateSource is where release metadata and files are fetched from.
+	UpdateSource updates.Source
 
 	// DataDir holds the database and the keyring. One volume, per §11.
 	DataDir string
@@ -77,6 +99,10 @@ type Config struct {
 	// warned about at startup, because a short drain is legitimate in tests
 	// that exercise shutdown itself.
 	ApplyDrain time.Duration
+
+	// TrustedProxies are the socket peers, besides loopback, allowed to say
+	// that the client used HTTPS. See EnvTrustedProxies.
+	TrustedProxies []netip.Prefix
 }
 
 // DefaultConfig returns the configuration before any environment is applied.
@@ -118,6 +144,20 @@ func (c *Config) load(lookup func(string) (string, bool)) error {
 	if v, ok := lookup(EnvPassphraseFile); ok && v != "" {
 		c.PassphraseFile = v
 	}
+	if v, ok := lookup(EnvTrustedProxies); ok && v != "" {
+		proxies, err := ParseTrustedProxies(v)
+		if err != nil {
+			return fmt.Errorf("%s: %w", EnvTrustedProxies, err)
+		}
+		c.TrustedProxies = proxies
+	}
+	if v, ok := lookup(EnvUpdateSource); ok && v != "" {
+		source, err := updates.ParseSourceOverride(v)
+		if err != nil {
+			return fmt.Errorf("%s: %w", EnvUpdateSource, err)
+		}
+		c.UpdateSource = source
+	}
 	return c.Validate()
 }
 
@@ -143,3 +183,43 @@ func (c *Config) Validate() error {
 
 // DBPath is where the SQLite database lives.
 func (c Config) DBPath() string { return filepath.Join(c.DataDir, DBFileName) }
+
+// Trusted-proxy prefixes may be no broader than these. Every address in one
+// can claim HTTPS for a plain-HTTP request, so a wide or mistyped prefix
+// would carry API tokens, backups and restore passphrases in the clear.
+const (
+	minTrustedProxyBitsV4 = 16
+	minTrustedProxyBitsV6 = 64
+)
+
+// ParseTrustedProxies reads a comma-separated list of IP addresses and CIDR
+// prefixes. A bare address is one host. An IPv4-mapped prefix is read as the
+// IPv4 prefix it maps, which is how client addresses are compared.
+func ParseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(item)
+		if err != nil {
+			addr, addrErr := netip.ParseAddr(item)
+			if addrErr != nil {
+				return nil, fmt.Errorf("%q is not an IP address or CIDR prefix", item)
+			}
+			prefix = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		if addr := prefix.Addr(); addr.Is4In6() && prefix.Bits() >= 96 {
+			prefix = netip.PrefixFrom(addr.Unmap(), prefix.Bits()-96)
+		}
+		prefix = prefix.Masked()
+		if prefix.Addr().Is4() && prefix.Bits() < minTrustedProxyBitsV4 ||
+			prefix.Addr().Is6() && prefix.Bits() < minTrustedProxyBitsV6 {
+			return nil, fmt.Errorf("%q is broader than /%d for IPv4 or /%d for IPv6; "+
+				"list the reverse proxy's own address", item, minTrustedProxyBitsV4, minTrustedProxyBitsV6)
+		}
+		out = append(out, prefix)
+	}
+	return out, nil
+}

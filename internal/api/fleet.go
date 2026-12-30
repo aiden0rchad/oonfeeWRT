@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -39,9 +40,18 @@ type deviceView struct {
 	FWRelease           string   `json:"firmware"`
 	LastSeen            *int64   `json:"last_seen"`
 	PollState           string   `json:"poll_state"`
+	// PausedAt is when an operator paused polling of this device, or null.
+	PausedAt *int64 `json:"paused_at"`
+	// SwitchPorts says whether this device has a Ports view and how its
+	// ports are read: "dsa", "swconfig", or "unknown" when the probe could
+	// not tell. Omitted when the device is not given the switch function or
+	// the probe found no switch: such a device has no Ports tab.
+	SwitchPorts string `json:"switch_ports,omitempty"`
 
 	// Status is derived here rather than stored, so it cannot go stale: a device
-	// is only "online" relative to the moment someone asks.
+	// is only "online" relative to the moment someone asks. "paused" is an
+	// operator's choice, not an observation: nothing is asking the device, so
+	// it is neither online nor offline.
 	Status string `json:"status"`
 
 	// Tier and Quiesced come from the live collector, not the database. They
@@ -49,6 +59,79 @@ type deviceView struct {
 	// Management Overhead readout is for.
 	Tier     string `json:"tier,omitempty"`
 	Quiesced bool   `json:"quiesced,omitempty"`
+
+	// Vitals is what this device's newest successful poll measured, held in
+	// controller memory. Null means no poll has succeeded since the controller
+	// started; it is never a block of zeros. It is not erased by a failed poll,
+	// so AsOf, not its presence, says how old it is.
+	Vitals *deviceVitals `json:"vitals"`
+}
+
+// DeviceVitals is the daemon's record of one successful poll. At is that
+// poll's time. UptimeSeconds is nil when system.info gave no uptime, Load1 is
+// nil when it gave no 1-minute load, MemPct is nil when the device reported no
+// memory total, Clients is nil when the poll could not count associated
+// stations, and RadioClients is nil when it could not attribute every one of
+// them to a radio: all mean "could not ask", never 0. A later failed poll, an
+// apply that changed the radios and a pause withdraw Clients and RadioClients,
+// which describe now rather than that poll.
+//
+// CPU is that poll's CPU reading: a figure only when it was compared with
+// the previous poll's reading, otherwise why there is none (settling after a
+// first reading, a restart, a counter reset or a gap; unavailable when the
+// read was refused, missing or unreadable). Never a 0 standing for "none".
+//
+// Temp is that poll's temperature: the hottest valid thermal zone, or why
+// there is none (no sensor, a refused or failed read, no usable value, or
+// the zones only just listed). Never a 0 standing for "none".
+//
+// RadioClientsUntil is when RadioClients stops being current: the earliest
+// expiry of the inventory entries it rests on (Snapshot.RadioClientsUntil),
+// the same deadline a client's band carries. Zero means it rests on none.
+type DeviceVitals struct {
+	At                time.Time
+	UptimeSeconds     *int64
+	Load1             *float64
+	MemPct            *float64
+	CPU               collector.CPUReading
+	Temp              collector.TempReading
+	Clients           *int
+	RadioClients      []collector.RadioClients
+	RadioClientsUntil time.Time
+}
+
+// deviceVitals is DeviceVitals on the wire.
+type deviceVitals struct {
+	AsOf    int64    `json:"as_of"` // unix seconds of the poll
+	UptimeS *int64   `json:"uptime_s"`
+	Load1   *float64 `json:"load1"`
+	MemPct  *float64 `json:"mem_pct"`
+	// CPUPct is present only when CPUState is "measured". CPUState is
+	// "measured", "settling" or "unavailable", and CPUReason says why for
+	// the last two. A poll that did not read CPU, and a controller that
+	// predates CPU, send none of the three: the load average stands in.
+	CPUPct    *float64 `json:"cpu_pct,omitempty"`
+	CPUState  string   `json:"cpu_state,omitempty"`
+	CPUReason string   `json:"cpu_reason,omitempty"`
+	// TempC (°C) and TempSensor (the zone it came from) are present only
+	// when TempState is "measured". TempState is "measured", "waiting" or
+	// "unavailable", and TempReason says why for the last two. A poll that
+	// did not read temperature, and a controller that predates it, send none.
+	TempC      *float64 `json:"temp_c,omitempty"`
+	TempSensor string   `json:"temp_sensor,omitempty"`
+	TempState  string   `json:"temp_state,omitempty"`
+	TempReason string   `json:"temp_reason,omitempty"`
+	Clients    *int     `json:"clients"`
+	// RadioClients is null when unknown and [] for a device with no BSS.
+	RadioClients []radioClientsView `json:"radio_clients"`
+}
+
+// radioClientsView is one radio's station count, under its stable UCI key.
+// Band is absent when it could not be established.
+type radioClientsView struct {
+	RadioKey string `json:"radio_key"`
+	Band     string `json:"band,omitempty"`
+	Clients  int    `json:"clients"`
 }
 
 const (
@@ -97,7 +180,9 @@ func (s *Server) viewDevice(d *store.Device, now time.Time) deviceView {
 		ManagementMode: managementMode, ManagementModeError: d.ManagementModeError,
 		Adopted: d.Adopted(), AdoptedAt: d.AdoptedAt,
 		FWRelease: d.FWRelease, LastSeen: d.LastSeen, PollState: d.PollState,
+		PausedAt: d.PausedAt,
 	}
+	v.SwitchPorts = DeviceSwitchPorts(d)
 	if d.Class != "" {
 		c := d.Class
 		v.Class = &c
@@ -105,10 +190,15 @@ func (s *Server) viewDevice(d *store.Device, now time.Time) deviceView {
 	switch {
 	case !d.Adopted():
 		v.Status = "pending"
+	case d.Paused():
+		v.Status = "paused"
 	case d.LastSeen == nil:
 		v.Status = "unknown" // adopted but never successfully polled
 	case now.Sub(time.Unix(*d.LastSeen, 0)) > s.deviceOfflineAfter(d):
 		v.Status = "offline"
+		if s.awaitingFirstPoll(d) {
+			v.Status = "unknown"
+		}
 	default:
 		v.Status = "online"
 	}
@@ -117,8 +207,42 @@ func (s *Server) viewDevice(d *store.Device, now time.Time) deviceView {
 			v.Tier = string(tier)
 		}
 		v.Quiesced = s.Fleet.Quiesced(d.ID)
+		if vitals, ok := s.Fleet.Vitals(d.ID); ok {
+			v.Vitals = &deviceVitals{AsOf: vitals.At.Unix(), UptimeS: vitals.UptimeSeconds,
+				Load1: vitals.Load1, MemPct: vitals.MemPct, Clients: vitals.Clients,
+				CPUState: string(vitals.CPU.State), CPUReason: vitals.CPU.Reason,
+				TempState: string(vitals.Temp.State), TempReason: vitals.Temp.Reason}
+			if pct, ok := vitals.CPU.Measured(); ok {
+				v.Vitals.CPUPct = &pct
+			}
+			if c, ok := vitals.Temp.Measured(); ok {
+				v.Vitals.TempC, v.Vitals.TempSensor = &c, vitals.Temp.Sensor
+			}
+			// A split whose radio mapping expired between polls is no longer
+			// an answer: the next poll may find the interfaces moved.
+			current := vitals.RadioClientsUntil.IsZero() || now.Before(vitals.RadioClientsUntil)
+			if vitals.RadioClients != nil && current {
+				v.Vitals.RadioClients = make([]radioClientsView, len(vitals.RadioClients))
+				for i, r := range vitals.RadioClients {
+					v.Vitals.RadioClients[i] = radioClientsView{RadioKey: r.Key, Band: r.Band, Clients: r.Clients}
+				}
+			}
+		}
 	}
 	return v
+}
+
+// awaitingFirstPoll reports a poller registered after the device's last
+// successful poll that has not attempted one yet: just resumed, or the
+// controller just started. The old last-seen says nothing about now, so
+// "offline" would be a guess, and an offline alert rule would hold that guess
+// toward an incident. The first attempt, failed or not, ends it.
+func (s *Server) awaitingFirstPoll(d *store.Device) bool {
+	if s.Fleet == nil || d.LastSeen == nil {
+		return false
+	}
+	o, ok := s.Fleet.Overhead(d.ID)
+	return ok && o.Polls == 0 && o.Since > *d.LastSeen
 }
 
 func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
@@ -435,17 +559,20 @@ func (s *Server) handleDeviceSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kinds := []telemetry.Kind{
-		telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct,
+		telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct, telemetry.KindCPUPct, telemetry.KindTempC,
 		telemetry.KindIfaceRx, telemetry.KindIfaceTx,
-		telemetry.KindAPClients, telemetry.KindAPAirtime, telemetry.KindChanBusy,
+		telemetry.KindAPClients, telemetry.KindDeviceClients, telemetry.KindAPAirtime, telemetry.KindChanBusy,
 		telemetry.KindStaRSSI, telemetry.KindStaRx, telemetry.KindStaTx,
 		telemetry.KindStaRetryDelta, telemetry.KindStaTXFailDelta,
 		telemetry.KindStaExperienceWiFiV1,
 		telemetry.KindRadioUtilization, telemetry.KindRadioInterference,
 		telemetry.KindRadioRXAirtime, telemetry.KindRadioTXAirtime,
 		telemetry.KindRadioNoise, telemetry.KindRadioRetryDelta,
-		telemetry.KindRadioTXFailDelta, telemetry.KindRadioSignalAvg,
+		telemetry.KindRadioTXFailDelta, telemetry.KindRadioSignalAvg, telemetry.KindRadioClients,
 		telemetry.KindSiteWANLatency, telemetry.KindSiteWANLoss, telemetry.KindSiteWANUp,
+		telemetry.KindPollAnswered, telemetry.KindPollRoundTrip,
+		telemetry.KindPortCarrier, telemetry.KindPortRxErrors, telemetry.KindPortTxErrors, telemetry.KindPortSpeed,
+		telemetry.KindWGPeerRx, telemetry.KindWGPeerTx,
 	}
 	out := map[string][]string{}
 	for _, k := range kinds {
@@ -490,8 +617,10 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// resolution=1h asks for hourly points over a range that would otherwise get
+	// 5-minute ones; any other value leaves the choice to the range.
 	series, err := s.Store.QuerySeries(r.Context(), deviceID, kind,
-		r.URL.Query().Get("key"), from, to)
+		r.URL.Query().Get("key"), from, to, r.URL.Query().Get("resolution") == "1h")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not read the series")
 		return
@@ -501,18 +630,20 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 
 func knownKind(k string) bool {
 	switch telemetry.Kind(k) {
-	case telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct,
+	case telemetry.KindLoad1, telemetry.KindMemUsed, telemetry.KindMemPct, telemetry.KindCPUPct, telemetry.KindTempC,
 		telemetry.KindIfaceRx, telemetry.KindIfaceTx,
-		telemetry.KindAPClients, telemetry.KindAPAirtime, telemetry.KindChanBusy,
+		telemetry.KindAPClients, telemetry.KindDeviceClients, telemetry.KindAPAirtime, telemetry.KindChanBusy,
 		telemetry.KindStaRSSI, telemetry.KindStaRx, telemetry.KindStaTx,
 		telemetry.KindStaRetry, telemetry.KindStaRetryDelta,
 		telemetry.KindStaTXFailDelta, telemetry.KindStaExperienceWiFiV1,
 		telemetry.KindRadioUtilization, telemetry.KindRadioInterference,
 		telemetry.KindRadioRXAirtime, telemetry.KindRadioTXAirtime,
 		telemetry.KindRadioNoise, telemetry.KindRadioRetryDelta,
-		telemetry.KindRadioTXFailDelta, telemetry.KindRadioSignalAvg,
+		telemetry.KindRadioTXFailDelta, telemetry.KindRadioSignalAvg, telemetry.KindRadioClients,
 		telemetry.KindSiteWANLatency, telemetry.KindSiteWANLoss,
-		telemetry.KindSiteWANUp:
+		telemetry.KindSiteWANUp, telemetry.KindPollAnswered, telemetry.KindPollRoundTrip,
+		telemetry.KindPortCarrier, telemetry.KindPortRxErrors, telemetry.KindPortTxErrors, telemetry.KindPortSpeed,
+		telemetry.KindWGPeerRx, telemetry.KindWGPeerTx:
 		return true
 	}
 	return false
@@ -651,6 +782,85 @@ func (s *Server) handlePollInterval(w http.ResponseWriter, r *http.Request) {
 		Detail: map[string]any{"seconds": req.Seconds, "mac": dev.MAC},
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"poll_interval_s": req.Seconds})
+}
+
+// handlePause pauses or resumes polling of one device, beside the poll
+// interval it suspends.
+//
+// Nothing is sent to the router. The row keeps its record, configuration and
+// history; the collector simply holds no poller for it until it is resumed,
+// and the flag is persisted so a restart does not quietly resume it. Only an
+// adopted device can be paused: a pending one is not polled to begin with.
+// Repeating the current state is a no-op that writes no audit event.
+func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	dev, err := s.deviceByID(r, id)
+	if handleStoreErr(w, err, "device") {
+		return
+	}
+	var req struct {
+		Paused *bool `json:"paused"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Paused == nil {
+		writeErr(w, http.StatusBadRequest, `say "paused": true to pause polling or false to resume it`)
+		return
+	}
+	if *req.Paused && !dev.Adopted() {
+		writeErr(w, http.StatusConflict,
+			"only an adopted device can be paused; a device that is not adopted is not polled")
+		return
+	}
+	var at *int64
+	if *req.Paused {
+		now := s.now().Unix()
+		at = &now
+	}
+	release := func() {}
+	if *req.Paused && s.HoldForPause != nil {
+		release = s.HoldForPause(id)
+	}
+	changed, err := s.Store.SetDevicePaused(r.Context(), id, at)
+	release()
+	if handleStoreErr(w, err, "device") {
+		return
+	}
+	// Take a paused device out before anything re-reads the row: Retrack
+	// needs a store read, and one that fails must not leave it polled.
+	if *req.Paused && s.Park != nil {
+		s.Park(id)
+	}
+	if changed && s.Hub != nil {
+		// Other sessions' inventories still show the last poll's figures as
+		// current; tell them to re-read the list.
+		s.Hub.Broadcast(map[string]any{"type": "fleet.changed", "device_id": id})
+	}
+	// Re-register whether or not this request changed the row: the daemon reads
+	// the stored pause, so this also repairs a poller left by a lost race.
+	if s.Retrack != nil {
+		s.Retrack(id)
+	}
+	fresh, err := s.deviceByID(r, id)
+	if handleStoreErr(w, err, "device") {
+		return
+	}
+	if changed {
+		event := "device.resumed"
+		if *req.Paused {
+			event = "device.paused"
+		}
+		devID := id
+		_ = s.Store.LogEvent(r.Context(), store.Event{
+			DeviceID: &devID, Category: "audit", Severity: "info", Event: event,
+			Detail: map[string]any{"mac": dev.MAC, "name": dev.Name},
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"paused_at": fresh.PausedAt, "changed": changed})
 }
 
 // handleRename changes a device's display name.
@@ -943,42 +1153,12 @@ func (s *Server) handleEventDetail(w http.ResponseWriter, r *http.Request) {
 // dashboard is the fleet summary: counts a human reads at a glance, plus what
 // the controller is costing the devices.
 type dashboard struct {
-	Devices struct {
-		Total   int `json:"total"`
-		Online  int `json:"online"`
-		Offline int `json:"offline"`
-		Pending int `json:"pending"`
-		Unknown int `json:"unknown"`
-	} `json:"devices"`
+	Devices deviceCounts `json:"devices"`
 
-	// WirelessClients is the number of online, local Client Devices rows whose
-	// current hostapd state or recent station telemetry says "wireless". The
-	// dashboard uses the grid's own database filter, including its live MAC
-	// overlay, rather than summing a second per-device counter that cannot be
-	// scoped to client rows.
-	WirelessClients         int      `json:"wireless_clients"`
-	WirelessClientsComplete bool     `json:"wireless_clients_complete"`
-	ClientsUnsure           []string `json:"wireless_clients_unknown_on,omitempty"`
-
-	// KnownDevices counts hosts on THIS network — wireless, wired and whatever
-	// else answers ARP — and ActiveDevices is those with fresh authoritative
-	// presence evidence. It is a
-	// different question from WirelessClients and is deliberately a separate
-	// number: showing one labelled "clients" next to a grid listing the other is
-	// how a dashboard gets quietly distrusted.
-	//
-	// Both are scoped to store.ScopeLocal. A gateway's neighbour tables cover
-	// every interface, so an unscoped count includes the neighbours on its
-	// uplink — on the reference device that was 11 of 14, none of them anything
-	// the operator owns. UpstreamDevices and UnscopedDevices carry the
-	// remainder so the headline is smaller *and* legible, rather than smaller
-	// for no visible reason.
-	KnownDevices    int                      `json:"known_devices"`
-	ActiveDevices   int                      `json:"active_devices"`
-	UpstreamDevices int                      `json:"upstream_devices"`
-	UnscopedDevices int                      `json:"unscoped_devices"`
-	GatewayUplinks  []dashboardGatewayUplink `json:"gateway_uplinks"`
-	WAN             dashboardWAN             `json:"wan"`
+	clientCounts
+	GatewayUplinks []dashboardGatewayUplink `json:"gateway_uplinks"`
+	WAN            dashboardWAN             `json:"wan"`
+	AccessPoints   []dashboardAccessPoint   `json:"access_points"`
 
 	Focused  int           `json:"focused_devices"`
 	Quiesced int           `json:"quiesced_devices"`
@@ -1029,66 +1209,124 @@ type dashboardWANGateway struct {
 }
 
 type dashboardWANMetrics struct {
-	Download  dashboardWANMetric `json:"download_bps"`
-	Upload    dashboardWANMetric `json:"upload_bps"`
-	Latency   dashboardWANMetric `json:"latency_ms"`
-	Loss      dashboardWANMetric `json:"loss_pct"`
-	Reachable dashboardWANMetric `json:"reachable"`
+	Download  dashboardMetric `json:"download_bps"`
+	Upload    dashboardMetric `json:"upload_bps"`
+	Latency   dashboardMetric `json:"latency_ms"`
+	Loss      dashboardMetric `json:"loss_pct"`
+	Reachable dashboardMetric `json:"reachable"`
 }
 
-type dashboardWANMetric struct {
-	Kind    string              `json:"kind"`
-	Unit    string              `json:"unit"`
-	Meaning string              `json:"meaning"`
-	Status  string              `json:"status"`
-	Value   *float64            `json:"value"`
-	AsOf    *int64              `json:"as_of"`
-	Points  []dashboardWANPoint `json:"points"`
+type dashboardMetric struct {
+	Kind    string           `json:"kind"`
+	Unit    string           `json:"unit"`
+	Meaning string           `json:"meaning"`
+	Status  string           `json:"status"`
+	Value   *float64         `json:"value"`
+	AsOf    *int64           `json:"as_of"`
+	Points  []dashboardPoint `json:"points"`
 }
 
-type dashboardWANPoint struct {
+type dashboardPoint struct {
 	TS    int64    `json:"ts"`
 	Value *float64 `json:"value"`
 }
 
-func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	devices, err := s.Store.Devices(ctx)
-	if handleStoreErr(w, err, "devices") {
-		return
-	}
-	now := s.now()
+// dashboardAccessPoint is one adopted access point. Name and Status are the
+// device list's own values for the device. WiFiQuality is the same reading
+// GET /api/v1/wifi-quality serves.
+type dashboardAccessPoint struct {
+	DeviceID    int64           `json:"device_id"`
+	Name        string          `json:"name"`
+	Status      string          `json:"status"`
+	Clients     dashboardMetric `json:"clients"`
+	AirtimePct  dashboardMetric `json:"airtime_pct"`
+	WiFiQuality wifiQualityAP   `json:"wifi_quality"`
+}
 
-	var d dashboard
+// deviceCounts is the Devices list's status column, counted.
+type deviceCounts struct {
+	Total   int `json:"total"`
+	Online  int `json:"online"`
+	Offline int `json:"offline"`
+	Pending int `json:"pending"`
+	Paused  int `json:"paused"`
+	Unknown int `json:"unknown"`
+}
+
+// clientCounts are the dashboard's client figures. The assistant endpoint
+// serves the same numbers (mcpControllerSummary), so both read them here.
+type clientCounts struct {
+	// WirelessClients is the number of online, local Client Devices rows whose
+	// current hostapd state or recent station telemetry says "wireless". The
+	// dashboard uses the grid's own database filter, including its live MAC
+	// overlay, rather than summing a second per-device counter that cannot be
+	// scoped to client rows.
+	WirelessClients         int      `json:"wireless_clients"`
+	WirelessClientsComplete bool     `json:"wireless_clients_complete"`
+	ClientsUnsure           []string `json:"wireless_clients_unknown_on,omitempty"`
+
+	// KnownDevices counts hosts on THIS network — wireless, wired and whatever
+	// else answers ARP — and ActiveDevices is those with fresh authoritative
+	// presence evidence. It is a
+	// different question from WirelessClients and is deliberately a separate
+	// number: showing one labelled "clients" next to a grid listing the other is
+	// how a dashboard gets quietly distrusted.
+	//
+	// Both are scoped to store.ScopeLocal. A gateway's neighbour tables cover
+	// every interface, so an unscoped count includes the neighbours on its
+	// uplink — on the reference device that was 11 of 14, none of them anything
+	// the operator owns. UpstreamDevices and UnscopedDevices carry the
+	// remainder so the headline is smaller *and* legible, rather than smaller
+	// for no visible reason.
+	KnownDevices    int `json:"known_devices"`
+	ActiveDevices   int `json:"active_devices"`
+	UpstreamDevices int `json:"upstream_devices"`
+	UnscopedDevices int `json:"unscoped_devices"`
+	// ScopedKnown is false when the four counts above could not be read and
+	// are zeros standing in for unknown. The dashboard sends it as
+	// scoped_counts_known so a failed read is not shown as "no clients
+	// connected"; the assistant endpoint reports the counts as null instead.
+	ScopedKnown bool `json:"scoped_counts_known"`
+}
+
+// countDevices counts the Devices list's statuses, and how many devices are
+// at the focused tier or quiesced for an apply. Fleet reads are in-memory.
+func (s *Server) countDevices(devices []*store.Device, now time.Time) (counts deviceCounts, focused, quiesced int) {
 	for _, dev := range devices {
 		v := s.viewDevice(dev, now)
-		d.Devices.Total++
+		counts.Total++
 		switch v.Status {
 		case "online":
-			d.Devices.Online++
+			counts.Online++
 		case "offline":
-			d.Devices.Offline++
+			counts.Offline++
 		case "pending":
-			d.Devices.Pending++
+			counts.Pending++
+		case "paused":
+			counts.Paused++
 		default:
-			d.Devices.Unknown++
+			counts.Unknown++
 		}
 		if v.Tier == "focused" {
-			d.Focused++
+			focused++
 		}
 		if v.Quiesced {
-			d.Quiesced++
+			quiesced++
 		}
 	}
-	var selectedGateway *dashboardWANGateway
-	d.GatewayUplinks, selectedGateway = s.dashboardGatewayTopology(ctx, devices, now)
-	d.WAN = s.dashboardWANTelemetry(ctx, selectedGateway, now)
+	return counts, focused, quiesced
+}
 
+// countClients reads the dashboard's client figures. The wireless count's
+// failure is an error; the scoped counts are best effort, as they always
+// were on the dashboard, and stay zero when they cannot be read.
+func (s *Server) countClients(ctx context.Context, devices []*store.Device, now time.Time) (clientCounts, error) {
+	var c clientCounts
 	// This is exactly the Client Devices default scope and presence with its
 	// Wireless connection filter selected. In particular, a private MAC on a
 	// managed VLAN is local when its client row says local; a raw per-AP count
 	// has no address or scope and cannot answer that question.
-	_, liveMACs, unknownOn := s.liveWirelessEvidence(devices)
+	_, liveMACs, unknownOn, _ := s.liveWirelessEvidence(devices)
 	_, liveActive := s.liveClientPresence(devices, now)
 	infrastructure := s.infrastructureMACs(devices)
 	wireless, err := s.Store.ClientsPage(ctx, store.ClientFilter{
@@ -1103,12 +1341,12 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		Scope:         store.ScopeLocal,
 		Limit:         1,
 	})
-	if handleStoreErr(w, err, "clients") {
-		return
+	if err != nil {
+		return c, err
 	}
-	d.WirelessClients = wireless.Total
-	d.ClientsUnsure = unknownOn
-	d.WirelessClientsComplete = len(unknownOn) == 0
+	c.WirelessClients = wireless.Total
+	c.ClientsUnsure = unknownOn
+	c.WirelessClientsComplete = len(unknownOn) == 0
 
 	// Counted in SQL and by scope, using the same call the client grid's filter
 	// rail uses — see store.ClientCounts for why both go through one place.
@@ -1117,16 +1355,44 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		LiveActive:  liveActive,
 		ExcludeMACs: infrastructure,
 	}); err == nil {
-		d.KnownDevices = counts[store.ScopeLocal].Total
-		d.ActiveDevices = counts[store.ScopeLocal].Active
-		d.UpstreamDevices = counts[store.ScopeUpstream].Active
-		d.UnscopedDevices = counts[store.ScopeUnknown].Active
+		c.KnownDevices = counts[store.ScopeLocal].Total
+		c.ActiveDevices = counts[store.ScopeLocal].Active
+		c.UpstreamDevices = counts[store.ScopeUpstream].Active
+		c.UnscopedDevices = counts[store.ScopeUnknown].Active
+		c.ScopedKnown = true
 	} else {
 		s.Log.Debug("could not count clients", "err", err)
+	}
+	return c, nil
+}
+
+func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	devices, err := s.Store.Devices(ctx)
+	if handleStoreErr(w, err, "devices") {
+		return
+	}
+	now := s.now()
+
+	var d dashboard
+	d.Devices, d.Focused, d.Quiesced = s.countDevices(devices, now)
+	var selectedGateway *dashboardWANGateway
+	d.GatewayUplinks, selectedGateway = s.dashboardGatewayTopology(ctx, devices, now)
+	d.WAN = s.dashboardWANTelemetry(ctx, selectedGateway, now)
+	d.AccessPoints = s.dashboardAccessPoints(ctx, devices, d.WAN.From, d.WAN.To, now)
+
+	d.clientCounts, err = s.countClients(ctx, devices, now)
+	if handleStoreErr(w, err, "clients") {
+		return
 	}
 
 	if events, err := s.Store.QueryEventsKeyset(ctx,
 		store.EventQuery{Scope: "general", Limit: 20}); err == nil {
+		// A read that found nothing is `[]`. null stays the mark of a read that
+		// failed, which is what the dashboard words as an unavailable feed.
+		if events == nil {
+			events = []store.Event{}
+		}
 		d.Events = events
 	}
 	if alerts, err := s.Store.QueryRecentGeneralAlerts(ctx, 8); err == nil {
@@ -1225,16 +1491,8 @@ func (s *Server) dashboardWANTelemetry(ctx context.Context, gateway *dashboardWA
 		Gateway: gateway, Resolution: "5m", BucketMS: dashboardWANBucketMS,
 		From: from.UnixMilli(), To: to.UnixMilli(),
 	}
-	points := func() []dashboardWANPoint {
-		out := make([]dashboardWANPoint, 0, int(dashboardWANWindow/telemetry.DefaultWindow))
-		for at := from; at.Before(to); at = at.Add(telemetry.DefaultWindow) {
-			out = append(out, dashboardWANPoint{TS: at.UnixMilli()})
-		}
-		return out
-	}
-	metric := func(kind telemetry.Kind, unit, meaning string) dashboardWANMetric {
-		return dashboardWANMetric{Kind: string(kind), Unit: unit, Meaning: meaning,
-			Status: "unavailable", Points: points()}
+	metric := func(kind telemetry.Kind, unit, meaning string) dashboardMetric {
+		return newDashboardMetric(kind, unit, meaning, out.From, out.To)
 	}
 	out.Metrics.Download = metric(telemetry.KindIfaceRx, "B/s",
 		"Bytes per second received by the gateway on the selected WAN interface from the upstream network.")
@@ -1279,7 +1537,7 @@ func (s *Server) dashboardWANTelemetry(ctx context.Context, gateway *dashboardWA
 		s.Log.Debug("could not read dashboard WAN telemetry", "device_id", gateway.DeviceID, "err", err)
 		return out
 	}
-	metrics := map[string]*dashboardWANMetric{
+	metrics := map[string]*dashboardMetric{
 		string(telemetry.KindIfaceRx):        &out.Metrics.Download,
 		string(telemetry.KindIfaceTx):        &out.Metrics.Upload,
 		string(telemetry.KindSiteWANLatency): &out.Metrics.Latency,
@@ -1308,16 +1566,225 @@ func (s *Server) dashboardWANTelemetry(ctx context.Context, gateway *dashboardWA
 		m.Value, m.AsOf = &value, &asOf
 	}
 	for _, m := range metrics {
-		if m.AsOf == nil {
-			continue
-		}
-		m.Status = "last_observed"
-		if age := now.UnixMilli() - *m.AsOf; age >= 0 && age <= dashboardWANFreshness.Milliseconds() {
-			m.Status = "fresh"
-		}
+		m.settle(now)
 	}
 	out.Freshness, out.AsOf = out.Metrics.Reachable.Status, out.Metrics.Reachable.AsOf
 	return out
+}
+
+// settle sets Status from AsOf under the WAN rule: no observation is
+// "unavailable", one within dashboardWANFreshness is "fresh", an older one is
+// "last_observed". Value and AsOf are never invented here.
+func (m *dashboardMetric) settle(now time.Time) {
+	if m.AsOf == nil {
+		m.Status = "unavailable"
+		return
+	}
+	m.Status = "last_observed"
+	if age := now.UnixMilli() - *m.AsOf; age >= 0 && age <= dashboardWANFreshness.Milliseconds() {
+		m.Status = "fresh"
+	}
+}
+
+// dashboardPoints is one empty point per bucket of [from, to), so a bucket
+// with no valid observation stays an explicit null rather than disappearing.
+func dashboardPoints(from, to int64) []dashboardPoint {
+	out := make([]dashboardPoint, 0, max(0, int((to-from)/dashboardWANBucketMS)))
+	for ts := from; ts < to; ts += dashboardWANBucketMS {
+		out = append(out, dashboardPoint{TS: ts})
+	}
+	return out
+}
+
+func newDashboardMetric(kind telemetry.Kind, unit, meaning string, from, to int64) dashboardMetric {
+	return dashboardMetric{Kind: string(kind), Unit: unit, Meaning: meaning,
+		Status: "unavailable", Points: dashboardPoints(from, to)}
+}
+
+const (
+	dashboardAPClientsMeaning = "Stations associated with the access point, counted only when every one of its wireless interfaces answered."
+	dashboardAPAirtimeMeaning = "Busiest radio's BSS load as hostapd advertises it to clients, as a percentage."
+)
+
+// dashboardAccessPoints lists adopted devices with the "ap" function, with the
+// latest client count and airtime from series already stored, over the same
+// window and buckets as the WAN telemetry. One store query serves every access
+// point. On a store error every access point is still listed, with both
+// metrics unavailable.
+func (s *Server) dashboardAccessPoints(ctx context.Context, devices []*store.Device,
+	from, to int64, now time.Time) []dashboardAccessPoint {
+	out := []dashboardAccessPoint{}
+	var ids []int64
+	for _, dev := range devices {
+		v := s.viewDevice(dev, now)
+		if !v.Adopted || !slices.Contains(v.Functions, string(model.FunctionAP)) {
+			continue
+		}
+		out = append(out, dashboardAccessPoint{DeviceID: v.ID, Name: v.Name, Status: v.Status,
+			Clients: newDashboardMetric(telemetry.KindDeviceClients, "stations",
+				dashboardAPClientsMeaning, from, to),
+			AirtimePct: newDashboardMetric(telemetry.KindAPAirtime, "%",
+				dashboardAPAirtimeMeaning, from, to),
+			WiFiQuality: newWiFiQualityAP(v.ID, v.Name, v.Status)})
+		ids = append(ids, v.ID)
+	}
+	if len(out) == 0 {
+		return out
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
+		if a != b {
+			return a < b
+		}
+		return out[i].DeviceID < out[j].DeviceID
+	})
+	quality := make([]wifiQualityAP, len(out))
+	for i := range out {
+		quality[i] = out[i].WiFiQuality
+	}
+	s.wifiQuality(ctx, quality, from, to, now)
+	for i := range out {
+		out[i].WiFiQuality = quality[i]
+	}
+
+	rows, _, _, err := s.Store.QueryObservabilityRollups(ctx, store.ObservabilityRollupQuery{
+		DeviceIDs: ids,
+		Kinds:     []string{string(telemetry.KindDeviceClients), string(telemetry.KindAPAirtime)},
+		From:      from, To: to,
+	})
+	if err != nil {
+		s.Log.Debug("could not read dashboard access point telemetry", "err", err)
+		return out
+	}
+
+	buckets := len(out[0].Clients.Points)
+	// device -> source -> value per bucket. The client total is one source
+	// per device (key empty); an airtime source is one radio, because several
+	// BSS on a radio advertise the same quantity.
+	clients := map[int64]map[string][]*float64{}
+	airtime := map[int64]map[string][]*float64{}
+	put := func(into map[int64]map[string][]*float64, device int64, source string, bucket int, value float64) {
+		sources := into[device]
+		if sources == nil {
+			sources = map[string][]*float64{}
+			into[device] = sources
+		}
+		series := sources[source]
+		if series == nil {
+			series = make([]*float64, buckets)
+			sources[source] = series
+		}
+		// Rows are unique per interface and bucket, so this only decides
+		// between BSS values that share a radio: the highest wins.
+		if series[bucket] == nil || value > *series[bucket] {
+			series[bucket] = &value
+		}
+	}
+	for _, row := range rows {
+		bucket, ok := bucketIndex(row.TS, from, buckets)
+		if !ok {
+			continue
+		}
+		switch row.Kind {
+		case string(telemetry.KindDeviceClients):
+			put(clients, row.DeviceID, row.Key, bucket, row.Avg)
+		case string(telemetry.KindAPAirtime):
+			put(airtime, row.DeviceID, apRadioOf(row.Key), bucket, row.Avg)
+		}
+	}
+	for i := range out {
+		out[i].Clients.fill(combineSeries(clients[out[i].DeviceID], buckets,
+			func(a, b float64) float64 { return a + b }), now)
+		out[i].AirtimePct.fill(combineSeries(airtime[out[i].DeviceID], buckets, math.Max), now)
+	}
+	return out
+}
+
+// bucketIndex is the position of the 5-minute bucket that starts exactly at ts
+// in a window of buckets beginning at from. False for a timestamp outside the
+// window or not aligned to a bucket start.
+func bucketIndex(ts, from int64, buckets int) (int, bool) {
+	if ts < from {
+		return 0, false
+	}
+	bucket := int((ts - from) / dashboardWANBucketMS)
+	if bucket >= buckets || from+int64(bucket)*dashboardWANBucketMS != ts {
+		return 0, false
+	}
+	return bucket, true
+}
+
+// apRadioOf is the radio an access point interface belongs to: the name up to
+// "-ap", so "phy0-ap1" is "phy0". A key without that pattern is its own radio.
+func apRadioOf(iface string) string {
+	if cut := strings.Index(iface, "-ap"); cut > 0 {
+		return iface[:cut]
+	}
+	return iface
+}
+
+// combineSeries folds several sources into one value per bucket. A bucket is
+// null when no source has a value in it, and also when a source has values
+// both before and after it but none in it: that source was reporting around
+// the bucket, so folding the others alone would silently drop it. A source
+// that starts or stops reporting inside the window is not a gap at its edges.
+func combineSeries(sources map[string][]*float64, buckets int,
+	fold func(a, b float64) float64) []*float64 {
+	out := make([]*float64, buckets)
+	gap := make([]bool, buckets)
+	for _, series := range sources {
+		first, last := -1, -1
+		for i, v := range series {
+			if v != nil {
+				if first < 0 {
+					first = i
+				}
+				last = i
+			}
+		}
+		for i, v := range series {
+			switch {
+			case v == nil:
+				if i > first && i < last {
+					gap[i] = true
+				}
+			case out[i] == nil:
+				value := *v
+				out[i] = &value
+			default:
+				folded := fold(*out[i], *v)
+				out[i] = &folded
+			}
+		}
+	}
+	for i := range out {
+		if gap[i] {
+			out[i] = nil
+		}
+	}
+	return out
+}
+
+// fill copies per-bucket values into the points and derives Value, AsOf and
+// Status from the newest bucket that holds one. Unlike the WAN metrics, a
+// figure is "fresh" only when it comes from the newest completed bucket: when
+// that bucket has no complete count, the figure shown is an older one, and it
+// is "last_observed" so the dashboard prints its age as the help promises.
+func (m *dashboardMetric) fill(values []*float64, now time.Time) {
+	newest := false
+	for i, v := range values {
+		if v == nil || i >= len(m.Points) {
+			continue
+		}
+		m.Points[i].Value = v
+		asOf := m.Points[i].TS + dashboardWANBucketMS
+		m.Value, m.AsOf = v, &asOf
+		newest = i == len(m.Points)-1
+	}
+	m.settle(now)
+	if m.Status == "fresh" && !newest {
+		m.Status = "last_observed"
+	}
 }
 
 // wouldAlsoBroadcast names the OTHER devices that would start transmitting a

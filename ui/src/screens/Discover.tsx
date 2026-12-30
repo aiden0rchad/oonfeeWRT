@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { api, ApiError } from '../lib/api'
 import type { Discovered, ScanPlan, ScanResult } from '../lib/api'
-import { Button, Banner, Card } from '../components/ui'
+import { Button, Banner } from '../components/ui'
+import { Disclosure } from '../components/SettingsParts'
+import { decimal, measure } from '../lib/format'
 
 /**
  * Look for OpenWrt devices on the local network.
@@ -47,65 +49,67 @@ export function Discover({
   }
 
   return (
-    <Card title="Find devices on this network">
-      <div style={{ display: 'grid', gap: 10 }}>
-        <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0 }}>
+    <section className="adopt-section">
+      <h3 className="adopt-section-title">Find devices on this network</h3>
+      {err && <Banner tone="critical">{err}</Banner>}
+
+      {plan && (
+        <p className="adopt-text">
+          {plan.networks.length > 0 ? (
+            <>
+              Will probe <strong>{decimal(plan.hosts)}</strong> address
+              {plan.hosts === 1 ? '' : 'es'} on{' '}
+              {/* Comma-separated, not margin-separated. A gap made only of
+                  CSS disappears in copied text and in a screen reader, so two
+                  networks read as one token — "192.168.1.0/2410.7.42.0/24" is
+                  what the DOM actually said. */}
+              {plan.networks.map((n, i) => (
+                <span key={n}>
+                  {i > 0 && ', '}
+                  <code>{n}</code>
+                </span>
+              ))}
+            </>
+          ) : (
+            <>No local network can be swept from here.</>
+          )}
+        </p>
+      )}
+
+      {/* Never silent. A subnet that was not looked at is the difference
+          between "your device is not there" and "I did not look", and those
+          are identical in an empty result list.
+          Only before a scan, though: the result carries its own copy of the
+          same list, and rendering both put "2 things not scanned" on the
+          screen twice. */}
+      {!result && plan?.skipped && plan.skipped.length > 0 && (
+        <Skipped items={plan.skipped} />
+      )}
+
+      <div className="adopt-action">
+        <Button onClick={scan} aria-describedby="adopt-scan-note" disabled={busy || !plan || plan.hosts === 0}>
+          {busy ? 'Scanning…' : 'Scan'}
+        </Button>
+        {/* The safety claim of the scan stays beside the control it governs; the rest of the explanation is one
+            disclosure away, in full. A disabled Scan says why in one line. */}
+        <p id="adopt-scan-note" className="adopt-help" role="note">
+          {plan?.hosts === 0
+            ? <>Scan is unavailable because the controller found no eligible local
+              addresses. Add the router by address instead.</>
+            : <>No password is sent and no session is created.</>}
+        </p>
+      </div>
+      <Disclosure summary="What does a scan do?">
+        <p>
           Probes each address for an OpenWrt management endpoint. No password is
           sent and no session is created — the check is a single unauthenticated
           request that asks the device what it can do, which stock OpenWrt
           answers to anyone who can reach it.
         </p>
+      </Disclosure>
 
-        {err && <Banner tone="critical">{err}</Banner>}
-
-        {plan && (
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-            {plan.networks.length > 0 ? (
-              <>
-                Will probe <strong>{plan.hosts}</strong> address
-                {plan.hosts === 1 ? '' : 'es'} on{' '}
-                {/* Comma-separated, not margin-separated. A gap made only of
-                    CSS disappears in copied text and in a screen reader, so two
-                    networks read as one token — "192.168.1.0/2410.7.42.0/24" is
-                    what the DOM actually said. */}
-                {plan.networks.map((n, i) => (
-                  <span key={n}>
-                    {i > 0 && ', '}
-                    <code>{n}</code>
-                  </span>
-                ))}
-              </>
-            ) : (
-              <>No local network can be swept from here.</>
-            )}
-          </div>
-        )}
-
-        {/* Never silent. A subnet that was not looked at is the difference
-            between "your device is not there" and "I did not look", and those
-            are identical in an empty result list.
-            Only before a scan, though: the result carries its own copy of the
-            same list, and rendering both put "2 things not scanned" on the
-            screen twice. */}
-        {!result && plan?.skipped && plan.skipped.length > 0 && (
-          <Skipped items={plan.skipped} />
-        )}
-
-        <div>
-          <Button kind="primary" onClick={scan} disabled={busy || !plan || plan.hosts === 0}>
-            {busy ? 'Scanning…' : 'Scan'}
-          </Button>
-        </div>
-        {plan?.hosts === 0 && (
-          <div role="note" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-            Scan is unavailable because the controller found no eligible local
-            addresses. Add the router by address instead.
-          </div>
-        )}
-
-        {result && <Results result={result} onPick={onPick} />}
-      </div>
-    </Card>
+      {result && <Results result={result} onPick={onPick} />}
+    </section>
   )
 }
 
@@ -118,15 +122,15 @@ function Results({
 }) {
   const networks = Array.isArray(result.networks) ? result.networks : []
   return (
-    <div style={{ display: 'grid', gap: 8 }}>
+    <div className="adopt-results">
       {/* The summary comes first and is always shown, including when nothing
           was found. "Probed 508, 12 answered, none was OpenWrt" is a result;
           an empty list on its own could equally be a broken scanner. */}
-      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-        Probed {result.swept} address{result.swept === 1 ? '' : 'es'} in{' '}
-        {(result.elapsed_ms / 1000).toFixed(1)}s · {result.answered} answered ·{' '}
-        {result.found.length} running OpenWrt
-      </div>
+      <p className="adopt-help">
+        Probed {decimal(result.swept)} address{result.swept === 1 ? '' : 'es'} in{' '}
+        {measure(result.elapsed_ms / 1000, 's', 1)} · {decimal(result.answered)} answered ·{' '}
+        {decimal(result.found.length)} running OpenWrt
+      </p>
 
       {result.failures && result.failures.length > 0 && (
         <NetworkFailures failures={result.failures} />
@@ -178,30 +182,18 @@ function Candidate({
 }) {
   const managed = d.known_device_id != null
   return (
-    <div
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 12,
-        padding: '8px 10px',
-        borderRadius: 6,
-        border: '1px solid var(--border-strong)',
-        background: 'var(--surface-2)',
-      }}
-    >
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 13, fontWeight: 600 }}>
+    <div className="adopt-candidate">
+      <div className="adopt-candidate-text">
+        <div className="adopt-candidate-host">
           {d.host}
           {d.port !== 80 && `:${d.port}`}
         </div>
-        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+        <div className="adopt-help">
           {describe(d, managed)}
         </div>
       </div>
       {managed ? (
-        <span
-          style={{ fontSize: 11, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}
-        >
+        <span className="adopt-help">
           already managed as <strong>{d.known_name}</strong>
         </span>
       ) : (
@@ -242,17 +234,12 @@ function describe(d: Discovered, managed: boolean): string {
 
 function Skipped({ items }: { items: string[] }) {
   return (
-    <details style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-      <summary style={{ cursor: 'pointer' }}>
-        {items.length} thing{items.length === 1 ? '' : 's'} not scanned
-      </summary>
-      <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+    <Disclosure summary={`${decimal(items.length)} thing${items.length === 1 ? '' : 's'} not scanned`}>
+      <ul>
         {items.map((s) => (
-          <li key={s} style={{ marginBottom: 3 }}>
-            {s}
-          </li>
+          <li key={s}>{s}</li>
         ))}
       </ul>
-    </details>
+    </Disclosure>
   )
 }

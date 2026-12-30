@@ -1,0 +1,8 @@
+/* Units are lighter than values: same size, one no-break space (design direction 4.9). */
+.quantity-value {
+  color: var(--text-primary);
+}
+
+.quantity-unit {
+  color: var(--text-secondary);
+}

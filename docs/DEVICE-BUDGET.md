@@ -5,7 +5,7 @@
 > runs only on demand; it adds no daemon or listener and carries no new hardware
 > budget proof merely because its source tests pass. Ordinary adoption remains
 > agent-free. Reports/Statistics reuse stored observations; topology layout is
-> browser-local. See [current capabilities](reference/capabilities.md) before
+> shared controller state, saved by Operator and above. See [current capabilities](reference/capabilities.md) before
 > interpreting a historical prohibition or proposed package as current scope.
 
 The wrapper promise is worthless if the wrapper degrades the router. A management
@@ -100,7 +100,8 @@ data via a spawned `iw`.
   `iwinfo`, `network.device`, `system.info`, `luci-rpc.getHostHints` cost no
   process spawn.
 - Use `file.exec` only for data with no ubus equivalent (LLDP neighbours,
-  `ethtool -S`), and at the slow-loop interval, never the fast one. Channel
+  `ethtool -S`), and normally at the 15-minute slow-loop interval. Switch-port and
+  WireGuard reads are five-minute exceptions described below. Channel
   survey is *not* one of these — `iwinfo.survey` is native ubus.
 - **Measured, class A — and this is the single biggest win available.** The six
   `iwinfo` calls are ~92 % of a focused poll: seven non-wifi calls total 15.8 ms,
@@ -207,6 +208,10 @@ What each screen actually costs on class C. Use this to decide what ships.
 | Per-client RSSI / rate / retries | 0 | native `iwinfo.assoclist`; cheap `hostapd.get_clients` enrichment | low; focused-rate only; no station-dump spawn/grant | **on (focused)** |
 | Interface throughput | 0 | `network.device` counters | negligible | **on** |
 | Effective WAN identity | 0 | `/sbin/ip -4 route show table all` + `network.interface.dump` | one bounded process spawn plus one native call on the 15-minute network/topology cycle; no extra fast poll | **on** |
+| Switch ports | 0 | DSA native `getNetworkDevices` (shared when already in the batch); swconfig `dev <switch> show` per switch | five-minute cadence; swconfig forks a process per known switch; discovery also uses `swconfig list` and `getBoardJSON`; no physical class-C timing established here | on when capability is present |
+| CPU use | 0 | `file.read /proc/stat` bracketed by boot-ID reads in the full poll | no command spawn; delta needs two comparable polls; see Phase 26 mock figures below | on when readable |
+| Temperature | 0 | Thermal-zone file list and reads in the batch | each full poll reads temp per zone; rediscovery reads list/type; see Phase 32 mock figures below | on when readable |
+| WireGuard peers | 0 | Up to seven `wg show` executions in the batch every five minutes | six distinct commands, with interfaces repeated; see Phase 33/34/41 mock figures below, not hardware timings | on for every adopted device, no opt-out |
 | Compatibility report export | 0 | server projection of an already successful Inspect result | **zero additional router requests**; no controller persistence or upload | manual only |
 | WiFi config read/write | 0 | `uci` | negligible | **on** |
 | Firewall / VLAN / DHCP config | 0 | `uci` | negligible | **on** |
@@ -216,12 +221,24 @@ What each screen actually costs on class C. Use this to decide what ships.
 | Per-client bandwidth + 24h usage | 2 | `nlbwmon` | **conflicts with flow offload — see §3.3** | **off** |
 | Long-term interface totals | 2 | `vnstat` | small, but writes to disk — force `/tmp` | opt-in |
 | Band steering / roaming assist | 2 | `usteer` or `dawn` | modest, event-driven | opt-in |
+| usteer status (read only) | 0 | native `session.access` check, then `usteer.local_info` and `usteer.remote_info`, each in its own request | up to three requests every 15 minutes (0.2/min) on top of the poll, only where the acknowledged ACL refresh granted it; counted as non-poll requests in the overhead readout | on when granted |
 | Queue management / SQM | 2 | `sqm-scripts` (CAKE) | **significant CPU at gigabit on class C** — user's existing decision, we only expose it | opt-in |
 | Router/hostapd event log | 0 | native `log.read`, once/minute cursor ingest | bounded ring read; does not install a tailer | **on** |
 | Router UTC comparison | 0 | native `luci.getUnixtime`, with bounded `luci.getLocaltime` fallback | one optional native call inside the existing full poll; unavailable permission/method stays explicit | on when permitted |
 | Firewall event enrichment | 0 | nftables rate-limited log lines when configured | scales with rule hit rate; no nflog pipeline in Phase 4 | opt-in |
 | RF scan | 0 | native `iwinfo.scan`, explicit acknowledged request | disrupts clients on that radio; 45s timeout; never scheduled | manual only |
 | **Flows / DPI / app identification** | 2 | `netifyd`, `ntopng` | **out of budget** | **unavailable on class C** |
+
+### Phase 28a: switch-port collection
+
+Switch ports and WireGuard are explicit five-minute exceptions to the
+15-minute `file.exec` rule. For swconfig, each known switch gets
+`/sbin/swconfig dev <switch> show` every five minutes. Rediscovery also runs
+`/sbin/swconfig list` and reads `luci-rpc.getBoardJSON`. For DSA,
+`luci-rpc.getNetworkDevices` is shared with a poll already asking for it;
+otherwise the port read is added at the five-minute cadence. These are reads,
+with no port or VLAN writes. No swconfig-board timing was measured for this
+documentation change; the mock measurements below do not establish that cost.
 
 ### 5.1 Phase-4 controller bounds
 
@@ -468,6 +485,83 @@ current poll interval — with a control to loosen it.
 > measurement**. The short class-C harness measured the whole device, not CPU
 > milliseconds attributable to one poll, so class C correctly still gets no
 > derived figure and a sentence saying why.
+>
+> **Since Phase 26 these figures are a floor, not today's cost.** Every full
+> poll now also reads `/proc/stat` through rpcd `file.read` for CPU use, with
+> a read of the kernel boot ID on each side of it (two equal IDs prove the
+> counters come from one boot, even when a batch splits). All three ride the
+> same batch: they add no request of their own, but their bytes count toward
+> the 48 KiB at which `ubus.Batch` splits a batch, so a poll already that close
+> to the limit would go out as two requests. (Session recovery and the usteer
+> read are separate exchanges, as before.) The table above was measured before
+> that and has not been re-measured on hardware. On the mock router the
+> `/proc/stat` read added about 10 µs to a batch's median round trip (inside
+> noise), 127 request bytes and 227–341 response bytes; each boot ID read is
+> about 144 request and 95 response bytes. That is the mock's Python cost and
+> says nothing about rpcd or the kernel on a small router, whose `/proc/stat`
+> also carries a long per-interrupt line the mock omits.
+> `internal/collector/cpucost.go` keeps the measured constants and says so.
+>
+> **Phase 32 adds the temperature read to the same batch.** Each full poll
+> reads every thermal zone's `temp` through rpcd `file.read`, and every few
+> polls lists `/sys/devices/virtual/thermal` (`file.list`) and re-reads the
+> zones' `type`. All of it rides the poll's batch: still one request per poll,
+> with the same 48 KiB split caveat as above (a board with many zones adds
+> one read per zone; above 32 zones nothing is read and the temperature is
+> unavailable). A device with no
+> thermal zone is asked only the list; a device whose access predates the
+> grant is asked nothing. On the
+> mock router (two zones, 300 polls per side, three rounds, an Apple-silicon
+> laptop, 2026-11-26, re-run after the read moved to
+> `/sys/devices/virtual/thermal`) the steady-state zone reads added 326
+> request bytes and 136 response bytes per poll, and the median round trip
+> moved by −22 to +30 µs between rounds, which is noise. That is the mock's Python cost, not a
+> router's: it says nothing about rpcd or a sensor driver that sleeps on a
+> bus read inside `temp_show`, and has not been measured on hardware.
+>
+> **Phase 33 adds the WireGuard read to the same batch, every 5 minutes.**
+> One poll in five-minute intervals carries rpcd `file.exec` of
+> `/usr/bin/wg show interfaces`, `/usr/bin/wg show all latest-handshakes`,
+> `/usr/bin/wg show all transfer` and `/usr/bin/wg show interfaces` again
+> (an interface that came or went while they ran makes the read unavailable),
+> with the kernel boot ID read on both sides (rates are taken only between
+> reads of one boot). That is four process spawns per interval, not per poll;
+> a router without `wg` answers each exec with NOT_FOUND after a stat and
+> spawns nothing. The reads go last and are left out, with the read
+> unavailable, if the batch would otherwise need a second request: still one
+> request per poll. On the mock router (two interfaces, four peers, 300
+> polls per side, three rounds, an Apple-silicon laptop, 2026-11-26) a poll
+> carrying the read sent 955 more request bytes and received 1,074 more
+> response bytes, and its median round trip was 66 to 101 µs longer. That is
+> the mock's Python, not a router's: it says nothing about rpcd forking `wg`,
+> netlink dumps of a busy interface, or a router with many peers, and has not
+> been measured on hardware.
+>
+> **Phase 34 adds two reads to that step:** `/usr/bin/wg show all endpoints`
+> and `/usr/bin/wg show all allowed-ips`, between `transfer` and the second
+> interface list, under the same rules (every 5 minutes, last in the batch,
+> left out rather than a second request). Phase 33's reads keep priority: a
+> batch with room for them but not for the two new lines sends them without
+> the two, and the tunnels say why they are not drawn. Six process spawns per
+> interval instead of four; none on a router without `wg`. Measured the same
+> way (mock router, two interfaces, four peers, 300 polls per side, three
+> rounds, 2026-11-26): a poll carrying all six reads sends 1,289 more request
+> bytes and receives 1,810 more response bytes than one without any
+> WireGuard read, so the two reads add 334 and 736 bytes over Phase 33's
+> figures; the median round trip was 156 to 201 µs longer than a poll
+> without any WireGuard read (the two new reads alone were not timed apart).
+> Again the mock's Python, not a router, and not measured on hardware.
+>
+> **Phase 41 adds one read to that step:** `/usr/bin/wg show all public-key`,
+> under the same rules and after Phase 34's two (a batch without room for it
+> sends the others, and the tunnels say the keys were not read). Seven process
+> spawns per interval instead of six; none on a router without `wg`. Its
+> output is one line per WireGuard interface: the interface name, a tab, then
+> that interface's **public** key (44 characters of base64) or `(none)` when
+> the interface has no private key set; so a few dozen bytes per interface.
+> No private or preshared key is printed or granted.
+> The cable check's VLAN membership adds no read: it comes from the `network.device status`
+> the poll already makes. Not measured on the mock or on hardware.
 >
 > **Packages we installed.** Empty, and reported rather than omitted: "the
 > controller installs no packages" is the claim ARCHITECTURE §0 makes, and a

@@ -102,6 +102,8 @@ func TestWANProbeGaugeSurvivesRouterUptimeReset(t *testing.T) {
 	}
 }
 
+// A WAN-only poll records its probe and that the router answered it, and no
+// full-poll series.
 func TestWANOnlySnapshotEmitsNoSyntheticBaselineMetrics(t *testing.T) {
 	s := testStore()
 	latency := 8.5
@@ -110,12 +112,12 @@ func TestWANOnlySnapshotEmitsNoSyntheticBaselineMetrics(t *testing.T) {
 		WAN: &collector.WANProbe{Up: true, LossPct: 0, LatencyMS: &latency},
 	})
 	rows := s.Flush(at(600))
-	if len(rows) != 3 {
+	if len(rows) != 4 {
 		t.Fatalf("WAN-only snapshot emitted non-WAN series: %+v", rows)
 	}
 	for _, row := range rows {
 		switch row.Kind {
-		case KindSiteWANUp, KindSiteWANLoss, KindSiteWANLatency:
+		case KindSiteWANUp, KindSiteWANLoss, KindSiteWANLatency, KindPollAnswered:
 		default:
 			t.Fatalf("WAN-only snapshot emitted %s", row.Kind)
 		}

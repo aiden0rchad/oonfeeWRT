@@ -128,7 +128,7 @@ func TestIntegrationMeshHealth(t *testing.T) {
 	time.Sleep(6 * time.Second) // a poll, so there is a stale list to invalidate
 
 	// The preview is where the §5q gate speaks first.
-	prev, err := d.Preview(ctx)
+	prev, err := d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

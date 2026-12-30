@@ -55,6 +55,14 @@ func (d *Daemon) VerifyOnAir(ctx context.Context) (*api.OnAirResult, error) {
 			continue
 		}
 		row := api.OnAirDevice{DeviceID: dev.ID, Name: dev.Name}
+		if dev.Paused() {
+			// A fleet-wide sweep is not a request about this device, and its
+			// operator asked for it to be left alone. Said, not silently
+			// dropped: its BSSes are missing from the comparison.
+			row.Error = "polling is paused, so this device was not contacted"
+			out.Devices = append(out.Devices, row)
+			continue
+		}
 
 		c, err := d.Connect(ctx, dev)
 		if err != nil {

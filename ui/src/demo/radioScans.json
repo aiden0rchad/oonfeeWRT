@@ -1,0 +1,136 @@
+{
+  "note": "Synthetic stored scans for the isolated demo: invented networks, locally administered BSSIDs, no router contacted. Spans and analysis are written by `go test ./internal/radio -run TestDemoRadioScans -update-ui-data`; edit only channels and observations.",
+  "scans": [
+    {
+      "device_id": 2, "radio_key": "radio0", "minutes_ago": 95,
+      "channels": [
+        {"channel":36,"mhz":5180,"availability":"enabled"},
+        {"channel":40,"mhz":5200,"availability":"enabled"},
+        {"channel":44,"mhz":5220,"availability":"enabled"},
+        {"channel":48,"mhz":5240,"availability":"enabled"},
+        {"channel":52,"mhz":5260,"availability":"enabled"},
+        {"channel":56,"mhz":5280,"availability":"enabled"},
+        {"channel":60,"mhz":5300,"availability":"enabled"},
+        {"channel":64,"mhz":5320,"availability":"enabled"},
+        {"channel":149,"mhz":5745,"availability":"enabled"},
+        {"channel":153,"mhz":5765,"availability":"enabled"},
+        {"channel":157,"mhz":5785,"availability":"enabled"},
+        {"channel":161,"mhz":5805,"availability":"enabled"}
+      ],
+      "observations": [
+        {"bssid":"02:00:5e:20:01:01","ssid":"Corner café","mhz":5220,"channel":44,"signal":-64,"width":80,"span_from_mhz":5170,"span_to_mhz":5250,"span_width_mhz":80,"span_width_known":true},
+        {"bssid":"02:00:5e:20:01:02","ssid":"Suite 3B office","mhz":5180,"channel":36,"signal":-71,"width":40,"span_from_mhz":5170,"span_to_mhz":5210,"span_width_mhz":40,"span_width_known":true},
+        {"bssid":"02:00:5e:20:01:03","ssid":"Suite 3B visitors","mhz":5180,"channel":36,"signal":-72,"width":40,"span_from_mhz":5170,"span_to_mhz":5210,"span_width_mhz":40,"span_width_known":true},
+        {"bssid":"02:00:5e:20:01:04","ssid":"","mhz":5240,"channel":48,"signal":-83,"width":20,"span_from_mhz":5230,"span_to_mhz":5250,"span_width_mhz":20,"span_width_known":true},
+        {"bssid":"02:00:5e:20:01:05","ssid":"Neighbour mesh","mhz":5300,"channel":60,"signal":-69,"width":80,"span_from_mhz":5250,"span_to_mhz":5330,"span_width_mhz":80,"span_width_known":true},
+        {"bssid":"02:00:5e:30:03:00","ssid":"Studio demo","mhz":5745,"channel":149,"signal":-76,"width":80,"span_from_mhz":5735,"span_to_mhz":5815,"span_width_mhz":80,"span_width_known":true},
+        {"bssid":"02:00:5e:20:01:06","ssid":"Print-ready","mhz":5785,"channel":157,"signal":-79,"span_from_mhz":5765,"span_to_mhz":5805,"span_width_mhz":40,"span_width_known":false,"span_placement_estimated":true},
+        {"bssid":"02:00:5e:20:01:07","ssid":"Courier van","mhz":5805,"channel":161,"signal":-88,"width":20,"span_from_mhz":5795,"span_to_mhz":5815,"span_width_mhz":20,"span_width_known":true}
+      ],
+      "analysis": {
+        "basis": "scan-v2 congestion = 100 − the scan-v2 score: the same RSSI-weighted overlap of the networks one scan saw; 0 means no weighted overlap (none seen, or too weak to count); it is not airtime and not a percentage",
+        "unlisted": 0,
+        "channels": [
+          {"band":"5g","channel":36,"mhz":5180,"availability":"enabled","networks":2,"overlapping":3,"strongest_dbm":-64,"unknown_signal":0,"widths":[{"mhz":40,"networks":2},{"mhz":80,"networks":1}],"unknown_width":0,"congestion":65},
+          {"band":"5g","channel":40,"mhz":5200,"availability":"enabled","networks":0,"overlapping":3,"strongest_dbm":-64,"unknown_signal":0,"widths":[{"mhz":40,"networks":2},{"mhz":80,"networks":1}],"unknown_width":0,"congestion":65},
+          {"band":"5g","channel":44,"mhz":5220,"availability":"enabled","networks":1,"overlapping":1,"strongest_dbm":-64,"unknown_signal":0,"widths":[{"mhz":80,"networks":1}],"unknown_width":0,"congestion":41.9},
+          {"band":"5g","channel":48,"mhz":5240,"availability":"enabled","networks":1,"overlapping":2,"strongest_dbm":-64,"unknown_signal":0,"widths":[{"mhz":20,"networks":1},{"mhz":80,"networks":1}],"unknown_width":0,"congestion":51.5},
+          {"band":"5g","channel":52,"mhz":5260,"availability":"enabled","networks":0,"overlapping":1,"strongest_dbm":-69,"unknown_signal":0,"widths":[{"mhz":80,"networks":1}],"unknown_width":0,"congestion":38.3},
+          {"band":"5g","channel":56,"mhz":5280,"availability":"enabled","networks":0,"overlapping":1,"strongest_dbm":-69,"unknown_signal":0,"widths":[{"mhz":80,"networks":1}],"unknown_width":0,"congestion":38.3},
+          {"band":"5g","channel":60,"mhz":5300,"availability":"enabled","networks":1,"overlapping":1,"strongest_dbm":-69,"unknown_signal":0,"widths":[{"mhz":80,"networks":1}],"unknown_width":0,"congestion":38.3},
+          {"band":"5g","channel":64,"mhz":5320,"availability":"enabled","networks":0,"overlapping":1,"strongest_dbm":-69,"unknown_signal":0,"widths":[{"mhz":80,"networks":1}],"unknown_width":0,"congestion":38.3},
+          {"band":"5g","channel":149,"mhz":5745,"availability":"enabled","networks":1,"overlapping":1,"strongest_dbm":-76,"unknown_signal":0,"widths":[{"mhz":80,"networks":1}],"unknown_width":0,"congestion":32.4},
+          {"band":"5g","channel":153,"mhz":5765,"availability":"enabled","networks":0,"overlapping":2,"strongest_dbm":-76,"unknown_signal":0,"widths":[{"mhz":80,"networks":1}],"unknown_width":1,"congestion":40.8},
+          {"band":"5g","channel":157,"mhz":5785,"availability":"enabled","networks":1,"overlapping":2,"strongest_dbm":-76,"unknown_signal":0,"widths":[{"mhz":80,"networks":1}],"unknown_width":1,"congestion":47.4},
+          {"band":"5g","channel":161,"mhz":5805,"availability":"enabled","networks":1,"overlapping":3,"strongest_dbm":-76,"unknown_signal":0,"widths":[{"mhz":20,"networks":1},{"mhz":80,"networks":1}],"unknown_width":1,"congestion":48.2}
+        ]
+      }
+    },
+    {
+      "device_id": 2, "radio_key": "radio1", "minutes_ago": 95,
+      "channels": [
+        {"channel":1,"mhz":2412,"availability":"enabled"},
+        {"channel":2,"mhz":2417,"availability":"enabled"},
+        {"channel":3,"mhz":2422,"availability":"enabled"},
+        {"channel":4,"mhz":2427,"availability":"enabled"},
+        {"channel":5,"mhz":2432,"availability":"enabled"},
+        {"channel":6,"mhz":2437,"availability":"enabled"},
+        {"channel":7,"mhz":2442,"availability":"enabled"},
+        {"channel":8,"mhz":2447,"availability":"enabled"},
+        {"channel":9,"mhz":2452,"availability":"enabled"},
+        {"channel":10,"mhz":2457,"availability":"enabled"},
+        {"channel":11,"mhz":2462,"availability":"enabled"}
+      ],
+      "observations": [
+        {"bssid":"02:00:5e:20:02:01","ssid":"Corner café","mhz":2412,"channel":1,"signal":-61,"width":20,"span_from_mhz":2402,"span_to_mhz":2422,"span_width_mhz":20,"span_width_known":true},
+        {"bssid":"02:00:5e:20:02:02","ssid":"Suite 3B office","mhz":2437,"channel":6,"signal":-58,"width":20,"span_from_mhz":2427,"span_to_mhz":2447,"span_width_mhz":20,"span_width_known":true},
+        {"bssid":"02:00:5e:20:02:03","ssid":"Suite 3B visitors","mhz":2437,"channel":6,"signal":-59,"width":20,"span_from_mhz":2427,"span_to_mhz":2447,"span_width_mhz":20,"span_width_known":true},
+        {"bssid":"02:00:5e:20:02:04","ssid":"","mhz":2437,"channel":6,"signal":-80,"width":40,"secondary_above":true,"span_from_mhz":2427,"span_to_mhz":2467,"span_width_mhz":40,"span_width_known":true},
+        {"bssid":"02:00:5e:20:02:05","ssid":"Smart plug 7F2A","mhz":2422,"channel":3,"signal":-74,"width":20,"span_from_mhz":2412,"span_to_mhz":2432,"span_width_mhz":20,"span_width_known":true},
+        {"bssid":"02:00:5e:20:02:06","ssid":"Doorbell","mhz":2427,"channel":4,"width":20,"span_from_mhz":2417,"span_to_mhz":2437,"span_width_mhz":20,"span_width_known":true},
+        {"bssid":"02:00:5e:20:02:07","ssid":"Bus stop Wi-Fi","mhz":2452,"channel":9,"signal":-85,"span_from_mhz":2432,"span_to_mhz":2472,"span_width_mhz":40,"span_width_known":false,"span_placement_estimated":true},
+        {"bssid":"02:00:5e:30:03:01","ssid":"Studio demo","mhz":2462,"channel":11,"signal":-66,"width":20,"span_from_mhz":2452,"span_to_mhz":2472,"span_width_mhz":20,"span_width_known":true},
+        {"bssid":"02:00:5e:20:02:08","ssid":"Neighbour mesh","mhz":2462,"channel":11,"signal":-70,"width":20,"span_from_mhz":2452,"span_to_mhz":2472,"span_width_mhz":20,"span_width_known":true}
+      ],
+      "analysis": {
+        "basis": "scan-v2 congestion = 100 − the scan-v2 score: the same RSSI-weighted overlap of the networks one scan saw; 0 means no weighted overlap (none seen, or too weak to count); it is not airtime and not a percentage",
+        "unlisted": 0,
+        "channels": [
+          {"band":"2g","channel":1,"mhz":2412,"availability":"enabled","networks":1,"overlapping":3,"strongest_dbm":-61,"unknown_signal":1,"widths":[{"mhz":20,"networks":3}],"unknown_width":0,"congestion":52.4},
+          {"band":"2g","channel":2,"mhz":2417,"availability":"enabled","networks":0,"overlapping":3,"strongest_dbm":-61,"unknown_signal":1,"widths":[{"mhz":20,"networks":3}],"unknown_width":0,"congestion":52.4},
+          {"band":"2g","channel":3,"mhz":2422,"availability":"enabled","networks":1,"overlapping":6,"strongest_dbm":-58,"unknown_signal":1,"widths":[{"mhz":20,"networks":5},{"mhz":40,"networks":1}],"unknown_width":0,"congestion":61.7},
+          {"band":"2g","channel":4,"mhz":2427,"availability":"enabled","networks":1,"overlapping":7,"strongest_dbm":-58,"unknown_signal":1,"widths":[{"mhz":20,"networks":5},{"mhz":40,"networks":1}],"unknown_width":1,"congestion":66},
+          {"band":"2g","channel":5,"mhz":2432,"availability":"enabled","networks":0,"overlapping":6,"strongest_dbm":-58,"unknown_signal":1,"widths":[{"mhz":20,"networks":4},{"mhz":40,"networks":1}],"unknown_width":1,"congestion":68.2},
+          {"band":"2g","channel":6,"mhz":2437,"availability":"enabled","networks":3,"overlapping":6,"strongest_dbm":-58,"unknown_signal":1,"widths":[{"mhz":20,"networks":4},{"mhz":40,"networks":1}],"unknown_width":1,"congestion":71.8},
+          {"band":"2g","channel":7,"mhz":2442,"availability":"enabled","networks":0,"overlapping":5,"strongest_dbm":-58,"unknown_signal":1,"widths":[{"mhz":20,"networks":3},{"mhz":40,"networks":1}],"unknown_width":1,"congestion":66.7},
+          {"band":"2g","channel":8,"mhz":2447,"availability":"enabled","networks":0,"overlapping":6,"strongest_dbm":-58,"unknown_signal":0,"widths":[{"mhz":20,"networks":4},{"mhz":40,"networks":1}],"unknown_width":1,"congestion":64.9},
+          {"band":"2g","channel":9,"mhz":2452,"availability":"enabled","networks":1,"overlapping":6,"strongest_dbm":-58,"unknown_signal":0,"widths":[{"mhz":20,"networks":4},{"mhz":40,"networks":1}],"unknown_width":1,"congestion":63.7},
+          {"band":"2g","channel":10,"mhz":2457,"availability":"enabled","networks":0,"overlapping":4,"strongest_dbm":-66,"unknown_signal":0,"widths":[{"mhz":20,"networks":2},{"mhz":40,"networks":1}],"unknown_width":1,"congestion":62.4},
+          {"band":"2g","channel":11,"mhz":2462,"availability":"enabled","networks":2,"overlapping":4,"strongest_dbm":-66,"unknown_signal":0,"widths":[{"mhz":20,"networks":2},{"mhz":40,"networks":1}],"unknown_width":1,"congestion":65.3}
+        ]
+      }
+    },
+    {
+      "device_id": 3, "radio_key": "radio0", "minutes_ago": 1560,
+      "channels": [
+        {"channel":36,"mhz":5180,"availability":"enabled"},
+        {"channel":40,"mhz":5200,"availability":"enabled"},
+        {"channel":44,"mhz":5220,"availability":"enabled"},
+        {"channel":48,"mhz":5240,"availability":"enabled"},
+        {"channel":52,"mhz":5260,"availability":"restricted"},
+        {"channel":56,"mhz":5280,"availability":"restricted"},
+        {"channel":60,"mhz":5300,"availability":"unknown"},
+        {"channel":64,"mhz":5320,"availability":"enabled"},
+        {"channel":149,"mhz":5745,"availability":"enabled"},
+        {"channel":153,"mhz":5765,"availability":"enabled"},
+        {"channel":157,"mhz":5785,"availability":"enabled"},
+        {"channel":161,"mhz":5805,"availability":"enabled"}
+      ],
+      "observations": [
+        {"bssid":"02:00:5e:30:02:00","ssid":"Studio demo","mhz":5180,"channel":36,"signal":-73,"width":80,"span_from_mhz":5170,"span_to_mhz":5250,"span_width_mhz":80,"span_width_known":true},
+        {"bssid":"02:00:5e:20:03:01","ssid":"Riverside 5","mhz":5765,"channel":153,"signal":-67,"width":80,"span_from_mhz":5735,"span_to_mhz":5815,"span_width_mhz":80,"span_width_known":true},
+        {"bssid":"02:00:5e:20:03:02","ssid":"Riverside 5 guest","mhz":5765,"channel":153,"signal":-68,"width":80,"span_from_mhz":5735,"span_to_mhz":5815,"span_width_mhz":80,"span_width_known":true},
+        {"bssid":"02:00:5e:20:03:03","ssid":"","mhz":5805,"channel":161,"signal":-84,"width":20,"span_from_mhz":5795,"span_to_mhz":5815,"span_width_mhz":20,"span_width_known":true},
+        {"bssid":"02:00:5e:20:01:01","ssid":"Corner café","mhz":5220,"channel":44,"signal":-81,"width":80,"span_from_mhz":5170,"span_to_mhz":5250,"span_width_mhz":80,"span_width_known":true}
+      ],
+      "analysis": {
+        "basis": "scan-v2 congestion = 100 − the scan-v2 score: the same RSSI-weighted overlap of the networks one scan saw; 0 means no weighted overlap (none seen, or too weak to count); it is not airtime and not a percentage",
+        "unlisted": 0,
+        "channels": [
+          {"band":"5g","channel":36,"mhz":5180,"availability":"enabled","networks":1,"overlapping":2,"strongest_dbm":-73,"unknown_signal":0,"widths":[{"mhz":80,"networks":2}],"unknown_width":0,"congestion":47.9},
+          {"band":"5g","channel":40,"mhz":5200,"availability":"enabled","networks":0,"overlapping":2,"strongest_dbm":-73,"unknown_signal":0,"widths":[{"mhz":80,"networks":2}],"unknown_width":0,"congestion":47.9},
+          {"band":"5g","channel":44,"mhz":5220,"availability":"enabled","networks":1,"overlapping":2,"strongest_dbm":-73,"unknown_signal":0,"widths":[{"mhz":80,"networks":2}],"unknown_width":0,"congestion":47.9},
+          {"band":"5g","channel":48,"mhz":5240,"availability":"enabled","networks":0,"overlapping":2,"strongest_dbm":-73,"unknown_signal":0,"widths":[{"mhz":80,"networks":2}],"unknown_width":0,"congestion":47.9},
+          {"band":"5g","channel":52,"mhz":5260,"availability":"restricted","networks":0,"overlapping":0,"unknown_signal":0,"widths":[],"unknown_width":0,"congestion":null},
+          {"band":"5g","channel":56,"mhz":5280,"availability":"restricted","networks":0,"overlapping":0,"unknown_signal":0,"widths":[],"unknown_width":0,"congestion":null},
+          {"band":"5g","channel":60,"mhz":5300,"availability":"unknown","networks":0,"overlapping":0,"unknown_signal":0,"widths":[],"unknown_width":0,"congestion":null},
+          {"band":"5g","channel":64,"mhz":5320,"availability":"enabled","networks":0,"overlapping":0,"unknown_signal":0,"widths":[],"unknown_width":0,"congestion":0},
+          {"band":"5g","channel":149,"mhz":5745,"availability":"enabled","networks":0,"overlapping":2,"strongest_dbm":-67,"unknown_signal":0,"widths":[{"mhz":80,"networks":2}],"unknown_width":0,"congestion":56.5},
+          {"band":"5g","channel":153,"mhz":5765,"availability":"enabled","networks":2,"overlapping":2,"strongest_dbm":-67,"unknown_signal":0,"widths":[{"mhz":80,"networks":2}],"unknown_width":0,"congestion":56.5},
+          {"band":"5g","channel":157,"mhz":5785,"availability":"enabled","networks":0,"overlapping":2,"strongest_dbm":-67,"unknown_signal":0,"widths":[{"mhz":80,"networks":2}],"unknown_width":0,"congestion":56.5},
+          {"band":"5g","channel":161,"mhz":5805,"availability":"enabled","networks":1,"overlapping":3,"strongest_dbm":-67,"unknown_signal":0,"widths":[{"mhz":20,"networks":1},{"mhz":80,"networks":2}],"unknown_width":0,"congestion":61.8}
+        ]
+      }
+    }
+  ]
+}

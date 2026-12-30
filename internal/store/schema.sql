@@ -51,7 +51,9 @@ CREATE TABLE IF NOT EXISTS devices (
   last_seen    INTEGER,
   poll_state   TEXT NOT NULL DEFAULT 'baseline', -- 'baseline'|'focused'|'quiesced'|'backoff'
   poll_interval_s INTEGER NOT NULL DEFAULT 0,    -- per-device baseline; 0 = controller default (migration v4)
-  management_mode TEXT NOT NULL DEFAULT 'managed' CHECK (management_mode IN ('managed','monitor_only'))
+  management_mode TEXT NOT NULL DEFAULT 'managed' CHECK (management_mode IN ('managed','monitor_only')),
+  paused_at    INTEGER,                  -- unix; NULL = polled, else an operator's pause began then (migration v26)
+  discovery_token TEXT CHECK (discovery_token IS NULL OR (length(discovery_token)=16 AND discovery_token NOT GLOB '*[^0-9a-f]*'))  -- random, per adoption; Home Assistant discovery identifier (migration v36)
 );
 
 -- ===== site model (desired state) =====
@@ -78,8 +80,11 @@ CREATE TABLE IF NOT EXISTS ap_group_members (
   device_id INTEGER REFERENCES devices(id) ON DELETE CASCADE,
   PRIMARY KEY (group_id, device_id)
 );
+-- AUTOINCREMENT from v28: a deleted WLAN's id is never given to a new one,
+-- because its sections (oowrt_wlan<id>_<radio>) stay on access points until an
+-- apply prunes them. Keep in step with wlanTableSQL in schema_v28.go.
 CREATE TABLE IF NOT EXISTS wlans (
-  id INTEGER PRIMARY KEY, ssid TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ssid TEXT NOT NULL,
   network_id INTEGER NOT NULL REFERENCES networks(id),
   group_id INTEGER NOT NULL REFERENCES ap_groups(id),
   bands TEXT NOT NULL DEFAULT '2g,5g',
@@ -228,9 +233,13 @@ CREATE TABLE IF NOT EXISTS series (
   key TEXT NOT NULL,
   UNIQUE (device_id, kind, key)
 );
+-- poll_first/poll_last (v29): the span of poll identities that wrote the row,
+-- NULL when unknown. A later flush with a disjoint span is merged into the row.
+-- See rollupPollMigration in schema_v29.go.
 CREATE TABLE IF NOT EXISTS rollup_5m (
   series_id INTEGER NOT NULL, ts INTEGER NOT NULL,
   avg REAL, min REAL, max REAL, cnt INTEGER NOT NULL,
+  poll_first INTEGER, poll_last INTEGER,
   PRIMARY KEY (series_id, ts)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS rollup_1h (
@@ -247,6 +256,12 @@ CREATE INDEX IF NOT EXISTS rollup_1h_ts ON rollup_1h(ts);
 -- knowing which device saw it. The UNIQUE constraint above leads with
 -- device_id, so that question cannot use it. (migration v6)
 CREATE INDEX IF NOT EXISTS series_kind_key ON series(kind, key);
+-- The generation each controller process draws its poll identities under,
+-- one per start (v29). Keep in step with pollGenerationTableSQL.
+CREATE TABLE IF NOT EXISTS poll_generation (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  generation INTEGER NOT NULL CHECK (generation > 0)
+);
 
 -- ===== events =====
 CREATE TABLE IF NOT EXISTS events (
@@ -278,6 +293,51 @@ CREATE TABLE IF NOT EXISTS ingest_cursors (
   continuity_gap_at INTEGER NOT NULL DEFAULT 0, -- Unix milliseconds; 0 means none retained
   PRIMARY KEY (device_id, source)
 ) WITHOUT ROWID;
+
+-- Association and roaming history (migration v32), kept 30 days and capped at
+-- 200,000 rows apart from the 24-hour router-log rows above. Keep in step with
+-- the table constants in schema_v32.go.
+CREATE TABLE IF NOT EXISTS association_readers (
+  id INTEGER PRIMARY KEY,
+  device_id INTEGER NOT NULL,
+  since_ms INTEGER NOT NULL,
+  wireless INTEGER NOT NULL DEFAULT 0 CHECK (wireless IN (0,1)),
+  removed_ms INTEGER,
+  CHECK (since_ms > 0 AND (removed_ms IS NULL OR removed_ms >= since_ms))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS association_readers_current ON association_readers(device_id) WHERE removed_ms IS NULL;
+CREATE TABLE IF NOT EXISTS association_coverage (
+  id INTEGER PRIMARY KEY,
+  reader_id INTEGER NOT NULL REFERENCES association_readers(id) ON DELETE CASCADE,
+  start_ms INTEGER NOT NULL,
+  end_ms INTEGER NOT NULL,
+  CHECK (start_ms > 0 AND end_ms >= start_ms)
+);
+CREATE INDEX IF NOT EXISTS association_coverage_reader ON association_coverage(reader_id, end_ms);
+CREATE TABLE IF NOT EXISTS association_events (
+  id INTEGER PRIMARY KEY,
+  at_ms INTEGER NOT NULL,
+  ingested_at INTEGER NOT NULL,
+  client_mac TEXT NOT NULL,
+  action TEXT NOT NULL CHECK (action IN ('connect','disconnect','roam')),
+  device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+  iface TEXT NOT NULL DEFAULT '',
+  from_device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+  from_iface TEXT NOT NULL DEFAULT '',
+  fast_transition INTEGER NOT NULL DEFAULT 0 CHECK (fast_transition IN (0,1)),
+  coverage_id INTEGER REFERENCES association_coverage(id) ON DELETE SET NULL,
+  from_reader_id INTEGER REFERENCES association_readers(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS association_events_time ON association_events(at_ms, id);
+CREATE INDEX IF NOT EXISTS association_events_client ON association_events(client_mac, at_ms);
+CREATE INDEX IF NOT EXISTS association_events_device ON association_events(device_id, at_ms);
+CREATE INDEX IF NOT EXISTS association_events_coverage ON association_events(coverage_id);
+CREATE INDEX IF NOT EXISTS association_events_ingested ON association_events(ingested_at);
+CREATE TABLE IF NOT EXISTS association_retention (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  pruned_through_ms INTEGER NOT NULL,
+  pruned_ingested_through_ms INTEGER NOT NULL
+);
 
 -- ===== topology history =====
 -- Stable refs, not observed interface aliases, are node identity. Managed
@@ -319,6 +379,174 @@ CREATE TABLE IF NOT EXISTS topology_source_states (
   PRIMARY KEY (device_id, source)
 ) WITHOUT ROWID;
 
+-- The shared topology map arrangement per site and mode, and operator pins
+-- (migration v33). Appearance and operator statements only: a pin is never
+-- written into topology_edges. Keep in step with schema_v33.go.
+CREATE TABLE IF NOT EXISTS topology_layouts (
+  site_uuid TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK (mode IN ('current','history')),
+  revision INTEGER NOT NULL CHECK (revision > 0),
+  positions_json TEXT NOT NULL CHECK (json_valid(positions_json) AND length(positions_json) <= 1000000),
+  updated_at INTEGER NOT NULL, -- Unix milliseconds
+  updated_by TEXT NOT NULL,
+  PRIMARY KEY (site_uuid, mode)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS topology_pins (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused: a stale removal cannot reach a later pin
+  child_node TEXT NOT NULL,
+  parent_node TEXT NOT NULL,
+  parent_port TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL, -- Unix milliseconds
+  created_by TEXT NOT NULL,
+  CHECK (child_node <> parent_node)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS topology_pins_child ON topology_pins(child_node);
+
+-- Assistant access over MCP (migration v34, D29). No row in mcp_settings
+-- means off. mcp_tokens marks API tokens usable only on /mcp; a revoked or
+-- purged token takes its row with it. Keep in step with schema_v34.go.
+CREATE TABLE IF NOT EXISTS mcp_settings (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
+);
+CREATE TABLE IF NOT EXISTS mcp_tokens (
+ token_id INTEGER NOT NULL PRIMARY KEY REFERENCES api_tokens(id) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+-- MQTT publishing (migration v35, D31). No row, config_enc NULL (a removed
+-- broker) or enabled 0 publishes nothing. config_enc is sealed like
+-- controller_adguard_config. revision moves on every change, removal
+-- included. retained_json lists the device IDs whose state is retained on
+-- the broker, so a removed router's copy is cleared. The discovery columns
+-- (migration v36, Phase 20) hold Home Assistant discovery: its own switch,
+-- off by default and only with a broker saved, its prefix, the controller's
+-- random identifier part, and the discovery keys (the controller's, and
+-- router_<id>_<token>) whose discovery message is retained under
+-- discovery_retained_prefix. retained_json's bound fits 4,096 router IDs of
+-- any length (migration 36 raised it). Keep in step with schema_v35.go and
+-- schema_v36.go.
+CREATE TABLE IF NOT EXISTS controller_mqtt_config (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ config_enc BLOB CHECK (config_enc IS NULL OR (length(config_enc)>0 AND length(config_enc)<=16384)),
+ enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+ revision INTEGER NOT NULL DEFAULT 0 CHECK (revision>=0),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64),
+ retained_json TEXT NOT NULL DEFAULT '[]' CHECK (length(retained_json)<=131072),
+ discovery INTEGER NOT NULL DEFAULT 0 CHECK (discovery IN (0,1) AND (discovery=0 OR config_enc IS NOT NULL)),
+ discovery_prefix TEXT NOT NULL DEFAULT 'homeassistant' CHECK (length(discovery_prefix)>=1 AND length(discovery_prefix)<=64),
+ discovery_node TEXT NOT NULL DEFAULT '' CHECK (length(discovery_node)<=32),
+ discovery_retained_prefix TEXT NOT NULL DEFAULT '' CHECK (length(discovery_retained_prefix)<=64),
+ discovery_retained_json TEXT NOT NULL DEFAULT '[]' CHECK (length(discovery_retained_json)<=262144),
+ CHECK (config_enc IS NOT NULL OR enabled=0)
+);
+
+-- AdGuard Home history (migration v37, Phase 21, D32). No row in
+-- adguard_history_setting means off. adguard_history holds completed hours of
+-- AdGuard Home's own per-hour counts, aggregate only, first reading kept;
+-- they belong to the connection whose SourceID is source_id.
+-- Keep in step with schema_v37.go.
+CREATE TABLE IF NOT EXISTS adguard_history_setting (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+ interval_s INTEGER NOT NULL CHECK (interval_s IN (900,3600,21600)),
+ revision INTEGER NOT NULL CHECK (revision>=0),
+ changed_at INTEGER,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64),
+ source_id TEXT CHECK (source_id IS NULL OR length(source_id)=32),
+ last_attempt_at INTEGER,
+ last_success_at INTEGER,
+ last_outcome TEXT CHECK (last_outcome IS NULL OR last_outcome IN ('ok','unreachable','invalid','statistics_off','daily_only','no_server_time','deferred','clock_skew','window_too_short'))
+);
+CREATE TABLE IF NOT EXISTS adguard_history (
+ hour INTEGER NOT NULL PRIMARY KEY CHECK (hour>0 AND hour%3600=0),
+ queries INTEGER NOT NULL CHECK (queries>=0 AND queries<=9007199254740991),
+ blocked INTEGER NOT NULL CHECK (blocked>=0 AND blocked<=queries),
+ observed_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
+-- The owner's speed-test provider (migration v38, Phase 23, D33). No row
+-- means Cloudflare. server_url is set exactly for the owner's own LibreSpeed
+-- server. Keep in step with schema_v38.go.
+CREATE TABLE IF NOT EXISTS speed_test_provider (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ provider TEXT NOT NULL CHECK (provider IN ('cloudflare','librespeed')),
+ server_url TEXT NOT NULL CHECK (length(server_url)<=256 AND (provider='librespeed')=(server_url<>'')),
+ revision INTEGER NOT NULL CHECK (revision>=1),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
+);
+
+-- The owner's correction of a switch's drawn port order (migration v39,
+-- Phase 28a). Controller-side only; never sent to a router. No row means
+-- name order. Keep in step with schema_v39.go.
+CREATE TABLE IF NOT EXISTS device_port_order (
+ device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+ order_json TEXT NOT NULL CHECK (length(order_json)<=8192),
+ revision INTEGER NOT NULL CHECK (revision>=1),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
+);
+
+-- The owner's per-port alert settings (migration v40, Phase 29, D35): an
+-- expected-speed override, "nothing should be connected here", and a ghost
+-- opt-out. Controller-side only; never sent to a router. No row means no
+-- override, not expected empty, not opted out. Keep in step with schema_v40.go.
+CREATE TABLE IF NOT EXISTS device_port_setting (
+ device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+ port_key TEXT NOT NULL CHECK (length(port_key) BETWEEN 1 AND 19),
+ speed_mbps INTEGER CHECK (speed_mbps IS NULL OR speed_mbps BETWEEN 1 AND 400000),
+ expect_empty INTEGER NOT NULL CHECK (expect_empty IN (0,1)),
+ expect_empty_since INTEGER CHECK ((expect_empty=1) = (expect_empty_since IS NOT NULL)),
+ ghost_opt_out INTEGER NOT NULL CHECK (ghost_opt_out IN (0,1)),
+ revision INTEGER NOT NULL CHECK (revision>=1),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64),
+ PRIMARY KEY (device_id, port_key)
+);
+
+-- The owner's sticky-client threshold (migration v41, Phase 31): the stored
+-- per-AP RSSI below which a client counts as weak (NULL: detection off) and
+-- how long it must stay below. Controller-side only; never sent to a router.
+-- No row means off. Keep in step with schema_v41.go.
+CREATE TABLE IF NOT EXISTS sticky_client_setting (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ rssi_dbm INTEGER CHECK (rssi_dbm IS NULL OR rssi_dbm BETWEEN -95 AND -50),
+ dwell_min INTEGER NOT NULL CHECK (dwell_min BETWEEN 5 AND 240 AND dwell_min%5=0),
+ revision INTEGER NOT NULL CHECK (revision>=1),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
+);
+
+-- The owner's per-peer WireGuard stale-handshake threshold (Phase 33). NULL
+-- (and no row) is off; only public keys are stored. Controller-side only;
+-- never sent to a router. Keep in step with schema_v42.go.
+CREATE TABLE IF NOT EXISTS wireguard_peer_setting (
+ device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+ interface TEXT NOT NULL CHECK (length(interface) BETWEEN 1 AND 15),
+ public_key TEXT NOT NULL CHECK (length(public_key)=44),
+ stale_after_min INTEGER CHECK (stale_after_min IS NULL OR stale_after_min BETWEEN 5 AND 10080),
+ revision INTEGER NOT NULL CHECK (revision>=1),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64),
+ PRIMARY KEY (device_id, interface, public_key)
+);
+
+-- The site's physical rack drawing (migration v43, Phase 39, D40): the rack
+-- name, its height in U and each placed device's slot and height, as an
+-- operator entered them; none of it is read from a router. NULL layout_json
+-- is "no rack entered" (a removal keeps the row, so revisions never repeat).
+-- Controller-side only; never sent to a router. Keep in step with schema_v43.go.
+CREATE TABLE IF NOT EXISTS rack_layouts (
+ site_uuid TEXT NOT NULL PRIMARY KEY,
+ layout_json TEXT CHECK (layout_json IS NULL OR (json_valid(layout_json) AND length(layout_json)<=65536)),
+ revision INTEGER NOT NULL CHECK (revision>=1),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
+) WITHOUT ROWID;
+
 -- ===== explicit RF scans =====
 -- radio_key is the UCI wifi-device section (radio0, radio1, ...), never a
 -- runtime phy/interface. Scans are operator-triggered; no schedule lives here.
@@ -342,6 +570,10 @@ CREATE TABLE IF NOT EXISTS radio_scan_bss (
   channel INTEGER NOT NULL,
   signal INTEGER,
   width INTEGER,
+  -- Which side of the primary a 40 MHz network's second 20 MHz is on (migration
+  -- v44): 1 above, 0 below, NULL not recorded (every scan stored before v44).
+  -- Keep in step with schema_v44.go.
+  secondary_above INTEGER CHECK (secondary_above IS NULL OR secondary_above IN (0,1)),
   PRIMARY KEY (scan_id, bssid, mhz)
 ) WITHOUT ROWID;
 
@@ -428,3 +660,34 @@ CREATE UNIQUE INDEX IF NOT EXISTS speed_tests_one_active
   ON speed_tests (provenance) WHERE state IN ('queued','running','cancelling');
 CREATE INDEX IF NOT EXISTS speed_tests_history
   ON speed_tests (created_at DESC, id DESC);
+
+-- ===== contracted internet plan (migration v30) =====
+-- One row; either rate may be unset. Controller data only, never rendered to
+-- a router. Keep in step with internetPlanTableSQL.
+CREATE TABLE IF NOT EXISTS internet_plan (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  download_mbps REAL CHECK (download_mbps IS NULL OR (download_mbps > 0 AND download_mbps <= 100000)),
+  upload_mbps REAL CHECK (upload_mbps IS NULL OR (upload_mbps > 0 AND upload_mbps <= 100000)),
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT NOT NULL
+);
+-- The plan in force when each speed test was created, with the plan's
+-- updated_at as its revision; pruned with its test.
+-- Keep in step with speedTestContractsTableSQL.
+CREATE TABLE IF NOT EXISTS speed_test_contracts (
+  job_id TEXT PRIMARY KEY REFERENCES speed_tests(id) ON DELETE CASCADE,
+  download_mbps REAL CHECK (download_mbps IS NULL OR download_mbps > 0),
+  upload_mbps REAL CHECK (upload_mbps IS NULL OR upload_mbps > 0),
+  plan_updated_at INTEGER NOT NULL,
+  CHECK (download_mbps IS NOT NULL OR upload_mbps IS NOT NULL)
+) WITHOUT ROWID;
+-- The order speed tests were created in and each test's measured finish (the
+-- clock as read, never lifted to created_at); history, pruning and the
+-- below-plan alert read newest first by seq, not by created_at, and the alert
+-- ages a result from measured_finished_at. Keep in step with
+-- speedTestAttemptsTableSQL.
+CREATE TABLE IF NOT EXISTS speed_test_attempts (
+  job_id TEXT PRIMARY KEY REFERENCES speed_tests(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL UNIQUE CHECK (seq > 0),
+  measured_finished_at INTEGER
+) WITHOUT ROWID;

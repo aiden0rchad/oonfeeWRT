@@ -71,10 +71,13 @@ type LogCursor struct {
 }
 
 type LogAdvance struct {
-	Entries        []LogEntry
-	Cursor         LogCursor
-	Reset          bool
-	Gap            bool
+	Entries []LogEntry
+	Cursor  LogCursor
+	Reset   bool
+	Gap     bool
+	// ClockRegressed is set when a row is stamped earlier than the one
+	// before it, the cursor's row included: ordering across the step cannot
+	// be trusted.
 	ClockRegressed bool
 	Reason         string
 }
@@ -128,6 +131,8 @@ func AdvanceLogCursor(cursor LogCursor, epoch LogEpoch, rows []LogEntry) LogAdva
 		}
 		out.Entries = rows
 		out.Cursor = nextCursor(cursor, epoch, rows[len(rows)-1], out.Reset)
+		// A first read has no earlier row to compare its first with.
+		markClockRegression(&out, rows[0].TimeMS)
 		return out
 	}
 
@@ -144,7 +149,7 @@ func AdvanceLogCursor(cursor LogCursor, epoch LogEpoch, rows []LogEntry) LogAdva
 			last := out.Entries[len(out.Entries)-1]
 			out.Cursor = nextCursor(cursor, epoch, last, wrapped(cursor.LastID, last.ID))
 		}
-		markClockRegression(&out, cursor)
+		markClockRegression(&out, cursor.LastTimeMS)
 		return out
 	}
 
@@ -156,6 +161,7 @@ func AdvanceLogCursor(cursor LogCursor, epoch LogEpoch, rows []LogEntry) LogAdva
 			out.Reason = "log ID was reused"
 			out.Entries = rows
 			out.Cursor = nextCursor(cursor, epoch, rows[len(rows)-1], true)
+			markClockRegression(&out, rows[0].TimeMS)
 			return out
 		}
 	}
@@ -167,6 +173,7 @@ func AdvanceLogCursor(cursor LogCursor, epoch LogEpoch, rows []LogEntry) LogAdva
 		out.Reason = "log ID regressed"
 		out.Entries = rows
 		out.Cursor = nextCursor(cursor, epoch, last, true)
+		markClockRegression(&out, rows[0].TimeMS)
 		return out
 	}
 
@@ -176,17 +183,23 @@ func AdvanceLogCursor(cursor LogCursor, epoch LogEpoch, rows []LogEntry) LogAdva
 		out.Reason = "log ring no longer contains the cursor"
 	}
 	out.Cursor = nextCursor(cursor, epoch, last, wrap)
-	markClockRegression(&out, cursor)
+	markClockRegression(&out, cursor.LastTimeMS)
 	return out
 }
 
-func markClockRegression(out *LogAdvance, cursor LogCursor) {
-	if len(out.Entries) == 0 || out.Entries[0].TimeMS >= cursor.LastTimeMS {
-		return
-	}
-	out.ClockRegressed = true
-	if out.Reason == "" {
-		out.Reason = "router log clock moved backward"
+// markClockRegression flags a page whose router time steps backward, against
+// previous (the time before its first row) or between any two adjacent rows,
+// and says why: ordering across the step cannot be trusted.
+func markClockRegression(out *LogAdvance, previous uint64) {
+	for _, row := range out.Entries {
+		if row.TimeMS < previous {
+			out.ClockRegressed = true
+			if out.Reason == "" {
+				out.Reason = "router log clock moved backward"
+			}
+			return
+		}
+		previous = row.TimeMS
 	}
 }
 

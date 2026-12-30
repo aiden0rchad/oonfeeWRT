@@ -34,6 +34,7 @@ const (
 	operationRestorePrepare
 	operationCapability
 	operationNeighbourReconcile
+	operationControllerUpdate
 	operationKindCount
 )
 
@@ -48,6 +49,7 @@ var operationKindNames = [...]string{
 	operationRestorePrepare:     "restore_prepare",
 	operationCapability:         "capability",
 	operationNeighbourReconcile: "neighbour_reconcile",
+	operationControllerUpdate:   "controller_update",
 }
 
 const restoreOperationName = "restore"
@@ -386,6 +388,10 @@ func (s *Server) admitRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		done, ok := s.requests.begin()
 		if !ok {
+			if r.URL.Path == "/mcp" {
+				s.serveMCPShutdown(w, r)
+				return
+			}
 			writeErr(w, http.StatusServiceUnavailable, shutdownNoWrite)
 			return
 		}
@@ -395,11 +401,17 @@ func (s *Server) admitRequests(next http.Handler) http.Handler {
 }
 
 func (s *Server) lockSiteMutation(w http.ResponseWriter, r *http.Request) bool {
-	if s.siteMu.LockContext(r.Context(), s.requests.stopping) {
-		return true
+	if !s.siteMu.LockContext(r.Context(), s.requests.stopping) {
+		writeErr(w, http.StatusServiceUnavailable, shutdownNoWrite)
+		return false
 	}
-	writeErr(w, http.StatusServiceUnavailable, shutdownNoWrite)
-	return false
+	// The wait may have outlasted the API token the request was admitted on.
+	if err := CheckRouterWrite(r.Context()); err != nil {
+		s.siteMu.Unlock()
+		writeRouterWriteRefusal(w, err)
+		return false
+	}
+	return true
 }
 
 func (s *Server) beginOperation(w http.ResponseWriter, kind operationKind) (func(), bool) {
@@ -468,7 +480,10 @@ func (s *Server) BeginRestoreExclusiveOperation() (func(), []string, error) {
 }
 
 // CloseAdmission prevents new API work and wakes site mutations queued behind
-// an Apply. It is idempotent so error and normal shutdown paths can share it.
+// an Apply. It also cuts every MQTT broker connection, a running connection
+// test's included, so no broker can hold shutdown or a restore's promotion
+// past the HTTP drain. It is idempotent so error and normal shutdown paths
+// can share it.
 func (s *Server) CloseAdmission() {
 	if s == nil {
 		return
@@ -479,6 +494,7 @@ func (s *Server) CloseAdmission() {
 	if s.requests != nil {
 		s.requests.close()
 	}
+	s.MQTT.Close()
 }
 
 // WaitForOperations drains leases after CloseAdmission has fenced new work.

@@ -1,0 +1,47 @@
+/* What Statistics and Reports share: the toolbar row, the one-line caveat
+   with its "Why?", and the 4.10 state line (a dot, a sentence, a way forward). */
+.insights-page { display: grid; gap: var(--space-5); min-width: 0; max-width: 1400px; }
+
+.insights-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-width: 0; min-height: 40px; }
+.insights-toolbar-end { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-left: auto; }
+
+.insights-caveat, .insights-state {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); min-width: 0; margin: 0;
+  color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--leading-sm);
+}
+.insights-caveat { margin-top: calc(var(--space-3) * -1); }
+.insights-why .details-popover-trigger,
+.insights-text-button {
+  min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--accent-text);
+  font: inherit; font-weight: var(--weight-medium); cursor: pointer;
+}
+.insights-text-button:hover, .insights-text-button:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
+/* Font-relative leading (20 px at 13 px): enlarged text keeps its spacing instead of overlapping. */
+.insights-why-panel p { margin: 0 0 var(--space-3); color: var(--text-secondary); font-size: var(--text-sm); line-height: calc(20 / 13); }
+.insights-why-panel p:last-child { margin-bottom: 0; }
+
+.insights-dot { display: inline-block; flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+.insights-dot[data-tone='warning'] { background: var(--warning); }
+.insights-dot[data-tone='critical'] { background: var(--critical); }
+/* At any width (a chart card, a panel, a phone) a sentence wider than its line wraps beside its dot instead of
+   dropping below it. The dot and Retry keep to the first line: Retry's taller target is pulled into the line box
+   by negative margins, so a one-line state stays one line high. */
+.insights-state { flex-wrap: nowrap; align-items: flex-start; }
+.insights-state > .insights-dot { margin-top: calc((var(--leading-sm) - 8px) / 2); }
+.insights-state > span:not(.insights-dot) { flex: 0 1 auto; min-width: 0; }
+.insights-state > .insights-text-button { flex: 0 0 auto; margin-block: calc((var(--leading-sm) - 28px) / 2); }
+@media (pointer: coarse) {
+  .insights-state > .insights-text-button { margin-block: calc((var(--leading-sm) - 44px) / 2); }
+}
+
+@media (pointer: coarse) {
+  .insights-why .details-popover-trigger,
+  .insights-text-button { min-height: 44px; }
+}
+
+@media (forced-colors: active) {
+  .insights-dot { forced-color-adjust: none; background: CanvasText; }
+}
+
+/* Read as a sentence break by screen readers; takes no space on screen. */
+.insights-pause { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

@@ -1,11 +1,13 @@
 # oonfeeWRT — Feature Parity Matrix
 
+> The unreleased branch includes opt-in ntfy, Telegram and browser Web Push delivery.
+
 > **v0.1.6 boundary (2026-09-12):** This is a dated comparison and
 > feasibility record, not a completion claim. See the maintained
 > [capability matrix](reference/capabilities.md)
 > for v0.1.6: Reports, Alerts, editable topology, read-only firmware
 > metadata and integrations, mobile presentation, and the isolated demo.
-> Firmware execution, SNMP, Web Push, Telegram-specific delivery, full
+> Firmware execution, SNMP, full
 > localization, and VM nesting remain pending. The historical no-device-code
 > prohibition has one explicit exception: a manually installed on-demand
 > read-only rpcd helper, never an automatic adoption payload or daemon.

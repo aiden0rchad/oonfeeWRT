@@ -131,6 +131,13 @@ func (s *Server) handleApplyOperation(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.siteMu.Unlock()
 
+	// The queue may have outlasted the API token the apply was admitted on.
+	// ApplySite checks it again before each device's write.
+	if err := CheckRouterWrite(r.Context()); err != nil {
+		s.rejectRouterWriteRefusal(w, r, req, err)
+		return
+	}
+
 	persistCtx, cancel := detachedApplyStoreContext(r.Context())
 	err = s.Store.MarkApplyOperationRunning(persistCtx, req.OperationID, s.now().Unix())
 	cancel()
@@ -143,6 +150,12 @@ func (s *Server) handleApplyOperation(w http.ResponseWriter, r *http.Request) {
 	// A disconnected browser must not cancel work whose durable ID it can poll.
 	// Daemon.TrackApply supplies the bounded fleet deadline and shutdown drain.
 	res, applyErr := s.Provision.ApplySite(context.WithoutCancel(r.Context()), req)
+	if IsRouterWriteRefusal(applyErr) {
+		// Returned only when no device of this apply was written; a refusal
+		// after one was written ends the run as an aborted result instead.
+		s.rejectRouterWriteRefusal(w, r, req, applyErr)
+		return
+	}
 	if applyErr != nil {
 		status := http.StatusBadRequest
 		if errors.Is(applyErr, ErrPreviewRequired) || errors.Is(applyErr, ErrPreviewStale) {
@@ -213,6 +226,20 @@ func (s *Server) rejectApplyOperation(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	writeApplyOperationErr(w, status, req.OperationID, message, writeState)
+}
+
+// rejectRouterWriteRefusal closes an apply that its API token no longer
+// allows, before any of its device writes.
+func (s *Server) rejectRouterWriteRefusal(w http.ResponseWriter, r *http.Request,
+	req ApplyRequest, err error) {
+	if errors.Is(err, ErrTokenNotCurrent) {
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+		s.rejectApplyOperation(w, r, req, http.StatusUnauthorized,
+			ErrTokenNotCurrent.Error()+"; nothing was written", "none")
+		return
+	}
+	s.rejectApplyOperation(w, r, req, http.StatusServiceUnavailable,
+		ErrTokenCheckFailed.Error()+"; nothing was written", "none")
 }
 
 func (s *Server) interruptApplyOperation(parent context.Context, operationID,

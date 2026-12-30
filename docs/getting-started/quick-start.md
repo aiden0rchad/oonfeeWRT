@@ -96,20 +96,22 @@ docker compose logs --tail=100 oonfeewrt
 
 The version command must print `v0.1.8`, and the service must report healthy.
 
-In v0.1.8, **Workspace** groups **Dashboard**, **Devices**, **Client Devices**,
-**Topology**, **Radios**, **Policy Engine**, and **Adopt a device**.
-**Insights** groups **Statistics**, **Reports**, and **Alerts**.
-The sidebar places **Settings**, **Accounts**, and **Logs**, in that order,
-in a **Controller** group at the foot of the sidebar, followed by your compact
-profile shortcut to Accounts. The group remains reachable on a short screen.
-Open **Settings → Firmware** or **Settings → Integrations** for optional checks;
-opening either tab only loads stored state and does not run a check.
-New section bookmarks use `/settings?section=firmware` and
-`/settings?section=integrations`; the old standalone URLs remain supported.
-**Accounts** opens your identity, password, and sessions; owners also get a
-**Manage accounts** tab. On narrow screens, use **Open navigation** to reach
-the same workspaces with full labels. Desktop navigation can remain collapsed
-or expanded independently. See [Accounts, roles, and sessions](../operations/accounts.md).
+::: info Unreleased navigation after v0.1.8
+The eight-destination rail and the account, adoption and Settings locations
+described next are new after v0.1.8.
+:::
+
+The navigation rail has eight destinations: **Dashboard**, **Devices**,
+**Clients**, **Topology**, **Radios**, **Policy**, **Insights**, and **Settings**.
+Insights has **Statistics**, **Reports**, **Alerts**, and **Logs** tabs.
+Open **Devices** and select **Adopt a device** to start adoption in a sheet.
+Use the avatar menu → **My account** for your password and sessions; Owners
+manage other users under **Settings → Accounts**. Settings has separate
+**Site**, **Networks**, **Wireless**, and **Access point groups** sections,
+alongside controller tools. Opening **Settings → Firmware** or
+**Settings → Integrations** loads stored state without running a check.
+
+See [Accounts, roles, and sessions](../operations/accounts.md).
 
 ## If it does not start
 

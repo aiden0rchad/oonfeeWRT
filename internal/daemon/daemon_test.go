@@ -876,6 +876,132 @@ func TestCollectorSkipsUnadoptedDevices(t *testing.T) {
 	t.Fatal("an unreachable device produced no device.unreachable event")
 }
 
+// A pause is honoured where the poll loop is built and wherever a device is
+// re-registered: at startup, and by a Track carrying a row read before the
+// pause landed. Resuming brings the device back.
+func TestCollectorHoldsNoPollerForAPausedDevice(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d, err := Open(ctx, testConfig(t, "pass"), quietLogger())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer d.Close()
+
+	adopted := int64(1)
+	blob, err := d.Keys.SealCredential("aa:bb:cc:00:10:01", "oonfeewrt", "pw")
+	if err != nil {
+		t.Fatalf("SealCredential: %v", err)
+	}
+	dev := &store.Device{MAC: "aa:bb:cc:00:10:01", Host: "127.0.0.1", Port: 1,
+		Name: "paused", AdoptedAt: &adopted, CredEnc: blob}
+	if err := d.Store.UpsertDevice(ctx, dev); err != nil {
+		t.Fatalf("UpsertDevice: %v", err)
+	}
+	stale := *dev // read before the pause
+	at := int64(100)
+	if _, err := d.Store.SetDevicePaused(ctx, dev.ID, &at); err != nil {
+		t.Fatalf("SetDevicePaused: %v", err)
+	}
+	if err := d.StartCollector(ctx, collector.Options{
+		Baseline: time.Hour, Log: quietLogger(),
+	}); err != nil {
+		t.Fatalf("StartCollector: %v", err)
+	}
+	if _, ok := d.collectorRef().Tier(dev.ID); ok {
+		t.Fatal("a paused device was registered at startup")
+	}
+	d.Track(&stale)
+	if _, ok := d.collectorRef().Tier(dev.ID); ok {
+		t.Fatal("a row read before the pause re-registered the poller")
+	}
+	if _, err := d.Store.SetDevicePaused(ctx, dev.ID, nil); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	d.Track(&stale)
+	if _, ok := d.collectorRef().Tier(dev.ID); !ok {
+		t.Fatal("a resumed device was not registered")
+	}
+	if _, err := d.Store.SetDevicePaused(ctx, dev.ID, &at); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	d.Track(&stale)
+	if _, ok := d.collectorRef().Tier(dev.ID); ok {
+		t.Fatal("pausing a polled device left its poller running")
+	}
+}
+
+// Track fails closed: when the stored pause cannot be read, a row read before
+// a pause must not re-register the poller on the strength of a failed read,
+// and a caller whose own row says paused still takes the device out.
+func TestTrackAddsNoPollerWhenThePauseCannotBeRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d, err := Open(ctx, testConfig(t, "pass"), quietLogger())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer d.Close()
+
+	adopted := int64(1)
+	blob, err := d.Keys.SealCredential("aa:bb:cc:00:10:02", "oonfeewrt", "pw")
+	if err != nil {
+		t.Fatalf("SealCredential: %v", err)
+	}
+	dev := &store.Device{MAC: "aa:bb:cc:00:10:02", Host: "127.0.0.1", Port: 1,
+		Name: "unreadable", AdoptedAt: &adopted, CredEnc: blob}
+	if err := d.Store.UpsertDevice(ctx, dev); err != nil {
+		t.Fatalf("UpsertDevice: %v", err)
+	}
+	at := int64(100)
+	if _, err := d.Store.SetDevicePaused(ctx, dev.ID, &at); err != nil {
+		t.Fatalf("SetDevicePaused: %v", err)
+	}
+	if err := d.StartCollector(ctx, collector.Options{
+		Baseline: time.Hour, Log: quietLogger(),
+	}); err != nil {
+		t.Fatalf("StartCollector: %v", err)
+	}
+	exec := func(stmt string) {
+		t.Helper()
+		if _, err := d.Store.SQL().ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	unreadable := func() { exec(`ALTER TABLE devices RENAME TO devices_unreadable`) }
+	readable := func() { exec(`ALTER TABLE devices_unreadable RENAME TO devices`) }
+	registered := func() bool { _, ok := d.collectorRef().Tier(dev.ID); return ok }
+
+	stale := *dev // read before the pause
+	unreadable()
+	d.Track(&stale)
+	readable()
+	if registered() {
+		t.Fatal("a failed read of the pause let a stale row register the poller")
+	}
+
+	if _, err := d.Store.SetDevicePaused(ctx, dev.ID, nil); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	d.Track(&stale)
+	if !registered() {
+		t.Fatal("precondition: a resumed device was not registered")
+	}
+	if _, err := d.Store.SetDevicePaused(ctx, dev.ID, &at); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	paused := *dev
+	paused.PausedAt = &at
+	unreadable()
+	d.Track(&paused)
+	readable()
+	if registered() {
+		t.Fatal("a caller's paused row left the poller running when the store could not be read")
+	}
+}
+
 // An apply must automatically stop the poll loop for that device: a read landing
 // between staged operations sees a config that is neither the old nor the new.
 func TestTrackApplyQuiescesTheDevice(t *testing.T) {

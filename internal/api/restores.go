@@ -11,7 +11,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -462,7 +461,7 @@ func ownedRestoreEntry(kind string, entry os.DirEntry) bool {
 }
 
 func (s *Server) handleRestores(w http.ResponseWriter, r *http.Request) {
-	if !requireRestoreTransport(w, r) || !s.restoresAvailable(w) {
+	if !s.requireRestoreTransport(w, r) || !s.restoresAvailable(w) {
 		return
 	}
 	uploads, previews := s.restores.list(s.now())
@@ -499,7 +498,7 @@ func (s *Server) handleRestores(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRestoreUpload(w http.ResponseWriter, r *http.Request) {
-	if !requireRestoreTransport(w, r) || !s.restoresAvailable(w) {
+	if !s.requireRestoreTransport(w, r) || !s.restoresAvailable(w) {
 		return
 	}
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -541,7 +540,7 @@ func (s *Server) handleRestoreUpload(w http.ResponseWriter, r *http.Request) {
 var errRestoreUploadLength = errors.New("restore upload length mismatch")
 
 func (s *Server) handleStartRestorePreview(w http.ResponseWriter, r *http.Request) {
-	if !requireRestoreTransport(w, r) || !s.restoresAvailable(w) {
+	if !s.requireRestoreTransport(w, r) || !s.restoresAvailable(w) {
 		return
 	}
 	var req startRestorePreviewRequest
@@ -594,7 +593,7 @@ func (s *Server) handleStartRestorePreview(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleRestorePreview(w http.ResponseWriter, r *http.Request) {
-	if !requireRestoreTransport(w, r) || !s.restoresAvailable(w) {
+	if !s.requireRestoreTransport(w, r) || !s.restoresAvailable(w) {
 		return
 	}
 	preview, err := s.restores.preview(strings.TrimSpace(r.PathValue("id")), s.now())
@@ -606,7 +605,7 @@ func (s *Server) handleRestorePreview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCancelRestorePreview(w http.ResponseWriter, r *http.Request) {
-	if !requireRestoreTransport(w, r) || !s.restoresAvailable(w) || !emptyRequestBody(w, r) {
+	if !s.requireRestoreTransport(w, r) || !s.restoresAvailable(w) || !emptyRequestBody(w, r) {
 		return
 	}
 	sess, _ := sessionFrom(r.Context())
@@ -625,7 +624,7 @@ func (s *Server) handleCancelRestorePreview(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleConfirmRestore(w http.ResponseWriter, r *http.Request) {
-	if !requireRestoreTransport(w, r) || !s.restoresAvailable(w) {
+	if !s.requireRestoreTransport(w, r) || !s.restoresAvailable(w) {
 		return
 	}
 	var req confirmRestoreRequest
@@ -877,14 +876,14 @@ func (s *Server) handleConfirmRestore(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRestoreSuppression(w http.ResponseWriter, r *http.Request) {
-	if !requireRestoreTransport(w, r) {
+	if !s.requireRestoreTransport(w, r) {
 		return
 	}
 	writeJSON(w, http.StatusOK, restoreSuppressionResponse{Suppression: s.restoreSuppressionDTO()})
 }
 
 func (s *Server) handleResumeRouterWrites(w http.ResponseWriter, r *http.Request) {
-	if !requireRestoreTransport(w, r) {
+	if !s.requireRestoreTransport(w, r) {
 		return
 	}
 	var req resumeRouterWritesRequest
@@ -966,16 +965,12 @@ func (s *Server) restoresAvailable(w http.ResponseWriter) bool {
 	return false
 }
 
-func requireRestoreTransport(w http.ResponseWriter, r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	peer, err := netip.ParseAddr(clientAddr(r))
-	if err == nil && peer.IsLoopback() {
+func (s *Server) requireRestoreTransport(w http.ResponseWriter, r *http.Request) bool {
+	if s.secureTransport(r) {
 		return true
 	}
 	writeCodedErr(w, http.StatusUpgradeRequired, "secure_transport_required",
-		"controller restores require TLS or a direct loopback connection")
+		"controller restores require TLS, a trusted HTTPS proxy, or a direct loopback connection")
 	return false
 }
 

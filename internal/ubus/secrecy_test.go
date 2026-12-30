@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -55,6 +56,24 @@ func TestSafeTransportErrorClassifiesOnlyWrappedRouteFailures(t *testing.T) {
 		t.Fatalf("remote text crossed the transport boundary: %q", got)
 	}
 	assertSecretsAbsent(t, remote.Error(), secretURL, "credential-marker")
+}
+
+// Cancellation is judged from the operation's own error: a reset that had
+// already failed the request stays a failure (the router did not answer)
+// even when shutdown cancels the context before it is classified; only an
+// error carrying the context's cancellation reads as the controller's own.
+func TestSafeTransportErrorKeepsAFailureThatCameBeforeCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	reset := safeTransportError(ctx, &url.Error{Op: "Post", URL: "http://192.0.2.1/ubus",
+		Err: &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}})
+	if errors.Is(reset, context.Canceled) {
+		t.Fatalf("completed reset reported as cancellation: %v", reset)
+	}
+	cut := safeTransportError(ctx, &url.Error{Op: "Post", URL: "http://192.0.2.1/ubus", Err: context.Canceled})
+	if !errors.Is(cut, context.Canceled) {
+		t.Fatalf("request cut short by the context = %v, want context.Canceled", cut)
+	}
 }
 
 func TestLoginHTTPErrorNeverReflectsRequestBytes(t *testing.T) {

@@ -58,6 +58,14 @@ func (p *Process) runtimePassphrase(firstRun bool) ([]byte, error) {
 	return pass, nil
 }
 
+// EndUpdateTrial forgets the trial, so a later cycle (after a restore) opens
+// as an ordinary controller.
+func (p *Process) EndUpdateTrial() {
+	p.mu.Lock()
+	p.cfg.UpdateTrialID = ""
+	p.mu.Unlock()
+}
+
 // Close clears the only passphrase retained across daemon cycles.
 func (p *Process) Close() {
 	if p == nil {

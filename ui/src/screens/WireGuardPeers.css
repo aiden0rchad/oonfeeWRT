@@ -1,0 +1,81 @@
+/* The WireGuard tab (Phase 33). Colour is kept for what is not fine: a peer past its threshold, by its status word. */
+.wg { display: grid; gap: var(--space-4); min-width: 0; }
+.wg-head { display: grid; gap: var(--space-2); }
+.wg-state { display: grid; gap: var(--space-2); justify-items: start; }
+.wg-state-title { margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+/* Absent: a plain empty state on a dashed outline, no status dot. */
+.wg-state-empty { padding: var(--space-4); border: 1px dashed var(--border-strong); border-radius: var(--radius-2); justify-items: stretch; }
+/* No peers: each interface as a row of its own. */
+.wg-iface-rows { display: grid; gap: var(--space-1); width: 100%; margin: 0; padding: 0; list-style: none; font-size: var(--text-sm); }
+.wg-iface-rows li { padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-2); }
+/* Unavailable: a notice, its reason directly beneath in the primary ink. */
+.wg-state-unavailable { padding: var(--space-3) var(--space-4); border: 1px solid var(--border-strong); border-left-width: 4px; border-radius: var(--radius-2); background: var(--surface-2); justify-items: stretch; }
+.wg-reason { margin: 0; color: var(--text-primary); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.wg-note { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.wg-muted { color: var(--text-secondary); font-weight: var(--weight-regular); }
+/* The caveat is a sentence in the primary ink, set apart by a rule, never a tooltip and never a warning colour. */
+.wg-proof {
+  margin: 0; padding-left: var(--space-3); border-left: 2px solid var(--border-strong);
+  color: var(--text-primary); font-size: var(--text-sm);
+}
+.wg-load-error { display: grid; gap: var(--space-2); justify-items: start; }
+
+.wg-iface { display: grid; gap: var(--space-2); min-width: 0; }
+.wg-iface-title { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-primary); }
+.wg-peers { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.wg-peer {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--space-3); width: 100%; min-width: 0;
+  padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-2);
+  background: transparent; color: var(--text-primary); font: inherit; font-size: var(--text-sm); text-align: left; cursor: pointer;
+}
+.wg-peer:hover { background: var(--surface-2); }
+.wg-peer:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wg-peer[aria-expanded='true'] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.wg-peer-key { min-width: 0; overflow-wrap: anywhere; }
+.wg-peer-key code { font-size: var(--text-sm); }
+.wg-peer-state { justify-self: end; white-space: nowrap; }
+.wg-peer-line { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.wg-peer-trend-label { grid-column: 1 / -1; color: var(--text-secondary); font-size: var(--text-xs); }
+.wg-peer-item { display: grid; gap: var(--space-2); min-width: 0; }
+.wg-peer-trend { grid-column: 1 / -1; display: flex; align-items: center; min-height: 20px; color: var(--text-secondary); font-size: var(--text-xs); }
+/* Narrow or zoomed: the status word goes under the key instead of squeezing it, and the caveat and spacing above the
+ * rows shrink so the first peer's key and status are on the first screen. */
+@media (max-width: 22em) {
+  .wg { gap: var(--space-2); }
+  .wg-proof { font-size: var(--text-xs); line-height: 1.35; }
+  .wg-peer { grid-template-columns: minmax(0, 1fr); }
+  .wg-peer-state { justify-self: start; white-space: normal; }
+}
+
+.wg-detail { display: grid; gap: var(--space-3); min-width: 0; padding: var(--space-3) 0 var(--space-2) var(--space-3); border-left: 2px solid var(--accent); }
+.wg-detail .panel-section-title { margin: 0; }
+.wg-key { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.wg-key code { min-width: 0; overflow-wrap: anywhere; font-size: var(--text-sm); }
+.wg-facts { display: grid; gap: var(--space-1); margin: 0; padding: 0 0 0 var(--space-4); font-size: var(--text-sm); }
+.wg-facts li { overflow-wrap: anywhere; }
+.wg-subtitle { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); font-weight: var(--weight-medium); }
+.wg-threshold { display: grid; gap: var(--space-2); min-width: 0; }
+.wg-threshold-form { display: grid; gap: var(--space-2); justify-items: start; }
+.wg-threshold-row { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-2) var(--space-3); }
+.wg-threshold-row .wg-note { flex: 1 1 14rem; }
+.wg-threshold-form label { display: grid; gap: var(--space-1); color: var(--text-secondary); font-size: var(--text-sm); }
+.wg-threshold-form select { max-width: 100%; min-height: 32px; color: var(--text-primary); }
+.wg-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.wg-charts { display: grid; gap: var(--space-2); min-width: 0; container-type: inline-size; }
+.wg-charts-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); }
+/* Too narrow for four segments in a row (a phone at 200% zoom): two by two, each still a full touch target. */
+@container (max-width: 14rem) {
+  .wg-charts .range-control { display: grid; grid-template-columns: repeat(2, minmax(44px, 1fr)); width: 100%; }
+  .wg-charts .range-control button:nth-child(odd) { border-left: 0; }
+  .wg-charts .range-control button:nth-child(n + 3) { border-top: 1px solid var(--border-strong); }
+}
+.wg-chart-cell { display: grid; gap: var(--space-1); min-width: 0; }
+
+@media (pointer: coarse) {
+  .wg-threshold-form select { min-height: 44px; }
+}
+
+/* Forced colours drop the inset shadow: the selected peer keeps a system-colour outline. */
+@media (forced-colors: active) {
+  .wg-peer[aria-expanded='true'] { outline: 2px solid Highlight; outline-offset: 1px; }
+}

@@ -1,0 +1,122 @@
+Global attributes:
+	enable_vlan: 1
+	mib: Switch MIB counters
+RxPktSz64  : 0
+RxPktSz65To127: 1
+
+	mirror_monitor_port: 0
+	arl_table: address resolution table
+Port 0: MAC 02:00:00:00:10:01
+Port 4: MAC 02:00:00:00:10:02
+
+Port 0:
+	mib: Port 0 MIB counters
+TxDrop     : 0
+TxCRC      : 7
+TxUni      : 14
+TxMulti    : 21
+TxBroad    : 28
+RxDrop     : 35
+RxFiltered : 42
+RxUni      : 49
+
+	enable_mirror_rx: 0
+	enable_mirror_tx: 0
+	pvid: 1
+	link: port:0 link:up speed:1000baseT full-duplex txflow rxflow auto
+Port 1:
+	mib: Port 1 MIB counters
+TxDrop     : 1
+TxCRC      : 8
+TxUni      : 15
+TxMulti    : 22
+TxBroad    : 29
+RxDrop     : 36
+RxFiltered : 43
+RxUni      : 50
+
+	enable_mirror_rx: 0
+	enable_mirror_tx: 0
+	pvid: 1
+	link: port:1 link:down
+Port 2:
+	mib: Port 2 MIB counters
+TxDrop     : 2
+TxCRC      : 9
+TxUni      : 16
+TxMulti    : 23
+TxBroad    : 30
+RxDrop     : 37
+RxFiltered : 44
+RxUni      : 51
+
+	enable_mirror_rx: 0
+	enable_mirror_tx: 0
+	pvid: 1
+	link: port:2 link:down
+Port 3:
+	mib: Port 3 MIB counters
+TxDrop     : 3
+TxCRC      : 10
+TxUni      : 17
+TxMulti    : 24
+TxBroad    : 31
+RxDrop     : 38
+RxFiltered : 45
+RxUni      : 52
+
+	enable_mirror_rx: 0
+	enable_mirror_tx: 0
+	pvid: 1
+	link: port:3 link:up speed:100baseT half-duplex auto
+Port 4:
+	mib: Port 4 MIB counters
+TxDrop     : 4
+TxCRC      : 11
+TxUni      : 18
+TxMulti    : 25
+TxBroad    : 32
+RxDrop     : 39
+RxFiltered : 46
+RxUni      : 53
+
+	enable_mirror_rx: 0
+	enable_mirror_tx: 0
+	pvid: 2
+	link: port:4 link:up speed:1000baseT full-duplex auto
+Port 5:
+	mib: Port 5 MIB counters
+TxDrop     : 5
+TxCRC      : 12
+TxUni      : 19
+TxMulti    : 26
+TxBroad    : 33
+RxDrop     : 40
+RxFiltered : 47
+RxUni      : 54
+
+	enable_mirror_rx: 0
+	enable_mirror_tx: 0
+	pvid: 1
+	link: port:5 link:down
+Port 6:
+	mib: Port 6 MIB counters
+TxDrop     : 6
+TxCRC      : 13
+TxUni      : 20
+TxMulti    : 27
+TxBroad    : 34
+RxDrop     : 41
+RxFiltered : 48
+RxUni      : 55
+
+	enable_mirror_rx: 0
+	enable_mirror_tx: 0
+	pvid: 0
+	link: port:6 link:up speed:1000baseT full-duplex txflow rxflow 
+VLAN 1:
+	vid: 1
+	ports: 0 1 2 3 6t 
+VLAN 2:
+	vid: 2
+	ports: 4 6t 

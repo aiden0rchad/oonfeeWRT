@@ -24,12 +24,12 @@ describe('response trust boundary', () => {
     expect(vi.mocked(fetch).mock.calls[0][1]?.method).toBe('POST')
   })
 
-  it('requests the three retained speed-test attempts by default', async () => {
+  it('requests every retained speed-test result by default (D21: 500)', async () => {
     vi.mocked(fetch).mockResolvedValue(ok({ jobs: [], active: null }))
 
     await api.speedTests()
 
-    expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/v1/speedtests?limit=3')
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/v1/speedtests?limit=500')
   })
 
   it.each([
@@ -687,5 +687,119 @@ describe('client observability API contract', () => {
     expect(result.metrics[0]).toMatchObject({
       values: [-60], mins: [-64], maxs: [-56], counts: [4],
     })
+  })
+})
+
+describe('desired-state writes announce themselves', () => {
+  it('notifies once for every kind of successful desired-state write, and never for a read or a preview', async () => {
+    const { stagedListeners } = await import('./stagedChanges')
+    const heard = vi.fn()
+    stagedListeners.add(heard)
+    try {
+      vi.mocked(fetch).mockImplementation(async () => ok({}))
+      const writes: Array<() => Promise<unknown>> = [
+        () => api.setSiteName('Studio'),
+        () => api.saveWLAN({ ssid: 'x' }), () => api.deleteWLAN(1),
+        () => api.saveMesh({ mesh_id: 'x' }), () => api.deleteMesh(1),
+        () => api.saveGroup({ name: 'x' }), () => api.deleteGroup(1),
+        () => api.saveNetwork({ name: 'x' }), () => api.deleteNetwork(1),
+        () => api.saveZonePolicy('guest', []), () => api.resetZonePolicy('guest'),
+        () => api.savePolicy({ name: 'x' } as never), () => api.deletePolicy(1),
+        () => api.savePolicySet({ name: 'x', members: [] }), () => api.deletePolicySet(1),
+        () => api.saveClientPolicy('02:00:00:00:00:01', { blocked: true }),
+        () => api.setOverride(1, 1, 'hidden', '1'),
+        () => api.saveUplink({ device_id: 1 }), () => api.deleteUplink(1),
+      ]
+      for (const write of writes) await write()
+      expect(heard).toHaveBeenCalledTimes(writes.length)
+
+      heard.mockClear()
+      await api.site()
+      await api.preview()
+      await api.applyOperation('abc')
+      expect(heard).not.toHaveBeenCalled()
+    } finally {
+      stagedListeners.delete(heard)
+    }
+  })
+
+  it('does not announce a write that failed', async () => {
+    const { stagedListeners } = await import('./stagedChanges')
+    const heard = vi.fn()
+    stagedListeners.add(heard)
+    try {
+      vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ error: 'refused' }), { status: 403 }))
+      await expect(api.saveWLAN({ ssid: 'x' })).rejects.toBeInstanceOf(ApiError)
+      expect(heard).not.toHaveBeenCalled()
+    } finally {
+      stagedListeners.delete(heard)
+    }
+  })
+
+  it('does not treat Apply itself as a desired-state edit', async () => {
+    const { stagedListeners } = await import('./stagedChanges')
+    const heard = vi.fn()
+    stagedListeners.add(heard)
+    try {
+      vi.mocked(fetch).mockResolvedValue(ok({ devices: [], aborted: false }))
+      await api.applySite({ operation_id: 'abc', preview_token: 't' })
+      expect(heard).not.toHaveBeenCalled()
+    } finally {
+      stagedListeners.delete(heard)
+    }
+  })
+})
+
+describe('fleet writes invalidate a held preview', () => {
+  it('announces adopt, un-adopt, restore and capability changes, even when they fail, and never for a read', async () => {
+    const { invalidatedListeners, stagedListeners } = await import('./stagedChanges')
+    const invalidated = vi.fn()
+    const staged = vi.fn()
+    invalidatedListeners.add(invalidated)
+    stagedListeners.add(staged)
+    try {
+      vi.mocked(fetch).mockImplementation(async () => ok({}))
+      const writes: Array<() => Promise<unknown>> = [
+        () => api.adopt({ host: 'h' } as never), () => api.unadopt(1), () => api.confirmRestore('r', {} as never),
+        () => api.resumeRouterWrites('r', 'RESUME ROUTER WRITES'), () => api.reprobe(1),
+        () => api.changeLLDPCapability(1, { action: 'install' } as never),
+      ]
+      for (const write of writes) await write()
+      expect(invalidated).toHaveBeenCalledTimes(writes.length)
+      // They invalidate; they do not claim a desired-state edit is waiting.
+      expect(staged).not.toHaveBeenCalled()
+
+      invalidated.mockClear()
+      vi.mocked(fetch).mockResolvedValue(new Response('{}', { status: 500 }))
+      await expect(api.unadopt(1)).rejects.toBeInstanceOf(ApiError)
+      expect(invalidated).toHaveBeenCalledTimes(1)
+      invalidated.mockClear()
+      await api.devices().catch(() => {})
+      expect(invalidated).not.toHaveBeenCalled()
+    } finally {
+      invalidatedListeners.delete(invalidated)
+      stagedListeners.delete(staged)
+    }
+  })
+})
+
+describe('read-only LLDP actions leave a held preview alone', () => {
+  it('invalidates only for install, configure and remove', async () => {
+    const { invalidatedListeners } = await import('./stagedChanges')
+    const heard = vi.fn()
+    invalidatedListeners.add(heard)
+    try {
+      vi.mocked(fetch).mockImplementation(async () => ok({}))
+      for (const action of ['diagnose', 'plan_install', 'plan_configure', 'plan_remove'] as const) {
+        await api.changeLLDPCapability(1, { action, username: 'u', password: 'p' })
+      }
+      expect(heard).not.toHaveBeenCalled()
+      for (const action of ['install', 'configure', 'remove'] as const) {
+        await api.changeLLDPCapability(1, { action, username: 'u', password: 'p' })
+      }
+      expect(heard).toHaveBeenCalledTimes(3)
+    } finally {
+      invalidatedListeners.delete(heard)
+    }
   })
 })

@@ -1,68 +1,41 @@
-import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
-import { Banner, Button, DataGrid, FilterRail, Notice, PageHeader, Pager, SlideOver, Stat, Unknown, useColumnPrefs } from './ui'
-import type { Column, ColumnPrefs } from './ui'
-import { axisLabels, fmt, widenTo } from './Chart'
+import { Banner, Button, DetailsPopover, HOVER_DISMISS_GRACE_MS, Notice, Status, Unknown } from './ui'
+import { axisLabels, widenTo } from './Chart'
+import { axisPercent } from '../lib/format'
 
-/**
- * Component tests for the shared grid.
- *
- * Every case here is anchored to something that actually broke, because a test
- * written from the implementation only asserts that the code does what it does.
- * The ones marked with a defect are from STATUS §5b, found by a human looking
- * at a screen — which is what this file exists to stop being the only way.
- *
- * happy-dom has no layout engine: getBoundingClientRect returns zeros and
- * clientHeight is 0. That rules out testing the row-height and sticky-header
- * defects here, and those are called out below rather than quietly skipped.
- */
+describe('Status', () => {
+  const tone = (value: string) => {
+    const { container, unmount } = render(<Status value={value} />)
+    const root = container.querySelector('.ui-status') as HTMLElement
+    const result = {
+      tone: root.getAttribute('data-tone'),
+      word: root.querySelector('.ui-status-word')?.textContent,
+      dotHidden: root.querySelector('.ui-status-dot')?.getAttribute('aria-hidden'),
+    }
+    unmount()
+    return result
+  }
 
-interface Row {
-  id: string
-  name: string
-  count: number | null
-}
+  it('always prints the state as a word beside a dot that is hidden from assistive technology', () => {
+    for (const value of ['online', 'offline', 'pending', 'unknown', 'measured']) {
+      const state = tone(value)
+      expect(state.word).toBe(value)
+      expect(state.dotHidden).toBe('true')
+    }
+  })
 
-const rows: Row[] = [
-  { id: 'a', name: 'alpha', count: 3 },
-  { id: 'b', name: 'beta', count: null },
-  { id: 'c', name: 'gamma', count: 0 },
-]
-
-const columns: Column<Row>[] = [
-  { key: 'name', header: 'Name', required: true, render: (r) => r.name },
-  { key: 'id', header: 'ID', render: (r) => r.id, sortBy: (r) => r.id },
-  {
-    key: 'count',
-    header: 'Count',
-    numeric: true,
-    render: (r) => (r.count == null ? <Unknown why="never measured" /> : r.count),
-    sortBy: (r) => r.count ?? -1,
-  },
-]
-
-const noPrefs: ColumnPrefs = { hidden: [], order: [] }
-
-describe('PageHeader', () => {
-  it('keeps one page heading, its purpose, and a visible action in separate regions', () => {
-    const onAction = vi.fn()
-    render(
-      <PageHeader
-        title="Devices"
-        purpose="Managed inventory and live details."
-        actions={<Button onClick={onAction}>Adopt a device</Button>}
-      />,
-    )
-
-    const heading = screen.getByRole('heading', { level: 1, name: 'Devices' })
-    const header = heading.closest('header') as HTMLElement
-    expect(within(header).getByText('Managed inventory and live details.')).toBeTruthy()
-    const action = within(header).getByRole('button', { name: 'Adopt a device' })
-    expect(action.closest('.page-header-actions')).toBeTruthy()
-    expect(heading.contains(action)).toBe(false)
-    fireEvent.click(action)
-    expect(onAction).toHaveBeenCalledTimes(1)
+  it('colours only non-healthy states; healthy is neutral and anything else is a hollow unknown', () => {
+    expect(tone('offline').tone).toBe('critical')
+    expect(tone('blocked').tone).toBe('critical')
+    expect(tone('pending').tone).toBe('warning')
+    expect(tone('ambiguous').tone).toBe('warning')
+    expect(tone('online').tone).toBe('neutral')
+    expect(tone('wireless').tone).toBe('neutral')
+    expect(tone('measured').tone).toBe('accent')
+    expect(tone('unknown').tone).toBe('unknown')
+    expect(tone('something-new').tone).toBe('unknown')
   })
 })
 
@@ -246,8 +219,14 @@ describe('Notice', () => {
     fireEvent.pointerDown(trigger, { pointerType: 'mouse' })
     fireEvent.click(trigger, { detail: 1 })
     expect(screen.getByRole('dialog', { name: 'Information: Metrics' })).toBeTruthy()
+    // A grace to cross the gap to the panel: coming back within it keeps the panel open.
     fireEvent.pointerLeave(region, { pointerType: 'mouse' })
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Information: Metrics' })).toBeTruthy()
+    fireEvent.pointerEnter(region, { pointerType: 'mouse' })
+    await new Promise((resolve) => setTimeout(resolve, HOVER_DISMISS_GRACE_MS + 50))
+    expect(screen.getByRole('dialog', { name: 'Information: Metrics' })).toBeTruthy()
+    fireEvent.pointerLeave(region, { pointerType: 'mouse' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
     fireEvent.click(trigger, { detail: 0 })
     fireEvent.pointerLeave(region, { pointerType: 'mouse' })
@@ -306,368 +285,6 @@ describe('Notice', () => {
   })
 })
 
-describe('SlideOver', () => {
-  it('keeps keyboard focus inside, preserves it across renders, and restores the opener', () => {
-    function Example() {
-      const [open, setOpen] = useState(false)
-      const [checked, setChecked] = useState(false)
-      return (
-        <>
-          <button onClick={() => setOpen(true)}>Open panel</button>
-          {open && (
-            <SlideOver title="Policy details" onClose={() => setOpen(false)}>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  onChange={(event) => setChecked(event.target.checked)}
-                />
-                Destination
-              </label>
-              <button>Last action</button>
-            </SlideOver>
-          )}
-        </>
-      )
-    }
-
-    render(<Example />)
-    const opener = screen.getByText('Open panel')
-    opener.focus()
-    fireEvent.click(opener)
-
-    const dialog = screen.getByRole('dialog', { name: 'Policy details' })
-    const close = within(dialog).getByRole('button', { name: 'Close' })
-    const checkbox = within(dialog).getByRole('checkbox')
-    const last = within(dialog).getByText('Last action')
-    expect(document.activeElement).toBe(close)
-
-    last.focus()
-    fireEvent.keyDown(window, { key: 'Tab' })
-    expect(document.activeElement).toBe(close)
-    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true })
-    expect(document.activeElement).toBe(last)
-
-    checkbox.focus()
-    fireEvent.click(checkbox)
-    expect(document.activeElement).toBe(checkbox)
-
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(document.activeElement).toBe(opener)
-  })
-})
-
-function headers(): string[] {
-  return screen
-    .getAllByRole('columnheader')
-    .map((th) => th.textContent?.replace(/[↑↓]/g, '').trim() ?? '')
-}
-
-function bodyRows(): HTMLElement[] {
-  return screen.getAllByRole('row').filter((r) => r.hasAttribute('data-row'))
-}
-
-describe('DataGrid', () => {
-  it('renders every row while the grid is small', () => {
-    render(<DataGrid rows={rows} columns={columns} rowKey={(r) => r.id} />)
-    expect(bodyRows()).toHaveLength(3)
-  })
-
-  // A grid of 13,000 clients must not put 13,000 rows in the DOM. There is no
-  // layout here, so the window resolves to its overscan — which is the point:
-  // what is asserted is that windowing ENGAGED, not the exact count.
-  it('windows a large grid instead of rendering all of it', () => {
-    const many = Array.from({ length: 400 }, (_, i) => ({
-      id: `r${i}`,
-      name: `row ${i}`,
-      count: i,
-    }))
-    render(<DataGrid rows={many} columns={columns} rowKey={(r) => r.id} />)
-    const drawn = bodyRows().length
-    expect(drawn).toBeGreaterThan(0)
-    expect(drawn).toBeLessThan(many.length)
-  })
-
-  it('hides a column the preferences hide, and keeps required ones', () => {
-    render(
-      <DataGrid
-        rows={rows}
-        columns={columns}
-        rowKey={(r) => r.id}
-        prefs={{ hidden: ['id', 'name'], order: [] }}
-        onPrefsChange={() => {}}
-      />,
-    )
-    // `name` is required, so hiding it is not honoured: a grid of attributes
-    // belonging to nothing is worse than a grid with an unwanted column.
-    expect(headers()).toEqual(['Name', 'Count'])
-  })
-
-  it('applies a saved column order', () => {
-    render(
-      <DataGrid
-        rows={rows}
-        columns={columns}
-        rowKey={(r) => r.id}
-        prefs={{ hidden: [], order: ['count', 'name', 'id'] }}
-        onPrefsChange={() => {}}
-      />,
-    )
-    expect(headers()).toEqual(['Count', 'Name', 'ID'])
-  })
-
-  // The reorder controls must hand back the FULL key list, hidden columns
-  // included. Rewriting only the visible ones loses the hidden ones' places, so
-  // unhiding a column later drops it somewhere the operator never chose.
-  it('reorders through the picker and keeps hidden columns in the order', () => {
-    const onPrefsChange = vi.fn()
-    render(
-      <DataGrid
-        rows={rows}
-        columns={columns}
-        rowKey={(r) => r.id}
-        prefs={{ hidden: ['id'], order: [] }}
-        onPrefsChange={onPrefsChange}
-      />,
-    )
-    fireEvent.click(screen.getByText(/Customize columns/))
-    fireEvent.click(screen.getByLabelText('Move Name right'))
-
-    expect(onPrefsChange).toHaveBeenCalledTimes(1)
-    const next = onPrefsChange.mock.calls[0][0] as ColumnPrefs
-    expect(next.order).toContain('id')
-    expect(next.order).toHaveLength(columns.length)
-    expect(next.hidden).toEqual(['id'])
-  })
-
-  // fireEvent.dragStart dispatches the event whatever the DOM says, so every
-  // other drag test here passes on a header a real mouse could never pick up.
-  // The `draggable` attribute is the thing a browser actually consults, so it
-  // gets asserted directly.
-  //
-  // This is not hypothetical: the Devices grid shipped without column prefs, so
-  // its headers were draggable={false} and dragging one did nothing at all —
-  // no reorder, no picker, not even the tooltip that says dragging is possible.
-  // Found by a person trying it, which is the only way it could have been.
-  it('marks headers draggable only when reordering is actually wired up', () => {
-    const { unmount } = render(
-      <DataGrid
-        rows={rows}
-        columns={columns}
-        rowKey={(r) => r.id}
-        prefs={noPrefs}
-        onPrefsChange={vi.fn()}
-      />,
-    )
-    for (const th of screen.getAllByRole('columnheader')) {
-      expect(th.getAttribute('draggable')).toBe('true')
-      expect(th.getAttribute('title')).toMatch(/drag/i)
-    }
-    unmount()
-
-    // And a grid with no prefs must not advertise a drag it cannot perform.
-    render(<DataGrid rows={rows} columns={columns} rowKey={(r) => r.id} />)
-    for (const th of screen.getAllByRole('columnheader')) {
-      expect(th.getAttribute('draggable')).not.toBe('true')
-      expect(th.getAttribute('title')).toBeNull()
-    }
-  })
-
-  // A drag that lands must not also sort the column it landed on. Getting this
-  // wrong means every reorder silently re-sorts the grid.
-  it('does not sort the column a drag was dropped onto', () => {
-    const onPrefsChange = vi.fn()
-    render(
-      <DataGrid
-        rows={rows}
-        columns={columns}
-        rowKey={(r) => r.id}
-        prefs={noPrefs}
-        onPrefsChange={onPrefsChange}
-      />,
-    )
-    const [nameTh, idTh] = screen.getAllByRole('columnheader')
-    fireEvent.dragStart(nameTh, {
-      dataTransfer: { effectAllowed: '', setData: vi.fn() },
-    })
-    fireEvent.drop(idTh)
-    fireEvent.click(within(idTh).getByRole('button')) // some browsers emit this after a drop
-
-    expect(onPrefsChange).toHaveBeenCalledTimes(1)
-    // No sort indicator anywhere: the click was swallowed.
-    expect(headers().join(' ')).not.toMatch(/[↑↓]/)
-  })
-
-  it('sorts through a native keyboard button and reports the direction', () => {
-    render(
-      <DataGrid
-        rows={rows}
-        columns={columns}
-        rowKey={(r) => r.id}
-        prefs={noPrefs}
-        onPrefsChange={() => {}}
-      />,
-    )
-    const idHeader = () => screen.getAllByRole('columnheader')[1]
-    const idButton = () => within(idHeader()).getByRole('button')
-    expect(idHeader().getAttribute('aria-sort')).toBe('none')
-    fireEvent.click(idButton())
-    expect(bodyRows()[0].textContent).toContain('alpha')
-    expect(idHeader().getAttribute('aria-sort')).toBe('ascending')
-    fireEvent.click(idButton())
-    expect(bodyRows()[0].textContent).toContain('gamma')
-    expect(idHeader().getAttribute('aria-sort')).toBe('descending')
-    expect(idHeader().textContent).toMatch(/↓/)
-  })
-
-  it('opens an actionable row from Enter or Space without stealing child controls', () => {
-    const open = vi.fn()
-    const child = vi.fn()
-    const interactive: Column<Row>[] = [
-      columns[0],
-      {
-        key: 'action',
-        header: 'Action',
-        render: () => <button onClick={child}>Child action</button>,
-      },
-    ]
-    render(
-      <DataGrid
-        rows={[rows[0]]}
-        columns={interactive}
-        rowKey={(row) => row.id}
-        onRowClick={open}
-      />,
-    )
-    const row = bodyRows()[0]
-    expect(row.tabIndex).toBe(0)
-
-    row.focus()
-    fireEvent.keyDown(row, { key: 'Enter' })
-    fireEvent.keyDown(row, { key: ' ' })
-    expect(open).toHaveBeenCalledTimes(2)
-
-    const button = within(row).getByRole('button', { name: 'Child action' })
-    fireEvent.click(button)
-    fireEvent.keyDown(button, { key: 'Enter' })
-    expect(child).toHaveBeenCalledTimes(1)
-    expect(open).toHaveBeenCalledTimes(2)
-  })
-
-  it('optionally names the table and exposes total row positions', () => {
-    render(
-      <DataGrid
-        rows={rows}
-        columns={columns}
-        rowKey={(row) => row.id}
-        tableLabel="Inventory devices"
-        totalRows={1000}
-        rowOffset={40}
-      />,
-    )
-    const table = screen.getByRole('table', { name: 'Inventory devices' })
-    expect(table.getAttribute('aria-rowcount')).toBe('1001')
-    expect(bodyRows().map((row) => row.getAttribute('aria-rowindex'))).toEqual([
-      '42', '43', '44',
-    ])
-  })
-
-  // UI-SPEC §7: an unknown value and a zero are different claims, and a grid
-  // that renders both as blank-ish makes the difference unrecoverable.
-  it('distinguishes an unknown value from a zero', () => {
-    render(<DataGrid rows={rows} columns={columns} rowKey={(r) => r.id} />)
-    const [, beta, gamma] = bodyRows()
-    expect(within(beta).getByRole('button', { name: 'Unknown: never measured' })).toBeTruthy()
-    expect(gamma.textContent).toContain('0')
-    expect(within(gamma).queryByRole('button', { name: /Unknown/ })).toBeNull()
-  })
-
-  it('shows the empty message rather than an empty table', () => {
-    render(
-      <DataGrid
-        rows={[]}
-        columns={columns}
-        rowKey={(r) => r.id}
-        empty="Nothing here yet."
-      />,
-    )
-    expect(screen.getByText('Nothing here yet.')).toBeTruthy()
-    expect(screen.queryAllByRole('columnheader')).toHaveLength(0)
-  })
-})
-
-describe('FilterRail', () => {
-  // DEFECT (§5b): the default "online" filter matched none of 14 clients, so
-  // the option vanished from the rail — leaving nothing highlighted above an
-  // empty grid, with no indication that a filter was the reason.
-  it('keeps the selected option visible when nothing matches it', () => {
-    render(
-      <FilterRail
-        counted="all"
-        groups={[
-          {
-            label: 'Presence',
-            options: [{ value: 'offline', count: 4 }],
-            selected: 'online',
-            onChange: () => {},
-          },
-        ]}
-      />,
-    )
-    expect(screen.getByText('online')).toBeTruthy()
-    expect(screen.getByText('offline')).toBeTruthy()
-  })
-
-  it('says whether counts cover everything or only what is loaded', () => {
-    const { rerender } = render(
-      <FilterRail
-        counted="all"
-        groups={[
-          { label: 'Scope', options: [], selected: '', onChange: () => {} },
-        ]}
-      />,
-    )
-    expect(screen.getByText(/every matching row/)).toBeTruthy()
-    rerender(
-      <FilterRail
-        counted="loaded"
-        groups={[
-          { label: 'Scope', options: [], selected: '', onChange: () => {} },
-        ]}
-      />,
-    )
-    expect(screen.getByText(/rows loaded here/)).toBeTruthy()
-  })
-
-  it('labels each option group and exposes its selected option', () => {
-    render(
-      <FilterRail
-        counted="all"
-        groups={[
-          {
-            label: 'Presence',
-            options: [{ value: 'online', count: 3 }],
-            selected: 'online',
-            onChange: () => {},
-          },
-          {
-            label: 'Connection',
-            options: [{ value: 'wireless', count: 2 }],
-            selected: '',
-            onChange: () => {},
-          },
-        ]}
-      />,
-    )
-    const presence = screen.getByRole('group', { name: 'Presence' })
-    const connection = screen.getByRole('group', { name: 'Connection' })
-    expect(within(presence).getByRole('button', { name: /online/i }).getAttribute('aria-pressed')).toBe('true')
-    expect(within(presence).getByRole('button', { name: /All/i }).getAttribute('aria-pressed')).toBe('false')
-    expect(within(connection).getByRole('button', { name: /All/i }).getAttribute('aria-pressed')).toBe('true')
-  })
-})
-
 describe('Unknown', () => {
   it('exposes the reason to assistive technology and on focus or click', () => {
     render(<Unknown why="the source did not answer" />)
@@ -688,126 +305,212 @@ describe('Unknown', () => {
     fireEvent.blur(trigger)
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
+
+  it('closes one layer per Escape: a focused explanation takes the key, a hovered one yields to the focused layer', () => {
+    const outer = vi.fn()
+    render(
+      <div onKeyDown={(event) => { if (event.key === 'Escape') outer() }}>
+        <input aria-label="Filter" />
+        <Unknown why="no access point reports this client" />
+      </div>,
+    )
+    const trigger = screen.getByRole('button', { name: /^Unknown:/ })
+    act(() => trigger.focus())
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    fireEvent.keyDown(trigger, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(outer).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(trigger)
+    // Closed, the explanation lets the next Escape reach the layer around it.
+    fireEvent.keyDown(trigger, { key: 'Escape' })
+    expect(outer).toHaveBeenCalledTimes(1)
+
+    // Open by hover while another control has focus: that control's layer takes the Escape.
+    const filter = screen.getByRole('textbox', { name: 'Filter' })
+    act(() => filter.focus())
+    fireEvent.mouseEnter(trigger)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    fireEvent.keyDown(filter, { key: 'Escape' })
+    expect(outer).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+  })
+
+  it('keeps a hovered explanation open while the pointer crosses to it, and closes it after the grace', () => {
+    vi.useFakeTimers()
+    try {
+      render(<Unknown why="no access point reports this client" />)
+      const trigger = screen.getByRole('button', { name: /^Unknown:/ })
+      fireEvent.mouseEnter(trigger)
+      fireEvent.pointerLeave(trigger.parentElement!, { pointerType: 'mouse' })
+      vi.advanceTimersByTime(HOVER_DISMISS_GRACE_MS - 50)
+      const bubble = screen.getByRole('tooltip')
+      fireEvent.pointerEnter(bubble.parentElement!, { pointerType: 'mouse' })
+      vi.advanceTimersByTime(HOVER_DISMISS_GRACE_MS * 2)
+      expect(screen.getByRole('tooltip')).toBe(bubble)
+      fireEvent.pointerLeave(trigger.parentElement!, { pointerType: 'mouse' })
+      act(() => { vi.advanceTimersByTime(HOVER_DISMISS_GRACE_MS) })
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
-describe('Pager', () => {
-  it('counts from one and does not run past the total', () => {
-    render(<Pager total={13000} limit={100} offset={0} onChange={() => {}} />)
-    expect(screen.getByText(/1–100 of 13,000/)).toBeTruthy()
+// A popover inside a fixed box (a sheet, a docked panel) is clipped by that box's own overflow, and by nothing above
+// it: no ancestor of a fixed box scrolls it. happy-dom has no layout, so each box's rectangle is given here and the
+// check rests on those boxes alone (there is nothing to probe for what is drawn on top). happy-dom also reports no
+// overflow value, so every box counts as clipping: a box not named here gets a rectangle that clips nothing.
+describe('DetailsPopover inside a fixed box', () => {
+  const rects = new Map<string, { top: number; bottom: number }>()
+  afterEach(() => {
+    vi.restoreAllMocks()
+    rects.clear()
+    delete (document.documentElement as { clientWidth?: unknown }).clientWidth
   })
 
-  it('reports an empty result as 0 rather than 1–0', () => {
-    render(<Pager total={0} limit={100} offset={0} onChange={() => {}} />)
-    expect(screen.getByText(/0 of 0/)).toBeTruthy()
-  })
-})
+  function mount() {
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1280 })
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(240)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const r = rects.get(this.dataset.box ?? (this.matches('.details-popover-trigger') ? 'trigger' : '')) ?? { top: -1e5, bottom: 1e5 }
+      return { x: 0, y: r.top, left: 0, right: 400, width: 400, top: r.top, bottom: r.bottom, height: r.bottom - r.top, toJSON: () => ({}) } as DOMRect
+    })
+    render(
+      <div data-box="page" style={{ overflow: 'hidden' }}>
+        <div data-box="sheet" style={{ position: 'fixed', overflow: 'auto' }}>
+          <DetailsPopover triggerLabel="Why?" title="Reason">The source did not answer.</DetailsPopover>
+          <button type="button" data-box="neighbour">Next row</button>
+          <button type="button" data-box="far">Earlier row</button>
+        </div>
+      </div>,
+    )
+    const trigger = screen.getByRole('button', { name: 'Why?' })
+    // By keyboard (no click detail), so focus goes into the panel and has somewhere to come back from.
+    fireEvent.click(trigger, { detail: 0 })
+    return trigger
+  }
+  const moveTrigger = (top: number) => {
+    rects.set('trigger', { top, bottom: top + 20 })
+    fireEvent.scroll(document.querySelector('[data-box="sheet"]')!)
+  }
 
-describe('Stat', () => {
-  // A count that excludes something has to say so next to itself. The dashboard
-  // scopes "Devices on the LAN" to this network, and without the sub-line the
-  // number is simply smaller than the previous build's with nothing to
-  // distinguish a correct rescoping from lost devices.
-  it('renders the sub-line naming what a number leaves out', () => {
-    render(<Stat label="Devices on the LAN" value={3} sub="7 upstream not counted" />)
-    expect(screen.getByText('7 upstream not counted')).toBeTruthy()
+  it('closes when the trigger scrolls out of the fixed box itself, giving focus to a control still in it', async () => {
+    rects.set('page', { top: 0, bottom: 2000 })
+    rects.set('sheet', { top: 100, bottom: 300 })
+    rects.set('trigger', { top: 150, bottom: 170 })
+    rects.set('neighbour', { top: 260, bottom: 280 })
+    const trigger = mount()
+    const close = screen.getByRole('button', { name: 'Close Reason' })
+    await waitFor(() => expect(document.activeElement).toBe(close))
+    moveTrigger(200)
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    // Below the sheet's foot but well inside the window: the sheet's own overflow hides it. The reader's scroll is
+    // kept, so focus goes to the control in sight rather than to the unseen trigger.
+    moveTrigger(320)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Next row' }))
   })
 
-  it('omits the sub-line entirely when there is nothing to add', () => {
-    const { container } = render(<Stat label="Devices online" value="2/2" />)
-    expect(container.textContent).toBe('Devices online2/2')
+  it('gives focus back to the unseen trigger only when no other control is in sight', async () => {
+    rects.set('page', { top: 0, bottom: 2000 })
+    rects.set('sheet', { top: 100, bottom: 300 })
+    rects.set('trigger', { top: 150, bottom: 170 })
+    rects.set('neighbour', { top: 340, bottom: 360 })
+    const trigger = mount()
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close Reason' })))
+    moveTrigger(320)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger)
   })
-})
 
-describe('useColumnPrefs', () => {
-  // Reaching for localStorage THROWS in some browsers — Safari's private mode
-  // historically, and any profile with site data blocked. The read runs inside
-  // a useState initialiser, so an unguarded access does not lose a preference:
-  // it unmounts the screen. Found by the test environment, which supplies a
-  // localStorage object with none of the Storage methods on it.
-  it('renders when localStorage is unavailable', () => {
-    const real = globalThis.localStorage
-    Object.defineProperty(globalThis, 'localStorage', {
+  it('gives focus to a control seen whole rather than a nearer one cut off by the box', async () => {
+    rects.set('page', { top: 0, bottom: 2000 })
+    rects.set('sheet', { top: 100, bottom: 300 })
+    rects.set('trigger', { top: 150, bottom: 170 })
+    // Nearer to where the trigger went, but its foot runs past the sheet's: only its top 30 px show.
+    rects.set('neighbour', { top: 270, bottom: 310 })
+    rects.set('far', { top: 200, bottom: 220 })
+    const trigger = mount()
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close Reason' })))
+    moveTrigger(320)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Earlier row' }))
+  })
+
+  it('takes a control seen at its middle when none is seen whole, but not one of which only a sliver shows', async () => {
+    rects.set('page', { top: 0, bottom: 2000 })
+    rects.set('sheet', { top: 100, bottom: 300 })
+    rects.set('trigger', { top: 150, bottom: 170 })
+    rects.set('neighbour', { top: 290, bottom: 310 }) // 10 px show: its middle is at the sheet's foot
+    rects.set('far', { top: 60, bottom: 160 }) // its lower 60 px show, middle included
+    const trigger = mount()
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close Reason' })))
+    moveTrigger(320)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Earlier row' }))
+  })
+
+  it('does not count a control as seen whole when a bar is drawn over one of its edges', async () => {
+    rects.set('page', { top: 0, bottom: 2000 })
+    rects.set('sheet', { top: 100, bottom: 300 })
+    rects.set('trigger', { top: 150, bottom: 170 })
+    // Nearer, and inside the sheet, but a sticky header is drawn over its top edge; its middle still shows.
+    rects.set('neighbour', { top: 260, bottom: 280 })
+    rects.set('far', { top: 200, bottom: 220 })
+    const header = document.createElement('div')
+    Object.defineProperty(document, 'elementFromPoint', {
       configurable: true,
-      get() {
-        throw new Error('access denied')
+      value: (_x: number, y: number) => {
+        if (y >= 255 && y <= 262) return header
+        for (const box of ['trigger', 'neighbour', 'far']) {
+          const r = rects.get(box)!
+          if (y >= r.top && y <= r.bottom) {
+            return box === 'trigger' ? document.querySelector('.details-popover-trigger') : document.querySelector(`[data-box="${box}"]`)
+          }
+        }
+        return document.body
       },
     })
     try {
-      expect(() =>
-        render(<Grid prefs />),
-      ).not.toThrow()
+      const trigger = mount()
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close Reason' })))
+      moveTrigger(320)
+      expect(trigger.getAttribute('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Earlier row' }))
     } finally {
-      Object.defineProperty(globalThis, 'localStorage', {
-        value: real,
-        configurable: true,
-      })
+      delete (document as { elementFromPoint?: unknown }).elementFromPoint
     }
   })
 
-  it('remembers hidden columns across a remount', () => {
-    const { unmount } = render(<Grid prefs />)
-    fireEvent.click(screen.getByText(/Customize columns/))
-    fireEvent.click(screen.getByLabelText('ID'))
-    expect(headers()).toEqual(['Name', 'Count'])
-
-    unmount()
-    render(<Grid prefs />)
-    expect(headers()).toEqual(['Name', 'Count'])
-  })
-
-  // A column hidden and then reordered must come back where it was put, not
-  // wherever the built-in order happens to place it.
-  it('remembers where a hidden column belongs', () => {
-    const { unmount } = render(<Grid prefs />)
-    fireEvent.click(screen.getByText(/Customize columns/))
-    // Move Count to the front while everything is visible, then hide it.
-    fireEvent.click(screen.getByLabelText('Move Count left'))
-    fireEvent.click(screen.getByLabelText('Move Count left'))
-    expect(headers()).toEqual(['Count', 'Name', 'ID'])
-    fireEvent.click(screen.getByLabelText('Count'))
-    expect(headers()).toEqual(['Name', 'ID'])
-
-    unmount()
-    render(<Grid prefs />)
-    fireEvent.click(screen.getByText(/Customize columns/))
-    fireEvent.click(screen.getByLabelText('Count'))
-    expect(headers()).toEqual(['Count', 'Name', 'ID'])
+  it('ignores the clip of a box above the fixed one, which does not scroll it', () => {
+    rects.set('page', { top: 0, bottom: 50 })
+    rects.set('sheet', { top: 100, bottom: 300 })
+    rects.set('trigger', { top: 150, bottom: 170 })
+    const trigger = mount()
+    moveTrigger(160)
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
   })
 })
 
-/** The grid under test, wired to the real persistence hook. */
-function Grid({ prefs }: { prefs: boolean }) {
-  const [colPrefs, setColPrefs] = useColumnPrefs('test-grid')
-  return (
-    <DataGrid
-      rows={rows}
-      columns={columns}
-      rowKey={(r) => r.id}
-      prefs={prefs ? colPrefs : undefined}
-      onPrefsChange={prefs ? setColPrefs : undefined}
-    />
-  )
-}
-
 describe('axisLabels', () => {
   // The user-visible property, and the one a formatter test cannot reach: the
-  // AXIS has to tell the formatter how far apart its ticks are. fmt.percent
+  // AXIS has to tell the formatter how far apart its ticks are. The percent formatter
   // passed its own tests the whole time while the chart called it with no step,
   // so every tick still collapsed to the same string on screen.
   it('gives the formatter the tick spacing, so labels stay distinct', () => {
-    const labels = axisLabels([62.8, 63.0, 63.2], fmt.percent)
+    const labels = axisLabels([62.8, 63.0, 63.2], axisPercent)
     expect(new Set(labels).size).toBe(3)
     expect(labels[0]).toBe('62.8%')
   })
 
   it('does not add precision when the ticks are far apart', () => {
-    expect(axisLabels([20, 40, 60], fmt.percent)).toEqual(['20%', '40%', '60%'])
+    expect(axisLabels([20, 40, 60], axisPercent)).toEqual(['20%', '40%', '60%'])
   })
 
   // A single tick has no spacing to derive anything from, and must not divide
   // by a gap that does not exist.
   it('survives an axis with one tick', () => {
-    expect(axisLabels([63.2], fmt.percent)).toEqual(['63%'])
+    expect(axisLabels([63.2], axisPercent)).toEqual(['63%'])
   })
 })
 
@@ -822,7 +525,7 @@ describe('widenTo', () => {
     // Still centred on the data, so the flat line sits in the middle.
     expect((lo + hi) / 2).toBeCloseTo(63.025)
     // And the labels that come out of it are narrow enough to render.
-    expect(axisLabels([lo, (lo + hi) / 2, hi], fmt.percent).every((s) => s.length <= 7)).toBe(true)
+    expect(axisLabels([lo, (lo + hi) / 2, hi], axisPercent).every((s) => s.length <= 7)).toBe(true)
   })
 
   it('leaves a range that is already wide enough alone', () => {
@@ -835,38 +538,5 @@ describe('widenTo', () => {
     const [lo, hi] = widenTo(0.1, 0.2, 1)
     expect(lo).toBe(0)
     expect(hi).toBeGreaterThanOrEqual(1)
-  })
-})
-
-describe('fmt.percent', () => {
-  // The property that matters: two neighbouring ticks must not render the same
-  // string. Decimals used to be chosen from the VALUE's magnitude — one below
-  // 10, none above — so an axis spanning 0.6 points around 63 labelled every
-  // tick "63%". Seen on a survey chart holding two samples: two labels reading
-  // 63% at different heights with a line sloping between them, which a reader
-  // cannot tell from a broken axis.
-  it('keeps neighbouring ticks distinguishable', () => {
-    const step = 0.2
-    const ticks = [62.8, 63.0, 63.2].map((v) => fmt.percent(v, step))
-    expect(new Set(ticks).size).toBe(ticks.length)
-  })
-
-  // And does not spend decimals it does not need.
-  it('drops decimals when the ticks are far apart', () => {
-    expect(fmt.percent(63.2, 20)).toBe('63%')
-    expect(fmt.percent(63.2, 5)).toBe('63%')
-  })
-
-  // With no axis to consult — a tooltip, a table cell — one reading stands
-  // alone and the magnitude rule is the sensible fallback.
-  it('falls back to the magnitude rule with no step', () => {
-    expect(fmt.percent(63.2)).toBe('63%')
-    expect(fmt.percent(6.32)).toBe('6.3%')
-  })
-
-  // A degenerate axis must not ask for endless precision: a series that flat is
-  // better described by a flat line than by six decimals.
-  it('caps the decimals it will ask for', () => {
-    expect(fmt.percent(63.20000001, 0.0000001).length).toBeLessThanOrEqual(8)
   })
 })

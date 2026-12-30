@@ -21,7 +21,7 @@ func testHTTPRunner(t *testing.T, handler http.Handler) *HTTPRunner {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	runner, err := NewHTTPRunner(HTTPConfig{Provider: "local-test",
+	runner, err := NewHTTPRunner(HTTPConfig{Provider: "local-test", Protocol: ProtocolCloudflare,
 		DownloadURL: server.URL + "/down", UploadURL: server.URL + "/up",
 		DownloadBytes: 4096, UploadBytes: 2048, LatencyRuns: 3,
 		MaxDuration: 2 * time.Second, Client: server.Client()})
@@ -130,7 +130,7 @@ func TestHTTPRunnerRefusesRedirectsEvenWithPermissiveInjectedClient(t *testing.T
 	defer source.Close()
 	client := source.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return nil }
-	runner, err := NewHTTPRunner(HTTPConfig{Provider: "local-test",
+	runner, err := NewHTTPRunner(HTTPConfig{Provider: "local-test", Protocol: ProtocolCloudflare,
 		DownloadURL: source.URL + "/down", UploadURL: source.URL + "/up",
 		DownloadBytes: 100, UploadBytes: 100, LatencyRuns: 2,
 		MaxDuration: time.Second, Client: client})
@@ -147,7 +147,7 @@ func TestHTTPRunnerRefusesRedirectsEvenWithPermissiveInjectedClient(t *testing.T
 }
 
 func TestHTTPRunnerRejectsUndisclosedUploadOrigin(t *testing.T) {
-	_, err := NewHTTPRunner(HTTPConfig{Provider: "test",
+	_, err := NewHTTPRunner(HTTPConfig{Provider: "test", Protocol: ProtocolCloudflare,
 		DownloadURL: "https://speed.example/down", UploadURL: "https://upload.example/up",
 		DownloadBytes: 1, UploadBytes: 1, LatencyRuns: 2, MaxDuration: time.Second})
 	if err == nil || !strings.Contains(err.Error(), "same origin") {
@@ -156,7 +156,7 @@ func TestHTTPRunnerRejectsUndisclosedUploadOrigin(t *testing.T) {
 }
 
 func TestHTTPRunnerRejectsExcessiveConfiguredBounds(t *testing.T) {
-	base := HTTPConfig{Provider: "test", DownloadURL: "https://speed.example/down",
+	base := HTTPConfig{Provider: "test", Protocol: ProtocolCloudflare, DownloadURL: "https://speed.example/down",
 		UploadURL: "https://speed.example/up", DownloadBytes: 1, UploadBytes: 1,
 		LatencyRuns: 2, MaxDuration: time.Second}
 	for _, mutate := range []func(*HTTPConfig){
@@ -196,7 +196,7 @@ func TestHTTPRunnerRejectsSuccessfulShortUpload(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK",
 			Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(nil)), Request: r}, nil
 	})}
-	runner, err := NewHTTPRunner(HTTPConfig{Provider: "local-test",
+	runner, err := NewHTTPRunner(HTTPConfig{Provider: "local-test", Protocol: ProtocolCloudflare,
 		DownloadURL: "http://127.0.0.1/down", UploadURL: "http://127.0.0.1/up",
 		DownloadBytes: 100, UploadBytes: 100, LatencyRuns: 2,
 		MaxDuration: time.Second, Client: client})

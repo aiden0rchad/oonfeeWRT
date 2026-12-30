@@ -151,6 +151,8 @@ OONFEE_PASSPHRASE_FILE
 
 `-data-dir` must be absolute. Its default is `/data`; the documented standalone command overrides it deliberately. The default listener is `:8080`, which is not loopback-only, so always pass the intended bind address.
 
+`OONFEE_UPDATE_SOURCE` is for testing **Update from here** against a local fake release server: it replaces the official release download location (plain `http` only on a loopback address). It never changes what is trusted; a release still needs a manifest signed by the pinned key. Leave it unset in normal use.
+
 ## Troubleshooting and recovery
 
 ### `data directory ... must be an absolute path`

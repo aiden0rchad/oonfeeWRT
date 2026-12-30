@@ -1,0 +1,387 @@
+{
+ "eth0": {
+  "name": "eth0",
+  "wireless": false,
+  "up": true,
+  "mtu": 1500,
+  "qlen": 1000,
+  "devtype": "ethernet",
+  "ipaddrs": [],
+  "ip6addrs": [],
+  "mac": "02:00:00:00:30:16",
+  "type": 1,
+  "ifindex": 3,
+  "stats": {
+   "rx_bytes": 9000000,
+   "tx_bytes": 8000000,
+   "tx_errors": 0,
+   "rx_errors": 0,
+   "tx_packets": 9000,
+   "rx_packets": 8000,
+   "multicast": 0,
+   "collisions": 0,
+   "rx_dropped": 0,
+   "tx_dropped": 0
+  },
+  "flags": {
+   "up": true,
+   "broadcast": true,
+   "promisc": false,
+   "loopback": false,
+   "noarp": false,
+   "multicast": true,
+   "pointtopoint": false
+  },
+  "link": {
+   "carrier": true,
+   "changes": 2,
+   "up_count": 1,
+   "down_count": 1,
+   "speed": 1000,
+   "duplex": "full"
+  }
+ },
+ "lan1": {
+  "name": "lan1",
+  "master": "br-lan",
+  "wireless": false,
+  "up": true,
+  "mtu": 1500,
+  "qlen": 1000,
+  "devtype": "dsa",
+  "ipaddrs": [],
+  "ip6addrs": [],
+  "mac": "02:00:00:00:30:2c",
+  "type": 1,
+  "ifindex": 3,
+  "stats": {
+   "rx_bytes": 123456789,
+   "tx_bytes": 98765432,
+   "tx_errors": 0,
+   "rx_errors": 0,
+   "tx_packets": 123456,
+   "rx_packets": 98765,
+   "multicast": 0,
+   "collisions": 0,
+   "rx_dropped": 0,
+   "tx_dropped": 0
+  },
+  "flags": {
+   "up": true,
+   "broadcast": true,
+   "promisc": false,
+   "loopback": false,
+   "noarp": false,
+   "multicast": true,
+   "pointtopoint": false
+  },
+  "link": {
+   "carrier": true,
+   "changes": 2,
+   "up_count": 1,
+   "down_count": 1,
+   "speed": 1000,
+   "duplex": "full"
+  }
+ },
+ "lan2": {
+  "name": "lan2",
+  "master": "br-lan",
+  "wireless": false,
+  "up": true,
+  "mtu": 1500,
+  "qlen": 1000,
+  "devtype": "dsa",
+  "ipaddrs": [],
+  "ip6addrs": [],
+  "mac": "02:00:00:00:30:ac",
+  "type": 1,
+  "ifindex": 3,
+  "stats": {
+   "rx_bytes": 5555555,
+   "tx_bytes": 4444444,
+   "tx_errors": 0,
+   "rx_errors": 0,
+   "tx_packets": 5555,
+   "rx_packets": 4444,
+   "multicast": 0,
+   "collisions": 0,
+   "rx_dropped": 0,
+   "tx_dropped": 0
+  },
+  "flags": {
+   "up": true,
+   "broadcast": true,
+   "promisc": false,
+   "loopback": false,
+   "noarp": false,
+   "multicast": true,
+   "pointtopoint": false
+  },
+  "link": {
+   "carrier": true,
+   "changes": 2,
+   "up_count": 1,
+   "down_count": 1,
+   "speed": 100,
+   "duplex": "half"
+  }
+ },
+ "lan3": {
+  "name": "lan3",
+  "master": "br-lan",
+  "wireless": false,
+  "up": false,
+  "mtu": 1500,
+  "qlen": 1000,
+  "devtype": "dsa",
+  "ipaddrs": [],
+  "ip6addrs": [],
+  "mac": "02:00:00:00:30:6f",
+  "type": 1,
+  "ifindex": 3,
+  "stats": {
+   "rx_bytes": 1000,
+   "tx_bytes": 2000,
+   "tx_errors": 0,
+   "rx_errors": 0,
+   "tx_packets": 1,
+   "rx_packets": 2,
+   "multicast": 0,
+   "collisions": 0,
+   "rx_dropped": 0,
+   "tx_dropped": 0
+  },
+  "flags": {
+   "up": true,
+   "broadcast": true,
+   "promisc": false,
+   "loopback": false,
+   "noarp": false,
+   "multicast": true,
+   "pointtopoint": false
+  },
+  "link": {
+   "carrier": false,
+   "changes": 2,
+   "up_count": 1,
+   "down_count": 1,
+   "speed": -1,
+   "duplex": "unknown"
+  }
+ },
+ "lan4": {
+  "name": "lan4",
+  "wireless": false,
+  "up": false,
+  "mtu": 1500,
+  "qlen": 1000,
+  "devtype": "dsa",
+  "ipaddrs": [],
+  "ip6addrs": [],
+  "mac": "02:00:00:00:30:73",
+  "type": 1,
+  "ifindex": 3,
+  "stats": {
+   "rx_bytes": 0,
+   "tx_bytes": 0,
+   "tx_errors": 0,
+   "rx_errors": 0,
+   "tx_packets": 0,
+   "rx_packets": 0,
+   "multicast": 0,
+   "collisions": 0,
+   "rx_dropped": 0,
+   "tx_dropped": 0
+  },
+  "flags": {
+   "up": false,
+   "broadcast": true,
+   "promisc": false,
+   "loopback": false,
+   "noarp": false,
+   "multicast": true,
+   "pointtopoint": false
+  },
+  "link": {
+   "carrier": false,
+   "changes": 2,
+   "up_count": 1,
+   "down_count": 1
+  }
+ },
+ "wan": {
+  "name": "wan",
+  "wireless": false,
+  "up": true,
+  "mtu": 1500,
+  "qlen": 1000,
+  "devtype": "dsa",
+  "ipaddrs": [],
+  "ip6addrs": [],
+  "mac": "02:00:00:00:30:5a",
+  "type": 1,
+  "ifindex": 3,
+  "stats": {
+   "rx_bytes": 777777777,
+   "tx_bytes": 66666666,
+   "tx_errors": 0,
+   "rx_errors": 0,
+   "tx_packets": 777777,
+   "rx_packets": 66666,
+   "multicast": 0,
+   "collisions": 0,
+   "rx_dropped": 0,
+   "tx_dropped": 0
+  },
+  "flags": {
+   "up": true,
+   "broadcast": true,
+   "promisc": false,
+   "loopback": false,
+   "noarp": false,
+   "multicast": true,
+   "pointtopoint": false
+  },
+  "link": {
+   "carrier": true,
+   "changes": 2,
+   "up_count": 1,
+   "down_count": 1,
+   "speed": 1000,
+   "duplex": "full"
+  }
+ },
+ "br-lan": {
+  "name": "br-lan",
+  "wireless": false,
+  "up": true,
+  "mtu": 1500,
+  "qlen": 1000,
+  "devtype": "bridge",
+  "ipaddrs": [],
+  "ip6addrs": [],
+  "mac": "02:00:00:00:30:19",
+  "type": 1,
+  "ifindex": 3,
+  "stats": {
+   "rx_bytes": 1,
+   "tx_bytes": 1,
+   "tx_errors": 0,
+   "rx_errors": 0,
+   "tx_packets": 0,
+   "rx_packets": 0,
+   "multicast": 0,
+   "collisions": 0,
+   "rx_dropped": 0,
+   "tx_dropped": 0
+  },
+  "flags": {
+   "up": true,
+   "broadcast": true,
+   "promisc": false,
+   "loopback": false,
+   "noarp": false,
+   "multicast": true,
+   "pointtopoint": false
+  },
+  "link": {
+   "carrier": true,
+   "changes": 2,
+   "up_count": 1,
+   "down_count": 1,
+   "speed": 1000,
+   "duplex": "full"
+  },
+  "bridge": true,
+  "ports": [
+   "lan1",
+   "lan2",
+   "lan3",
+   "phy0-ap0"
+  ],
+  "id": "7fff.020000003000",
+  "stp": false
+ },
+ "phy0-ap0": {
+  "name": "phy0-ap0",
+  "master": "br-lan",
+  "wireless": true,
+  "up": true,
+  "mtu": 1500,
+  "qlen": 1000,
+  "devtype": "wlan",
+  "ipaddrs": [],
+  "ip6addrs": [],
+  "mac": "02:00:00:00:30:29",
+  "type": 1,
+  "ifindex": 3,
+  "stats": {
+   "rx_bytes": 1,
+   "tx_bytes": 1,
+   "tx_errors": 0,
+   "rx_errors": 0,
+   "tx_packets": 0,
+   "rx_packets": 0,
+   "multicast": 0,
+   "collisions": 0,
+   "rx_dropped": 0,
+   "tx_dropped": 0
+  },
+  "flags": {
+   "up": true,
+   "broadcast": true,
+   "promisc": false,
+   "loopback": false,
+   "noarp": false,
+   "multicast": true,
+   "pointtopoint": false
+  },
+  "link": {
+   "carrier": true,
+   "changes": 2,
+   "up_count": 1,
+   "down_count": 1
+  }
+ },
+ "lo": {
+  "name": "lo",
+  "wireless": false,
+  "up": true,
+  "mtu": 1500,
+  "qlen": 1000,
+  "devtype": "ethernet",
+  "ipaddrs": [],
+  "ip6addrs": [],
+  "mac": "02:00:00:00:30:4a",
+  "type": 772,
+  "ifindex": 3,
+  "stats": {
+   "rx_bytes": 1,
+   "tx_bytes": 1,
+   "tx_errors": 0,
+   "rx_errors": 0,
+   "tx_packets": 0,
+   "rx_packets": 0,
+   "multicast": 0,
+   "collisions": 0,
+   "rx_dropped": 0,
+   "tx_dropped": 0
+  },
+  "flags": {
+   "up": true,
+   "broadcast": true,
+   "promisc": false,
+   "loopback": false,
+   "noarp": false,
+   "multicast": true,
+   "pointtopoint": false
+  },
+  "link": {
+   "carrier": true,
+   "changes": 2,
+   "up_count": 1,
+   "down_count": 1
+  }
+ }
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -50,7 +51,7 @@ func DecodeLLDPJSON(deviceID int64, raw []byte) ([]LLDPLink, error) {
 	}
 
 	links := make([]LLDPLink, 0, len(interfaces))
-	seen := map[string]bool{}
+	seen := map[string]int{} // local port and chassis -> index in links
 	observations := 0
 	for _, iface := range interfaces {
 		if !validInterfaceName(iface.port) {
@@ -82,6 +83,9 @@ func DecodeLLDPJSON(deviceID int64, raw []byte) ([]LLDPLink, error) {
 		if len(ids) == 0 {
 			return nil, fmt.Errorf("topology: LLDP interface %q has an empty chassis", iface.port)
 		}
+		remote := lldpRemotePort(neighbor["port"])
+		// One record names one neighbour, however many chassis IDs it lists.
+		inRecord := map[string]bool{}
 		for _, idRaw := range ids {
 			observations++
 			if observations > maxLLDPLinks {
@@ -112,11 +116,27 @@ func DecodeLLDPJSON(deviceID int64, raw []byte) ([]LLDPLink, error) {
 				return nil, fmt.Errorf("topology: LLDP interface %q has invalid chassis MAC", iface.port)
 			}
 			key := iface.port + "\x00" + mac
-			if seen[key] {
+			if inRecord[key] {
 				continue
 			}
-			seen[key] = true
-			links = append(links, LLDPLink{DeviceID: deviceID, Port: iface.port, RemoteMAC: mac})
+			inRecord[key] = true
+			if i, ok := seen[key]; ok {
+				switch {
+				case remote == "":
+					links[i].UnnamedPorts++
+				case !slices.Contains(links[i].RemotePorts, remote):
+					links[i].RemotePorts = append(links[i].RemotePorts, remote)
+				}
+				continue
+			}
+			seen[key] = len(links)
+			link := LLDPLink{DeviceID: deviceID, Port: iface.port, RemoteMAC: mac}
+			if remote != "" {
+				link.RemotePorts = []string{remote}
+			} else {
+				link.UnnamedPorts = 1
+			}
+			links = append(links, link)
 		}
 	}
 	sort.Slice(links, func(i, j int) bool {
@@ -126,6 +146,48 @@ func DecodeLLDPJSON(deviceID int64, raw []byte) ([]LLDPLink, error) {
 		return links[i].Port < links[j].Port
 	})
 	return links, nil
+}
+
+// lldpRemotePort is the remote port ID of an lldpd neighbour, "type:value",
+// from "port": {"id": {...}} or the regular form's lists ("port": [{"id":
+// [{...}]}]), each list holding exactly one; "" for any other shape, a
+// missing or empty type or value: it only tells neighbours apart, so an
+// unreadable one never fails the read and is never taken as equal to another.
+func lldpRemotePort(raw json.RawMessage) string {
+	type portID struct {
+		Type  string `json:"type"`
+		Value string `json:"value"`
+	}
+	type portValue struct {
+		ID json.RawMessage `json:"id"`
+	}
+	// one decodes raw as one T or, failing that, as a list of exactly one T.
+	one := func(raw json.RawMessage, out any, list any, only func() bool) bool {
+		return raw != nil && (json.Unmarshal(raw, out) == nil || json.Unmarshal(raw, list) == nil && only())
+	}
+	var port portValue
+	var ports []portValue
+	if !one(raw, &port, &ports, func() bool {
+		if len(ports) != 1 {
+			return false
+		}
+		port = ports[0]
+		return true
+	}) {
+		return ""
+	}
+	var id portID
+	var ids []portID
+	if !one(port.ID, &id, &ids, func() bool {
+		if len(ids) != 1 {
+			return false
+		}
+		id = ids[0]
+		return true
+	}) || id.Type == "" || id.Value == "" || len(id.Value) > 255 || len(id.Type) > 64 {
+		return ""
+	}
+	return id.Type + ":" + id.Value
 }
 
 func decodeLLDPInterfaces(raw json.RawMessage) ([]lldpInterfaceValue, error) {

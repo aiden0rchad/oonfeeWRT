@@ -43,7 +43,8 @@ traversal.
 
 Internet access is still needed for actions that inherently use it, such as
 downloading releases/images, reaching OpenWrt package feeds for an explicitly
-approved optional capability, or running the Cloudflare speed test.
+approved optional capability, or running the speed test against Cloudflare or
+the Owner's LibreSpeed server.
 
 ## Can it manage non-OpenWrt or UniFi devices?
 
@@ -286,9 +287,11 @@ a scan.
 
 ## Where does the speed test run?
 
-From the controller host or container through Cloudflare. It does not call or
-modify a router, but its traffic follows the normal WAN path. The test uses
-about 15 MiB, is bounded to 30 seconds, and can temporarily saturate the WAN.
+From the controller host or container, against Cloudflare unless the Owner has
+chosen a LibreSpeed server they run. It does not call or modify a router, but
+its traffic follows the normal WAN path. The test uses about 15 MiB, is bounded
+to 30 seconds, and can temporarily saturate the WAN. Every run is confirmed on
+its own, and the Dashboard names the provider and endpoint before it starts.
 
 Gateway-run testing, loaded latency, and loaded jitter are unavailable in
 v0.1.8.
@@ -351,8 +354,9 @@ notes, and fixed-address assignments.
 
 Defaults include five-minute metrics for 14 days, hourly metrics for 396 days,
 OpenWrt logs for 24 hours, closed topology intervals for 31 days, 100,000
-controller/audit events, and the newest three terminal speed tests. See the
-complete [retention table](../concepts/data-retention.md).
+controller/audit events, and the newest 500 terminal speed tests (each with
+the contracted plan it ran under). See the complete
+[retention table](../concepts/data-retention.md).
 
 The Statistics page offers 6h, 24h, and 7d views at the
 server-selected five-minute resolution and a 30d view at hourly resolution. It
@@ -464,12 +468,17 @@ application accounting.
 ## Can the controller send notifications?
 
 An Owner can create sustained-condition alert rules and explicitly configure
-generic webhook delivery. Nothing is sent to a third party until delivery is
-configured and enabled. Rules cover device-offline and WAN latency/loss
-conditions; CPU-load rules are not included.
-This is not built-in Telegram-specific delivery, Web Push, or automatic
-network repair. See the [Alerts guide](../guide/alerts.md) for freshness,
-hold-window, cooldown, and retry boundaries.
+delivery: a generic webhook, ntfy and Telegram channels, and Web Push to a
+browser that an Owner turned on from that browser. Nothing is sent to a third
+party until delivery is configured and enabled. Push messages pass through the
+browser maker's push service, which sees when each is sent and to which browser
+but cannot read it. Rules cover device-offline, WAN latency/loss, memory use,
+CPU use, high temperature, frequent roaming, client-offline, speed-below-plan,
+WireGuard stale-handshake, port-flapping, degraded-port and ghost-device
+conditions. Each has a category
+and an urgency (critical, warning or info).
+This is not automatic network repair. See the [Alerts guide](../guide/alerts.md)
+for freshness, hold-window, cooldown, and retry boundaries.
 
 ## Does restoring a backup replay notifications?
 
@@ -485,8 +494,11 @@ a separate control. See [Upgrade and roll back](../installation/upgrades.md).
 No. A saved arrangement changes coordinates only. Measured, inferred,
 ambiguous, unknown, and expired evidence stay distinct. The map does not infer
 VM nesting, device manufacturers, or new cables from an icon or its location.
-SNMP, firmware execution, Web Push, Telegram-specific integration, full
-localization, and VM nesting remain pending, not completed parity features.
+An operator can [pin](../guide/clients-topology.md#pin-where-a-node-connects)
+where a device or client connects; that link is drawn and labelled as the
+operator's statement, never as measured, and the screen says so when routers
+report otherwise. SNMP, firmware execution, full localization, and VM nesting
+remain pending, not completed parity features.
 
 ## Where should I start?
 

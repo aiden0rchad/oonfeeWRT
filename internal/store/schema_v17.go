@@ -53,8 +53,57 @@ func verifyCurrentSchema(ctx context.Context, q schemaInspector) error {
 	if err := verifySchemaV25(ctx, q); err != nil {
 		return err
 	}
-	if err := verifySchemaV26(ctx, q); err != nil {
+	if err := verifySchemaV27(ctx, q); err != nil {
 		return err
 	}
-	return verifySchemaV27(ctx, q)
+	if err := verifySchemaV28(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV29(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV30(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV32(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV33(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV34(ctx, q); err != nil {
+		return err
+	}
+	// v36 attests controller_mqtt_config, which v35 created, as it now is.
+	if err := verifySchemaV36(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV37(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV38(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV39(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV40(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV41(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV42(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV43(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV44(ctx, q); err != nil {
+		return err
+	}
+	if err := verifySchemaV45(ctx, q); err != nil {
+		return err
+	}
+	return verifySchemaV46(ctx, q)
 }

@@ -29,6 +29,11 @@
 				"/tmp/etc/dnsmasq.conf.*": [ "read" ],
 				"/sys/class/net/*/brport/isolated": [ "read" ],
 				"/sys/devices/*/brport/isolated": [ "read" ],
+				"/sys/devices/virtual/thermal": [ "list" ],
+				"/sys/devices/virtual/thermal/thermal_zone[0-9]/temp": [ "read" ],
+				"/sys/devices/virtual/thermal/thermal_zone[1-9][0-9]/temp": [ "read" ],
+				"/sys/devices/virtual/thermal/thermal_zone[0-9]/type": [ "read" ],
+				"/sys/devices/virtual/thermal/thermal_zone[1-9][0-9]/type": [ "read" ],
 				"/tmp/.uci": [ "list" ],
 				"/usr/sbin/nft --terse --json list ruleset": [ "exec" ],
 				"/sbin/ip -[46] -j neigh show": [ "exec" ],
@@ -51,6 +56,12 @@
 				"/usr/bin/apk list --installed": [ "exec" ],
 				"/bin/opkg list-installed": [ "exec" ],
 				"/bin/df -k /overlay": [ "exec" ],
+				"/usr/bin/wg show interfaces": [ "exec" ],
+				"/usr/bin/wg show all latest-handshakes": [ "exec" ],
+				"/usr/bin/wg show all transfer": [ "exec" ],
+				"/usr/bin/wg show all endpoints": [ "exec" ],
+				"/usr/bin/wg show all allowed-ips": [ "exec" ],
+				"/usr/bin/wg show all public-key": [ "exec" ],
 				"/usr/sbin/nlbw -c json -g *": [ "exec" ]
 			}
 		}

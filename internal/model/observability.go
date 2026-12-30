@@ -53,6 +53,20 @@ type TopologySourceObservation struct {
 	ObservedAt int64               `json:"observed_at"` // Unix milliseconds
 }
 
+// TopologyPin is an operator's statement of where a node connects: a parent
+// device node and, optionally, the parent's port. It is not an observation.
+// The controller never stores it as a topology interval and never sends it to
+// a router; only the current map draws it, as evidence kind "manual" with
+// confidence "pinned" (internal/topology.ApplyPins).
+type TopologyPin struct {
+	ID         int64  `json:"id"`
+	ChildNode  string `json:"child_id"`
+	ParentNode string `json:"parent_id"`
+	ParentPort string `json:"parent_port,omitempty"`
+	CreatedAt  int64  `json:"created_at"` // Unix milliseconds
+	CreatedBy  string `json:"created_by"`
+}
+
 // RadioKey is stable across netifd reloads. Section is the LuCI/UCI
 // wifi-device map key (for example radio0), never a phy or interface name.
 type RadioKey struct {
@@ -89,4 +103,8 @@ type RadioScanBSS struct {
 	Channel int    `json:"channel"`
 	Signal  *int   `json:"signal,omitempty"`
 	Width   *int   `json:"width,omitempty"`
+	// SecondaryAbove is the side of the primary that a 40 MHz network's second
+	// 20 MHz is on (true above, false below). Nil when the scan did not say,
+	// as for every scan stored before the side was kept.
+	SecondaryAbove *bool `json:"secondary_above,omitempty"`
 }

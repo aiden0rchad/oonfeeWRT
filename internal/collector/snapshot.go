@@ -1,6 +1,8 @@
 package collector
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -49,6 +51,11 @@ type Snapshot struct {
 	Tier     Tier
 	At       time.Time
 	Duration time.Duration
+	// AnsweredBy is the controller's clock when the poll's batch returned:
+	// every reading in it (system.info's uptime included) was taken no later.
+	// Unlike At+Duration it includes the time spent preparing the batch.
+	// Zero when the batch never returned.
+	AnsweredBy time.Time
 
 	// RouterUnixTime is the optional UTC epoch returned by luci.getUnixtime (or
 	// luci.getLocaltime on older OpenWrt). RouterClockAt is the controller-side
@@ -67,6 +74,14 @@ type Snapshot struct {
 	// Duration above remains the complete externally visible diagnostic.
 	busyDuration      time.Duration
 	busyDurationKnown bool
+	// pacedWait is the deliberate wait asked for in the batch (the gateway
+	// WAN probe's ping spacing) and completedWait the part of it whose call
+	// decoded; PollRoundTrip takes them out.
+	pacedWait     time.Duration
+	completedWait time.Duration
+	// replied is set when the router returned the poll's batch, whatever each
+	// call inside it said. Outcome reads it.
+	replied bool
 
 	// Err is set when the poll as a whole failed — unreachable, not logged in,
 	// transport error. Every other field is then meaningless.
@@ -125,6 +140,32 @@ type Snapshot struct {
 	// selectively decoded; plaintext wireless credentials never enter this map.
 	IfaceRadios map[string]string
 
+	// WirelessRoaming is each wifi-iface's 802.11r/k/v options as the device's
+	// configuration holds them, keyed by UCI section, from the same
+	// getWirelessDevices reply as the modes. Nil when that reply did not decode
+	// on this poll; an empty map is a reply that named no section.
+	//
+	// Configuration evidence only. It says what the device is configured to
+	// do, not what a running access point advertises: hostapd's ubus
+	// bss_mgmt_enable can switch 802.11k and v on at runtime without touching
+	// UCI, and a reload that failed leaves UCI and hostapd disagreeing. Nor is
+	// a section missing from it missing from UCI: the reply is netifd's
+	// wireless status, which leaves out a disabled section.
+	WirelessRoaming map[string]RoamingConfig
+
+	// Steering is this poll's usteer reads; nil when the poll did not carry
+	// them (the target is not granted them, or they were not due).
+	Steering *SteeringRead
+	// SwitchPorts is this poll's switch-port reads (switchports.go); nil when
+	// the poll did not carry them.
+	SwitchPorts *SwitchPortsRead
+
+	// wirelessIfaces is every interface getWirelessDevices named on this poll,
+	// with or without a mode. One without a mode, or whose mode two radios
+	// dispute, is not known not to serve clients (servesClients' rule), so each
+	// is a BSS the hostapd reads must cover. Set only when that reply decoded.
+	wirelessIfaces []string
+
 	// Radios is the cached per-radio inventory and channel list. Its identity is
 	// always the UCI wifi-device key; runtime interfaces and PHY names are only
 	// observations. RadiosKnown distinguishes a proved empty inventory from one
@@ -171,6 +212,9 @@ type Snapshot struct {
 	// carried forward on every poll in between — the hosts they classify arrive
 	// every poll, so a snapshot without them could not scope its own clients.
 	Networks []Network
+	// NetworksAt is when Networks were last read successfully: this poll's
+	// time when it read them, else the carried set's. Zero when never read.
+	NetworksAt time.Time
 	// askedNetworks records whether THIS poll requested them, which is what
 	// decides freshness. A device with no IPv4 address returns an empty list
 	// legitimately, so len(Networks) cannot tell "asked, and there are none"
@@ -186,9 +230,33 @@ type Snapshot struct {
 	mainIPv4RouteKnown bool
 	mainIPv4Device     string
 
-	Uptime     int64
-	Load       [3]float64 // 1/5/15 minute, already unscaled from /65536
-	Memory     Memory
+	// Uptime and Load are unknown, not zero, when system.info omitted them or
+	// sent null (a missing number decodes to 0, and a measured 0 is real).
+	// Negative flags so that the zero value stays "known" for the snapshots
+	// built by hand, and only decodeInfo ever says unknown.
+	Uptime        int64
+	UptimeUnknown bool
+	Load          [3]float64 // 1/5/15 minute, already unscaled from /65536
+	LoadUnknown   [3]bool
+	Memory        Memory
+	// CPU is this poll's CPU utilisation, or why it has none (cpustat.go).
+	CPU CPUReading
+	// cpuSample is this poll's decoded /proc/stat and cpuAsked whether the
+	// poll asked for it; settleCPU turns them into CPU.
+	cpuSample *cpuSample
+	cpuAsked  bool
+	// cpuBootBefore and cpuBootAfter are the kernel boot ID read just before
+	// and just after /proc/stat; the reading counts only when they agree.
+	cpuBootBefore string
+	cpuBootAfter  string
+	// Temp is this poll's device temperature, or why it has none
+	// (thermal.go); thermal is the raw evidence settleThermal reads.
+	Temp    TempReading
+	thermal thermalPoll
+	// WireGuard is this poll's WireGuard reading, nil when the poll did not
+	// carry the reads (wireguard.go); wireGuard is their raw evidence.
+	WireGuard  *WireGuardRead
+	wireGuard  wireGuardPoll
 	Interfaces map[string]Interface
 
 	// NetDevsFresh records that network.device status ANSWERED on this poll.
@@ -216,6 +284,21 @@ type Snapshot struct {
 	// apStatusOK counts the hostapd get_status calls that ANSWERED on this
 	// poll. APsFresh is computed from it rather than from intent — see poll().
 	apStatusOK int
+	// apsContradicted records that dropContradictedAPs removed the answer of
+	// an interface this poll's own inventory says is not an AP.
+	apsContradicted bool
+	// modeExcluded records that the batch left a candidate out of the hostapd
+	// reads because the cached modes call it a mesh point or a station. Only a
+	// mode read that answered vouches for that (apsMatchDiscovery).
+	modeExcluded bool
+	// ifacesAsked records that the batch carried iwinfo.devices; with
+	// radioInventoryAsked it says a discovery read was due on this poll
+	// (apsMatchDiscovery).
+	ifacesAsked bool
+	// discoveryUnconfirmed carries the poller's record that the last
+	// discovery attempt failed in full: the cached list this batch was built
+	// from was due a re-check that never answered (apsMatchDiscovery).
+	discoveryUnconfirmed bool
 
 	// Logs are a bounded non-streaming logd page. LogsFresh is true only when
 	// the rows, boot ID and running logd PID all answered on the same poll.
@@ -271,6 +354,94 @@ func (s *Snapshot) OK() bool { return s.Err == nil }
 
 // Complete reports a poll where every call also succeeded.
 func (s *Snapshot) Complete() bool { return s.Err == nil && len(s.Degraded) == 0 }
+
+// PollOutcome says what one poll tells about the router's availability.
+type PollOutcome int
+
+const (
+	// PollNotMade: the controller never put the question to the router (it
+	// could not prepare the poll, or cut it short itself). It says nothing
+	// about the router and is recorded as no poll at all.
+	PollNotMade PollOutcome = iota
+	// PollUnanswered: the controller asked and the router did not return the
+	// batch (no connection, TLS or login failure, timeout, transport error).
+	PollUnanswered
+	// PollAnswered: the router returned the batch, full or auxiliary, even
+	// when calls inside it were refused or unreadable. That is a router that
+	// is up; Devices may still call it unreachable for a refused system.info,
+	// which is a different question (can the controller read it).
+	PollAnswered
+)
+
+// ErrNotAsked marks a failure before anything was sent to the router: a
+// database read, a credential that would not unseal. Wrap with NotAsked.
+var ErrNotAsked = errors.New("collector: the router was not asked")
+
+// NotAsked marks err as a failure of the controller's own preparation, so
+// the poll it ended counts as PollNotMade. The message is err's unchanged.
+func NotAsked(err error) error { return notAsked{err} }
+
+type notAsked struct{ err error }
+
+func (e notAsked) Error() string   { return e.err.Error() }
+func (e notAsked) Unwrap() []error { return []error{ErrNotAsked, e.err} }
+
+// Outcome classifies the poll for availability. A poll the controller cut
+// short itself (its poller stopping, pausing or removing the device) failed
+// with context.Canceled, which the transport attaches when the request or
+// its response read fails under a cancelled context (ubus.Client). The cause
+// is judged where the poll failed, never from the poller's state afterwards,
+// so a refusal that completed just before a shutdown is still unanswered.
+func (s *Snapshot) Outcome() PollOutcome {
+	switch {
+	case s.Err == nil || s.replied:
+		return PollAnswered
+	case errors.Is(s.Err, context.Canceled) || errors.Is(s.Err, ErrNotAsked):
+		return PollNotMade
+	}
+	return PollUnanswered
+}
+
+// wanSpreadLimit bounds how far apart the WAN probe's replies may be for
+// PollRoundTrip to take the probe out of a batch's duration.
+const wanSpreadLimit = 2 * time.Millisecond
+
+// PollRoundTrip is the controller-to-router poll round trip of a full poll
+// the router answered: from sending the batch to its answer, on the
+// controller's clock. It is the network both ways plus the router's work on
+// the batch, so it is never called latency (D26): that word belongs to the
+// gateway's WAN probe alone. A failed or auxiliary poll (a different,
+// smaller request) has none.
+//
+// A gateway's full poll may carry the WAN probe. BusyBox ping sends at a
+// fixed spacing and ends when the last outstanding reply arrives, so the
+// probe took the spacing plus somewhere between its fastest and slowest
+// reply; which one, the summary does not say. The round trip takes out the
+// spacing and the midpoint of the two, so it is off by at most half their
+// spread, and only when the probe decoded, lost nothing and its replies lay
+// within wanSpreadLimit: a lost reply makes ping wait out its timeout, and a
+// wide spread leaves too much of the WAN in the figure.
+func (s *Snapshot) PollRoundTrip() (time.Duration, bool) {
+	if s.Err != nil || s.WANOnly || s.LogOnly || s.AnsweredBy.IsZero() || s.Duration < 0 {
+		return 0, false
+	}
+	if s.pacedWait == 0 {
+		return s.Duration, true
+	}
+	w := s.WAN
+	if s.completedWait != s.pacedWait || w == nil || w.LossPct != 0 || w.LatencyMS == nil || !w.spreadKnown {
+		return 0, false
+	}
+	ms := func(v float64) time.Duration { return time.Duration(v * float64(time.Millisecond)) }
+	if ms(w.maxMS-w.minMS) > wanSpreadLimit {
+		return 0, false
+	}
+	rtt := s.Duration - s.pacedWait - ms((w.minMS+w.maxMS)/2)
+	if rtt <= 0 {
+		return 0, false
+	}
+	return rtt, true
+}
 
 // Degradation is one call that failed within a poll.
 //
@@ -377,6 +548,66 @@ type Interface struct {
 	MTU     int            `json:"mtu"`
 	MAC     string         `json:"macaddr"`
 	Stats   InterfaceStats `json:"statistics"`
+
+	// CarrierKnown is false when the reply omitted carrier or sent null;
+	// Carrier then reads false without the router having said so.
+	CarrierKnown bool `json:"-"`
+
+	// SpeedMbps is netifd's "speed" ("1000F": system-linux.c
+	// system_if_dump_info, snprintf "%d%c"), present only when the ethtool
+	// read gave a valid, non-zero, known speed; nil otherwise. netifd prints
+	// 'H' for DUPLEX_HALF and 'F' for anything else, DUPLEX_UNKNOWN included,
+	// so only DuplexHalf is a duplex reading: 'F' says nothing.
+	SpeedMbps  *int `json:"-"`
+	DuplexHalf bool `json:"-"`
+
+	// Bridge is netifd's own account of a bridge device, nil for any other
+	// device; Auth is netifd's "auth" (802.1X on the port), printed only for
+	// an active device that has it set. Both are configured state: what
+	// netifd was told and applied, not a kernel reading (see NetifdBridge).
+	Bridge *NetifdBridge `json:"-"`
+	Auth   bool          `json:"-"`
+}
+
+// NetifdBridge is what network.device status prints for a bridge (netifd
+// bridge.c bridge_dump_info, the same at the 23.05, 24.10 and 25.12 pins in
+// phase-41/refs): its members, its "bridge-attributes" table and, when the
+// configuration has bridge-vlan sections, "bridge-vlans".
+//
+// It is configuration as netifd holds it, not the kernel's VLAN table: a
+// VLAN set by hand (`bridge vlan add`, a script), a member device's own
+// "vlan" option and a VLAN range given by a hotplug are not printed. So it
+// is labelled configured membership wherever it is shown.
+type NetifdBridge struct {
+	// Members are bridge-members; MembersMalformed says that array was there
+	// but not a list of names (a null or non-string entry), so no member is
+	// taken from it and membership is not known.
+	Members          []string
+	MembersMalformed bool
+	// AttributesKnown says the reply carried bridge-attributes with a boolean
+	// vlan_filtering; VLANFiltering is that value.
+	AttributesKnown bool
+	VLANFiltering   bool
+	// VLANs are the bridge-vlans entries, in netifd's order; VLANsMalformed
+	// says that array was there but not in netifd's form, so the bridge's
+	// membership is not known.
+	VLANs          []NetifdBridgeVLAN
+	VLANsMalformed bool
+}
+
+// NetifdBridgeVLAN is one bridge-vlans entry (bridge.c bridge_dump_vlan).
+type NetifdBridgeVLAN struct {
+	ID    int
+	Ports []NetifdVLANPort
+}
+
+// NetifdVLANPort is one "ports" string of a bridge-vlans entry, printed by
+// bridge.c bridge_dump_port as the name, then ":" and "t" when tagged
+// and/or "*" when it is the port's PVID.
+type NetifdVLANPort struct {
+	Name   string
+	Tagged bool
+	PVID   bool
 }
 
 // InterfaceStats keeps field presence beside each counter. OpenWrt versions
@@ -432,6 +663,10 @@ type Network struct {
 	Name     string `json:"name"`     // netifd's logical name: "lan", "wan"
 	CIDR     string `json:"cidr"`     // "192.168.1.1/24"
 	Upstream bool   `json:"upstream"` // carries the 0.0.0.0/0 route
+	// Device is the netdev carrying the address (netifd's l3_device, else
+	// device): for a WireGuard interface, the name `wg show interfaces`
+	// lists. Kept for the tunnel map, never serialised.
+	Device string `json:"-"`
 }
 
 // Scope reports which side of the router an address is on.
@@ -498,6 +733,10 @@ type AP struct {
 	BSSID   string
 	Channel int
 	Freq    int
+	// ClientsFreq is the frequency the same BSS's get_clients reply carried.
+	// Both replies read the interface's current channel; disagreement within
+	// one batch means the channel moved between them (radioEvidence).
+	ClientsFreq int
 
 	// Clients is nil when the call that would have counted them failed.
 	//
@@ -509,6 +748,14 @@ type AP struct {
 	// percentage — 172 is about 67%. Anything rendering it directly as a percent
 	// is wrong.
 	Airtime *Airtime
+
+	// RRM and WNM are the OpenWrt hostapd counters get_status carries in its
+	// "rrm" and "wnm" tables (OpenWrt patch 590-rrm-wnm-statistics). Nil when
+	// the table or any of its fields is absent: a hostapd built without that
+	// patch, or a version that renamed them, reads as "not reported", never as
+	// zero.
+	RRM *RRMCounters
+	WNM *WNMCounters
 
 	// Stations is every client hostapd reported on this BSS, keyed by MAC.
 	//
@@ -524,6 +771,10 @@ type AP struct {
 	//
 	// Nil when the call failed, for the same reason Clients is.
 	Stations map[string]LiveStation
+	// stationsUnverified records that get_clients listed a station without
+	// its association flag: Stations holds only the flagged ones, Clients is
+	// nil, and the listing is incomplete (LiveStations).
+	stationsUnverified bool
 }
 
 // LiveStation is one associated client as hostapd described it at the baseline
@@ -535,6 +786,24 @@ type LiveStation struct {
 	// zero are different: 0 dBm is a real, implausible reading and would draw
 	// as a perfect signal.
 	Signal *int
+	// Band is "2g", "5g" or "6g": the band of the radio this BSS belongs to,
+	// joined through IfaceRadios to the radio inventory of the same snapshot.
+	// Empty when that join cannot be made honestly: the inventory was never
+	// read or is stale, the interface maps to no radio, the radio's band is
+	// unknown or contradictory, or hostapd's frequency for the BSS disagrees.
+	Band string
+	// BandUntil is when Band stops being current: the expiry of the inventory
+	// entry it was read from. Band must not be served at or after it.
+	BandUntil time.Time
+}
+
+// RadioClients is how many stations one radio's BSSes carry, keyed by the
+// stable UCI wifi-device section. Band follows the same rules as
+// LiveStation.Band and is empty when it cannot be established.
+type RadioClients struct {
+	Key     string
+	Band    string
+	Clients int
 }
 
 // LiveStationSet preserves every BSS that reported a MAC. A client can appear
@@ -548,6 +817,70 @@ type Airtime struct {
 	Time        int64 `json:"time"`
 	TimeBusy    int64 `json:"time_busy"`
 	Utilization int   `json:"utilization"` // 0–255, not a percentage
+}
+
+// RRMCounters is hostapd's 802.11k activity count for one BSS since its
+// counters started.
+//
+// NeighborReportTx is incremented only after hostapd's own gate on
+// rrm_neighbor_report (hostapd_handle_nei_report_req returns early without
+// it), so a count that GROWS proves the BSS answered neighbour report requests
+// while that option was on. A count that stays put proves nothing either way:
+// no client may have asked.
+type RRMCounters struct {
+	NeighborReportTx uint64
+}
+
+// WNMCounters is hostapd's BSS transition management frame count for one BSS.
+//
+// None of these proves 802.11v is on. Queries and responses are counted
+// before hostapd checks bss_transition, and requests can be sent through ubus
+// whatever the setting. They are activity, not configuration.
+type WNMCounters struct {
+	BSSTransitionQueryRx    uint64
+	BSSTransitionRequestTx  uint64
+	BSSTransitionResponseRx uint64
+}
+
+// ConfigFlag is one boolean UCI option as a configuration read-back gives it.
+type ConfigFlag uint8
+
+const (
+	// FlagNotSet: the option is not in the section. UCI then falls back to the
+	// wifi-scripts default, which this controller does not assume.
+	FlagNotSet ConfigFlag = iota
+	FlagOn
+	FlagOff
+	// FlagUnrecognised: present with a value that is not a UCI boolean.
+	FlagUnrecognised
+)
+
+// RoamingConfig is one wifi-iface's roaming options as configured on the
+// device: ieee80211r (r), ieee80211k (k) and bss_transition (v), with the
+// identity the same entry reported, so the options are compared only against
+// the network they belong to.
+type RoamingConfig struct {
+	FT  ConfigFlag
+	RRM ConfigFlag
+	BTM ConfigFlag
+	// NeighborReport is the explicit rrm_neighbor_report. Not set means the
+	// wifi scripts default it to ieee80211k.
+	NeighborReport ConfigFlag
+	// SSID is the configured SSID; empty when the reply carried none or not
+	// as a string. It is configuration, not what is on the air.
+	SSID string
+	// Radio is the wifi-device the reply listed the section under.
+	Radio string
+	// Mode is the configured mode ("ap", "mesh", "sta"...); empty when absent.
+	Mode string
+	// Owned is true only when the reply carries the controller's ownership
+	// marker exactly as the renderer writes it and an apply's prune tests it
+	// (the string "1", render.Existing.OwnedIn). Any other spelling, a typed
+	// value or no value is not proof an apply would remove the section.
+	Owned bool
+	// Ambiguous marks a section the reply listed under more than one radio:
+	// which entry is the section is unknown, so none of it is used.
+	Ambiguous bool
 }
 
 // UtilizationPercent converts the BSS-Load scale to a percentage, which is the

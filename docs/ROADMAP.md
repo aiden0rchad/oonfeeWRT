@@ -1,11 +1,13 @@
 # oonfeeWRT — Roadmap
 
+> The unreleased branch includes opt-in ntfy, Telegram and browser Web Push delivery.
+
 > **v0.1.6 checkpoint (2026-09-12):** Historical v0.1.5 remains schema
 > 23. v0.1.6 uses schema 25 and adds
 > Reports, Alerts, editable topology, inventory presentation, explicit firmware
 > metadata/integration checks, mobile presentation, and an isolated demo.
 > These features are not complete parity. Firmware execution, SNMP,
-> Web Push, Telegram-specific delivery, full localization, and VM nesting
+> full localization, and VM nesting
 > remain pending. The historical no-device-code rule below is superseded only
 > for the manually installed, on-demand read-only rpcd helper; ordinary adoption
 > remains agent-free with no automatic helper installation. See
@@ -556,16 +558,34 @@ run, keep provider, vantage point, estimated data use, timeout, privacy and
 temporary WAN-saturation impact visible; exact endpoints and method remain
 available from the keyboard/touch-accessible impact popover.
 
-- Persist the three newest terminal attempts with download/upload throughput,
-  idle/loaded latency, jitter, method, provider, timestamp and provenance.
-  Unknown fields stay null; the separate active job never crowds out history.
+- Persist the newest 500 terminal attempts (owner decision D21, Phase 4 of the
+  2026 redesign) with download/upload throughput, idle/loaded latency, jitter,
+  method, provider, timestamp, provenance and the contracted plan in force
+  when the attempt was created. Unknown fields stay null; the separate active
+  job never crowds out history. **This reverses the earlier rule of three
+  retained attempts on purpose:** a speed trend over weeks, read against the
+  plan, needs the results. The store prunes the oldest terminal attempt, with
+  its plan record, in the same transaction as every write.
+- Keep an owner-set contracted plan (download and upload in Mbit/s, either
+  optional) as controller data with an audited change. It is never rendered or
+  sent to a router. Print "Measured from the controller host" beside every
+  result and every comparison with the plan: where the controller does not
+  share the network's internet connection the comparison is wrong, and the UI
+  can only warn.
 - Use server-side `queued`, `running`, `cancelling`, `completed` and `failed`
   jobs; allow one active controller test, hard-limit time and bytes, expose
   progress/cancel, and audit start/cancel/complete/failure.
-- Never run a test automatically or on a schedule by default. An integration
-  test must prove controller mode makes zero router management/API/SSH calls and
-  zero router writes/installs. Its test traffic still follows the controller
-  host's normal route and may saturate the gateway/WAN.
+- Never run a test automatically or on a schedule. The owner declined
+  scheduled tests and a standing consent (D22); every run keeps its fresh,
+  plan-bound acknowledgement. An integration test must prove controller mode
+  makes zero router management/API/SSH calls and zero router writes/installs.
+  Its test traffic still follows the controller host's normal route and may
+  saturate the gateway/WAN.
+- The optional **speed below plan** alert rule is evaluated only on the latest
+  completed, manually acknowledged test, as a whole percentage of the plan it
+  ran under. A failed, cancelled or running test is skipped; a latest completed
+  test older than 24 hours, run with no plan set, or run under a plan no longer
+  in force is not evidence. Neither ever opens or resolves an incident.
 - Treat a future **gateway-run test** as a separate, default-off capability,
   never as part of adoption or the Dashboard button. Only official OpenWrt-feed
   packages are eligible. Package-index refresh, exact plan, installation, test
@@ -878,7 +898,8 @@ These are ruled out by the project's constraints, not deferred:
 | Adopting UniFi or other non-OpenWrt hardware | No inform protocol, no vendor APIs |
 | Cloud remote access, SSO brokering | A service business, not a feature |
 | Native mobile apps | A responsive web UI covers it; native is a second project |
-| Spectrum analysis, paid threat feeds, AI-branded features | Proprietary silicon or paid data |
+| Spectrum analysis, paid threat feeds | Proprietary silicon or paid data |
+| AI-branded features: a model in or behind the controller, AI analysis or advice, "AI" labels | No model runs in or for the controller, and nothing it shows is a model's guess. One owner-approved exception (decision D29): a read-only [assistant access](guide/assistant-access.md) endpoint, off by default, that lets an assistant the owner already uses read a summary with an owner-created token. The controller calls no model or provider for it, and what an assistant can read goes to that assistant's provider |
 
 ---
 

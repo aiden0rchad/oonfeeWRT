@@ -1,0 +1,101 @@
+/* The sheet (design direction 4.1, 4.3, 4.11): a task over a page. 560 px from the right below the top bar, the whole
+ * width below 720 px; modal, with the one scrim and the one elevation. Line heights are the token pair written as a
+ * number, so a line grows with the text. */
+
+.sheet-scrim {
+  position: fixed;
+  inset: var(--app-topbar-offset, var(--app-topbar-height)) 0 0 0;
+  z-index: 21;
+  background: var(--scrim);
+}
+
+.sheet {
+  position: fixed;
+  top: var(--app-topbar-offset, var(--app-topbar-height));
+  right: 0;
+  bottom: 0;
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(560px, 100vw);
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-raised);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+  outline: none;
+  animation: sheet-enter var(--motion-slow) var(--ease);
+}
+@keyframes sheet-enter { from { transform: translateX(24px); opacity: 0; } }
+
+@media (max-width: 719.98px) {
+  .sheet { left: 0; width: auto; border-left: 0; box-shadow: none; padding-bottom: env(safe-area-inset-bottom); }
+}
+
+.sheet-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 56px;
+  padding: var(--space-3) var(--space-4) var(--space-3) var(--space-6);
+  border-bottom: 1px solid var(--border);
+}
+@media (max-width: 719.98px) { .sheet-header { padding-left: var(--space-5); } }
+
+.sheet-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  line-height: 1.3333334;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+
+.sheet-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-2);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.sheet-close:hover:not([aria-disabled='true']) { background: var(--surface-2); color: var(--text-primary); }
+.sheet-close:focus-visible { outline-offset: -2px; }
+.sheet-close[aria-disabled='true'] { color: var(--text-muted); cursor: default; opacity: 0.55; }
+@media (pointer: coarse) { .sheet-close { width: 44px; height: 44px; } }
+
+.sheet-body {
+  display: grid;
+  flex: 1 1 auto;
+  align-content: start;
+  gap: var(--space-6);
+  min-height: 0;
+  padding: var(--space-5) var(--space-6) var(--space-7);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--border-strong) transparent;
+}
+@media (max-width: 719.98px) { .sheet-body { padding: var(--space-5); padding-bottom: var(--space-7); } }
+
+.sheet-footer {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-6);
+  border-top: 1px solid var(--border);
+  background: var(--surface-1);
+}
+@media (max-width: 719.98px) { .sheet-footer { padding: var(--space-4) var(--space-5); } .sheet-footer > * { flex: 1 1 auto; } }

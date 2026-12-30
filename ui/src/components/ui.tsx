@@ -1,39 +1,47 @@
-import { Children, isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react'
-import type { CSSProperties, MouseEventHandler, ReactNode, RefObject } from 'react'
-import { moveColumn, orderColumns, parsePrefs } from '../lib/columns'
-import type { ColumnPrefs } from '../lib/columns'
+import { Children, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import type { CSSProperties, MouseEventHandler, ReactNode, Ref, RefObject } from 'react'
+import { flushSync } from 'react-dom'
+import { isDemo } from '../lib/mode'
 
-export type { ColumnPrefs }
-export { orderColumns, moveColumn }
+/** The demo never takes a secret: every password, passphrase, token or private-key field is switched off and says why. */
+const demoSecret = { disabled: true, value: '', placeholder: 'Switched off in the demo', title: 'The demo never takes a password, key or token.' }
+
+/** The page's demo notice, repeated where a modal panel or sheet covers it. Its id is the dialog's description. */
+export function DemoDialogNote({ id }: { id: string }) {
+  return <p id={id} className="app-demo-notice app-demo-notice-compact" role="note">
+    <strong>Demo with made-up data.</strong> Never type a real password, key or token here.
+  </p>
+}
+
+/** Copies an element's text: the clipboard API, else the selection fallback. Returns what to tell the reader. */
+export async function copyText(block: HTMLElement): Promise<string> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(block.textContent ?? '')
+      return 'Copied'
+    }
+  } catch {
+    // Plain HTTP and denied clipboard access use the selection fallback.
+  }
+  try {
+    const selection = window.getSelection()
+    const range = document.createRange()
+    range.selectNodeContents(block)
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    if (selection && document.execCommand('copy')) return 'Copied'
+  } catch {
+    // Keep the block selected for a keyboard copy when permission is denied.
+  }
+  return 'Press Ctrl/Cmd+C to copy'
+}
 
 export function CopyButton({ target, label }: { target: RefObject<HTMLElement | null>; label: string }) {
   const [message, setMessage] = useState('')
   const copy = async () => {
     const block = target.current
     if (!block) return
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(block.textContent ?? '')
-        setMessage('Copied')
-        return
-      }
-    } catch {
-      // Plain HTTP and denied clipboard access use the selection fallback.
-    }
-    try {
-      const selection = window.getSelection()
-      const range = document.createRange()
-      range.selectNodeContents(block)
-      selection?.removeAllRanges()
-      selection?.addRange(range)
-      if (selection && document.execCommand('copy')) {
-        setMessage('Copied')
-        return
-      }
-    } catch {
-      // Keep the block selected for a keyboard copy when permission is denied.
-    }
-    setMessage('Press Ctrl/Cmd+C to copy')
+    setMessage(await copyText(block))
   }
   return <div className="copy-control">
     <Button aria-label={label} onClick={copy}>Copy</Button>
@@ -41,54 +49,31 @@ export function CopyButton({ target, label }: { target: RefObject<HTMLElement | 
   </div>
 }
 
-/** Status pill. The dot is never the only signal — UI-SPEC §3 calls colour-only
- *  status a genuine accessibility flaw and says not to inherit it, so the text
- *  always ships alongside. */
-export function Status({ value }: { value: string }) {
-  const colour =
-    value === 'measured'
-      ? 'var(--accent)'
-      : value === 'online' || value === 'wireless'
-      ? 'var(--good)'
-      : value === 'offline' || value === 'blocked'
-        ? 'var(--critical)'
-        : value === 'pending' || value === 'ambiguous'
-          ? 'var(--warning)'
-          : 'var(--text-muted)'
-  return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-      <span
-        aria-hidden
-        style={{
-          width: 7,
-          height: 7,
-          borderRadius: '50%',
-          background: colour,
-          flex: '0 0 auto',
-        }}
-      />
-      <span>{value}</span>
-    </span>
-  )
+/** State as a dot and a word (design direction 3.1). The dot is never the only
+ *  signal: the word always ships alongside, and the dot's shape differs for
+ *  unknown (hollow ring) and paused (two bars) so colour is not the only cue
+ *  either. Non-healthy states colour both dot and word; healthy states print
+ *  the word in the primary text colour with a neutral dot (no green: `--good`
+ *  is kept for "recovered" and passed verification). Paused is an operator's
+ *  choice, not a fault, so it is uncoloured. */
+export type StatusTone = 'accent' | 'neutral' | 'warning' | 'critical' | 'paused' | 'unknown'
+
+function statusTone(value: string): StatusTone {
+  if (value === 'measured') return 'accent'
+  if (value === 'online' || value === 'wireless') return 'neutral'
+  if (value === 'offline' || value === 'blocked') return 'critical'
+  if (value === 'pending' || value === 'ambiguous') return 'warning'
+  if (value === 'paused') return 'paused'
+  return 'unknown'
 }
 
-export function PageHeader({
-  title,
-  purpose,
-  actions,
-}: {
-  title: string
-  purpose: string
-  actions?: ReactNode
-}) {
+/** `word` replaces the printed value and `tone` the one derived from it, for a state with its own vocabulary. */
+export function Status({ value, word, tone }: { value: string; word?: string; tone?: StatusTone }) {
   return (
-    <header className="page-header">
-      <div className="page-header-copy">
-        <h1>{title}</h1>
-        <div className="page-header-purpose">{purpose}</div>
-      </div>
-      {actions != null && <div className="page-header-actions">{actions}</div>}
-    </header>
+    <span className="ui-status" data-tone={tone ?? statusTone(value)}>
+      <span className="ui-status-dot" aria-hidden />
+      <span className="ui-status-word">{word ?? value}</span>
+    </span>
   )
 }
 
@@ -116,41 +101,6 @@ export function Card({
   )
 }
 
-/** A hero number with its label. tabular-nums so a changing value does not
- *  make the layout jitter. */
-export function Stat({
-  label,
-  value,
-  tone,
-  sub,
-}: {
-  label: string
-  value: ReactNode
-  tone?: 'good' | 'warning' | 'critical' | 'muted'
-  /** A small line under the number, for what the number deliberately leaves
-   *  out. A count that excludes something should say what, next to itself —
-   *  an explanation two cards away does not get read. */
-  sub?: ReactNode
-}) {
-  const colour = tone ? `var(--${tone === 'muted' ? 'text-muted' : tone})` : undefined
-  return (
-    <div className="ui-stat">
-      <div className="ui-stat-label">{label}</div>
-      <div
-        className="ui-stat-value num"
-        style={{ color: colour }}
-      >
-        {value}
-      </div>
-      {sub != null && (
-        <div className="ui-stat-note">
-          {sub}
-        </div>
-      )}
-    </div>
-  )
-}
-
 export function Button({
   children,
   onClick,
@@ -161,6 +111,10 @@ export function Button({
   'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
   'aria-pressed': ariaPressed,
+  'aria-disabled': ariaDisabled,
+  form,
+  'data-focus': dataFocus,
+  ref,
 }: {
   children: ReactNode
   onClick?: MouseEventHandler<HTMLButtonElement>
@@ -171,15 +125,27 @@ export function Button({
   'aria-label'?: string
   'aria-describedby'?: string
   'aria-pressed'?: boolean
+  /** A control that stays focusable while it cannot act; the caller keeps its own click guard. */
+  'aria-disabled'?: boolean
+  /** The id of the form a submit button outside it belongs to (a panel or sheet footer). */
+  form?: string
+  /** A key the caller finds the button by to move focus to it after a re-render. */
+  'data-focus'?: string
+  /** React 19 passes `ref` as an ordinary prop; the caller moves focus to the button with it. */
+  ref?: Ref<HTMLButtonElement>
 }) {
   return (
     <button
+      ref={ref}
       className="ui-button"
       data-kind={kind}
       type={type}
+      form={form}
+      data-focus={dataFocus}
       aria-label={ariaLabel}
       aria-describedby={ariaDescribedBy}
       aria-pressed={ariaPressed}
+      aria-disabled={ariaDisabled}
       onClick={onClick}
       disabled={disabled}
       style={style}
@@ -203,6 +169,7 @@ export function Field({
       </div>
       <input
         {...props}
+        {...(isDemo && props.type === 'password' ? demoSecret : {})}
         style={{
           width: '100%',
           height: 36,
@@ -219,10 +186,12 @@ export function Field({
   )
 }
 
+/** `secret` marks a private key or similar: switched off in the demo. */
 export function TextAreaField({
   label,
+  secret = false,
   ...props
-}: { label: string } & React.ComponentPropsWithRef<'textarea'>) {
+}: { label: string; secret?: boolean } & React.ComponentPropsWithRef<'textarea'>) {
   return (
     <label style={{ display: 'block' }}>
       <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>
@@ -231,6 +200,7 @@ export function TextAreaField({
       <textarea
         rows={5}
         {...props}
+        {...(isDemo && secret ? demoSecret : {})}
         style={{
           width: '100%',
           padding: '8px 10px',
@@ -250,34 +220,66 @@ export function TextAreaField({
 /** Shown wherever a value is genuinely unknown, so an empty cell can never be
  *  mistaken for a zero. The reason is exposed to assistive technology and by a
  *  focus/click tooltip; `title` alone would be unreachable on touch and
- *  unreliable from the keyboard. */
-export function Unknown({ why }: { why: string }) {
-  const [open, setOpen] = useState(false)
+ *  unreliable from the keyboard. `inline` prints the reason as text instead,
+ *  for panels, where there is room and a dash would hide it. `label` replaces
+ *  the dash where the words themselves say what is unknown ("Band unknown"). */
+export function Unknown({ why, inline = false, label }: { why: string; inline?: boolean; label?: string }) {
+  if (inline) return <span className="unknown-inline">{why}</span>
+  return <Explained label={label ?? 'Unknown'} why={why}>{label ?? '—'}</Explained>
+}
+
+/** A short value whose explanation opens on hover, focus or a tap, as Unknown's reason does. `label` is the value in
+ *  words, for the accessible name "label: why"; `inferred` marks a guess (the controller's inferred client type), which
+ *  keeps the primary text colour and a dashed underline instead of the unknown's muted dotted one, and prints the label
+ *  at the head of the explanation, since in a narrow cell the value itself can be cut short. The explanation is placed
+ *  beside its trigger and stays open while the trigger has focus or the pointer is over the trigger or the explanation
+ *  (with a short grace to cross the gap between them). Escape closes one layer: an explanation open by focus takes the
+ *  key whole, so focus stays on its trigger and nothing around it (a row, a panel, a filter) also closes; one open by
+ *  hover alone takes it only when no other control has focus, else the focused layer closes first. */
+export function Explained({ label, why, inferred = false, children }: { label: string; why: string; inferred?: boolean; children: React.ReactNode }) {
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const [dismissed, setDismissed] = useState(false)
+  const open = (hovered || focused) && !dismissed
+  const trigger = useRef<HTMLButtonElement>(null)
+  const bubble = useRef<HTMLSpanElement>(null)
+  const state = useRef({ hovered, focused })
+  state.current = { hovered, focused }
+  const hover = useHoverDismiss(open, () => state.current.hovered && !state.current.focused, () => setHovered(false))
+  useEffect(() => {
+    if (!open) return
+    // On the document in the capture phase, so it runs before any handler in the page.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      const active = document.activeElement
+      const ownFocus = active === trigger.current
+      if (!ownFocus && active && active !== document.body) return
+      event.preventDefault()
+      event.stopPropagation()
+      setDismissed(true)
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [open])
+  useAnchoredPanel(open, trigger, bubble, () => setDismissed(true))
   return (
-    <span className="unknown-value">
+    <span className="unknown-value" data-inferred={inferred || undefined} onPointerEnter={hover.onPointerEnter} onPointerLeave={hover.onPointerLeave}>
       <button
+        ref={trigger}
         type="button"
         className="unknown-value-trigger"
-        title={why}
-        aria-label={`Unknown: ${why}`}
+        aria-label={`${label}: ${why}`}
         aria-expanded={open}
-        onClick={() => setOpen(true)}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
-        onMouseEnter={() => setOpen(true)}
-        onMouseLeave={() => setOpen(false)}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            setOpen(false)
-            event.currentTarget.blur()
-          }
-        }}
+        onClick={() => { setFocused(true); setDismissed(false) }}
+        onFocus={() => { setFocused(true); setDismissed(false) }}
+        onBlur={() => setFocused(false)}
+        onMouseEnter={() => { setHovered(true); setDismissed(false) }}
       >
-        —
+        {children}
       </button>
       {open && (
-        <span className="unknown-value-tooltip" role="tooltip">
+        <span ref={bubble} className="unknown-value-tooltip" role="tooltip">
+          {inferred && <strong className="unknown-value-tooltip-label">{label}. </strong>}
           {why}
         </span>
       )}
@@ -287,9 +289,251 @@ export function Unknown({ why }: { why: string }) {
 
 export type NoticeTone = 'warning' | 'critical' | 'accent'
 
+/** Places an open fixed-position panel beside the control that opened it: below it, or above it when there is no
+ *  room below, else on the side with more room, its height capped to that room; started at the trigger's left and
+ *  held 8 px inside the window. Follows the trigger when anything scrolls or resizes, and stays inside the window
+ *  while it does. When the trigger scrolls out of sight (out of the window, or out of a scrolling box that clips it)
+ *  `onAway` runs, so the panel closes rather than float over content it no longer explains. Writes `--anchor-top`,
+ *  `--anchor-left` and `--anchor-max-height` and `data-placement` on the panel. Call after the effect that shows the
+ *  panel. */
+export function useAnchoredPanel(open: boolean, trigger: RefObject<HTMLElement | null>, panel: RefObject<HTMLElement | null>,
+  onAway: (cover: Element | null) => void) {
+  const away = useRef(onAway)
+  away.current = onAway
+  useLayoutEffect(() => {
+    const el = panel.current
+    if (!open || !el) return
+    const GAP = ANCHOR_GAP
+    const MARGIN = 8
+    const place = () => {
+      const button = trigger.current
+      const anchor = button?.getBoundingClientRect()
+      if (!button || !anchor || el.offsetWidth === 0) return
+      const vw = document.documentElement.clientWidth
+      const vh = window.innerHeight
+      const sight = hiddenBy(button, el, anchor, vw, vh)
+      if (sight !== 'shown') {
+        away.current(sight === 'clipped' ? null : sight)
+        return
+      }
+      const style = getComputedStyle(el)
+      const height = el.scrollHeight + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)
+      const roomBelow = vh - MARGIN - (anchor.bottom + GAP)
+      const roomAbove = anchor.top - GAP - MARGIN
+      const below = height <= roomBelow || (height > roomAbove && roomBelow >= roomAbove)
+      // A trigger partly out of the window leaves less than the panel's own minimum: the panel then keeps to the
+      // window edge instead of following the trigger off it.
+      const room = Math.max(Math.min(height, MIN_ANCHOR_ROOM), below ? roomBelow : roomAbove)
+      const shown = Math.min(height, room, vh - 2 * MARGIN)
+      const wanted = below ? anchor.bottom + GAP : anchor.top - GAP - shown
+      const top = Math.max(MARGIN, Math.min(vh - MARGIN - shown, wanted))
+      const left = Math.max(MARGIN, Math.min(vw - MARGIN - el.offsetWidth, anchor.left))
+      el.style.setProperty('--anchor-top', `${Math.round(top)}px`)
+      el.style.setProperty('--anchor-left', `${Math.round(left)}px`)
+      el.style.setProperty('--anchor-max-height', `${Math.floor(Math.min(room, vh - 2 * MARGIN))}px`)
+      el.dataset.placement = below ? 'below' : 'above'
+    }
+    place()
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place)
+    observer?.observe(el)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+      observer?.disconnect()
+    }
+  }, [open, panel, trigger])
+}
+
+/** The space between a trigger and its panel. */
+const ANCHOR_GAP = 6
+/** The least height a panel is given when the trigger is near a window edge: room for its heading and Close. */
+const MIN_ANCHOR_ROOM = 120
+/** How long a mouse-opened panel waits, after the pointer leaves, for it to come back (crossing the gap). */
+export const HOVER_DISMISS_GRACE_MS = 300
+
+/** Whether any part of the trigger can be seen: inside the window and inside every scrolling box that clips it, up to
+ *  and including a fixed ancestor (a sheet, a docked panel), whose own overflow clips too; nothing above a fixed box
+ *  scrolls it. And not wholly covered there: a table's sticky header (or the page's own bar) can sit over a trigger
+ *  whose box still meets the scroll box, so points of the part left are probed for what is drawn on top, a pixel in
+ *  from each edge as well as the middle, so a thin strip left uncovered still counts. Only the trigger itself, or the
+ *  panel it opened, counts as the trigger showing. Returns 'shown', 'clipped' (scrolled out of a box or the window),
+ *  or the element drawn over it. */
+function hiddenBy(button: HTMLElement, panel: HTMLElement, anchor: DOMRect, vw: number, vh: number): 'shown' | 'clipped' | Element {
+  const { top, bottom, left, right } = visiblePart(button, anchor, vw, vh)
+  if (bottom <= top || right <= left) return 'clipped'
+  // No layout to probe (a test DOM): the boxes above are all there is to go on.
+  if (typeof document.elementFromPoint !== 'function') return 'shown'
+  const inset = (from: number, to: number) => to - from > 2 ? [from + 1, (from + to) / 2, to - 1] : [(from + to) / 2]
+  let cover: Element | null = null
+  for (const y of inset(top, bottom)) {
+    for (const x of inset(left, right)) {
+      const hit = document.elementFromPoint(x, y)
+      if (!hit || button.contains(hit) || panel.contains(hit)) return 'shown'
+      cover ??= hit
+    }
+  }
+  return cover ?? 'clipped'
+}
+
+/** The part of `rect` (the box of `el`, or of what it anchors) left inside the window and inside every box that clips
+ *  `el`, up to and including a fixed ancestor, whose own overflow clips too; nothing above a fixed box scrolls it.
+ *  Empty (bottom <= top or right <= left) when none is. */
+function visiblePart(el: HTMLElement, rect: DOMRect, vw: number, vh: number) {
+  let top = Math.max(rect.top, 0)
+  let left = Math.max(rect.left, 0)
+  let bottom = Math.min(rect.bottom, vh)
+  let right = Math.min(rect.right, vw)
+  for (let box = el.parentElement; box && box !== document.body; box = box.parentElement) {
+    const style = getComputedStyle(box)
+    if (style.overflowX !== 'visible' || style.overflowY !== 'visible') {
+      const clip = box.getBoundingClientRect()
+      top = Math.max(top, clip.top)
+      left = Math.max(left, clip.left)
+      bottom = Math.min(bottom, clip.bottom)
+      right = Math.min(right, clip.right)
+    }
+    if (style.position === 'fixed') break
+  }
+  return { top, bottom, left, right }
+}
+
+/** Dismisses a mouse-opened panel when the pointer leaves its region, after a short grace so the pointer can cross
+ *  the gap between the trigger and the panel. Coming back within the grace keeps it open. */
+export function useHoverDismiss(open: boolean, mouseOpened: () => boolean, close: () => void) {
+  const timer = useRef<number | undefined>(undefined)
+  const cancel = useCallback(() => {
+    window.clearTimeout(timer.current)
+    timer.current = undefined
+  }, [])
+  useEffect(() => {
+    if (!open) cancel()
+    return cancel
+  }, [cancel, open])
+  return {
+    onPointerEnter: cancel,
+    onPointerLeave: (event: { pointerType: string }) => {
+      if (event.pointerType !== 'mouse' || !mouseOpened()) return
+      cancel()
+      timer.current = window.setTimeout(() => {
+        timer.current = undefined
+        if (mouseOpened()) close()
+      }, HOVER_DISMISS_GRACE_MS)
+    },
+  }
+}
+
+/** Closes a panel whose trigger went out of sight. Focus inside the panel goes back to the trigger when it can be
+ *  seen. Drawn over (a sticky header), the trigger is first moved just clear of what covers it, so its focus ring
+ *  shows. Scrolled out of its box, it is not scrolled back, which would undo the scroll the reader just made: focus
+ *  goes instead to the nearest control in sight around it (the same row or section first), as it does when a bar
+ *  still covers the trigger after the move. Only with no control in sight does an unseen trigger take focus. */
+export function closeOutOfSight(panel: RefObject<HTMLElement | null>, trigger: RefObject<HTMLElement | null>,
+  close: () => void, cover: Element | null) {
+  const shown = panel.current
+  const hadFocus = !!shown?.contains(document.activeElement)
+  // Closed at once, so the panel, still placed for where the trigger was, is not what the checks below find drawn
+  // over the trigger once it has moved.
+  flushSync(close)
+  const button = trigger.current
+  if (!hadFocus || !button) return
+  if (cover) {
+    revealFrom(button, cover)
+    // Its middle clear of the bar, not merely a strip of it, and focus taken, so the ring is seen.
+    if (seen(button, false)) {
+      button.focus({ preventScroll: true })
+      if (document.activeElement === button) return
+    }
+  }
+  if (!focusNearestInSight(button, shown)) button.focus({ preventScroll: true })
+}
+
+const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** Whether a control can be seen whole (`whole`) or at least at its middle: its box, or its middle point, inside the
+ *  window and every box that clips it, and not drawn over there: whole, at its middle and a pixel in from the middle
+ *  of each edge (a sticky header over one edge is not whole); in part, at its middle. A sliver at a clip's edge is
+ *  neither. */
+function seen(el: HTMLElement, whole: boolean) {
+  const r = el.getBoundingClientRect()
+  if (r.width <= 0 || r.height <= 0) return false
+  const v = visiblePart(el, r, document.documentElement.clientWidth, window.innerHeight)
+  const [x, y] = [(r.left + r.right) / 2, (r.top + r.bottom) / 2]
+  const fits = whole
+    ? v.top <= r.top + 0.5 && v.left <= r.left + 0.5 && v.bottom >= r.bottom - 0.5 && v.right >= r.right - 0.5
+    : x > v.left && x < v.right && y > v.top && y < v.bottom
+  if (!fits) return false
+  // No layout to probe (a test DOM): the boxes are all there is to go on.
+  if (typeof document.elementFromPoint !== 'function') return true
+  const points = whole
+    ? [[x, y], [x, r.top + 1], [x, r.bottom - 1], [r.left + 1, y], [r.right - 1, y]]
+    : [[x, y]]
+  return points.every(([px, py]) => {
+    const hit = document.elementFromPoint(px, py)
+    return !hit || el.contains(hit)
+  })
+}
+
+/** Focuses the focusable control in sight closest to `from`, looked for in its innermost ancestor that holds one: its
+ *  row, then its section, out to the page. A control seen whole is preferred anywhere to one seen only in part, and
+ *  one of which only a sliver shows never takes focus, so the reader sees the control and its ring. Nothing in the
+ *  closed `panel` counts. False when no control took focus. */
+function focusNearestInSight(from: HTMLElement, panel: HTMLElement | null): boolean {
+  const origin = from.getBoundingClientRect()
+  const middle = (origin.top + origin.bottom) / 2
+  const scopes: HTMLElement[][] = []
+  for (let scope = from.parentElement; scope; scope = scope.parentElement) {
+    scopes.push(Array.from(scope.querySelectorAll<HTMLElement>(FOCUSABLE))
+      .filter((el) => el !== from && !panel?.contains(el) && !el.closest('[inert], [hidden]'))
+      .map((el) => {
+        const r = el.getBoundingClientRect()
+        return { el, distance: Math.abs((r.top + r.bottom) / 2 - middle) }
+      })
+      .sort((a, b) => a.distance - b.distance)
+      .map(({ el }) => el))
+    if (scope === document.body) break
+  }
+  for (const whole of [true, false]) {
+    for (const candidates of scopes) {
+      for (const el of candidates) {
+        if (!seen(el, whole)) continue
+        el.focus({ preventScroll: true })
+        if (document.activeElement === el) return true
+      }
+    }
+  }
+  return false
+}
+
+/** Scrolls the box that scrolls `button` by just enough to bring it out from under `cover`, or rather from under the
+ *  fixed or sticky bar `cover` belongs to. */
+function revealFrom(button: HTMLElement, cover: Element) {
+  let bar: Element = cover
+  for (let el: Element | null = cover; el && el !== document.body; el = el.parentElement) {
+    const position = getComputedStyle(el).position
+    if (position === 'fixed' || position === 'sticky') {
+      bar = el
+      break
+    }
+  }
+  const b = bar.getBoundingClientRect()
+  const t = button.getBoundingClientRect()
+  // A bar over the trigger's top: the content moves down below it; a bar over its bottom: up above it.
+  const dy = b.top <= t.top ? -(b.bottom - t.top + ANCHOR_GAP) : t.bottom - b.top + ANCHOR_GAP
+  let box: HTMLElement | null = button.parentElement
+  while (box && box !== document.body &&
+    !(/(auto|scroll)/.test(getComputedStyle(box).overflowY) && box.scrollHeight > box.clientHeight)) box = box.parentElement
+  const scroller = !box || box === document.body ? document.scrollingElement : box
+  scroller?.scrollBy({ top: dy })
+}
+
 /** Nonmodal details that stay out of the document flow. A mouse-opened panel
- *  dismisses when the pointer leaves; keyboard and touch activation persist
- *  until an explicit close, Escape, or an outside press. */
+ *  dismisses when the pointer leaves (after a grace for crossing the gap);
+ *  keyboard and touch activation persist until an explicit close, Escape, an
+ *  outside press, or the trigger scrolling out of sight. `children` may be a
+ *  function given the panel's close, for an action in the panel that opens
+ *  something of its own (a confirmation) and must not leave the panel over it. */
 export function DetailsPopover({
   triggerLabel,
   openTriggerLabel = triggerLabel,
@@ -305,7 +549,7 @@ export function DetailsPopover({
   triggerAriaLabel?: string
   openTriggerAriaLabel?: string
   title: string
-  children: ReactNode
+  children: ReactNode | ((close: () => void) => ReactNode)
   className?: string
   panelClassName?: string
 }) {
@@ -330,7 +574,8 @@ export function DetailsPopover({
     if (restoreFocus) window.requestAnimationFrame(() => triggerRef.current?.focus())
   }, [])
 
-  useEffect(() => {
+  // A layout effect, so the panel is shown, then placed beside its trigger, before it is painted.
+  useLayoutEffect(() => {
     try {
       if (open) panelRef.current?.showPopover?.()
       else panelRef.current?.hidePopover?.()
@@ -342,6 +587,8 @@ export function DetailsPopover({
       window.requestAnimationFrame(() => closeRef.current?.focus())
     }
   }, [open])
+  useAnchoredPanel(open, triggerRef, panelRef, (cover) => closeOutOfSight(panelRef, triggerRef, close, cover))
+  const hover = useHoverDismiss(open, () => openMode.current === 'mouse', close)
 
   useEffect(() => {
     if (!open) return
@@ -366,9 +613,8 @@ export function DetailsPopover({
     <div
       ref={regionRef}
       className={`details-popover ${className}`.trim()}
-      onPointerLeave={(event) => {
-        if (event.pointerType === 'mouse' && openMode.current === 'mouse') close()
-      }}
+      onPointerEnter={hover.onPointerEnter}
+      onPointerLeave={hover.onPointerLeave}
     >
       <button
         ref={triggerRef}
@@ -417,7 +663,7 @@ export function DetailsPopover({
             ×
           </button>
         </div>
-        <div className="details-popover-content">{children}</div>
+        <div className="details-popover-content">{typeof children === 'function' ? children(() => close()) : children}</div>
       </div>
     </div>
   )
@@ -438,6 +684,7 @@ export function Notice({
   closedLabel = 'More information',
   openLabel = 'Hide information',
   popoverDetails = false,
+  alwaysOpen = false,
 }: {
   tone?: NoticeTone
   component: string
@@ -453,6 +700,10 @@ export function Notice({
   /** Move supplemental detail into a nonmodal popover. The summary, severity,
    *  and actions remain visible. Critical notices and active plans stay inline. */
   popoverDetails?: boolean
+  /** The details are part of the notice and are drawn in place, with no
+   *  disclosure to close. For safety notices in the apply flow, whose full text
+   *  must stay on screen. */
+  alwaysOpen?: boolean
 }) {
   const [inlineOpen, setInlineOpen] = useState(defaultOpen)
   const detailsID = useId()
@@ -480,7 +731,9 @@ export function Notice({
         <span>{component}</span>
       </div>
       <div className="notice-summary">{summary}</div>
-      {!popover ? (
+      {alwaysOpen ? (
+        <div className="notice-inline-details notice-details-static">{details}</div>
+      ) : !popover ? (
         <details
           className="notice-disclosure"
           data-mode="inline"
@@ -518,13 +771,16 @@ export function Notice({
 export function Banner({
   tone = 'warning',
   children,
+  expanded = false,
 }: {
   tone?: 'warning' | 'critical' | 'accent'
   children: ReactNode
+  /** Never collapse, however long. For safety text that must be read in full. */
+  expanded?: boolean
 }) {
   const colour = tone === 'accent' ? 'var(--accent)' : `var(--${tone})`
   const text = bannerText(children).replace(/\s+/g, ' ').trim()
-  const collapsible = text.length > 260 && !bannerHasAction(children)
+  const collapsible = !expanded && text.length > 260 && !bannerHasAction(children)
   return (
     <div
       style={{
@@ -581,950 +837,6 @@ function truncateBannerText(text: string): string {
   const boundary = clipped.lastIndexOf(' ')
   return `${clipped.slice(0, boundary > 80 ? boundary : 160).trimEnd()}…`
 }
-
-/** Column definition for DataGrid. */
-export interface Column<T> {
-  key: string
-  header: string
-  /** Right-aligns and applies tabular figures. */
-  numeric?: boolean
-  width?: number
-  render: (row: T) => ReactNode
-  /** Sort value; omit to make the column unsortable. */
-  sortBy?: (row: T) => string | number
-  /** Cannot be hidden. For the column that identifies the row — hiding it
-   *  leaves a grid of attributes belonging to nothing. */
-  required?: boolean
-}
-
-/**
- * Nominal row height in px, and the line-height that makes it come out exactly.
- *
- * Virtualization needs to know where row N starts without having measured rows
- * 0..N-1, so the height has to be a constant. `height: 33` on a `<td>` does not
- * produce one: in a table that is a *minimum*, and the row is as tall as its
- * content — measured 33.84px here, from 14px of padding plus whatever the
- * font's default line box came to. Over 1000 rows that 0.84px compounds to
- * 840px, so the window drifts most of a screen out of position by the bottom.
- *
- * Pinning the line box makes the arithmetic exact (19 + 7 + 7 = 33), and the
- * grid measures a real row anyway rather than trusting this — a font that
- * renders differently would otherwise reintroduce the same drift silently.
- */
-export const ROW_HEIGHT = 33
-const ROW_LINE_HEIGHT = 19
-
-/** Rows drawn above and below the viewport, so a fast scroll does not show
- *  blank space before React catches up. */
-const OVERSCAN = 8
-
-/** Beyond this many rows, switch to windowed rendering. Below it, the DOM cost
- *  is irrelevant and a plain table keeps ctrl-F working over the whole grid. */
-const VIRTUALIZE_ABOVE = 150
-
-/**
- * Height of the grid's scroll viewport.
- *
- * The grid scrolls itself rather than letting the page scroll it, and that is
- * what makes the sticky header actually stick. `position: sticky` resolves
- * against the nearest scrolling ancestor, and Card sets `overflow: hidden` for
- * its rounded corners — which makes Card that ancestor. The header was
- * therefore pinned to the top of a box that does not scroll, so it slid away
- * with the rows and looked exactly like a header that was never sticky at all.
- * Invisible until a grid had enough rows to scroll, which is why 13 clients
- * never showed it.
- *
- * Viewport-relative so a tall window gets a tall grid, capped so an enormous
- * one does not put the pager off-screen.
- */
-const VIEWPORT_HEIGHT = 'min(70vh, 760px)'
-
-/**
- * The one grid, per UI-SPEC §5: sticky header, semantic alignment, click a row
- * to open its detail, show/hide columns, and virtualized rows.
- *
- * Virtualization kicks in above VIRTUALIZE_ABOVE rows rather than always. Below
- * that the DOM cost does not matter, and a plain table keeps the browser's own
- * find-in-page working across every row — which windowing silently breaks,
- * because the rows that are not rendered cannot be found. Trading that away at
- * 13 rows would be a bad deal; at 10,000 the grid is unusable without it.
- */
-export function DataGrid<T>({
-  rows,
-  columns,
-  rowKey,
-  onRowClick,
-  empty = 'Nothing to show',
-  prefs,
-  onPrefsChange,
-  tableLabel,
-  totalRows,
-  rowOffset = 0,
-}: {
-  rows: T[]
-  columns: Column<T>[]
-  rowKey: (row: T) => string
-  onRowClick?: (row: T) => void
-  empty?: ReactNode
-  /** Column visibility and order. Omit to disable column customization. */
-  prefs?: ColumnPrefs
-  onPrefsChange?: (v: ColumnPrefs) => void
-  /** Accessible table name. Optional so existing screens keep their API. */
-  tableLabel?: string
-  /** Total data rows, excluding the one header row. */
-  totalRows?: number
-  /** Data rows preceding this page; used with totalRows for aria-rowindex. */
-  rowOffset?: number
-}) {
-  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null)
-  const dragging = useRef<string | null>(null)
-  // A finished drag must not also sort the column it landed on. Browsers differ
-  // on whether a click follows a drag, so this is cheap insurance rather than a
-  // fix for an observed bug — and getting it wrong means every reorder silently
-  // re-sorts the grid.
-  const swallowClick = useRef(false)
-  const [scrollTop, setScrollTop] = useState(0)
-  // Measured, not assumed: the CSS height is viewport-relative, and windowing
-  // against a guessed height leaves blank rows on a tall screen.
-  const [viewport, setViewport] = useState(600)
-  // Also measured. See ROW_HEIGHT — a row that renders 0.84px taller than the
-  // constant puts the window 840px out by row 1000.
-  const [rowH, setRowH] = useState(ROW_HEIGHT)
-  const scroller = useRef<HTMLDivElement>(null)
-  const body = useRef<HTMLTableSectionElement>(null)
-
-  const hiddenSet = new Set(prefs?.hidden ?? [])
-  const ordered = orderColumns(columns, prefs?.order ?? [])
-  const shown = ordered.filter((c) => c.required || !hiddenSet.has(c.key))
-
-  // Reordering always rewrites the FULL key list, hidden columns included, so
-  // a column unhidden later comes back where the operator left it.
-  const reorder = (from: string, to: string) => {
-    if (!prefs || !onPrefsChange) return
-    onPrefsChange({
-      ...prefs,
-      order: moveColumn(ordered.map((c) => c.key), from, to),
-    })
-  }
-
-  let view = rows
-  if (sort) {
-    const col = columns.find((c) => c.key === sort.key)
-    if (col?.sortBy) {
-      view = [...rows].sort((a, b) => {
-        const av = col.sortBy!(a)
-        const bv = col.sortBy!(b)
-        if (av === bv) return 0
-        return (av < bv ? -1 : 1) * sort.dir
-      })
-    }
-  }
-
-  const virtual = view.length > VIRTUALIZE_ABOVE
-  // Track the real viewport height so the window matches what is on screen
-  // rather than a constant that happens to be wrong on a short window.
-  useEffect(() => {
-    if (!scroller.current) return
-    const el = scroller.current
-    const ro = new ResizeObserver(() => setViewport(el.clientHeight))
-    ro.observe(el)
-    setViewport(el.clientHeight)
-    return () => ro.disconnect()
-  }, [])
-
-  // Measure a real row. One row is enough — they are uniform by construction —
-  // and re-measuring on every render would fight with the window it feeds.
-  useEffect(() => {
-    const tr = body.current?.querySelector('tr[data-row]')
-    if (!tr) return
-    const h = tr.getBoundingClientRect().height
-    if (h > 0 && Math.abs(h - rowH) > 0.5) setRowH(h)
-  }, [rowH, columns.length, prefs?.hidden])
-
-  // Keep React's idea of the scroll position tied to the DOM's.
-  //
-  // They diverged the moment virtualization engaged: the handler was only
-  // attached while `virtual` was true, so scrolling a short grid updated
-  // nothing, and growing it past the threshold rendered a window for
-  // scrollTop 0 while the element sat at 1000px — a header above a completely
-  // blank grid. The handler is now unconditional, and this re-reads the
-  // element whenever the row set changes underneath it.
-  useEffect(() => {
-    const el = scroller.current
-    if (el && el.scrollTop !== scrollTop) setScrollTop(el.scrollTop)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view.length, virtual])
-
-  let first = 0
-  let last = view.length
-  if (virtual) {
-    first = Math.max(0, Math.floor(scrollTop / rowH) - OVERSCAN)
-    last = Math.min(view.length, Math.ceil((scrollTop + viewport) / rowH) + OVERSCAN)
-  }
-  const slice = virtual ? view.slice(first, last) : view
-
-  if (rows.length === 0) {
-    return (
-      <div style={{ padding: 24, color: 'var(--text-secondary)', fontSize: 12 }}>
-        {empty}
-      </div>
-    )
-  }
-
-  const header = (
-    <thead>
-      <tr aria-rowindex={totalRows == null ? undefined : 1}>
-        {shown.map((c) => (
-          <th
-            key={c.key}
-            scope="col"
-            aria-sort={
-              !c.sortBy
-                ? undefined
-                : sort?.key !== c.key
-                  ? 'none'
-                  : sort.dir === 1
-                    ? 'ascending'
-                    : 'descending'
-            }
-            draggable={!!onPrefsChange}
-            onDragStart={(e) => {
-              dragging.current = c.key
-              e.dataTransfer.effectAllowed = 'move'
-              // Firefox will not start a drag without payload.
-              e.dataTransfer.setData('text/plain', c.key)
-            }}
-            onDragOver={(e) => {
-              if (dragging.current && dragging.current !== c.key) e.preventDefault()
-            }}
-            onDrop={(e) => {
-              e.preventDefault()
-              const from = dragging.current
-              dragging.current = null
-              swallowClick.current = true
-              if (from) reorder(from, c.key)
-            }}
-            onDragEnd={() => {
-              dragging.current = null
-            }}
-            title={onPrefsChange ? 'Drag to reorder' : undefined}
-            style={{
-              position: 'sticky',
-              top: 0,
-              zIndex: 1,
-              background: 'var(--surface-1)',
-              borderBottom: '1px solid var(--border)',
-              padding: '8px 12px',
-              textAlign: c.numeric ? 'right' : 'left',
-              fontSize: 11,
-              fontWeight: 600,
-              color: 'var(--text-secondary)',
-              whiteSpace: 'nowrap',
-              cursor: onPrefsChange ? 'grab' : 'default',
-              width: c.width,
-              userSelect: 'none',
-            }}
-          >
-            {c.sortBy ? (
-              <button
-                type="button"
-                onClick={() => {
-                  if (swallowClick.current) {
-                    swallowClick.current = false
-                    return
-                  }
-                  setSort((s) =>
-                    s?.key === c.key
-                      ? { key: c.key, dir: s.dir === 1 ? -1 : 1 }
-                      : { key: c.key, dir: 1 },
-                  )
-                }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 3,
-                  margin: -4,
-                  padding: 4,
-                  border: 0,
-                  background: 'transparent',
-                  color: 'inherit',
-                  cursor: 'pointer',
-                  font: 'inherit',
-                  fontWeight: 'inherit',
-                }}
-              >
-                {c.header}
-                {sort?.key === c.key && (
-                  <span aria-hidden="true">{sort.dir === 1 ? ' ↑' : ' ↓'}</span>
-                )}
-              </button>
-            ) : c.header}
-          </th>
-        ))}
-      </tr>
-    </thead>
-  )
-
-  const bodyEl = (
-    <tbody ref={body}>
-      {/* Spacers carry the height of the rows that are not rendered, so the
-          scrollbar reflects the whole grid rather than the window. Without
-          them the bar would jump as the window moved. */}
-      {virtual && first > 0 && (
-        <tr style={{ height: first * rowH }} aria-hidden>
-          <td colSpan={shown.length} style={{ padding: 0, border: 'none' }} />
-        </tr>
-      )}
-      {slice.map((row, index) => (
-        <tr
-          key={rowKey(row)}
-          data-row
-          tabIndex={onRowClick ? 0 : undefined}
-          aria-rowindex={
-            totalRows == null
-              ? undefined
-              : Math.max(0, rowOffset) + first + index + 2
-          }
-          onClick={(event) => {
-            if (onRowClick && !isInteractiveDescendant(event.target, event.currentTarget)) {
-              onRowClick(row)
-            }
-          }}
-          onKeyDown={(event) => {
-            if (
-              onRowClick &&
-              !isInteractiveDescendant(event.target, event.currentTarget) &&
-              (event.key === 'Enter' || event.key === ' ')
-            ) {
-              event.preventDefault()
-              onRowClick(row)
-            }
-          }}
-          style={{
-            cursor: onRowClick ? 'pointer' : 'default',
-            borderBottom: '1px solid var(--border)',
-          }}
-          onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-2)')}
-          onMouseLeave={(e) => (e.currentTarget.style.background = '')}
-        >
-          {shown.map((c) => {
-            const cell = c.render(row)
-            return (
-              <td
-                key={c.key}
-                className={c.numeric ? 'num' : undefined}
-                // A clipped cell has to be recoverable. Only plain text can go
-                // in a title attribute, which is most of what gets clipped.
-                title={typeof cell === 'string' ? cell : undefined}
-                style={{
-                  padding: '7px 12px',
-                  height: ROW_HEIGHT,
-                  lineHeight: `${ROW_LINE_HEIGHT}px`,
-                  whiteSpace: 'nowrap',
-                  // Fixed layout does not grow a column to fit its content, so
-                  // without this a long value runs straight over its neighbour
-                  // — two columns of text on top of each other, both
-                  // unreadable. Clip instead.
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-              >
-                {cell}
-              </td>
-            )
-          })}
-        </tr>
-      ))}
-      {virtual && last < view.length && (
-        <tr style={{ height: (view.length - last) * rowH }} aria-hidden>
-          <td colSpan={shown.length} style={{ padding: 0, border: 'none' }} />
-        </tr>
-      )}
-    </tbody>
-  )
-
-  const table = (
-    <table
-      aria-label={tableLabel}
-      aria-rowcount={totalRows == null ? undefined : totalRows + 1}
-      style={{
-        width: '100%',
-        borderCollapse: 'collapse',
-        fontSize: 13,
-        tableLayout: virtual ? 'fixed' : 'auto',
-      }}
-    >
-      {header}
-      {bodyEl}
-    </table>
-  )
-
-  return (
-    <div>
-      {prefs !== undefined && onPrefsChange && (
-        <ColumnPicker
-          columns={ordered}
-          hidden={hiddenSet}
-          onChange={(keys) => onPrefsChange({ ...prefs, hidden: keys })}
-          onMove={(key, delta) => {
-            const keys = ordered.map((c) => c.key)
-            const at = keys.indexOf(key)
-            const to = keys[at + delta]
-            if (to) reorder(key, to)
-          }}
-          virtualized={virtual}
-          rowCount={view.length}
-        />
-      )}
-      {/* Always its own scroll container, virtualized or not — see
-          VIEWPORT_HEIGHT. A short grid never reaches the cap and so never
-          shows an inner scrollbar. */}
-      <div
-        ref={scroller}
-        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-        style={{ overflow: 'auto', maxHeight: VIEWPORT_HEIGHT }}
-      >
-        {table}
-      </div>
-    </div>
-  )
-}
-
-/** A row action must not steal a click or key intended for a control in one of
- *  its cells. This also covers controls whose visible text lives in a child
- *  span rather than directly on the button. */
-function isInteractiveDescendant(target: EventTarget | null, row: HTMLElement): boolean {
-  if (!(target instanceof Element) || target === row) return false
-  return target.closest(
-    'a[href], button, input, select, textarea, summary, [role="button"], ' +
-    '[role="link"], [contenteditable="true"]',
-  ) != null
-}
-
-/**
- * Show, hide and reorder columns.
- *
- * The arrows are not a lesser alternative to dragging the headers — they are
- * the only path that works without a mouse, and the only one that can move a
- * HIDDEN column, which dragging cannot because there is no header to grab.
- * Someone who hides a column, rearranges the rest, then unhides it would
- * otherwise have no way to say where it goes.
- *
- * It also states when the grid is windowed, because that changes what the page
- * can do: the browser's find-in-page only sees rendered rows, so a search that
- * comes up empty on a virtualized grid is not evidence the value is absent.
- * Leaving that unsaid would turn a rendering optimisation into a silently wrong
- * answer.
- */
-function ColumnPicker<T>({
-  columns,
-  hidden,
-  onChange,
-  onMove,
-  virtualized,
-  rowCount,
-}: {
-  columns: Column<T>[]
-  hidden: Set<string>
-  onChange: (keys: string[]) => void
-  onMove: (key: string, delta: -1 | 1) => void
-  virtualized: boolean
-  rowCount: number
-}) {
-  const [open, setOpen] = useState(false)
-  const nHidden = columns.filter((c) => !c.required && hidden.has(c.key)).length
-
-  return (
-    <div
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 10,
-        padding: '6px 12px',
-        borderBottom: '1px solid var(--border)',
-        fontSize: 11,
-        color: 'var(--text-muted)',
-      }}
-    >
-      <button
-        onClick={() => setOpen((v) => !v)}
-        style={{
-          border: '1px solid var(--border-strong)',
-          background: 'var(--surface-2)',
-          color: 'var(--text-primary)',
-          borderRadius: 4,
-          padding: '2px 8px',
-          fontSize: 11,
-          cursor: 'pointer',
-        }}
-      >
-        Customize columns{nHidden > 0 ? ` (${nHidden} hidden)` : ''}
-      </button>
-      {virtualized && (
-        <span title="Find-in-page only searches rendered rows.">
-          {rowCount.toLocaleString()} rows, drawn as you scroll — ⌘F searches
-          only what is on screen
-        </span>
-      )}
-      {open && (
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: 10,
-            marginLeft: 4,
-          }}
-        >
-          {columns.map((c, i) => (
-            <span
-              key={c.key}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
-            >
-              <label
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  cursor: c.required ? 'default' : 'pointer',
-                  opacity: c.required ? 0.5 : 1,
-                  color: 'var(--text-secondary)',
-                }}
-                title={c.required ? 'This column identifies the row.' : undefined}
-              >
-                <input
-                  type="checkbox"
-                  disabled={c.required}
-                  checked={c.required || !hidden.has(c.key)}
-                  onChange={() => {
-                    const next = new Set(hidden)
-                    if (next.has(c.key)) next.delete(c.key)
-                    else next.add(c.key)
-                    onChange([...next])
-                  }}
-                />
-                {c.header}
-              </label>
-              <MoveButton
-                label="◀"
-                title={`Move ${textOf(c.header)} left`}
-                disabled={i === 0}
-                onClick={() => onMove(c.key, -1)}
-              />
-              <MoveButton
-                label="▶"
-                title={`Move ${textOf(c.header)} right`}
-                disabled={i === columns.length - 1}
-                onClick={() => onMove(c.key, 1)}
-              />
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
-/** One arrow in the column picker. */
-function MoveButton({
-  label,
-  title,
-  disabled,
-  onClick,
-}: {
-  label: string
-  title: string
-  disabled: boolean
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      title={title}
-      aria-label={title}
-      disabled={disabled}
-      onClick={onClick}
-      style={{
-        border: 'none',
-        background: 'none',
-        color: disabled ? 'var(--text-muted)' : 'var(--text-secondary)',
-        cursor: disabled ? 'default' : 'pointer',
-        opacity: disabled ? 0.35 : 1,
-        padding: '0 1px',
-        fontSize: 9,
-        lineHeight: 1,
-      }}
-    >
-      {label}
-    </button>
-  )
-}
-
-/** The text of a column header, for a tooltip. Headers are usually strings;
- *  anything else gets a generic label rather than "[object Object]". */
-function textOf(header: ReactNode): string {
-  return typeof header === 'string' ? header : 'this column'
-}
-
-/**
- * Column visibility and order that survive a reload.
- *
- * localStorage, keyed by grid. UI-SPEC §5 says "persisted per user" and this is
- * per *browser* instead — the honest limitation is that choices do not follow
- * an operator to another machine. Doing it properly needs a preferences table
- * and an endpoint, which is not worth it while a controller has one operator;
- * when Phase 4 adds real multi-user accounts, this is the thing to move.
- */
-export function useColumnPrefs(
-  gridKey: string,
-): [ColumnPrefs, (v: ColumnPrefs) => void] {
-  const storageKey = `oonfee.columns.${gridKey}`
-  const [prefs, setPrefs] = useState<ColumnPrefs>(() => parsePrefs(read(storageKey)))
-  const set = (v: ColumnPrefs) => {
-    setPrefs(v)
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(v))
-    } catch {
-      /* private mode, or a full quota: the grid still works for this session */
-    }
-  }
-  return [prefs, set]
-}
-
-/**
- * Read one key, tolerating a localStorage that is not there.
- *
- * The guard is around the ACCESS, not just the parse. Reaching for
- * localStorage throws outright in some browsers — Safari's private mode
- * historically, and any profile with site data blocked — and this runs inside a
- * useState initialiser, so an exception does not degrade a preference: it
- * unmounts the screen. A grid that forgets which columns you hid is a small
- * annoyance; a blank page is not.
- */
-function read(key: string): string | null {
-  try {
-    return localStorage.getItem(key)
-  } catch {
-    return null
-  }
-}
-
-/** Slide-over detail panel — 370px, enters from the right (UI-SPEC §1). */
-export function SlideOver({
-  title,
-  onClose,
-  children,
-}: {
-  title: ReactNode
-  onClose: () => void
-  children: ReactNode
-}) {
-  const ref = useRef<HTMLDivElement>(null)
-  const close = useRef(onClose)
-  const titleID = useId()
-  close.current = onClose
-
-  useEffect(() => {
-    const panel = ref.current
-    const candidate = document.activeElement as (Element & { focus?: () => void }) | null
-    const previous = candidate && typeof candidate.focus === 'function' ? candidate : null
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    const focusable = () => Array.from(panel?.querySelectorAll<HTMLElement>(
-      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
-      'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-    ) ?? []).filter((el) => !el.hidden && el.getAttribute('aria-hidden') !== 'true')
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        close.current()
-        return
-      }
-      if (e.key !== 'Tab') return
-      const items = focusable()
-      if (items.length === 0) {
-        e.preventDefault()
-        panel?.focus()
-        return
-      }
-      const first = items[0]
-      const last = items[items.length - 1]
-      const active = document.activeElement
-      if (e.shiftKey && (active === first || !panel?.contains(active))) {
-        e.preventDefault()
-        last.focus()
-      } else if (!e.shiftKey && (active === last || !panel?.contains(active))) {
-        e.preventDefault()
-        first.focus()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    const items = focusable()
-    ;(items[0] ?? panel)?.focus()
-    return () => {
-      window.removeEventListener('keydown', onKey)
-      document.body.style.overflow = previousOverflow
-      if (previous?.isConnected) previous.focus?.()
-    }
-  }, [])
-
-  return (
-    <>
-      <div
-        aria-hidden="true"
-        data-slideover-backdrop
-        onMouseDown={() => close.current()}
-        style={{
-          position: 'fixed',
-          inset: 0,
-          zIndex: 19,
-          background: 'rgb(0 0 0 / 32%)',
-        }}
-      />
-      <div
-        ref={ref}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleID}
-        style={{
-          position: 'fixed',
-          top: 'var(--app-topbar-height)',
-          right: 0,
-          bottom: 0,
-          width: 'min(370px, 100vw)',
-          background: 'var(--surface-1)',
-          borderLeft: '1px solid var(--border)',
-          overflowY: 'auto',
-          zIndex: 20,
-        }}
-      >
-        <header
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '12px 14px',
-            borderBottom: '1px solid var(--border)',
-            position: 'sticky',
-            top: 0,
-            background: 'var(--surface-1)',
-          }}
-        >
-          <strong id={titleID} style={{ fontSize: 13 }}>{title}</strong>
-          <button
-            onClick={() => close.current()}
-            aria-label="Close"
-            style={{
-              background: 'none',
-              border: 'none',
-              color: 'var(--text-secondary)',
-              cursor: 'pointer',
-              fontSize: 18,
-              lineHeight: 1,
-            }}
-          >
-            ×
-          </button>
-        </header>
-        <div style={{ padding: 14, display: 'grid', gap: 14 }}>{children}</div>
-      </div>
-    </>
-  )
-}
-
-/** A label/value row inside a slide-over. */
-export function Prop({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-      <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{label}</span>
-      <span style={{ fontSize: 12, fontWeight: 500, textAlign: 'right' }}>
-        {children}
-      </span>
-    </div>
-  )
-}
-
-/**
- * A multi-select filter rail with live counts (UI-SPEC §5).
- *
- * `counted` says where the numbers came from, and it is required rather than
- * optional on purpose. The spec's whole point about this rail is that a count
- * taken from the loaded page is a lie; a rail that renders identically in both
- * cases makes that lie invisible, so the caller has to state which it is and
- * the component prints it.
- */
-export function FilterRail({
-  groups,
-  counted,
-}: {
-  groups: {
-    label: string
-    options: { value: string; count: number }[]
-    selected: string
-    onChange: (v: string) => void
-  }[]
-  counted: 'all' | 'loaded'
-}) {
-  return (
-    <Card title="Filters">
-      {groups.map((g, i) => (
-        <fieldset
-          key={g.label}
-          style={{
-            border: 0,
-            padding: 0,
-            margin: `${i === 0 ? 0 : 12}px 0 0`,
-            minWidth: 0,
-          }}
-        >
-          <legend
-            style={{
-              fontSize: 11,
-              fontWeight: 600,
-              color: 'var(--text-secondary)',
-              padding: 0,
-              marginBottom: 6,
-            }}
-          >
-            {g.label}
-          </legend>
-          <div style={{ display: 'grid', gap: 3 }}>
-            <FilterOption
-              label="All"
-              count={g.options.reduce((n, o) => n + o.count, 0)}
-              active={g.selected === ''}
-              onClick={() => g.onChange('')}
-            />
-            {withSelected(g.options, g.selected).map((o) => (
-              <FilterOption
-                key={o.value}
-                label={o.value}
-                count={o.count}
-                active={g.selected === o.value}
-                onClick={() => g.onChange(o.value)}
-              />
-            ))}
-          </div>
-        </fieldset>
-      ))}
-      <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 12 }}>
-        {counted === 'all'
-          ? 'Counts are over every matching row, not the page on screen.'
-          : 'Counts are over the rows loaded here, which is everything this ' +
-            'endpoint returns.'}
-      </div>
-    </Card>
-  )
-}
-
-/**
- * Keep the selected option in the list even when nothing matches it.
- *
- * An option with no rows drops out of a count query, so selecting it makes it
- * disappear — and then the rail shows nothing highlighted above an empty grid,
- * with no indication that a filter is the reason. Observed exactly that on the
- * client list: the default "online" filter matched none of 14 clients, so the
- * screen said "0 of 14" beside a rail where no option looked selected.
- *
- * Showing it with a zero is both the explanation and the way back out.
- */
-function withSelected(
-  options: { value: string; count: number }[],
-  selected: string,
-) {
-  if (selected === '' || options.some((o) => o.value === selected)) return options
-  return [{ value: selected, count: 0 }, ...options]
-}
-
-function FilterOption({
-  label,
-  count,
-  active,
-  onClick,
-}: {
-  label: string
-  count: number
-  active: boolean
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      onClick={onClick}
-      style={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        padding: '3px 7px',
-        borderRadius: 4,
-        border: `1px solid ${active ? 'var(--selection-border)' : 'transparent'}`,
-        cursor: 'pointer',
-        fontSize: 12,
-        fontWeight: active ? 600 : 400,
-        background: active ? 'var(--accent-soft)' : 'transparent',
-        color: 'var(--text-primary)',
-      }}
-    >
-      <span>{label}</span>
-      <span className="num" style={{ color: 'var(--text-secondary)' }}>
-        {count.toLocaleString()}
-      </span>
-    </button>
-  )
-}
-
-/** Page controls with a page-size selector (UI-SPEC §5, default 100). */
-export function Pager({
-  total,
-  limit,
-  offset,
-  onChange,
-}: {
-  total: number
-  limit: number
-  offset: number
-  onChange: (limit: number, offset: number) => void
-}) {
-  const from = total === 0 ? 0 : offset + 1
-  const to = Math.min(offset + limit, total)
-  return (
-    <div className="pager">
-      <span className="num">
-        {from.toLocaleString()}–{to.toLocaleString()} of {total.toLocaleString()}
-      </span>
-      <div className="pager-spacer" />
-      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-        Rows
-        <select
-          value={limit}
-          onChange={(e) => onChange(Number(e.target.value), 0)}
-          style={{
-            background: 'var(--surface-0)',
-            color: 'var(--text-primary)',
-            border: '1px solid var(--border-strong)',
-            borderRadius: 4,
-            fontSize: 11,
-            padding: '1px 4px',
-          }}
-        >
-          {[50, 100, 250, 500, 1000].map((n) => (
-            <option key={n} value={n}>
-              {n}
-            </option>
-          ))}
-        </select>
-      </label>
-      <Button disabled={offset === 0} onClick={() => onChange(limit, Math.max(0, offset - limit))}>
-        Previous
-      </Button>
-      <Button disabled={to >= total} onClick={() => onChange(limit, offset + limit)}>
-        Next
-      </Button>
-    </div>
-  )
-}
-
 
 /**
  * A labelled checkbox.

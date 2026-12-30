@@ -280,6 +280,17 @@ func TestDistributeNeighboursFillsAndThenConverges(t *testing.T) {
 			"comparison re-pushes to every AP forever",
 			second.Updated, second.Unchanged)
 	}
+	// The computed lists are kept for the sticky-client inference, converged
+	// or not: each BSS names the other, attributed to its device.
+	if len(second.Lists) != 2 {
+		t.Fatalf("kept lists = %+v", second.Lists)
+	}
+	for _, l := range second.Lists {
+		if len(l.Neighbours) != 1 || l.Neighbours[0].BSSID == l.BSSID || l.Neighbours[0].DeviceID != l.DeviceID ||
+			l.Neighbours[0].Iface == "" || l.SSID != "OpenWrt" {
+			t.Errorf("kept list = %+v", l)
+		}
+	}
 }
 
 // The three-state gate. A device adopted before the ACL carried the rrm grants

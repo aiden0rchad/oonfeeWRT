@@ -48,8 +48,10 @@ capability evidence determine what each Preview can safely render.
 <DocScreenshot
   src="network-overview" :width="1600" :height="1000"
   alt="Settings Network workspace with the site configuration overview"
-  caption="Settings → Network collects the site's desired configuration. Review networks and their dependencies here before opening Preview."
+  caption="Open Settings → Networks to review the site's networks and dependencies before Preview."
 />
+
+This picture shows the earlier layout.
 
 ### VLAN
 
@@ -126,29 +128,31 @@ blocks or warns on conflicts it cannot safely reconcile.
 
 ## Create a network
 
-1. Open **Settings → Network**.
-2. Find **Networks** and use the new-network fields below the table.
+1. Open **Settings → Networks**.
+2. Select **Add a network** to open the property panel.
 3. Enter a unique, descriptive **Name**.
 4. Enter the IPv4 CIDR in **Address**, such as `192.168.20.1/24`, using the
    router address in the prefix.
 5. If the segment is tagged, enter its **VLAN** ID and confirm the upstream trunks
    already carry it.
-6. Enter the **Firewall zone**, then select **Add** to save the network's
-   initial desired state.
-7. Open the network row to review its detailed settings.
+6. Choose the **Firewall zone** in the editor.
+7. Review the network's detailed settings in the same property panel.
 8. Enable DHCP only if this managed Gateway should provide it, and set the
    DHCP pool and lease options shown by the editor.
 9. Choose the IPv6 policy. Leave **Router managed** selected unless you intend
    to review and apply an explicit IPv6 change.
 10. Save the editor's desired-state changes.
 
-At this point no router Apply has happened.
+At this point no router Apply has happened. Use the apply bar to open
+**Review changes**, review the Preview, and explicitly confirm Apply.
 
 <DocScreenshot
   src="network-details" :width="1600" :height="1000"
   alt="Network editor showing identity and IPv4 addressing, with the start of the IPv6 section"
   caption="Open a network row to review its identity and IPv4 addressing; additional IPv6 and DHCP controls continue below this capture. Opening the editor does not save or apply a change."
 />
+
+This picture shows the earlier layout.
 
 ## Respond to the IPv6 condition in Logs
 

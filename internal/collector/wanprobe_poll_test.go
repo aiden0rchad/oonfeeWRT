@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,6 +27,41 @@ func TestGatewayPollCapturesMockWANProbe(t *testing.T) {
 	if snap.WAN == nil || !snap.WAN.Up || snap.WAN.LossPct != 0 ||
 		snap.WAN.LatencyMS == nil || *snap.WAN.LatencyMS != 12 {
 		t.Fatalf("WAN probe = %+v", snap.WAN)
+	}
+}
+
+// A poll records when its batch returned on the collector's own clock (the
+// reading that ended Duration), not the wall clock and not its start: the
+// reboot check bounds a boot time by it. Each reading of the clock steps
+// further than the one before, so no two intervals between readings are
+// equal and the batch's own two readings are the only pair that fits.
+func TestPollRecordsTheBatchReturnOnItsClock(t *testing.T) {
+	var readings []time.Time
+	clock := time.Unix(5_000, 0)
+	p := &poller{
+		c: New(newRecorder(), Options{Log: quiet(), Now: func() time.Time {
+			clock = clock.Add(time.Duration(len(readings)+1) * time.Second)
+			readings = append(readings, clock)
+			return clock
+		}}),
+		target: Target{DeviceID: 1},
+	}
+	client, err := mockConnect(t)(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := p.poll(context.Background(), client, p.target, Baseline, nil, nil)
+	if snap.Err != nil {
+		t.Fatal(snap.Err)
+	}
+	end := slices.IndexFunc(readings, snap.AnsweredBy.Equal)
+	began := slices.IndexFunc(readings, snap.At.Equal)
+	// The batch's start is the reading just before its end, taken after the
+	// poll began: an answer time made of the poll's start plus the batch's
+	// duration lands on no reading.
+	if end < 2 || began < 0 || began >= end-1 || snap.Duration != readings[end].Sub(readings[end-1]) {
+		t.Fatalf("answered by %v after %v (began %v), want the reading that ended the batch among %v",
+			snap.AnsweredBy, snap.Duration, snap.At, readings)
 	}
 }
 
@@ -237,7 +273,7 @@ func TestDefaultMinuteBaselineAbsorbsWANProbeWithoutExtraRequest(t *testing.T) {
 	c.Add(Target{DeviceID: 1, MAC: "aa:bb:cc:dd:ee:ff", Name: "gateway",
 		Gateway: true, Connect: mockConnect(t)})
 	p := c.pollers[1]
-	if _, err := p.dial(context.Background(), p.target); err != nil {
+	if _, err := p.dial(context.Background(), p.target, p.cpuGen); err != nil {
 		t.Fatal(err)
 	}
 	p.wanInterval = 40 * time.Millisecond
@@ -328,7 +364,7 @@ func TestWANProbeACLDenialStaysUnknownAndOnlyDegradesPoll(t *testing.T) {
 	}
 	var found int
 	for _, degradation := range snap.Degraded {
-		if degradation.Object == "file" && degradation.Method == "exec" {
+		if degradation.Object == "file" && degradation.Method == "exec" && degradation.Target == wanProbeCommand {
 			found++
 			if degradation.Cause != CausePermission || !degradation.Permanent {
 				t.Errorf("WAN ACL degradation = %+v", degradation)

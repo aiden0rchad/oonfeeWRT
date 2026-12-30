@@ -748,3 +748,42 @@ func TestRadioInventoryFallsBackWhenIWInfoDevicesIsDenied(t *testing.T) {
 		}
 	}
 }
+
+func setUsteerMode(t *testing.T, c *ubus.Client, mode string) {
+	t.Helper()
+	if err := c.Call(context.Background(), "__test", "set_usteer", map[string]any{"mode": mode}, nil); err != nil {
+		t.Fatalf("set_usteer %s: %v", mode, err)
+	}
+	t.Cleanup(func() {
+		_ = c.Call(context.Background(), "__test", "set_usteer", map[string]any{"mode": "absent"}, nil)
+	})
+}
+
+// The probe records the grant and nothing else: usteer itself is never asked,
+// so its presence does not change the answer, and a denied method reads
+// NotObservable (the "refresh controller access" answer).
+func TestSteeringProbeRecordsOnlyTheGrant(t *testing.T) {
+	for _, tc := range []struct {
+		mode string
+		gap  bool
+		want State
+	}{
+		{"absent", false, Present},
+		{"present", false, Present},
+		{"absent", true, NotObservable},
+		{"present", true, NotObservable},
+	} {
+		c := dial(t)
+		setUsteerMode(t, c, tc.mode)
+		if tc.gap {
+			setACLGap(t, c, [2]string{"usteer", "remote_info"})
+		}
+		r, err := Probe(context.Background(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.State(FeatSteeringRead); got != tc.want {
+			t.Errorf("usteer %s, gap %v: %s, want %s", tc.mode, tc.gap, got, tc.want)
+		}
+	}
+}

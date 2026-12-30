@@ -51,9 +51,31 @@ type session struct {
 	created           time.Time
 	lastSeen          time.Time
 	reauthenticatedAt time.Time
-	credentialFails   failCount
-	done              chan struct{}
-	revoke            sync.Once
+	// reauthCredential is the password hash the last reauthentication was
+	// checked against. Token creation compares it inside its transaction, so a
+	// password reset that lands first refuses a step-up taken before it.
+	reauthCredential string
+	credentialFails  failCount
+	// tokenID is non-zero for a request authenticated by an API token. Such a
+	// principal lives for one request, has no CSRF secret and can never be
+	// reauthenticated, so it never satisfies requireRecentReauth.
+	tokenID   int64
+	tokenName string
+	// tokenCeiling is the token's stored role ceiling, before it is lowered
+	// to the account's role; /mcp refuses any ceiling above viewer.
+	// tokenAssistant marks a token made for assistant access, which only
+	// /mcp accepts.
+	tokenCeiling   store.AccountRole
+	tokenAssistant bool
+	// tokenExpiresAt is the token's expiry (Unix seconds). /mcp checks it
+	// again after the body is read, just before answering.
+	tokenExpiresAt int64
+	// forwardedFor is the client address a trusted proxy reported for a token
+	// request (forwardedFor). It goes into audit rows beside peerAddress and
+	// is never used for throttling.
+	forwardedFor string
+	done         chan struct{}
+	revoke       sync.Once
 }
 
 func (s *session) close() { s.revoke.Do(func() { close(s.done) }) }
@@ -67,9 +89,16 @@ func (s *session) close() { s.revoke.Do(func() { close(s.done) }) }
 type sessions struct {
 	mu sync.Mutex
 	m  map[string]*session
+	// tokens holds the principals of in-flight API-token requests, so that
+	// revoking a token or changing its account cancels them as it does a
+	// browser session. Registration and cancellation are ordered by
+	// Server.tokenFence, not by this mutex.
+	tokens map[*session]struct{}
 }
 
-func newSessions() *sessions { return &sessions{m: map[string]*session{}} }
+func newSessions() *sessions {
+	return &sessions{m: map[string]*session{}, tokens: map[*session]struct{}{}}
+}
 
 func (s *sessions) create(adminID int64, username string, role store.AccountRole,
 	peerAddress string, now time.Time) (token string, sess *session, err error) {
@@ -198,7 +227,9 @@ func (s *sessions) drop(token string) (sessionRecord, bool) {
 }
 
 // dropAdmin ends every session belonging to one operator. A password change
-// that left old sessions alive would not be a password change.
+// that left old sessions alive would not be a password change. In-flight
+// API-token requests of the account are cancelled too; they are not sessions
+// and are not returned.
 func (s *sessions) dropAdmin(adminID int64) []sessionRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -210,7 +241,39 @@ func (s *sessions) dropAdmin(adminID int64) []sessionRecord {
 			dropped = append(dropped, sessionRecordLocked(sess, ""))
 		}
 	}
+	for sess := range s.tokens {
+		if sess.adminID == adminID {
+			delete(s.tokens, sess)
+			sess.close()
+		}
+	}
 	return dropped
+}
+
+// attachToken registers an API-token principal for cancellation. The caller
+// holds the read side of Server.tokenFence across its lookup and this call.
+func (s *sessions) attachToken(sess *session) {
+	s.mu.Lock()
+	s.tokens[sess] = struct{}{}
+	s.mu.Unlock()
+}
+
+func (s *sessions) detachToken(sess *session) {
+	s.mu.Lock()
+	delete(s.tokens, sess)
+	s.mu.Unlock()
+}
+
+// dropToken cancels every in-flight request made with one API token.
+func (s *sessions) dropToken(tokenID int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for sess := range s.tokens {
+		if sess.tokenID == tokenID {
+			delete(s.tokens, sess)
+			sess.close()
+		}
+	}
 }
 
 func (s *sessions) dropID(adminID int64, managementID string) (sessionRecord, bool) {
@@ -292,7 +355,7 @@ func (s *sessions) failCredentialAttempt(sess *session, now time.Time) {
 }
 
 func (s *sessions) succeedCredentialAttempt(sess *session, now time.Time,
-	markReauthenticated bool) (time.Time, bool) {
+	markReauthenticated bool, credential string) (time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.liveLocked(sess) {
@@ -301,8 +364,25 @@ func (s *sessions) succeedCredentialAttempt(sess *session, now time.Time,
 	sess.credentialFails = failCount{}
 	if markReauthenticated {
 		sess.reauthenticatedAt = now
+		sess.reauthCredential = credential
 	}
 	return sess.reauthenticatedAt.Add(reauthValidity), true
+}
+
+// setReauthCredential records the password hash a sign-in was checked against;
+// sign-in starts the reauthentication window.
+func (s *sessions) setReauthCredential(sess *session, credential string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess.reauthCredential = credential
+}
+
+// reauthCredential returns the password hash of the session's last
+// reauthentication, or "" if it never reauthenticated.
+func (s *sessions) reauthCredential(sess *session) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return sess.reauthCredential
 }
 
 func (s *sessions) reauthenticatedUntil(sess *session, now time.Time) (time.Time, bool) {
@@ -482,7 +562,11 @@ func (s *Server) verifyPassword(admin *store.Admin, password string) bool {
 
 type ctxKey int
 
-const sessionCtxKey ctxKey = iota
+const (
+	sessionCtxKey ctxKey = iota
+	// routerWriteCtxKey carries the *routerWriteAdmission of a token request.
+	routerWriteCtxKey
+)
 
 // sessionFrom returns the signed-in operator, if any.
 func sessionFrom(ctx context.Context) (*session, bool) {
@@ -524,11 +608,80 @@ func (s *Server) requireRole(required store.AccountRole, next http.Handler) http
 	})
 }
 
+// trustedPeer reports whether the socket peer may speak for the client in
+// forwarding headers: it is loopback or in TrustedProxies.
+func (s *Server) trustedPeer(r *http.Request) (netip.Addr, bool) {
+	peer, err := netip.ParseAddr(clientAddr(r))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	trusted := peer.IsLoopback()
+	for _, prefix := range s.TrustedProxies {
+		trusted = trusted || prefix.Contains(peer)
+	}
+	return peer, trusted
+}
+
+// secureTransport reports whether the client reached the controller over TLS,
+// so that a long-lived secret does not cross a network in the clear:
+//
+//   - the listener itself terminated TLS;
+//   - a direct loopback client, which sends no forwarding headers; or
+//   - a proxy that says "X-Forwarded-Proto: https" (exactly once) and whose
+//     socket address is loopback or in TrustedProxies.
+//
+// A request with forwarding headers is a proxied one, so a loopback proxy
+// that forwards a plain-HTTP client, or says nothing about the scheme, is
+// refused. Headers from any other peer are ignored.
+func (s *Server) secureTransport(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	peer, trusted := s.trustedPeer(r)
+	if !trusted {
+		return false
+	}
+	protos := r.Header.Values("X-Forwarded-Proto")
+	if len(protos) == 0 && len(r.Header.Values("X-Forwarded-For")) == 0 &&
+		len(r.Header.Values("Forwarded")) == 0 {
+		return peer.IsLoopback()
+	}
+	return len(protos) == 1 && strings.EqualFold(strings.TrimSpace(protos[0]), "https")
+}
+
+// forwardedFor returns the client address a trusted peer reported as the
+// right-most X-Forwarded-For entry, the one that peer appended itself, or ""
+// when the peer is not trusted or the entry is not an IP address. It is for
+// audit rows only: a proxy, or anyone it forwards for, chooses the value, so
+// throttling and every other decision stay on the socket peer (clientAddr).
+func (s *Server) forwardedFor(r *http.Request) string {
+	values := r.Header.Values("X-Forwarded-For")
+	if len(values) == 0 {
+		return ""
+	}
+	if _, trusted := s.trustedPeer(r); !trusted {
+		return ""
+	}
+	last := values[len(values)-1]
+	if i := strings.LastIndexByte(last, ','); i >= 0 {
+		last = last[i+1:]
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(last))
+	if err != nil {
+		return ""
+	}
+	return addr.Unmap().String()
+}
+
 func (s *Server) requireRecentReauth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess, ok := sessionFrom(r.Context())
 		if !ok {
 			writeCodedErr(w, http.StatusUnauthorized, "not_signed_in", "not signed in")
+			return
+		}
+		if sess.tokenID != 0 {
+			writeTokenRefused(w)
 			return
 		}
 		if _, ok := s.sessions.reauthenticatedUntil(sess, s.now()); !ok {
@@ -540,10 +693,30 @@ func (s *Server) requireRecentReauth(next http.Handler) http.Handler {
 	})
 }
 
+// requireSession refuses API tokens on routes that act on the browser session
+// itself: its cookie, CSRF secret, password confirmation or live socket.
+func requireSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sess, ok := sessionFrom(r.Context()); !ok || sess.tokenID != 0 {
+			writeTokenRefused(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // requireAuth rejects anything without a live session, and anything mutating
-// without a matching CSRF token.
+// without a matching CSRF token. Controller bearer tokens use serveTokenRequest;
+// a proxy's foreign bearer header leaves browser session checks in place.
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if secret, ok := bearerSecret(r); ok {
+			_, cookieErr := r.Cookie(sessionCookie)
+			if strings.HasPrefix(secret, apiTokenPrefix) || cookieErr != nil {
+				s.serveTokenRequest(w, r, secret, surfaceREST, next)
+				return
+			}
+		}
 		c, err := r.Cookie(sessionCookie)
 		if err != nil {
 			writeCodedErr(w, http.StatusUnauthorized, "not_signed_in", "not signed in")
@@ -565,18 +738,24 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				return
 			}
 		}
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		go func(requestDone <-chan struct{}) {
-			select {
-			case <-sess.done:
-				cancel()
-			case <-requestDone:
-			}
-		}(ctx.Done())
-		ctx = context.WithValue(ctx, sessionCtxKey, sess)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		servePrincipal(w, r, sess, next)
 	})
+}
+
+// servePrincipal runs next as sess, cancelling the request when sess is
+// revoked mid-flight.
+func servePrincipal(w http.ResponseWriter, r *http.Request, sess *session, next http.Handler) {
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	go func(requestDone <-chan struct{}) {
+		select {
+		case <-sess.done:
+			cancel()
+		case <-requestDone:
+		}
+	}(ctx.Done())
+	ctx = context.WithValue(ctx, sessionCtxKey, sess)
+	next.ServeHTTP(w, r.WithContext(ctx))
 }
 
 func isMutating(method string) bool {
@@ -695,6 +874,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.throttle.succeed(addr)
+	s.sessions.setReauthCredential(sess, admin.PassHash)
 	_ = s.Store.TouchAdminLogin(r.Context(), admin.ID)
 
 	// Raising the cost is worth nothing if existing accounts keep the old one,
@@ -702,7 +882,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if secrets.NeedsRehash(admin.PassHash, secrets.DefaultParams()) {
 		s.withHashSlot(func() {
 			if h, err := secrets.HashPassword([]byte(req.Password), secrets.DefaultParams()); err == nil {
-				_ = s.Store.RehashAdminPassword(r.Context(), admin.ID, h)
+				if s.Store.RehashAdminPassword(r.Context(), admin.ID, admin.PassHash, h) == nil {
+					s.sessions.setReauthCredential(sess, h)
+				}
 			}
 		})
 	}
@@ -813,6 +995,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not start a session")
 		return
 	}
+	s.sessions.setReauthCredential(sess, admin.PassHash)
 	s.setSessionCookies(w, r, token, sess.csrf)
 	writeJSON(w, http.StatusCreated, s.sessionPayload(sess))
 }
@@ -897,7 +1080,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 			"current password is incorrect")
 		return
 	}
-	if _, live := s.sessions.succeedCredentialAttempt(sess, now, false); !live {
+	if _, live := s.sessions.succeedCredentialAttempt(sess, now, false, ""); !live {
 		s.clearSessionCookies(w, r)
 		writeCodedErr(w, http.StatusUnauthorized, "not_signed_in", "session expired")
 		return
@@ -920,13 +1103,16 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not hash the password")
 		return
 	}
+	unfence := s.fenceTokenRevocation()
 	if err := s.Store.SetAdminPassword(r.Context(), admin.ID, hash); err != nil {
+		unfence()
 		s.writeAccountStoreError(w, r, err)
 		return
 	}
 	// Every session, including this one. A password change that leaves the old
 	// sessions alive has not actually changed anything for whoever had one.
-	dropped := s.sessions.dropAdmin(admin.ID)
+	dropped := s.dropAccount(admin.ID)
+	unfence()
 	s.clearSessionCookies(w, r)
 	s.auditSessionRevocation(r, "auth.sessions_revoked", sess, admin.ID,
 		admin.Username, "self", dropped)

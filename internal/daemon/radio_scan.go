@@ -106,7 +106,7 @@ func (d *Daemon) ScanRadio(ctx context.Context, deviceID int64, radioKey string)
 	rows := make([]model.RadioScanBSS, 0, len(decoded))
 	for _, row := range decoded {
 		rows = append(rows, model.RadioScanBSS{BSSID: row.BSSID, SSID: row.SSID,
-			MHz: row.MHz, Channel: row.Channel, Signal: row.Signal, Width: row.Width})
+			MHz: row.MHz, Channel: row.Channel, Signal: row.Signal, Width: row.Width, SecondaryAbove: row.SecondaryAbove})
 	}
 	finished := d.nowMillis()
 	detail, _ := json.Marshal(map[string]any{"source": "iwinfo.scan", "interface": iface,

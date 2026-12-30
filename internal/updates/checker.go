@@ -81,6 +81,7 @@ type Checker struct {
 
 	client HTTPClient
 	now    func() time.Time
+	source Source
 
 	inFlight      chan struct{}
 	last          attempt
@@ -94,13 +95,21 @@ type Checker struct {
 }
 
 func NewChecker() *Checker {
+	return NewCheckerForSource(Source{})
+}
+
+// NewCheckerForSource checks the given release source (the official one for
+// the zero Source).
+func NewCheckerForSource(source Source) *Checker {
 	client := &http.Client{
 		Timeout: 10 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errors.New("updates: redirects are not permitted")
 		},
 	}
-	return NewCheckerWithClient(client, time.Now)
+	c := NewCheckerWithClient(client, time.Now)
+	c.source = source
+	return c
 }
 
 // NewCheckerWithClient supplies the HTTP and clock seams used by tests.
@@ -144,7 +153,7 @@ func (c *Checker) check(ctx context.Context, current string, force bool) Status 
 			(!force || c.last.err != nil || now.Before(c.last.checkedAt.Add(MinManualInterval))) {
 			last := cloneAttempt(c.last)
 			c.mu.Unlock()
-			return statusFor(current, currentVersion, kind, last)
+			return c.statusFor(current, currentVersion, kind, last)
 		}
 		if c.inFlight != nil {
 			wait := c.inFlight
@@ -162,7 +171,7 @@ func (c *Checker) check(ctx context.Context, current string, force bool) Status 
 			last, haveLast := cloneAttempt(c.last), c.haveLast
 			c.mu.Unlock()
 			if haveLast {
-				return statusFor(current, currentVersion, kind, last)
+				return c.statusFor(current, currentVersion, kind, last)
 			}
 			return cancelledStatus(current)
 		}
@@ -200,7 +209,7 @@ func (c *Checker) check(ctx context.Context, current string, force bool) Status 
 		close(wait)
 		c.inFlight = nil
 		c.mu.Unlock()
-		return statusFor(current, currentVersion, kind, last)
+		return c.statusFor(current, currentVersion, kind, last)
 	}
 }
 
@@ -229,7 +238,7 @@ func cancelledStatus(current string) Status {
 	}
 }
 
-func statusFor(current string, currentVersion version, kind currentKind, last attempt) Status {
+func (c *Checker) statusFor(current string, currentVersion version, kind currentKind, last attempt) Status {
 	checkedAt, nextCheckAt := last.checkedAt, last.nextCheckAt
 	status := Status{
 		State: StateUnavailable, CurrentVersion: current,
@@ -243,7 +252,7 @@ func statusFor(current string, currentVersion version, kind currentKind, last at
 
 	status.LatestVersion = last.release.version.String()
 	status.LatestTag = last.release.tag
-	status.ReleaseURL = ReleaseOrigin + url.PathEscape(last.release.tag)
+	status.ReleaseURL = c.source.releaseOrigin() + url.PathEscape(last.release.tag)
 	status.UpdateAvailable = last.release.version.compare(currentVersion) > 0
 	status.Error = nil
 	if status.UpdateAvailable {
@@ -266,7 +275,7 @@ type githubRelease struct {
 }
 
 func (c *Checker) fetch(ctx context.Context, previous *release, etag string) (*release, string, *StatusError, time.Time) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, Endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.source.latestEndpoint(), nil)
 	if err != nil {
 		return nil, "", safeFailure("request_failed"), time.Time{}
 	}

@@ -1,4 +1,10 @@
-import { defineConfig } from '@playwright/test'
+import { defineConfig, devices } from '@playwright/test'
+
+// Every spec runs in Chromium, and the shell and desktop specs in WebKit too:
+// layout differs there in ways only a real engine shows (a `position:
+// relative` table row is not the containing block of an absolute descendant,
+// which once let one row's hit area cover the whole Dashboard).
+const webkit = { browserName: 'webkit' as const, viewport: devices['Desktop Safari'].viewport }
 
 export default defineConfig({
   testDir: './e2e',
@@ -12,9 +18,24 @@ export default defineConfig({
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
   },
-  webServer: {
-    command: 'vite --config vite.e2e.config.ts --host 127.0.0.1 --port 4173 --strictPort',
-    url: 'http://127.0.0.1:4173',
-    reuseExistingServer: false,
-  },
+  projects: [
+    { name: 'chromium', use: { browserName: 'chromium' } },
+    { name: 'webkit-shell', use: webkit, testMatch: 'shell.spec.ts' },
+    { name: 'webkit-desktop', use: webkit, testMatch: 'desktop.spec.ts' },
+  ],
+  webServer: [
+    {
+      command: 'vite --config vite.e2e.config.ts --host 127.0.0.1 --port 4173 --strictPort',
+      url: 'http://127.0.0.1:4173',
+      reuseExistingServer: false,
+    },
+    {
+      // The shell checks (contrast, text size, palette layout) read the BUILT
+      // demo CSS. Building first guarantees it matches the current sources.
+      command: 'vite build --config vite.demo.config.ts && vite preview --config vite.demo.config.ts --host 127.0.0.1 --port 4174 --strictPort',
+      url: 'http://127.0.0.1:4174',
+      reuseExistingServer: false,
+      timeout: 240_000,
+    },
+  ],
 })

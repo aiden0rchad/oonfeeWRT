@@ -14,6 +14,7 @@ vi.mock('../lib/api', () => ({ api }))
 vi.mock('../lib/live', () => ({ live }))
 
 const { Radios } = await import('./Radios')
+const { ChannelAnalyser } = await import('./ChannelAnalyser')
 
 const response: RadiosResponse = {
   generated_at: 1_787_100_000_000,
@@ -65,40 +66,42 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('Radios', () => {
-  it('renders one stable radio, a categorical channel plan, and honest unavailable metrics', async () => {
+  it('draws one strip per band with the bonded channel in use, hides columns no radio reports, and says why', async () => {
     render(<Radios />)
-    expect((await screen.findAllByText('Gateway AP')).length).toBeGreaterThan(0)
-    expect(screen.getByRole('heading', { level: 1, name: 'Radios & Channel Plan' })
-      .closest('.page-header')).toBeTruthy()
-    expect(screen.getByText(/Stable UCI radios, measured channel occupancy/)).toBeTruthy()
-    expect(screen.getAllByText('radio0').length).toBeGreaterThan(0)
-    const classification = screen.getByRole('group', { name: 'Information: Channel classification' })
-    expect(classification.getAttribute('data-compact')).toBe('true')
-    expect(within(classification).getByText(/Channel restrictions are shown as reported. DFS status is unavailable/)).toBeTruthy()
-    const classificationToggle = within(classification).getByText('More information about channel classification')
-    const classificationDetails = classificationToggle.closest('details')
-    expect(classificationDetails?.open).toBe(false)
-    fireEvent.click(classificationToggle)
-    expect(classificationDetails?.open).toBe(true)
-    expect(within(classification).getByText(/cannot prove which restricted channels require DFS/i)).toBeTruthy()
-    expect(within(classification).getByText(/freqlist\.restricted/)).toBeTruthy()
-    expect(within(classification).getByText(/No controller setting or RF scan can fill this evidence gap/)).toBeTruthy()
-    expect(screen.queryByRole('group', { name: 'Warning: Channel classification' })).toBeNull()
-    expect(screen.queryByRole('group', { name: /Radio coverage/ })).toBeNull()
-    const plan = screen.getByRole('list', { name: /Channel plan for 1 radios/ })
-    for (const [channel, state] of [['36', 'in-use'], ['52', 'restricted'], ['60', 'unknown']] as const) {
-      const tile = plan.querySelector(`.radio-channel[data-state="${state}"]`)!
-      expect(tile.getAttribute('aria-label')).toContain(`Channel ${channel},`)
-      expect(tile.querySelector(`.radio-state-mark[data-state="${state}"]`)).toBeTruthy()
-    }
-    const legend = screen.getByLabelText('Channel Plan legend')
-    expect(legend.querySelectorAll('.radio-state-mark')).toHaveLength(4)
+    expect((await screen.findAllByText(/Gateway AP/)).length).toBeGreaterThan(0)
+    expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0) // the shell owns the page's h1
+
+    const strip = screen.getByRole('list', { name: /^5\sGHz channels$/ })
+    const tick = (channel: string) => within(strip).getByText(channel)
+    expect(tick('36').getAttribute('data-state')).toBe('in-use')
+    expect(tick('36').getAttribute('aria-label')).toMatch(/^Channel 36 · 5,?180\sMHz, in use by Gateway AP radio0/)
+    // VHT80 on channel 36 occupies 5170–5250 MHz: channel 44 lies under the block, 52 does not.
+    expect(tick('44').getAttribute('data-covered')).toBe('true')
+    expect(tick('52').getAttribute('data-state')).toBe('restricted')
+    expect(tick('52').hasAttribute('data-covered')).toBe(false)
+    expect(tick('60').getAttribute('data-state')).toBe('unknown')
+
+    expect(screen.getByText('DFS state is not reported by these radios.')).toBeTruthy()
+    const why = screen.getByRole('button', { name: 'Why? About channel states' })
+    fireEvent.click(why)
+    expect(why.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText(/cannot prove which restricted channels require DFS/i)).toBeTruthy()
+    expect(screen.queryByText(/Radio coverage is partial/)).toBeNull()
 
     const table = screen.getByRole('table', { name: 'Per-radio observability' })
-    await waitFor(() => expect(within(table).getByText('23.4%')).toBeTruthy())
-    expect(within(table).getAllByText('Unavailable').length).toBeGreaterThan(0)
-    expect(within(table).getByText('Ch 44 · 91.2')).toBeTruthy()
-    expect(within(table).getByText(/Based on scan .*scan-v1 spectral overlap/)).toBeTruthy()
+    await waitFor(() => expect(within(table).getByText('23%')).toBeTruthy())
+    const headers = within(table).getAllByRole('columnheader').map((header) => header.textContent)
+    expect(headers).toEqual(expect.arrayContaining(['Radio', 'Utilization', 'Suggested', 'RF scan']))
+    expect(headers).not.toContain('Interference')
+    expect(headers).not.toContain('Signal')
+    expect(screen.getByText(/Interference, RX \/ TX airtime, Retry \/ fail and Signal are hidden: no radio has reported them/)).toBeTruthy()
+    const suggestion = within(table).getByText('Ch 44 · 91.2')
+    // A suggestion is advice only: the one control in its cell opens the evidence; nothing applies it.
+    const cell = suggestion.closest('td')!
+    expect(within(cell).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Suggested channel for Gateway AP radio0'])
+    fireEvent.click(within(cell).getByRole('button'))
+    expect(screen.getByRole('dialog', { name: 'Suggested channel · Gateway AP radio0' })).toBeTruthy()
+    expect(screen.getByText(/Based on scan .*scan-v1 spectral overlap/)).toBeTruthy()
     for (const [, , , from, to] of api.stats.mock.calls) {
       expect(to - from).toBe(20 * 60)
     }
@@ -115,19 +118,17 @@ describe('Radios', () => {
 
     render(<Radios />)
 
-    const notice = await screen.findByRole('group', { name: 'Warning: Radio coverage' })
-    expect(notice.getAttribute('data-compact')).toBe('true')
-    expect(within(notice).getByText(/2 source gaps are recorded/i)).toBeTruthy()
-    expect(within(notice).getByText(/missing data is not rendered as zero/i)).toBeTruthy()
-    const toggle = within(notice).getByText('More information about radio coverage')
-    const details = toggle.closest('details')
-    expect(details?.open).toBe(false)
-    fireEvent.click(toggle)
-    expect(details?.open).toBe(true)
-    expect(within(notice).getByText('device:7/radio0: channel list unavailable')).toBeTruthy()
-    expect(within(notice).getByText('device:8/radio1: inventory is stale')).toBeTruthy()
-    expect(within(notice).getByText(/refresh controller access only for a reported permission denial/)).toBeTruthy()
-    expect(within(notice).getByText(/refreshing cannot make an unsupported source available/)).toBeTruthy()
+    expect(await screen.findByText(/Radio coverage is partial: 2 source gaps are recorded/i)).toBeTruthy()
+    const why = screen.getByRole('button', { name: 'Why? About radio coverage' })
+    expect(why.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(why)
+    expect(why.getAttribute('aria-expanded')).toBe('true')
+    const details = screen.getByRole('dialog', { name: 'Radio coverage' })
+    expect(within(details).getByText(/missing data is not rendered as zero/i)).toBeTruthy()
+    expect(within(details).getByText('device:7/radio0: channel list unavailable')).toBeTruthy()
+    expect(within(details).getByText('device:8/radio1: inventory is stale')).toBeTruthy()
+    expect(within(details).getByText(/refresh controller access only for a reported permission denial/)).toBeTruthy()
+    expect(within(details).getByText(/refreshing cannot make an unsupported source available/)).toBeTruthy()
     expect(api.scanRadio).not.toHaveBeenCalled()
   })
 
@@ -137,7 +138,8 @@ describe('Radios', () => {
     render(<Radios />)
 
     expect(await screen.findByText(/inventory offline — no radio inventory has loaded/)).toBeTruthy()
-    expect(screen.getByText('Radio inventory could not load.')).toBeTruthy()
+    expect(screen.queryByRole('table', { name: 'Per-radio observability' })).toBeNull()
+    expect(screen.queryByRole('list', { name: /^5\sGHz channels$/ })).toBeNull()
     expect(screen.queryByText('No radios match these filters.')).toBeNull()
     expect(screen.queryByText(/showing the last successful radio state/)).toBeNull()
     expect(api.stats).not.toHaveBeenCalled()
@@ -150,22 +152,23 @@ describe('Radios', () => {
 
     render(<Radios />)
 
-    expect((await screen.findAllByText('Gateway AP')).length).toBeGreaterThan(0)
+    expect((await screen.findAllByText(/Gateway AP/)).length).toBeGreaterThan(0)
     expect(screen.queryByRole('button', { name: 'Scan…' })).toBeNull()
-    expect(screen.getAllByText('Unavailable').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('columnheader', { name: 'RF scan' })).toBeNull()
+    expect(screen.getByText(/RF scan is hidden: this radio cannot be scanned/)).toBeTruthy()
   })
 
   it('retains and labels exact last-good inventory and metrics after a refresh failure', async () => {
     render(<Radios />)
     const table = await screen.findByRole('table', { name: 'Per-radio observability' })
-    await waitFor(() => expect(within(table).getByText('23.4%')).toBeTruthy())
+    await waitFor(() => expect(within(table).getByText('23%')).toBeTruthy())
 
     api.radios.mockRejectedValueOnce(new Error('inventory refresh failed'))
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
 
     expect(await screen.findByText(/inventory refresh failed — showing the last successful/)).toBeTruthy()
     expect(screen.getAllByText('Gateway AP').length).toBeGreaterThan(0)
-    expect(within(table).getByText('23.4%')).toBeTruthy()
+    expect(within(table).getByText('23%')).toBeTruthy()
     expect(screen.getAllByText(/Last known · refresh failed/).length).toBeGreaterThan(0)
     expect(screen.queryByText('Radio inventory could not load.')).toBeNull()
   })
@@ -187,14 +190,14 @@ describe('Radios', () => {
 
     render(<Radios />)
     const table = await screen.findByRole('table', { name: 'Per-radio observability' })
-    await waitFor(() => expect(within(table).getByText('23.0%')).toBeTruthy())
-    expect(within(table).getByText('11.0%')).toBeTruthy()
+    await waitFor(() => expect(within(table).getByText('23%')).toBeTruthy())
+    expect(within(table).getByText('11%')).toBeTruthy()
 
     refreshing = true
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
 
-    await waitFor(() => expect(within(table).getByText('31.0%')).toBeTruthy())
-    expect(within(table).getByText('11.0%')).toBeTruthy()
+    await waitFor(() => expect(within(table).getByText('31%')).toBeTruthy())
+    expect(within(table).getByText('11%')).toBeTruthy()
     expect(within(table).getByText('Last known · refresh failed')).toBeTruthy()
     expect(screen.getByText(/1 radio metric request failed to refresh/)).toBeTruthy()
   })
@@ -244,7 +247,9 @@ describe('Radios', () => {
     trigger.focus()
     fireEvent.click(trigger)
     const dialog = screen.getByRole('dialog', { name: /Scan Gateway AP · radio0/ })
-    await waitFor(() => expect(document.activeElement).toBe(dialog))
+    // Focus from script lands on the dialog's heading (which draws no ring), not on the full-screen backdrop.
+    const heading = within(dialog).getByRole('heading', { name: /Scan Gateway AP · radio0/ })
+    await waitFor(() => expect(document.activeElement).toBe(heading))
     const run = screen.getByRole('button', { name: 'Run one scan' }) as HTMLButtonElement
     expect(run.disabled).toBe(true)
     fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true })
@@ -285,7 +290,251 @@ describe('Radios', () => {
     render(<Radios />)
     const table = await screen.findByRole('table', { name: 'Per-radio observability' })
     await waitFor(() => expect(within(table).getByText('Stale')).toBeTruthy())
-    expect(within(table).getByText('37.0%')).toBeTruthy()
+    expect(within(table).getByText('37%')).toBeTruthy()
+  })
+
+  it('does not claim DFS is unreported for a 2.4 GHz-only view', async () => {
+    const two = structuredClone(response)
+    const radio = two.devices[0].radios[0]
+    radio.band = '2g'; radio.htmode = 'HT20'; radio.current_channel = 6; radio.current_mhz = 2437
+    radio.channels = [{ band: '2g', channel: 6, mhz: 2437, state: 'in-use', availability: 'enabled', in_use: true, restricted: false, dfs: null, excluded: null, flags: [] }]
+    api.radios.mockResolvedValue(two)
+    render(<Radios />)
+    await screen.findByRole('table', { name: 'Per-radio observability' })
+    expect(screen.queryByText(/DFS state is not reported/)).toBeNull()
+  })
+
+  it('keeps the suggestion reachable below 720 px as text in a details popover, with no apply control', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} }))
+    try {
+      render(<Radios />)
+      // Utilization is reported and the row's second fact is the RF scan, so the suggestion shares Details with it.
+      const trigger = await screen.findByRole('button', { name: 'Details for Gateway AP radio0' })
+      fireEvent.click(trigger)
+      expect(screen.getByRole('dialog', { name: 'Details · Gateway AP radio0' })).toBeTruthy()
+      const panel = screen.getByText(/Channel 44, score 91\.2\. Based on scan .*scan-v1 spectral overlap/).closest('div')!
+      expect(within(panel).queryAllByRole('button', { name: /apply|use|set/i })).toHaveLength(0)
+      expect(api.scanRadio).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  // A list row draws the channel and one more fact (the RF scan where a radio can be scanned, else utilization), so
+  // Details carries every other reported reading, whether or not the table's fit at this width would have kept it.
+  it('puts every reading a list row does not draw behind its Details below 720 px', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} }))
+    const reading = (kinds: Record<string, number>) => api.stats.mockImplementation(async (kind: string) => ({
+      device_id: 7, kind, key: 'radio0', resolution: '5m',
+      points: kind in kinds ? [{ ts: Math.floor(Date.now() / 1000) - 60, avg: kinds[kind], min: kinds[kind], max: kinds[kind], cnt: 5 }] : [],
+    }))
+    const readings = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Details for Gateway AP radio0' }))
+      const dialog = screen.getByRole('dialog', { name: 'Details · Gateway AP radio0' })
+      return within(dialog).getAllByRole('listitem').map((item) => item.textContent)
+    }
+    try {
+      // The second fact is the RF scan: utilization is read in Details, with the signal.
+      reading({ radio_utilization_pct: 23.4, radio_signal_avg_dbm: -61 })
+      const view = render(<Radios />)
+      const scanned = await readings()
+      expect(scanned).toHaveLength(2)
+      expect(scanned[0]).toMatch(/^Utilization23/)
+      expect(scanned[1]).toMatch(/^Signal.*61/)
+      view.unmount()
+
+      // Only a signal, on a radio that cannot be scanned: the row shows utilization (unknown), Details the signal.
+      const unscanned = structuredClone(response)
+      unscanned.devices[0].radios[0].scan_capability = 'absent'
+      api.radios.mockResolvedValue(unscanned)
+      reading({ radio_signal_avg_dbm: -61 })
+      render(<Radios />)
+      const signalOnly = await readings()
+      expect(signalOnly).toHaveLength(1)
+      expect(signalOnly[0]).toMatch(/^Signal.*61/)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  // A list row's fact slot is one line and the row holds one 44 px target, so a radio that can be scanned shows the
+  // scan's state in the row and its Scan… in Details. Scan… there closes Details, opens the same confirmation, and
+  // focus comes back to Details when the confirmation is cancelled.
+  it('runs a scan from Details below 720 px, not from the row', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} }))
+    try {
+      render(<Radios />)
+      const details = await screen.findByRole('button', { name: 'Details for Gateway AP radio0' })
+      const list = details.closest('.dg')!
+      expect(within(list as HTMLElement).queryByRole('button', { name: 'Scan…' })).toBeNull()
+      fireEvent.click(details)
+      const panel = screen.getByRole('dialog', { name: 'Details · Gateway AP radio0' })
+      expect(within(panel).getByText(/^(No scan is stored\.|Latest scan )/)).toBeTruthy()
+      fireEvent.click(within(panel).getByRole('button', { name: 'Scan…' }))
+      expect(details.getAttribute('aria-expanded')).toBe('false')
+      expect(screen.getByRole('dialog', { name: /Scan Gateway AP · radio0/ })).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(document.activeElement).toBe(details))
+      expect(api.scanRadio).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  // The page crosses 720 px while the confirmation is open: the list row whose Details opened it is drawn again as a
+  // table row. Cancel then returns focus to that radio's Scan… in the table, not to the detached Details button.
+  it('returns focus to the same radio when the layout changed under the scan confirmation', async () => {
+    let narrow = true
+    const listeners = new Set<() => void>()
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() { return narrow }, media: query,
+      addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+    }))
+    try {
+      render(<Radios />)
+      const details = await screen.findByRole('button', { name: 'Details for Gateway AP radio0' })
+      fireEvent.click(details)
+      const panel = screen.getByRole('dialog', { name: 'Details · Gateway AP radio0' })
+      fireEvent.click(within(panel).getByRole('button', { name: 'Scan…' }))
+      act(() => {
+        narrow = false
+        listeners.forEach((fn) => fn())
+      })
+      expect(details.isConnected).toBe(false)
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      const row = (await screen.findByRole('table', { name: 'Per-radio observability' })).querySelector('[data-scan-radio="7/radio0"]')!
+      await waitFor(() => expect(document.activeElement).toBe(within(row as HTMLElement).getByRole('button', { name: 'Scan…' })))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  // Two access points with the same name: focus goes back to the radio whose Scan… was pressed, found by device and
+  // radio key, when the page narrows under the confirmation and the row is drawn again in the list.
+  it('returns focus to the right one of two same-named radios when the page narrows under the confirmation', async () => {
+    const twins = structuredClone(response)
+    twins.devices.push({ ...structuredClone(response.devices[0]), device_id: 8 })
+    api.radios.mockResolvedValue(twins)
+    let narrow = false
+    const listeners = new Set<() => void>()
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() { return narrow }, media: query,
+      addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+    }))
+    try {
+      render(<Radios />)
+      const table = await screen.findByRole('table', { name: 'Per-radio observability' })
+      const second = table.querySelector<HTMLElement>('[data-scan-radio="8/radio0"]')!
+      fireEvent.click(within(second).getByRole('button', { name: 'Scan…' }))
+      act(() => {
+        narrow = true
+        listeners.forEach((fn) => fn())
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(document.activeElement)
+        .toBe(document.querySelector('.radios-list-state[data-scan-radio="8/radio0"] .details-popover-trigger')))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('does not tell the operator to scan from a column that has no Scan button', async () => {
+    const noScan = structuredClone(response)
+    const radio = noScan.devices[0].radios[0]
+    radio.suggested = undefined
+    radio.scan_capability = 'absent'
+    radio.latest_scan = { id: 1, status: 'completed', started_at: 1_787_099_000_000, finished_at: 1_787_099_100_000 } as never
+    api.radios.mockResolvedValue(noScan)
+    render(<Radios />)
+    await screen.findByRole('table', { name: 'Per-radio observability' })
+    expect(screen.queryByRole('button', { name: 'Scan…' })).toBeNull()
+    expect(screen.queryByText(/run a scan from the RF scan column/)).toBeNull()
+    expect(screen.getByText(/Suggested channels appear after an RF scan, and this radio cannot be scanned now/)).toBeTruthy()
+  })
+
+  it('says where a bare HT40 channel is cut short: in the tick name, tooltip and a visible line', async () => {
+    const two = structuredClone(response)
+    const radio = two.devices[0].radios[0]
+    radio.band = '2g'; radio.htmode = 'HT40'; radio.current_channel = 6; radio.current_mhz = 2437
+    radio.channels = [{ band: '2g', channel: 6, mhz: 2437, state: 'in-use', availability: 'enabled', in_use: true, restricted: false, dfs: null, excluded: null, flags: [] }]
+    api.radios.mockResolvedValue(two)
+    render(<Radios />)
+    const tick = within(await screen.findByRole('list', { name: /^2\.4\sGHz channels$/ })).getByText('6')
+    expect(tick.getAttribute('aria-label')).toMatch(/40\sMHz channel whose secondary side is not reported, so only the primary 20 MHz is drawn/)
+    expect(tick.getAttribute('title')).toMatch(/40\sMHz channel whose secondary side is not reported/)
+    expect(screen.getByText(/is on a 40\sMHz channel whose secondary side is not reported, so only the primary 20 MHz is drawn/)).toBeTruthy()
+  })
+
+  it('names the reported width of a 6 GHz 320 MHz channel whose block is not established, not 40 MHz', async () => {
+    const two = structuredClone(response)
+    const radio = two.devices[0].radios[0]
+    // Channel 33 lies in both 320 MHz channelisations.
+    radio.band = '6g'; radio.htmode = 'EHT320'; radio.current_channel = 33; radio.current_mhz = 6115
+    radio.channels = [{ band: '6g', channel: 33, mhz: 6115, state: 'in-use', availability: 'enabled', in_use: true, restricted: false, dfs: null, excluded: null, flags: [] }]
+    api.radios.mockResolvedValue(two)
+    render(<Radios />)
+    expect(await screen.findByText(/is on a 320 MHz channel whose position in the band is not established, so only the primary 20 MHz is drawn/)).toBeTruthy()
+    expect(screen.queryByText(/40 MHz channel/)).toBeNull()
+  })
+
+  it('names DFS in a tick only on 5 GHz', async () => {
+    const two = structuredClone(response)
+    const radio = two.devices[0].radios[0]
+    radio.band = '2g'; radio.htmode = 'HT20'; radio.current_channel = 6; radio.current_mhz = 2437
+    radio.channels = [{ band: '2g', channel: 6, mhz: 2437, state: 'in-use', availability: 'enabled', in_use: true, restricted: false, dfs: null, excluded: null, flags: [] }]
+    api.radios.mockResolvedValue(two)
+    const { unmount } = render(<Radios />)
+    const tick = within(await screen.findByRole('list', { name: /^2\.4\sGHz channels$/ })).getByText('6')
+    expect(tick.getAttribute('aria-label')).not.toMatch(/DFS/)
+    unmount()
+    api.radios.mockResolvedValue(response)
+    render(<Radios />)
+    expect(within(await screen.findByRole('list', { name: /^5\sGHz channels$/ })).getByText('36').getAttribute('aria-label')).toMatch(/DFS unknown/)
+  })
+
+  it('closes a row popover with Escape and returns focus to its trigger', async () => {
+    render(<Radios />)
+    const table = await screen.findByRole('table', { name: 'Per-radio observability' })
+    const trigger = await within(table).findByRole('button', { name: 'Suggested channel for Gateway AP radio0' })
+    trigger.focus()
+    fireEvent.click(trigger)
+    expect(screen.getByRole('dialog', { name: /Suggested channel/ })).toBeTruthy()
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+    expect(screen.getByRole('dialog', { name: /Suggested channel/ })).toBeTruthy()
+    fireEvent.keyDown(trigger, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /Suggested channel/ })).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
+  })
+
+  it('keeps the readings of columns that gave way reachable as text, and names them in the note', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(700)
+    try {
+      api.stats.mockImplementation(async (kind: string) => ({
+        device_id: 7, kind, key: 'radio0', resolution: '5m',
+        points: [{ ts: Math.floor(Date.now() / 1000) - 60, avg: kind === 'radio_signal_avg_dbm' ? -67 : 12, min: 0, max: 0, cnt: 5 }],
+      }))
+      render(<Radios />)
+      const table = await screen.findByRole('table', { name: 'Per-radio observability' })
+      await waitFor(() => expect(within(table).queryByRole('columnheader', { name: 'Signal' })).toBeNull())
+      expect(screen.getByText(/are hidden at this width: open Readings beside the radio's name/)).toBeTruthy()
+      fireEvent.click(await within(table).findByRole('button', { name: 'Readings for Gateway AP radio0' }))
+      const panel = screen.getByRole('dialog', { name: 'Readings · Gateway AP radio0' })
+      expect(within(panel).getByText(/67.*dBm/)).toBeTruthy()
+      expect(within(panel).queryAllByRole('button')).toHaveLength(1) // its own Close
+    } finally {
+      width.mockRestore()
+    }
+  })
+
+  it('lets a closed popover trigger behave as any cell control: Escape returns focus to the row', async () => {
+    render(<Radios />)
+    const table = await screen.findByRole('table', { name: 'Per-radio observability' })
+    const trigger = await within(table).findByRole('button', { name: 'Suggested channel for Gateway AP radio0' })
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: 'Escape' })
+    expect(document.activeElement).toBe(trigger.closest('tr'))
   })
 
   it('does not offer a scan for configured Wi-Fi with no runtime interface', async () => {
@@ -319,5 +568,28 @@ describe('Radios', () => {
     expect(releases[0]).toHaveBeenCalledTimes(1)
     expect(releases[1]).toHaveBeenCalledTimes(1)
     vi.useRealTimers()
+  })
+})
+
+describe('ChannelAnalyser heat strip', () => {
+  it('leaves no tooltip hide timer behind when it unmounts with one pending', () => {
+    vi.useFakeTimers()
+    const radio = structuredClone(response.devices[0].radios[0])
+    radio.latest_scan = { id: 9, radio: { device_id: 7, radio_key: 'radio0' }, status: 'completed', started_at: 1, finished_at: 2, detail: {} }
+    radio.analysis = {
+      basis: 'scan-v2 congestion', unlisted: 0, scan_id: 9, observed_at: Date.now(),
+      channels: [
+        { band: '5g', channel: 36, mhz: 5180, availability: 'enabled', networks: 1, overlapping: 1, strongest_dbm: -50, unknown_signal: 0, widths: [], unknown_width: 0, congestion: 40 },
+        { band: '5g', channel: 44, mhz: 5220, availability: 'enabled', networks: 0, overlapping: 0, unknown_signal: 0, widths: [], unknown_width: 0, congestion: 0 },
+      ],
+    }
+    const view = render(<ChannelAnalyser radios={[{ id: '7/radio0', deviceName: 'Gateway AP', radio, canScan: true }]} why={null} />)
+    const cell = screen.getByRole('option', { name: /^Channel 44/ })
+    fireEvent.mouseEnter(cell)
+    fireEvent.mouseLeave(cell)
+    // The pointer has left the cell: the tooltip's hide is pending.
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+    view.unmount()
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

@@ -162,12 +162,15 @@ func (s *Server) handleSetAccountRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess, _ := sessionFrom(r.Context())
+	unfence := s.fenceTokenRevocation()
 	admin, err := s.Store.SetAdminRole(r.Context(), id, req.Role, accountActor(sess, r))
 	if err != nil {
+		unfence()
 		s.writeAccountStoreError(w, r, err)
 		return
 	}
-	dropped := s.sessions.dropAdmin(id)
+	dropped := s.dropAccount(id)
+	unfence()
 	signedOut := revokedCurrent(dropped, sess.id)
 	if signedOut {
 		s.clearSessionCookies(w, r)
@@ -194,15 +197,18 @@ func (s *Server) handleSetAccountEnabled(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	sess, _ := sessionFrom(r.Context())
+	unfence := s.fenceTokenRevocation()
 	admin, err := s.Store.SetAdminEnabled(r.Context(), id, req.Enabled, accountActor(sess, r))
 	if err != nil {
+		unfence()
 		s.writeAccountStoreError(w, r, err)
 		return
 	}
 	var dropped []sessionRecord
 	if !req.Enabled {
-		dropped = s.sessions.dropAdmin(id)
+		dropped = s.dropAccount(id)
 	}
+	unfence()
 	signedOut := revokedCurrent(dropped, sess.id)
 	if signedOut {
 		s.clearSessionCookies(w, r)
@@ -229,11 +235,14 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess, _ := sessionFrom(r.Context())
+	unfence := s.fenceTokenRevocation()
 	if err := s.Store.DeleteAdmin(r.Context(), id, accountActor(sess, r)); err != nil {
+		unfence()
 		s.writeAccountStoreError(w, r, err)
 		return
 	}
-	dropped := s.sessions.dropAdmin(id)
+	dropped := s.dropAccount(id)
+	unfence()
 	signedOut := revokedCurrent(dropped, sess.id)
 	if signedOut {
 		s.clearSessionCookies(w, r)
@@ -272,11 +281,14 @@ func (s *Server) handleResetAccountPassword(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	sess, _ := sessionFrom(r.Context())
+	unfence := s.fenceTokenRevocation()
 	if err := s.Store.ResetAdminPassword(r.Context(), id, hash, accountActor(sess, r)); err != nil {
+		unfence()
 		s.writeAccountStoreError(w, r, err)
 		return
 	}
-	dropped := s.sessions.dropAdmin(id)
+	dropped := s.dropAccount(id)
+	unfence()
 	signedOut := revokedCurrent(dropped, sess.id)
 	if signedOut {
 		s.clearSessionCookies(w, r)
@@ -425,7 +437,7 @@ func (s *Server) handleReauth(w http.ResponseWriter, r *http.Request) {
 		writeCodedErr(w, http.StatusUnauthorized, "incorrect_password", "password is incorrect")
 		return
 	}
-	until, live := s.sessions.succeedCredentialAttempt(sess, now, true)
+	until, live := s.sessions.succeedCredentialAttempt(sess, now, true, admin.PassHash)
 	if !live {
 		s.clearSessionCookies(w, r)
 		writeCodedErr(w, http.StatusUnauthorized, "not_signed_in", "session expired")

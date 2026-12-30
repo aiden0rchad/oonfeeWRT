@@ -1,136 +1,351 @@
-.topology-layout-tools {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px 18px;
-  padding: 14px 0;
-  border-top: 1px solid var(--border);
-}
+/* Topology (design direction 4.6): a 40 px toolbar over a canvas that fills
+   the rest of the page, 16 px under the top bar. */
 
-.topology-layout-intro {
-  display: grid;
-  gap: 5px;
-  flex: 1 1 320px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-}
+.app-main:has(> .topology-screen) { display: flex; flex-direction: column; padding-top: var(--space-5); }
 
-.topology-map-kicker {
-  color: var(--text-primary);
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: .07em;
-  text-transform: uppercase;
-}
+.topology-screen { display: flex; flex: 1 0 auto; flex-direction: column; gap: var(--space-3); min-width: 0; min-height: 0; }
+.topology-screen[data-layout='map'] { flex-basis: 0; }
 
-.topology-layout-actions,
-.topology-direction-buttons {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
+/* ---- toolbar ---- */
 
-.topology-layout-note {
-  flex-basis: 100%;
-  font-size: 11px;
-  color: var(--text-muted);
+/* Never shrinks: the canvas below is the part that gives way. With the default flex-shrink, a zoomed-in drawing
+ * (whose height is the canvas's flex basis) squeezed the wrapped toolbar to its 40 px minimum on a phone, and the
+ * canvas covered its second and third rows. */
+.topology-toolbar {
+  display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
+  min-height: 40px; min-width: 0; font-size: var(--text-xs);
 }
+.topology-toolbar-end { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-left: auto; }
 
-.topology-position-controls {
-  display: flex;
-  flex: 1 1 100%;
-  align-items: end;
-  flex-wrap: wrap;
-  gap: 10px 16px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 12px;
-  background: var(--surface-2);
-  font-size: 11px;
-  color: var(--text-secondary);
+.topology-segment { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-2); overflow: hidden; }
+.topology-segment button {
+  min-height: 30px; padding: 0 var(--space-3); border: 0; background: transparent; color: var(--text-secondary);
+  font: inherit; font-weight: var(--weight-medium); cursor: pointer;
 }
+.topology-segment button + button { border-left: 1px solid var(--border-strong); }
+.topology-segment button[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent-text); }
 
-.topology-position-controls label {
-  display: grid;
-  gap: 5px;
-  max-width: 100%;
+.topology-tool, .topology-select, .topology-coverage {
+  min-height: 32px; padding: 0 var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-2);
+  background: var(--surface-2); color: var(--text-primary); font: inherit; font-weight: var(--weight-medium); cursor: pointer;
 }
+.topology-tool[aria-pressed='true'] { border-color: var(--control-accent); background: var(--control-accent); color: #fff; }
+.topology-tool:disabled { cursor: default; opacity: 0.55; }
+.topology-select { padding-right: var(--space-2); }
+.topology-coverage { display: inline-flex; align-items: center; gap: var(--space-2); background: transparent; color: var(--text-secondary); }
 
-.topology-position-controls select {
-  max-width: 100%;
-  width: 290px;
+.topology-check { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 32px; color: var(--text-primary); cursor: pointer; }
+.topology-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--control-accent); }
+
+.topology-freshness { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+
+.topology-coverage-body { display: grid; gap: var(--space-2); padding: var(--space-3); font-size: var(--text-xs); line-height: var(--leading-xs); color: var(--text-primary); overflow-wrap: anywhere; }
+.topology-coverage-body p { margin: 0; }
+.topology-coverage-body ul { margin: 0; padding-left: var(--space-5); color: var(--text-secondary); }
+
+.topology-text-button {
+  display: inline-flex; align-items: center; gap: var(--space-2); min-height: 24px; max-width: 100%; padding: 0;
+  border: 0; background: none; color: var(--accent-text); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere;
 }
+.topology-text-button:hover { text-decoration: underline; }
 
-.topology-position-controls > span {
-  align-self: center;
-  color: var(--text-muted);
+.topology-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+.topology-dot[data-tone='critical'] { background: var(--critical); }
+.topology-dot[data-tone='warning'] { background: var(--warning); }
+/* Paused: two bars, the shape `Status` uses, never a dot of any colour. */
+.topology-dot[data-tone='paused'] { box-sizing: border-box; border-radius: 0; border: 0 solid var(--text-secondary); border-width: 0 3px; background: transparent; }
+
+/* ---- history and caveats ---- */
+
+.topology-custom-range { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); margin: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-2); }
+.topology-custom-range legend, .topology-custom-range label { color: var(--text-secondary); font-size: var(--text-xs); }
+.topology-custom-range input { display: block; }
+.topology-error { color: var(--critical); font-size: var(--text-xs); }
+.topology-time { display: grid; gap: var(--space-1); color: var(--text-secondary); font-size: var(--text-xs); }
+.topology-time strong { color: var(--text-primary); font-weight: var(--weight-medium); }
+.topology-note { color: var(--text-secondary); font-size: var(--text-xs); overflow-wrap: anywhere; }
+
+/* ---- canvas ---- */
+
+.topology-stage {
+  position: relative; display: flex; flex: 1 1 auto; min-height: 320px; min-width: 0;
+  border: 1px solid var(--border); border-radius: var(--radius-2); background: var(--surface-0); overflow: hidden;
 }
+.topology-viewport { position: relative; flex: 1; min-width: 0; overflow: auto; cursor: grab; scrollbar-color: var(--border-strong) transparent; touch-action: none; }
+.topology-viewport[data-panning='true'] { cursor: grabbing; }
+/* A drawing smaller than the canvas sits in its middle; a larger one scrolls. The room at the bottom lets the last
+ * row of nodes scroll clear of the legend and zoom controls drawn over the canvas's foot. */
+.topology-world { display: flex; justify-content: center; box-sizing: border-box; min-width: 100%; width: max-content; padding-bottom: 48px; }
+/* Room under the closed "Not currently placed" handle, so it never covers the top of the drawing. */
+.topology-stage[data-unplaced='closed'] .topology-world { padding-top: 40px; }
+.topology-sizer { position: relative; flex: none; }
+.topology-plane { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.topology-links { position: absolute; inset: 0; overflow: visible; }
 
-.topology-canvas {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  background-color: var(--surface-0);
-  background-image: radial-gradient(var(--border) .6px, transparent .6px);
-  background-size: 20px 20px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+.topology-link-line { fill: none; stroke: var(--text-muted); stroke-width: 1.5; }
+.topology-link-hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; pointer-events: stroke; }
+.topology-link[data-confidence='inferred'] .topology-link-line { stroke-dasharray: 4 4; }
+.topology-link[data-confidence='ambiguous'] .topology-link-line { stroke-dasharray: 1 4; stroke-linecap: round; }
+/* A pin is a statement, not evidence: a dash-dot line no observation uses, amber when the routers disagree. */
+.topology-link[data-confidence='pinned'] .topology-link-line { stroke-dasharray: 10 3 2 3; }
+.topology-link[data-disputed='true'] .topology-link-line { stroke: var(--warning); }
+.topology-link[data-highlighted='true'] .topology-link-line, .topology-link:hover .topology-link-line { stroke: var(--accent); }
+/* A dispute stays amber when the link is selected or hovered: the selection shows on the node and the label. */
+.topology-link[data-disputed='true'][data-highlighted='true'] .topology-link-line,
+.topology-link[data-disputed='true']:hover .topology-link-line { stroke: var(--warning); stroke-width: 2.5; }
+
+.topology-labels { position: absolute; inset: 0; pointer-events: none; }
+.topology-link-label {
+  position: absolute; display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-1);
+  transform: translate(-50%, -50%); background: var(--surface-0); color: var(--text-secondary);
+  font-size: var(--text-xs); line-height: 16px; white-space: nowrap; pointer-events: auto; cursor: pointer;
 }
+.topology-link-label[data-highlighted='true'] { color: var(--accent-text); }
+.topology-label-inferred { color: var(--text-muted); }
+.topology-label-ambiguous { color: var(--warning); font-weight: var(--weight-semibold); }
+.topology-label-pinned { color: var(--text-secondary); font-style: italic; }
+.topology-label-pinned[data-disputed='true'] { color: var(--warning); font-weight: var(--weight-semibold); }
+.topology-label-signal { font-variant-numeric: tabular-nums; }
+/* The parent port's speed, printed in the label's own ink: colour stays for what is not fine. */
+.topology-label-speed { font-variant-numeric: tabular-nums; }
 
-.topology-canvas[data-arranging="true"] {
-  border-color: var(--accent);
-}
-
+/* The device face (4.5): no fill of its own, a hairline outline, 4 px radius. */
+.topology-tree { position: absolute; inset: 0; pointer-events: none; }
 .topology-node {
-  outline: none;
-  color: var(--accent);
+  position: absolute; display: flex; align-items: center; gap: var(--space-3); box-sizing: border-box;
+  width: 184px; height: 44px; padding: 0 var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-2);
+  background: var(--surface-0); color: var(--text-primary); cursor: pointer; pointer-events: auto; outline: none;
+  transition: border-color var(--motion-fast) var(--ease);
+}
+.topology-node:hover { border-color: var(--text-secondary); }
+.topology-node:focus-visible, .topology-tree[data-keyboard='true'] .topology-node:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.topology-node[data-selected='true'] { border-color: var(--accent); box-shadow: inset 0 0 0 0.5px var(--accent); }
+.topology-node[data-on-path='true'] { border-color: var(--accent); }
+.topology-node[data-arranging='true'] { border-style: dashed; border-color: var(--accent); }
+.topology-viewport[data-arranging='true'] .topology-node { cursor: move; }
+.topology-node[data-kind='clients'] { border-style: dashed; }
+
+.topology-node-glyph { display: inline-flex; flex: none; color: var(--text-secondary); }
+.topology-node-text { display: grid; flex: 1; min-width: 0; }
+.topology-node-name, .topology-node-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topology-node-name { font-size: var(--text-sm); line-height: 18px; font-weight: var(--weight-medium); }
+.topology-node-line { color: var(--text-secondary); font-size: var(--text-xs); line-height: 16px; }
+.topology-node-chevron { flex: none; color: var(--text-secondary); transition: transform var(--motion-fast) var(--ease); }
+.topology-node-chevron[data-open='true'] { transform: rotate(90deg); }
+
+/* ---- not currently placed: docked at the canvas's left edge ---- */
+
+.topology-unplaced {
+  position: absolute; top: var(--space-3); left: var(--space-3); z-index: 2; display: flex; flex-direction: column;
+  width: 240px; max-height: calc(100% - 2 * var(--space-3) - 44px);
+  border: 1px solid var(--border); border-radius: var(--radius-2); background: var(--surface-1);
+}
+/* Open, the list is docked: it takes a 240 px column and the canvas narrows beside it. */
+.topology-unplaced[data-open='true'] { position: relative; top: auto; left: auto; flex: none; align-self: flex-start; margin: var(--space-3) 0 var(--space-3) var(--space-3); }
+.topology-unplaced-handle {
+  display: flex; align-items: center; gap: var(--space-2); min-height: 36px; padding: 0 var(--space-3);
+  border: 0; background: none; color: var(--text-primary); font: inherit; font-size: var(--text-xs); font-weight: var(--weight-medium); text-align: left; cursor: pointer;
+}
+.topology-unplaced-handle > span:first-child { flex: 1; }
+.topology-count { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.topology-unplaced-list { margin: 0; padding: 0 0 var(--space-2); overflow: auto; list-style: none; border-top: 1px solid var(--border); }
+.topology-unplaced-item {
+  display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: 44px; padding: var(--space-1) var(--space-3);
+  border: 0; background: none; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer;
+}
+.topology-unplaced-item:hover { background: var(--surface-2); }
+/* An unplaced item's facts are read, not scanned: its state is a word, and its last link wraps rather than losing
+ * its age. */
+.topology-unplaced-item .topology-node-line { white-space: normal; overflow-wrap: anywhere; }
+.topology-unplaced-item .topology-table-state { justify-self: start; }
+.topology-unplaced-row { display: flex; align-items: center; gap: var(--space-2); padding-right: var(--space-3); }
+.topology-unplaced-row .topology-unplaced-item { flex: 1; min-width: 0; }
+.topology-unplaced-pin { flex: none; min-height: 44px; }
+
+/* ---- the controls on the canvas ---- */
+
+/* The legend and the zoom controls sit over the canvas's foot; below 720 px the foot stands under it. */
+.topology-foot { display: contents; }
+.topology-legend {
+  position: absolute; bottom: var(--space-3); left: var(--space-3); z-index: 1; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4);
+  max-width: calc(100% - 140px); padding: var(--space-1) var(--space-2); border-radius: var(--radius-2); background: var(--surface-0);
+  color: var(--text-secondary); font-size: var(--text-xs);
+}
+.topology-evidence { display: inline-flex; align-items: center; gap: var(--space-2); white-space: nowrap; }
+.topology-line-sample { flex: none; }
+.topology-line-sample line { stroke: var(--text-muted); stroke-width: 1.5; }
+.topology-line-sample[data-confidence='inferred'] line { stroke-dasharray: 4 4; }
+.topology-line-sample[data-confidence='ambiguous'] line { stroke-dasharray: 1 4; stroke-linecap: round; }
+.topology-line-sample[data-confidence='pinned'] line { stroke-dasharray: 10 3 2 3; }
+/* A WireGuard tunnel (Phase 34) is neither a cable nor a placement: long dashes and rounded corners, in the tree's
+ * neutral grey (no state colour: a peer is configuration, not health). An unresolved peer is dotted: there is no
+ * far end to draw to, only a leaf. */
+.topology-tunnel-sample { flex: none; }
+.topology-tunnel-sample line { stroke: var(--text-secondary); stroke-width: 1.5; stroke-dasharray: 7 3; }
+.topology-tunnel-sample[data-resolved='false'] line { stroke-dasharray: 1 3; stroke-linecap: round; }
+.topology-tunnel-line { fill: none; stroke: var(--text-secondary); stroke-width: 1.5; stroke-dasharray: 7 3; stroke-linejoin: round; }
+.topology-tunnel[data-resolved='false'] .topology-tunnel-line { stroke-dasharray: 1 3; stroke-linecap: round; }
+.topology-tunnel[data-highlighted='true'] .topology-tunnel-line, .topology-tunnel:hover .topology-tunnel-line { stroke: var(--text-primary); stroke-width: 2.5; }
+/* Placed by its left edge, on the route. */
+.topology-tunnel-label { transform: translate(0, -50%); }
+.topology-tunnel-label[data-align='end'] { transform: translate(-100%, -50%); }
+.topology-tunnel-label[data-resolved='false'] { border: 1px dashed var(--border-strong); border-radius: var(--radius-1); }
+.topology-tunnel-label[data-highlighted='true'] { font-weight: var(--weight-semibold); color: var(--text-primary); }
+/* On a touch screen a tunnel's hit stroke is 44 px on screen at any zoom (--zoom is set on the drawing). */
+@media (pointer: coarse) {
+  .topology-tunnel .topology-link-hit { stroke-width: calc(44px / var(--zoom, 1)); }
+}
+.topology-tunnel-verdict { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
+
+.topology-tunnels {
+  flex: none; display: grid; gap: var(--space-2); max-height: 40vh; overflow: auto; padding: var(--space-3);
+  border: 1px solid var(--border); border-radius: var(--radius-2); background: var(--surface-0);
+}
+.topology-tunnels-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); }
+.topology-tunnels-head h2 { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.topology-tunnel-routers, .topology-tunnel-rows { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.topology-tunnel-routers > li { display: grid; grid-template-columns: minmax(96px, 160px) minmax(0, 1fr); gap: var(--space-1) var(--space-3); align-items: start; }
+.topology-tunnel-router { padding: 4px 0; font-size: var(--text-xs); font-weight: var(--weight-medium); overflow-wrap: anywhere; }
+.topology-tunnel-row {
+  display: grid; grid-template-columns: auto 24px minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); width: 100%;
+  min-height: 28px; padding: 2px var(--space-2); border: 1px solid transparent; border-radius: var(--radius-1);
+  background: none; color: var(--text-primary); font: inherit; font-size: var(--text-xs); text-align: left; cursor: pointer;
+}
+.topology-tunnel-row:hover { border-color: var(--border-strong); }
+.topology-tunnel-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.topology-tunnel-row[data-selected='true'] { border-color: var(--accent); }
+.topology-tunnel-port { color: var(--text-secondary); font-family: var(--font-mono); }
+.topology-tunnel-end { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* An unresolved far end is a leaf in a dashed box: there is nothing behind it on the map. */
+.topology-tunnel-end[data-resolved='false'] {
+  justify-self: start; padding: 0 var(--space-1); border: 1px dashed var(--border-strong); border-radius: var(--radius-1);
+  color: var(--text-secondary);
+}
+.topology-tunnel-meta { color: var(--text-muted); font-family: var(--font-mono); white-space: nowrap; }
+.topology-tunnel-blocked { margin: 0; padding: 4px 0; color: var(--text-secondary); font-size: var(--text-xs); }
+.topology-tunnel-blocked strong { color: var(--text-primary); font-weight: var(--weight-medium); }
+.topology-tunnel-gaps { display: grid; min-width: 0; }
+.topology-tunnel-reason { margin: var(--space-2) 0 0; padding-left: var(--space-2); border-left: 3px solid var(--border-strong); font-size: var(--text-xs); }
+@media (max-width: 719.98px) {
+  .topology-tunnel-routers > li { grid-template-columns: minmax(0, 1fr); }
+  .topology-tunnels { max-height: none; }
+  /* The peer key goes under the far end rather than into it. */
+  .topology-tunnel-row { grid-template-columns: auto 24px minmax(0, 1fr); }
+  .topology-tunnel-meta { grid-column: 3; }
 }
 
-.topology-node-card {
-  transition: stroke .15s ease;
+.topology-zoom { position: absolute; right: var(--space-3); bottom: var(--space-3); z-index: 1; display: flex; gap: var(--space-1); }
+.topology-icon-button {
+  display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-2); background: var(--surface-1); color: var(--text-primary); cursor: pointer;
+}
+.topology-icon-button:disabled { cursor: default; opacity: 0.55; }
+
+.topology-arrange {
+  position: absolute; top: var(--space-3); right: var(--space-3); z-index: 2; display: grid; gap: var(--space-2);
+  width: 260px; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-2); background: var(--surface-1);
+  color: var(--text-secondary); font-size: var(--text-xs);
+}
+.topology-arrange label { display: grid; gap: var(--space-1); }
+.topology-arrange-buttons { display: flex; gap: var(--space-1); }
+
+/* ---- states ---- */
+
+.topology-state { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-5); color: var(--text-secondary); font-size: var(--text-sm); }
+.topology-skeleton { position: relative; flex: 1; min-height: 320px; border: 1px solid var(--border); border-radius: var(--radius-2); }
+.topology-skeleton-tree { display: grid; grid-template-columns: repeat(2, 184px); justify-content: center; gap: 64px 24px; padding-top: 32px; }
+.topology-skeleton-tree span { display: block; width: 184px; height: 44px; border-radius: var(--radius-2); background: var(--surface-2); }
+.topology-skeleton-tree span:first-child { grid-column: 1 / -1; justify-self: center; }
+.topology-skeleton { animation: topology-show 0s 150ms both; }
+.topology-still-loading { position: absolute; left: var(--space-5); bottom: var(--space-5); color: var(--text-secondary); font-size: var(--text-xs); animation: topology-show 0s 10s both; }
+@keyframes topology-show { from { visibility: hidden; } to { visibility: visible; } }
+
+/* ---- table and panel ---- */
+
+.topology-table { display: flex; flex-direction: column; min-width: 0; }
+.topology-table-child { display: inline-flex; align-items: center; gap: var(--space-2); box-sizing: border-box; min-width: 0; max-width: 100%; vertical-align: middle; color: var(--text-primary); }
+.topology-table-child > svg, .topology-table-child > .topology-dot { flex: none; color: var(--text-secondary); }
+.topology-table-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The state beside the name, as on a Devices face: the mark alone is never the only signal. */
+.topology-table-state { flex: none; font-size: var(--text-xs); }
+.topology-inline { display: inline-flex; align-items: center; gap: var(--space-2); }
+.topology-mono { font-family: var(--font-mono); }
+
+.topology-panel-list, .topology-evidence-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; font-size: var(--text-xs); }
+.topology-evidence-list li { display: grid; gap: 2px; padding-bottom: var(--space-2); border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.topology-evidence-list li:last-child { border-bottom: 0; }
+.topology-evidence-kind { color: var(--text-primary); font-weight: var(--weight-medium); }
+.topology-evidence-source, .topology-evidence-detail { color: var(--text-secondary); }
+.topology-evidence-detail { font-family: var(--font-mono); }
+.topology-panel-note { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); }
+.topology-panel-actions { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
+.topology-pin-conflict { margin: var(--space-2) 0; padding-left: var(--space-2); border-left: 3px solid var(--warning); font-size: var(--text-xs); }
+.topology-pin-conflict ul, .topology-pin-list { margin: var(--space-1) 0; padding-left: var(--space-4); }
+.topology-pin-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); margin-top: var(--space-2); font-size: var(--text-xs); }
+.topology-pin-form select, .topology-pin-form input { min-width: 0; max-width: 100%; box-sizing: border-box; }
+/* "Pinned by operator" and "disputed" are read together: the cell wraps rather than cutting either. */
+.topology-table-evidence { flex-wrap: wrap; row-gap: 2px; white-space: normal; }
+/* Rows grow with their text (rowsWrap): at 200 % text a name, a port or a pinned link's "disputed" wraps inside its
+ * cell rather than being cut or overlapping the next row. */
+.topology-table .dg[data-mode='table'] td { line-height: calc(20 / 13); white-space: normal; }
+.topology-table .dg[data-mode='table'] td > .dg-cell { height: auto; white-space: normal; text-overflow: clip; overflow-wrap: anywhere; }
+/* Words wrap at spaces first: "Pinned by operator" breaks between its words, and only a single word wider than its
+ * column (a medium at 200 % text) breaks inside itself. */
+.topology-table .dg[data-mode='table'] .topology-inline { flex-wrap: wrap; min-width: 0; }
+.topology-table .topology-table-name { white-space: normal; overflow-wrap: anywhere; }
+.topology-table .topology-evidence { min-width: 0; white-space: normal; }
+/* Phone rows: the name (with its state) on line one, the evidence on line two, where it is connected on line three,
+ * each a whole line, so neither the name nor "Pinned by operator disputed" is ever cut. */
+.topology-table .dg[data-mode='list'] .dg-table tr[data-row] { height: auto; min-height: 56px; grid-template-rows: auto auto auto; }
+.topology-table .dg[data-mode='list'] td > .dg-cell { height: auto; white-space: normal; line-height: calc(20 / 13); overflow-wrap: anywhere; }
+.topology-table .dg[data-mode='list'] td[data-slot='face'] { grid-area: 1 / 1 / 2 / -1; }
+.topology-table .dg[data-mode='list'] td[data-slot='state'] { grid-area: 2 / 1 / 3 / -1; justify-self: start; }
+.topology-table .dg[data-mode='list'] td[data-slot='fact'] { grid-area: 3 / 1 / 4 / -1; max-width: none; }
+.topology-table .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { line-height: calc(16 / 12); }
+.topology-pin-port { min-height: 32px; padding: 0 var(--space-2); border: 1px solid var(--border); border-radius: 4px; background: var(--surface-1); color: var(--text-primary); font-family: var(--font-mono); }
+
+@media (pointer: coarse) {
+  .topology-icon-button { width: 44px; height: 44px; }
+  .topology-tool, .topology-select, .topology-coverage, .topology-check, .topology-segment button, .topology-unplaced-handle { min-height: 44px; }
+  .topology-pin-list .topology-text-button, .topology-panel-list .topology-text-button, .topology-pin-port, .topology-tunnel-row,
+  .topology-tunnel-end-button { min-height: 44px; }
+  .topology-tunnel-end-button { min-inline-size: 44px; }
 }
 
-.topology-node:hover .topology-node-card,
-.topology-node:focus-visible .topology-node-card,
-.topology-node[data-selected="true"] .topology-node-card {
-  stroke: var(--accent);
-  stroke-width: 2;
-}
-
-.topology-node:focus-visible .topology-node-card {
-  stroke-width: 3;
-}
-
-.topology-node[data-unplaced="true"] .topology-node-card {
-  filter: none;
-}
-
-.topology-zoom-controls {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  position: sticky;
-  left: 10px;
-  bottom: 10px;
-  width: max-content;
-  max-width: calc(100% - 20px);
-  margin: 10px;
-  padding: 5px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--surface-1);
-  box-shadow: none;
-}
-
-.topology-zoom-controls > span { padding: 0 5px; }
-
-@media (max-width: 640px) {
-  .topology-layout-intro { flex-basis: 100%; }
-  .topology-layout-actions { width: 100%; }
-  .topology-zoom-controls > span { display: none; }
+@media (max-width: 719.98px) {
+  /* Here the legend wraps to as many as four lines, so the foot stands below the canvas instead of over it and never
+   * covers a node: the zoom controls on their own row, the legend below them on its own. The foot takes its own
+   * height, so the drawing keeps at least 320 px above it. */
+  .topology-stage { flex-direction: column; flex: none; }
+  .topology-viewport { flex: 1 0 320px; }
+  .topology-foot { order: 2; flex: none; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); }
+  .topology-foot .topology-legend { position: static; order: 2; min-width: 0; max-width: none; padding: 0; }
+  .topology-foot .topology-zoom { position: static; align-self: flex-end; }
+  .topology-world { padding-bottom: var(--space-3); }
+  .topology-skeleton-tree { grid-template-columns: 184px; }
+  /* Too narrow for a column: closed, the handle floats over the canvas's top; open, the list stands above the canvas,
+   * which gives up the height, so nothing of the drawing is under it. */
+  .topology-unplaced { position: absolute; top: var(--space-3); left: var(--space-3); margin: 0; width: min(240px, calc(100% - 2 * var(--space-3))); }
+  .topology-stage[data-unplaced='open'] { flex-direction: column; }
+  .topology-unplaced[data-open='true'] { position: relative; top: auto; left: auto; align-self: stretch; width: auto; max-height: 45%; margin: var(--space-3) var(--space-3) 0; }
+  .topology-arrange { left: var(--space-3); width: auto; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .topology-node-card { transition: none; }
+  .topology-node, .topology-node-chevron { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .topology-link-line, .topology-line-sample line, .topology-tunnel-line, .topology-tunnel-sample line { stroke: CanvasText; }
+  .topology-tunnel[data-highlighted='true'] .topology-tunnel-line { stroke: Highlight; }
+  .topology-link[data-highlighted='true'] .topology-link-line { stroke: Highlight; }
+  .topology-node { border-color: CanvasText; }
+  .topology-node[data-selected='true'] { border-color: Highlight; }
+  .topology-dot { forced-color-adjust: none; }
+}
+
+/* In the table view the list is a section under the table, not a panel on a canvas. */
+.topology-screen[data-layout='table'] .topology-unplaced,
+.topology-screen[data-layout='table'] .topology-unplaced[data-open='true'] {
+  position: static; width: auto; max-height: none; margin: var(--space-4) 0 0; align-self: stretch;
 }

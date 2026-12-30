@@ -1,21 +1,85 @@
-.reports-page { display: grid; gap: 22px; max-width: 1600px; margin: 0 auto; }
-.reports-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; color: var(--text-muted); font-size: 12px; }
-.reports-range { display: flex; gap: 5px; padding: 5px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-1); }
-.reports-intro { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 28px; border: 1px solid var(--border); border-radius: 16px; background: linear-gradient(115deg, var(--surface-1), var(--surface-2)); }
-.reports-eyebrow { color: var(--accent-text); font-size: 10px; font-weight: 700; letter-spacing: .14em; }
-.reports-intro h2 { margin: 8px 0; font-size: 25px; letter-spacing: -.04em; }
-.reports-intro p { color: var(--text-secondary); margin: 0; }
-.reports-intro-note { color: var(--text-muted); line-height: 1.8; text-align: right; }
-.reports-intro-note strong { color: var(--text-secondary); font-weight: 500; }
-.reports-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
-.report-metric { border: 1px solid var(--border); border-radius: 14px; background: var(--surface-1); padding: 21px; min-width: 0; }
-.report-metric h3 { color: var(--text-secondary); font-size: 12px; margin: 0 0 14px; font-weight: 550; }
-.report-value { font-size: clamp(24px, 2.5vw, 32px); font-weight: 650; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
-.report-comparison { min-height: 34px; color: var(--text-secondary); font-size: 11px; }
-.report-coverage-track { height: 4px; margin-top: 20px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
-.report-coverage-track span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
-.report-coverage, .report-prior-coverage { font-size: 11px; color: var(--text-muted); margin: 7px 0 0; }
-.report-explanations { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; padding: 6px; }
-.report-explanations h3 { font-size: 13px; margin: 0 0 8px; }
-.report-explanations p { color: var(--text-secondary); line-height: 1.7; font-size: 12px; margin: 0; }
-@media (max-width: 800px) { .report-explanations { grid-template-columns: 1fr; gap: 20px; } .reports-intro { align-items: flex-start; flex-direction: column; padding: 20px; } .reports-intro-note { text-align: left; } }
+/* Reports (design direction section 2): no hero and no cards. The period and
+   its caveats in two lines, then the five metrics on the shared table. */
+.reports-context { display: grid; gap: var(--space-1); min-width: 0; margin-top: calc(var(--space-3) * -1); }
+/* Font-relative leading (20 px at 13 px), so enlarged text keeps its line spacing instead of overlapping. */
+.reports-period { min-width: 0; margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-medium); line-height: calc(20 / 13); overflow-wrap: anywhere; }
+/* Two separate caveats: a wider gap rather than a separator that could end a line on its own. */
+.reports-page .reports-context .insights-caveat { margin-top: 0; column-gap: var(--space-4); line-height: calc(20 / 13); }
+/* Each caveat phrase moves whole to the next line, and wraps inside itself only when it is wider than a line
+ * (320 px at 200 % text). */
+.reports-page .reports-context .insights-caveat > .reports-nowrap { white-space: normal; }
+/* Phone lists: a peak's number keeps the primary tone, its unit the secondary one, as in the table. */
+.reports-routers .dg[data-mode='list'] td[data-slot='fact'] .quantity-value { color: var(--text-primary); }
+
+.reports-page { max-width: 880px; }
+.reports-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.reports-coverage, .reports-prior-coverage { font-variant-numeric: tabular-nums; }
+.reports-interval { color: var(--text-secondary); }
+.reports-detail { white-space: normal; }
+.reports-muted { color: var(--text-muted); }
+.reports-nowrap { white-space: nowrap; }
+.reports-client-details { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+.reports-client-details dt { color: var(--text-secondary); }
+.reports-client-details dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* Line one may grow too: with enlarged text its lines keep font-relative leading instead of overlapping. */
+.reports-page .dg[data-mode='list'] .dg-table tr[data-row] { height: auto; min-height: 56px; grid-template-rows: auto auto; }
+.reports-page .dg[data-mode='list'] td > .dg-cell { height: auto; line-height: calc(20 / 13); }
+.reports-page .dg[data-mode='list'] td[data-slot='face'] > .dg-cell { white-space: normal; overflow-wrap: anywhere; }
+.reports-page .dg[data-mode='list'] td[data-slot='fact'] { max-width: none; }
+.reports-page .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { height: auto; white-space: normal; line-height: calc(16 / 12); }
+.reports-page .dg[data-mode='list'] td[data-slot='fact']:last-child { grid-column: 2 / 4; }
+.reports-failed { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-secondary); }
+/* A narrow cell beside a long Change label, or a table cell at 200 % text: wrap the coverage words, the count pair
+ * included, rather than clip them. */
+.reports-page .dg td .reports-coverage .reports-nowrap, .reports-page .dg td .reports-prior-coverage .reports-nowrap,
+.reports-page .dg[data-mode='list'] td[data-slot='fact'] .reports-nowrap { white-space: normal; }
+/* A value and its unit stay joined by a no-break space, but in a fixed-width table cell at 200 % text the unit may
+ * drop below the value rather than be clipped. At normal size both fit on one line. */
+.reports-page .dg[data-mode='table'] .reports-value .quantity { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; }
+
+/* Table rows (720 px and wider), for the same reason: cells keep font-relative leading and wrap rather than clip,
+ * so no figure, coverage count or interval length is cut short at 200 % text. Rows wrap to their own heights
+ * (rowsWrap on the router grid). Group headers grow with their text. */
+.reports-page .dg[data-mode='table'] td { line-height: calc(20 / 13); white-space: normal; }
+.reports-page .dg[data-mode='table'] td > .dg-cell { height: auto; white-space: normal; text-overflow: clip; overflow-wrap: anywhere; }
+.reports-page .dg .dg-table tr.dg-group > td { height: auto; }
+.reports-page .dg .dg-table tr.dg-group .dg-cell { height: auto; line-height: calc(16 / 12); white-space: normal; }
+
+/* Router, client and roaming-timeline list rows: each fact takes a whole line of its own, so a long availability
+ * detail never squeezes the coverage into fragments beside it, a client's counts and Details button are never cut
+ * short at 320 px with 200 % text, and a roam's access-point route takes line two whole, its time line three. */
+.reports-routers .dg[data-mode='list'] .dg-table tr[data-row],
+.reports-clients .dg[data-mode='list'] .dg-table tr[data-row],
+.reports-roaming .dg[data-mode='list'] .dg-table tr[data-row] { grid-template-rows: auto auto auto; }
+.reports-routers .dg[data-mode='list'] td[data-slot='fact'],
+.reports-clients .dg[data-mode='list'] td[data-slot='fact'],
+.reports-roaming .dg[data-mode='list'] td[data-slot='fact'] { grid-column: 1 / -1; max-width: none; }
+.reports-routers .dg[data-mode='list'] td[data-slot='fact']:last-child,
+.reports-clients .dg[data-mode='list'] td[data-slot='fact']:last-child,
+.reports-roaming .dg[data-mode='list'] td[data-slot='fact']:last-child { grid-row: 3; grid-column: 1 / -1; }
+
+/* Routers, clients and roaming: the same table under a section heading like the Statistics sections. */
+.reports-routers, .reports-section { display: grid; gap: var(--space-3); min-width: 0; margin-top: var(--space-3); }
+.reports-routers h2, .reports-section h2 { margin: 0; color: var(--text-primary); font-size: var(--text-md); font-weight: var(--weight-semibold); line-height: var(--leading-md); }
+/* The two roaming tables each name what they count, so a phone never shows two bare totals one after the other. */
+.reports-section .reports-subheading { margin: var(--space-2) 0 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-semibold); line-height: var(--leading-sm); }
+.reports-page .reports-routers .insights-caveat, .reports-page .reports-section .insights-caveat { margin-top: 0; line-height: calc(20 / 13); }
+.reports-page .reports-section .insights-state { margin: 0; }
+.reports-router-notes { display: grid; gap: var(--space-1); min-width: 0; }
+.reports-router-notes p { margin: 0; }
+.reports-select-control { display: grid; gap: var(--space-2); justify-self: start; width: min(100%, 280px); min-width: 0; }
+.reports-select-control > span { color: var(--text-secondary); font-size: var(--text-xs); font-weight: var(--weight-medium); }
+.reports-select-control select {
+  width: 100%; min-height: 32px; padding: 0 28px 0 var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-2);
+  background: var(--surface-0); color: var(--text-primary); font: inherit; font-size: var(--text-sm);
+}
+.reports-select-control select:disabled { color: var(--text-muted); }
+@media (pointer: coarse) {
+  .reports-select-control select { min-height: 44px; }
+  /* A real 44 px target: the shared trigger's enlarged hit area would be clipped by the report's cells. */
+  .reports-clients .details-popover-trigger { min-width: 44px; min-height: 44px; }
+}
+/* The WAN table's empty state is one sentence: it does not keep the shared 144 px block and push the router
+ * figures below the first screen. The router grid's own states are untouched. */
+.reports-page > .dg .dg-state { min-height: 0; padding-block: var(--space-3); }

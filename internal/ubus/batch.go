@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 )
 
 // Batch sends several invocations in one HTTP round trip and returns results in
@@ -36,6 +38,30 @@ func (c *Client) Batch(ctx context.Context, calls []Invocation) ([]Result, error
 		start = end
 	}
 	return out, nil
+}
+
+// FitsOneRequest reports whether Batch would send calls as one HTTP request.
+// It encodes them as buildChunk does, with the widest request ID and a
+// session token at least as long as rpcd's 32 hex characters, so a true here
+// holds whatever IDs and session the real send uses.
+func (c *Client) FitsOneRequest(calls []Invocation) bool {
+	c.mu.Lock()
+	session := c.session
+	c.mu.Unlock()
+	if len(session) < 32 {
+		session = strings.Repeat("0", 32)
+	}
+	reqs := make([]rpcRequest, len(calls))
+	for i, call := range calls {
+		args := call.Args
+		if args == nil {
+			args = struct{}{}
+		}
+		reqs[i] = rpcRequest{JSONRPC: "2.0", ID: math.MaxInt, Method: "call",
+			Params: []any{session, call.Object, call.Method, args}}
+	}
+	buf, err := json.Marshal(reqs)
+	return err == nil && len(buf) <= maxBatchBytes
 }
 
 // buildChunk greedily packs invocations until the encoded body would exceed

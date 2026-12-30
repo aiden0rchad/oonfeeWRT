@@ -102,7 +102,7 @@ overwritten.
 1. Install the controller by [binary](../installation/binary.md) or [Docker](../installation/docker.md).
 2. Keep the HTTP listener on loopback. Add [reverse-proxy TLS](../installation/reverse-proxy.md) before remote browser access.
 3. Create the first owner account.
-4. In **Adopt a device**, enter the router address and existing administrator login.
+4. Open **Devices → Adopt a device** and enter the router address and existing administrator login.
 5. Run **Inspect capabilities**. This is a read-only ubus operation.
 6. Optionally download the sanitized compatibility report if you need to share
    bounded hardware-support evidence.
@@ -113,6 +113,21 @@ overwritten.
    `oonfeewrt-monitor` ACL.
 9. Confirm that the device is online and review unavailable capability sources.
 10. Make desired-state changes only when ready. **Preview** first, read every warning, then **Apply**.
+
+::: info Unreleased navigation after v0.1.8
+The eight-destination rail and the account, adoption and Settings locations
+described next are new after v0.1.8.
+:::
+
+The navigation rail has eight destinations: **Dashboard**, **Devices**,
+**Clients**, **Topology**, **Radios**, **Policy**, **Insights**, and **Settings**.
+Insights has **Statistics**, **Reports**, **Alerts**, and **Logs** tabs.
+Open **Devices** and select **Adopt a device** to start adoption in a sheet.
+Use the avatar menu → **My account** for your password and sessions; Owners
+manage other users under **Settings → Accounts**. Settings has separate
+**Site**, **Networks**, **Wireless**, and **Access point groups** sections,
+alongside controller tools. Opening **Settings → Firmware** or
+**Settings → Integrations** loads stored state without running a check.
 
 ## What the interface covers
 
@@ -126,16 +141,16 @@ overwritten.
   incidents, and optional explicitly enabled HTTPS webhook delivery.
 - **Topology:** current and historical links with source and confidence information. v0.1.4 uses fresh multi-hop FDB/LLDP evidence to avoid presenting one managed device as directly attached to several upstream devices; raw intervals remain available in history.
 - **Radios:** radio inventory, channel plans, utilization evidence, and explicit RF scans.
-- **Devices:** management mode, health, capabilities, collection overhead, polling, ACL refresh, mode-appropriate optional actions, and un-adoption. Older adoptions need a separately reviewed ACL refresh only if you want router-clock status; ordinary management continues without re-adoption.
-- **Client Devices:** client inventory, filters, and a time-aligned observability workspace.
-- **Policy Engine:** objects, named exact-MAC policy sets, firewall/NAT/route records, whole-zone forwarding, concrete set resolution, and inspectable desired state.
+- **Devices:** management mode, health, capabilities, collection overhead, polling, ACL refresh, mode-appropriate optional actions, and un-adoption. Older adoptions need an acknowledged ACL refresh for newly added WireGuard and thermal reads; usteer has a separate managed-access-point refresh grant.
+- **Clients:** client inventory, filters, and a time-aligned observability workspace.
+- **Policy:** objects, named exact-MAC policy sets, firewall/NAT/route records, whole-zone forwarding, concrete set resolution, and inspectable desired state.
 - **Firmware:** stored identity and manual official same-branch catalogue checks;
   no download, staging, flashing, or automatic helper installation.
 - **Integrations:** explicitly requested AdGuard Home aggregate checks and
-  optional-helper WireGuard peer/counter reads, without service configuration.
-- **Accounts:** your password and sessions; Owners can also administer accounts.
+  automatic five-minute WireGuard peer collection and a separate optional-helper check, without service configuration.
+- **avatar menu → My account:** your password and sessions; Owners administer accounts under **Settings → Accounts**.
 - **Settings:** networks, DHCP, WLANs, AP groups, roaming, mesh backhauls, wireless uplinks, diagnostics, and backup/restore.
-- **Logs:** General and Audit events with provenance and coverage information, an active IPv6 no-default-route condition, and fresh router-clock skew warnings.
+- **Insights → Logs:** General and Audit events with provenance and coverage information, an active IPv6 no-default-route condition, and fresh router-clock skew warnings.
 
 Unavailable features are capability-gated. For example, a legacy `swconfig` device may provide port observations without supporting managed per-port VLAN changes.
 

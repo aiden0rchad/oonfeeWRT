@@ -70,6 +70,23 @@ type LLDPConfigState struct {
 // no third option — a device reached for the first time has no prior key to
 // check against, and refusing to adopt anything until an operator has manually
 // collected fingerprints is a worse answer than recording what we saw.
+//
+// # A pin names one key, and a device can hold several
+//
+// The pin is the fingerprint of whichever key the first handshake negotiated,
+// and SSH shows a client exactly one host key per connection: the type the two
+// sides agree on. A firmware upgrade that keeps settings can ADD a key type —
+// measured (#45): an owut upgrade gave dropbear an ECDSA key beside the pinned
+// RSA one — and the client's preference then selects the new key. Comparing
+// that against the pin reported "host key changed" for a key that had not, on
+// the recovery path that upgrade made necessary.
+//
+// So a pinned dial that is shown a different key asks again, each time without
+// the key types already seen, until the device presents the pinned key or has
+// no other type to offer. Only an exact fingerprint match is ever accepted, so
+// this widens nothing: a device that cannot prove possession of the pinned key
+// is refused exactly as before, and every refused attempt ends inside the key
+// exchange, before any credential is sent.
 func DialSSH(ctx context.Context, opt SSHOptions) (*SSHBootstrap, error) {
 	if opt.Timeout <= 0 {
 		opt.Timeout = 20 * time.Second
@@ -79,16 +96,76 @@ func DialSSH(ctx context.Context, opt SSHOptions) (*SSHBootstrap, error) {
 		host = net.JoinHostPort(host, "22")
 	}
 
+	var (
+		algos    []string // nil: the library's own preference
+		seen     = map[string]bool{}
+		mismatch error
+	)
+	for {
+		b, wrongType, err := dialSSHOnce(ctx, opt, host, algos)
+		if wrongType == "" {
+			if err != nil && mismatch != nil {
+				// The device ran out of key types without presenting the
+				// pinned one. The first refusal is what happened; "no common
+				// algorithm" is only how the search ended.
+				return nil, mismatch
+			}
+			return b, err
+		}
+		if mismatch == nil {
+			mismatch = err
+		}
+		seen[wrongType] = true
+		if algos = hostKeyAlgosExcept(seen); len(algos) == 0 {
+			return nil, mismatch
+		}
+	}
+}
+
+// hostKeyAlgosExcept lists the host key algorithms the client normally offers,
+// minus those that would present a key of an already-seen type.
+func hostKeyAlgosExcept(seen map[string]bool) []string {
+	var out []string
+	for _, algo := range append(ssh.SupportedAlgorithms().HostKeys,
+		ssh.InsecureAlgorithms().HostKeys...) {
+		if !seen[hostKeyTypeOf(algo)] {
+			out = append(out, algo)
+		}
+	}
+	return out
+}
+
+// hostKeyTypeOf maps a negotiated algorithm to the ssh.PublicKey.Type() of the
+// key it presents. Only RSA has signature algorithms named differently from
+// the key.
+func hostKeyTypeOf(algo string) string {
+	switch algo {
+	case ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512:
+		return ssh.KeyAlgoRSA
+	case ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSASHA512v01:
+		return ssh.CertAlgoRSAv01
+	}
+	return algo
+}
+
+// dialSSHOnce makes one connection attempt. wrongType is the type of the key
+// the device presented when that key is not the pinned one, and "" otherwise —
+// including for every failure that is not a pin mismatch.
+func dialSSHOnce(ctx context.Context, opt SSHOptions, host string,
+	algos []string) (b *SSHBootstrap, wrongType string, err error) {
+
 	var seen string
 	cfg := &ssh.ClientConfig{
-		User:    opt.Username,
-		Timeout: opt.Timeout,
+		User:              opt.Username,
+		Timeout:           opt.Timeout,
+		HostKeyAlgorithms: algos,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			seen = fingerprint(key)
 			if opt.HostKeyFP == "" {
 				return nil // first use
 			}
 			if seen != opt.HostKeyFP {
+				wrongType = key.Type()
 				return fmt.Errorf("the device's SSH host key changed: expected %s, "+
 					"got %s. Either it was reflashed, or something is impersonating "+
 					"it — this is not something to click through", opt.HostKeyFP, seen)
@@ -99,7 +176,7 @@ func DialSSH(ctx context.Context, opt SSHOptions) (*SSHBootstrap, error) {
 	if len(opt.PrivateKey) > 0 {
 		signer, err := ssh.ParsePrivateKey(opt.PrivateKey)
 		if err != nil {
-			return nil, fmt.Errorf("adoption: unusable private key: %w", err)
+			return nil, "", fmt.Errorf("adoption: unusable private key: %w", err)
 		}
 		cfg.Auth = append(cfg.Auth, ssh.PublicKeys(signer))
 	}
@@ -123,7 +200,7 @@ func DialSSH(ctx context.Context, opt SSHOptions) (*SSHBootstrap, error) {
 	d := net.Dialer{Timeout: opt.Timeout}
 	conn, err := d.DialContext(ctx, "tcp", host)
 	if err != nil {
-		return nil, fmt.Errorf("adoption: cannot reach %s over SSH: %w", host, err)
+		return nil, "", fmt.Errorf("adoption: cannot reach %s over SSH: %w", host, err)
 	}
 	// Bound the HANDSHAKE. ClientConfig.Timeout is read only by ssh.Dial;
 	// NewClientConn hands the connection to clientHandshake unbounded, and it
@@ -141,7 +218,7 @@ func DialSSH(ctx context.Context, opt SSHOptions) (*SSHBootstrap, error) {
 	c, chans, reqs, err := ssh.NewClientConn(conn, host, cfg)
 	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("adoption: SSH to %s: %w", host, err)
+		return nil, wrongType, fmt.Errorf("adoption: SSH to %s: %w", host, err)
 	}
 	// Cleared, and this half is load-bearing. The same connection carries every
 	// InstallACL and CreateLogin session afterwards, and adoption's full flow —
@@ -150,7 +227,7 @@ func DialSSH(ctx context.Context, opt SSHOptions) (*SSHBootstrap, error) {
 	// adoption mid-write, which is the one moment a device is half-configured.
 	_ = conn.SetDeadline(time.Time{})
 
-	return &SSHBootstrap{client: ssh.NewClient(c, chans, reqs), hostFP: seen}, nil
+	return &SSHBootstrap{client: ssh.NewClient(c, chans, reqs), hostFP: seen}, "", nil
 }
 
 func fingerprint(key ssh.PublicKey) string {

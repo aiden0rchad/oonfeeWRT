@@ -1,0 +1,66 @@
+Global attributes:
+	enable_vlan: 1
+	ar8xxx_mib_poll_interval: 500
+	ar8xxx_mib_type: 0
+	enable_mirror_rx: 0
+	enable_mirror_tx: 0
+	mirror_monitor_port: 15
+	mirror_source_port: 15
+	arl_table: address resolution table
+Port 1: MAC 02:00:00:00:20:01
+Port 3: MAC 02:00:00:00:20:02
+
+Port 0:
+	mib: MIB counters
+RxBroad     : 0
+RxPause     : 1
+RxGoodByte  : 2
+
+	pvid: 1
+	link: port:0 link:up speed:1000baseT full-duplex txflow rxflow 
+Port 1:
+	mib: MIB counters
+RxBroad     : 3
+RxPause     : 4
+RxGoodByte  : 5
+
+	pvid: 1
+	link: port:1 link:up speed:1000baseT full-duplex auto
+Port 2:
+	mib: MIB counters
+RxBroad     : 6
+RxPause     : 7
+RxGoodByte  : 8
+
+	pvid: 1
+	link: ???
+Port 3:
+	mib: No MIB data
+	pvid: 1
+	link: port:3 link:down
+Port 4:
+	mib: No MIB data
+	pvid: 1
+	link: port:4 link:down
+Port 5:
+	mib: MIB counters
+RxBroad     : 15
+RxPause     : 16
+RxGoodByte  : 17
+
+	pvid: 2
+	link: port:5 link:up speed:100baseT full-duplex auto
+Port 6:
+	mib: MIB counters
+RxBroad     : 18
+RxPause     : 19
+RxGoodByte  : 20
+
+	pvid: 1
+	link: port:6 link:up speed:1000baseT full-duplex txflow rxflow 
+VLAN 1:
+	vid: 1
+	ports: 0t 1 2 3 4 
+VLAN 2:
+	vid: 2
+	ports: 5 6t 

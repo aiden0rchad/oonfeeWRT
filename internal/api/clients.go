@@ -3,10 +3,13 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/aiden0rchad/oonfeewrt/internal/clienttype"
 	"github.com/aiden0rchad/oonfeewrt/internal/model"
 	"github.com/aiden0rchad/oonfeewrt/internal/store"
 	"github.com/aiden0rchad/oonfeewrt/internal/telemetry"
@@ -36,6 +39,28 @@ type clientView struct {
 	// than one device or BSS for this MAC. Connection remains wireless, but AP
 	// and RF attribution must not be selected from iteration order.
 	AssociationAmbiguous bool `json:"association_ambiguous,omitempty"`
+
+	// Band is "2g", "5g" or "6g", from the current poll only: the one BSS
+	// reporting this client, joined through its interface to the radio
+	// inventory. Absent when the association is ambiguous, when only a
+	// rollup (not the current poll) says the client is wireless, or when the
+	// join could not establish a band (collector.LiveStation.Band).
+	Band string `json:"band,omitempty"`
+	// BandUnknown says why an online client has no Band: "no_live_association"
+	// (no managed AP reports it on the current poll; Wi-Fi history, if any,
+	// comes from rollups), "incomplete_read" (only an AP whose last poll did
+	// not read every BSS reports it), "ambiguous" (more than one BSS or device
+	// reports it), "unjoined" (its one BSS could not be tied to a radio with
+	// an established band), or "expired" (the radio inventory behind the band
+	// is past its refresh, the last poll of that device failed, or its radios
+	// were reconfigured since). Absent when Band is present or the client is
+	// offline.
+	BandUnknown string `json:"band_unknown,omitempty"`
+
+	// InferredType is a guess at what kind of device this is, from a hostname
+	// rule or the OUI vendor, with that evidence; never identity. Kind
+	// "unknown" carries the reason no guess was made (internal/clienttype).
+	InferredType clienttype.Guess `json:"inferred_type"`
 }
 
 // clientActiveWindow is how far back a client counts as current. Longer than
@@ -58,11 +83,18 @@ var wirelessKinds = []string{
 // grid and the dashboard. unknownOn preserves the devices whose latest poll did
 // not establish their station set: dropping them would turn an incomplete count
 // into a confident zero or quietly short total.
+//
+// partialOnly is every MAC sighted only by devices whose last poll was
+// incomplete: not live, but not unreported either, so its band reason says so.
 func (s *Server) liveWirelessEvidence(devices []*store.Device) (
-	map[string]liveStation, []string, []string,
+	live map[string]liveStation, macs, unknownOn []string, partialOnly map[string]bool,
 ) {
-	live := map[string]liveStation{}
+	live = map[string]liveStation{}
 	unknownNames := map[string]bool{}
+	// partial is every device whose incomplete poll still sighted a MAC. It
+	// adds nobody to the live set, but a client sighted there as well as on a
+	// complete device cannot be given that device's single association.
+	partial := map[string][]int64{}
 	for _, d := range devices {
 		if !d.Adopted() {
 			continue
@@ -77,6 +109,9 @@ func (s *Server) liveWirelessEvidence(devices []*store.Device) (
 		stations, ok := s.Fleet.LiveStations(d.ID)
 		if !ok {
 			unknownNames[deviceDisplayName(d)] = true
+			for mac := range stations {
+				partial[strings.ToLower(mac)] = append(partial[strings.ToLower(mac)], d.ID)
+			}
 			continue
 		}
 		for mac, sightings := range stations {
@@ -88,12 +123,14 @@ func (s *Server) liveWirelessEvidence(devices []*store.Device) (
 			candidate := liveStation{deviceID: &deviceID}
 			if len(sightings) == 1 {
 				candidate.signal = sightings[0].Signal
+				candidate.band, candidate.bandUntil = sightings[0].Band, sightings[0].BandUntil
 			} else {
 				candidate.ambiguous = true
 			}
 			if previous, exists := live[mac]; exists {
 				candidate.ambiguous = true
 				candidate.signal = nil
+				candidate.band, candidate.bandUntil = "", time.Time{}
 				if previous.deviceID == nil || *previous.deviceID != d.ID {
 					candidate.deviceID = nil
 				}
@@ -101,16 +138,49 @@ func (s *Server) liveWirelessEvidence(devices []*store.Device) (
 			live[mac] = candidate
 		}
 	}
-	macs := make([]string, 0, len(live))
+	partialOnly = map[string]bool{}
+	for mac, ids := range partial {
+		st, exists := live[mac]
+		if !exists {
+			partialOnly[mac] = true
+			continue
+		}
+		st.ambiguous, st.signal, st.band, st.bandUntil = true, nil, "", time.Time{}
+		for _, id := range ids {
+			if st.deviceID != nil && *st.deviceID != id {
+				st.deviceID = nil
+			}
+		}
+		live[mac] = st
+	}
+	macs = make([]string, 0, len(live))
 	for mac := range live {
 		macs = append(macs, mac)
 	}
-	unknownOn := make([]string, 0, len(unknownNames))
+	unknownOn = make([]string, 0, len(unknownNames))
 	for name := range unknownNames {
 		unknownOn = append(unknownOn, name)
 	}
 	sort.Strings(unknownOn)
-	return live, macs, unknownOn
+	return live, macs, unknownOn, partialOnly
+}
+
+// bandUnknownReason classifies a missing band from the same live evidence that
+// decided it (handleClients' liveBands gate).
+func bandUnknownReason(live map[string]liveStation, partialOnly map[string]bool, mac string) string {
+	st, ok := live[mac]
+	switch {
+	case !ok && partialOnly[mac]:
+		return "incomplete_read"
+	case !ok:
+		return "no_live_association"
+	case st.ambiguous:
+		return "ambiguous"
+	case st.band == "":
+		return "unjoined"
+	default:
+		return "expired"
+	}
 }
 
 func deviceDisplayName(d *store.Device) string {
@@ -203,6 +273,30 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 	onlineCutoff := now.Add(-clientActiveWindow).Unix()
 	limit := queryInt(r, "limit", 500, 1, 5000)
 	offset := queryInt(r, "offset", 0, 0, 1<<30)
+	// Band is a closed set. Anything else used to reach SQL as an equality
+	// that matched nothing: a typo looked like "no clients on that band".
+	switch r.URL.Query().Get("band") {
+	case "", "2g", "5g", "6g", "unknown":
+	default:
+		writeErr(w, http.StatusBadRequest, "band must be 2g, 5g, 6g or unknown")
+		return
+	}
+	if t := r.URL.Query().Get("type"); t != "" && !slices.Contains(clienttype.Kinds, clienttype.Kind(t)) {
+		writeErr(w, http.StatusBadRequest, "type must be one of the inferred client types or unknown")
+		return
+	}
+	// One client's own record, so a panel can follow a client that is on no
+	// page of the current filters. Anything but a 48-bit MAC is a 400, not an
+	// empty answer that would read as "this client is gone".
+	var macScope string
+	if raw := r.URL.Query().Get("mac"); raw != "" {
+		mac, err := canonicalObservabilityMAC(raw)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "mac must be a 48-bit address")
+			return
+		}
+		macScope = mac
+	}
 
 	devices, err := s.Store.Devices(ctx)
 	if handleStoreErr(w, err, "devices") {
@@ -213,14 +307,34 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 	// map enriches returned rows below. If it were overlaid only after the SQL
 	// page was selected, a client could render as wireless in the unfiltered
 	// view and disappear from ?connection=wireless.
-	live, liveMACs, _ := s.liveWirelessEvidence(devices)
+	live, liveMACs, _, partialOnly := s.liveWirelessEvidence(devices)
 	presenceEvidence, liveActive := s.liveClientPresence(devices, now)
 	active := make(map[string]bool, len(liveActive))
 	for _, mac := range liveActive {
 		active[mac] = true
 	}
+	// Band, like Connection, is decided before paging so the filter, its facet
+	// and the rows agree. Only live evidence carries a band: a rollup says a
+	// client was associated, not to which radio. A band is served only while
+	// the client's own association proof is inside the online window and the
+	// inventory entry the band came from has not expired; the daemon ages a
+	// device's station set out after the same window, drops it on pause, and
+	// ends its bands when a poll fails or an apply reconfigures the radios.
+	liveBands := make(map[string]string, len(live))
+	for mac, st := range live {
+		if st.band != "" && !st.ambiguous && active[mac] && now.Before(st.bandUntil) {
+			liveBands[mac] = st.band
+		}
+	}
 	infrastructure := s.infrastructureMACs(devices)
 
+	// The inferred type is computed on read, from the stored name and MAC, so
+	// it follows the rules and the vendor table of the running build and never
+	// goes stale in the database. The store classifies inside the snapshot it
+	// pages from, like Band before paging, so the Type filter, its facet and
+	// the rows agree; each returned row is classified again below from that
+	// same snapshot's name and MAC, which gives the same answer.
+	//
 	// Filters, paging and facet counts all go to the database. The grid used to
 	// receive every client and narrow them in the browser, which is correct
 	// only while the page is the whole table — and the rail counted the page it
@@ -232,10 +346,15 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 		LiveActive:    liveActive,
 		WirelessKinds: wirelessKinds,
 		LiveWireless:  liveMACs,
+		LiveBands:     liveBands,
+		TypeOf:        typeOf,
 		ExcludeMACs:   infrastructure,
+		MAC:           macScope,
 		Presence:      r.URL.Query().Get("presence"),
 		Connection:    r.URL.Query().Get("connection"),
+		Band:          r.URL.Query().Get("band"),
 		Scope:         r.URL.Query().Get("scope"),
+		Type:          r.URL.Query().Get("type"),
 		Limit:         limit,
 		Offset:        offset,
 	})
@@ -281,7 +400,7 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 		} else {
 			c.LastSeen = nil
 		}
-		v := clientView{Client: c, Connection: "unknown"}
+		v := clientView{Client: c, Connection: "unknown", InferredType: clienttype.Classify(c.Name, c.MAC)}
 		// Use the exact same authoritative active set that selected and faceted
 		// this row in ClientsPage. Durable rollups and retained LastSeen values
 		// can enrich history, but neither can turn a filtered row online.
@@ -289,6 +408,7 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 		if st, ok := rf[strings.ToLower(c.MAC)]; ok {
 			v.Connection = "wireless"
 			v.AssociationAmbiguous = st.associationAmbiguous
+			v.Band = liveBands[strings.ToLower(c.MAC)]
 			// Signal is reported only when something actually measured one. A
 			// station hostapd lists without an RSSI is associated and unmeasured,
 			// and 0 dBm would draw as a perfect signal.
@@ -304,6 +424,11 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 				v.RetryPct = st.retry
 			}
 		}
+		// Why an online client has no band, from the evidence rather than
+		// guessed by the screen: offline rows carry neither, it does not apply.
+		if v.Online && v.Band == "" {
+			v.BandUnknown = bandUnknownReason(live, partialOnly, strings.ToLower(c.MAC))
+		}
 		out = append(out, v)
 	}
 
@@ -318,7 +443,9 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 		"facets": map[string]any{
 			"presence":   page.Presence,
 			"connection": page.Connection,
+			"band":       page.Band,
 			"scope":      page.Scope,
+			"type":       page.Type,
 		},
 		// Says plainly why most rows have no RF data, so the UI can explain it
 		// rather than leaving a column mysteriously empty.
@@ -340,6 +467,9 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// typeOf is the store's view of the inferred type: the kind alone.
+func typeOf(mac, name string) string { return string(clienttype.Classify(name, mac).Kind) }
+
 // rfNote explains why the radio columns are empty, from the reason they
 // actually are.
 //
@@ -360,7 +490,9 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 // device on every poll; only the per-station RSSI needs the focused tier.
 //
 // Three-state, like everything else here: clients present, none present, and
-// no poll has said.
+// no poll has said. "None" is a fleet-wide claim, so it needs a known zero
+// from every managed wireless device: one that cannot say (a failed poll, a
+// pause, a BSS that did not answer) could be serving the rows below.
 func (s *Server) rfNote(ctx context.Context) string {
 	const unknown = "the controller could not determine whether any client is " +
 		"associated to its access points, so the missing access-point and signal " +
@@ -373,7 +505,7 @@ func (s *Server) rfNote(ctx context.Context) string {
 	if err != nil {
 		return unknown
 	}
-	var associated, known int
+	var associated, known, unknownDevices int
 	for _, d := range devs {
 		if !d.Adopted() || !model.DeviceFunctionsOf(d.Functions, d.Role).Wireless() {
 			continue
@@ -381,10 +513,12 @@ func (s *Server) rfNote(ctx context.Context) string {
 		if n, ok := s.Fleet.LiveClients(d.ID); ok {
 			known++
 			associated += n
+		} else {
+			unknownDevices++
 		}
 	}
 	switch {
-	case known == 0:
+	case known == 0, associated == 0 && unknownDevices > 0:
 		return unknown
 	case associated == 0:
 		return "no client is associated to any access point this controller " +
@@ -392,11 +526,21 @@ func (s *Server) rfNote(ctx context.Context) string {
 			"and DHCP, and their signal, access point and retry rate belong to " +
 			"whatever is actually serving them — opening a device will not fill " +
 			"these in"
+	case unknownDevices > 0:
+		// Some access points report clients and another cannot say: the rows
+		// without values may be on the one that cannot.
+		return "every baseline poll asks the managed access points for association, access point and " +
+			"signal, but " + strconv.Itoa(unknownDevices) + " of them could not say which clients are " +
+			"associated, so a row without those values may be served by one of them or by an access point " +
+			"this controller does not manage. A signal is also left out where an access point gave none or " +
+			"the client's access point is ambiguous. TX retry rate alone needs the focused poll tier; open " +
+			"the associated access point to populate it"
 	}
-	return "managed access points report association, access point and signal " +
-		"on every baseline poll. Rows without those values are not currently " +
-		"reported by a managed access point. TX retry rate alone needs the " +
-		"focused poll tier; open the associated access point to populate it"
+	return "every baseline poll asks the managed access points for association, access point and " +
+		"signal. Rows without association and access point are not currently reported by a managed " +
+		"access point; a signal is also left out where an access point gave none or the client's access " +
+		"point is ambiguous. TX retry rate alone needs the focused poll tier; open the associated access " +
+		"point to populate it"
 }
 
 type stationRF struct {
@@ -418,6 +562,11 @@ type liveStation struct {
 	deviceID  *int64
 	signal    *int
 	ambiguous bool
+	// band is the radio band of the single BSS reporting this client, empty
+	// when ambiguous or when the poll could not join the BSS to a radio.
+	band string
+	// bandUntil is when band stops being current (LiveStation.BandUntil).
+	bandUntil time.Time
 }
 
 // recentStations reads the newest RSSI (and retry) rollup per station MAC, and

@@ -40,12 +40,12 @@ func TestWANOnlySnapshotDoesNotMutateFullPollState(t *testing.T) {
 		t.Fatal("WAN-only probe changed live client state")
 	}
 	rows := d.Samples.Flush(time.Unix(600, 0))
-	if len(rows) != 3 {
+	if len(rows) != 4 {
 		t.Fatalf("WAN-only daemon path emitted non-WAN telemetry: %+v", rows)
 	}
 	for _, row := range rows {
 		switch row.Kind {
-		case telemetry.KindSiteWANUp, telemetry.KindSiteWANLoss, telemetry.KindSiteWANLatency:
+		case telemetry.KindSiteWANUp, telemetry.KindSiteWANLoss, telemetry.KindSiteWANLatency, telemetry.KindPollAnswered:
 		default:
 			t.Fatalf("WAN-only daemon path emitted %s", row.Kind)
 		}
@@ -112,8 +112,13 @@ func TestDeviceIDReuseStartsUnknownAndDoesNotEmitPredecessorTransitions(t *testi
 	}
 	d.reprobes.leave(old.ID)
 
-	if n, ok := d.liveClients(old.ID); !ok || n != 1 {
-		t.Fatalf("old live client count = %d,%v", n, ok)
+	// The failed poll after it withdrew the total (unknown, not the old 1)
+	// and kept the rest of the vitals, which the replacement must not inherit.
+	if n, ok := d.liveClients(old.ID); ok {
+		t.Fatalf("old live client count survived a failed poll: %d", n)
+	}
+	if v, ok := d.liveVitals(old.ID); !ok || v.UptimeSeconds == nil {
+		t.Fatalf("old vitals were not seeded: %+v,%v", v, ok)
 	}
 	if stations, ok := d.liveStations(old.ID); !ok || len(stations[clientMAC]) != 1 {
 		t.Fatalf("old live stations = %+v,%v", stations, ok)
@@ -136,8 +141,8 @@ func TestDeviceIDReuseStartsUnknownAndDoesNotEmitPredecessorTransitions(t *testi
 
 	// Before the replacement answers, every live view is unknown rather than
 	// inherited from the router that previously owned this integer ID.
-	if n, ok := d.liveClients(replacement.ID); ok {
-		t.Fatalf("replacement inherited live client count %d", n)
+	if v, ok := d.liveVitals(replacement.ID); ok {
+		t.Fatalf("replacement inherited live vitals %+v", v)
 	}
 	if stations, ok := d.liveStations(replacement.ID); ok {
 		t.Fatalf("replacement inherited live stations %+v", stations)
@@ -302,7 +307,7 @@ func TestReplacementRegistrationWaitsForCommittedDeletionPurge(t *testing.T) {
 			IfaceModes: map[string]string{"mesh-new": "mesh"}, NetDevsFresh: true,
 			Interfaces: map[string]collector.Interface{"mesh-new": {Up: true}},
 		}
-		d.recordLiveClients(snapshot)
+		d.recordLiveVitals(snapshot)
 		d.recordLiveStations(snapshot)
 		d.meshes.put(snapshot)
 		d.Samples.Gauge(telemetry.SeriesKey{DeviceID: replacement.ID,
@@ -355,7 +360,7 @@ func TestReplacementRegistrationWaitsForCommittedDeletionPurge(t *testing.T) {
 	maintainer.Now = func() time.Time { return base.Add(2 * telemetry.DefaultWindow) }
 	maintainer.Tick(ctx)
 	series, err := d.Store.QuerySeries(ctx, replacement.ID, string(telemetry.KindLoad1), "",
-		base, base.Add(3*telemetry.DefaultWindow))
+		base, base.Add(3*telemetry.DefaultWindow), false)
 	if err != nil {
 		t.Fatal(err)
 	}

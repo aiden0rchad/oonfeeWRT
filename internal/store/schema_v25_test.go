@@ -50,7 +50,7 @@ UPDATE schema_version SET version=24 WHERE version=(SELECT MAX(version) FROM sch
 		t.Fatalf("new integration must be unconfigured: %v", err)
 	}
 	config := integrations.AdGuardConfig{URL: "https://dns.example.test", Username: "reader"}
-	if err := db.SaveAdGuardConfig(ctx, config, "owner"); err != nil {
+	if err := db.SaveAdGuardConfig(ctx, config, "owner", 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -61,8 +61,8 @@ UPDATE schema_version SET version=24 WHERE version=(SELECT MAX(version) FROM sch
 		t.Fatalf("reopen migrated database: %v", err)
 	}
 	defer db.Close()
-	if got, err := db.LoadAdGuardConfig(ctx); err != nil || got == nil || *got != config {
-		t.Fatalf("migrated integration lost on reopen: %v", err)
+	if got, err := db.LoadAdGuardConfig(ctx); err != nil || got == nil || got.URL != config.URL || got.Username != config.Username {
+		t.Fatalf("migrated integration lost on reopen: %+v %v", got, err)
 	}
 }
 

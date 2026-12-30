@@ -45,6 +45,8 @@ Use filters/facets before paging. The event store applies the filter before the
 limit and uses keyset pagination, so a page is a stable slice of the matching
 history rather than an unfiltered batch trimmed in the browser.
 
+Severity and category are chips above the log table: **Add filter** opens them, a chip's × removes one, and the choice stays in the page address, so a reload returns to the same filtered list. The **Columns** button in the table toolbar shows, hides and reorders columns, and this browser remembers the choice.
+
 A useful incident filter sequence:
 
 1. choose General or Audit;

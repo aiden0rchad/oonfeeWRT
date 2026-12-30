@@ -2,8 +2,11 @@ package adoption
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -290,16 +293,30 @@ func sshServer(t *testing.T) (addr string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer, err := ssh.NewSignerFromKey(priv)
+	return sshServerWithKeys(t, hostSigner(t, priv))
+}
+
+func hostSigner(t *testing.T, key any) ssh.Signer {
+	t.Helper()
+	signer, err := ssh.NewSignerFromKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return signer
+}
+
+// sshServerWithKeys is sshServer holding the given host keys, one per type,
+// the way a dropbear with several key files does.
+func sshServerWithKeys(t *testing.T, signers ...ssh.Signer) (addr string) {
+	t.Helper()
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) {
 			return &ssh.Permissions{}, nil
 		},
 	}
-	cfg.AddHostKey(signer)
+	for _, signer := range signers {
+		cfg.AddHostKey(signer)
+	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -388,5 +405,97 @@ func TestDialSSHPinsTheHostKeyItRecorded(t *testing.T) {
 	if !strings.Contains(err.Error(), "host key changed") {
 		t.Errorf("the refusal does not say what happened, so an operator "+
 			"cannot tell a reflash from an impersonation: %v", err)
+	}
+}
+
+// Issue #45. The pin is the fingerprint of ONE key, and a firmware upgrade that
+// keeps settings can add another key type beside it: measured, an owut upgrade
+// gave dropbear an ECDSA key next to the pinned RSA one. The client's
+// preference then negotiates the new key, and comparing that against the pin
+// refused an unchanged device with "host key changed" — on the ACL recovery
+// path that upgrade had just made necessary.
+func TestDialSSHFindsThePinnedKeyAmongSeveralHostKeyTypes(t *testing.T) {
+	ctx := context.Background()
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaSigner, ecSigner, edSigner := hostSigner(t, rsaKey), hostSigner(t, ecKey), hostSigner(t, edKey)
+
+	// Adopted while it held only the RSA key: that is what gets pinned.
+	before, err := DialSSH(ctx, SSHOptions{
+		Host: sshServerWithKeys(t, rsaSigner), Username: "root", Password: "x",
+		Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("first use: %v", err)
+	}
+	pin := before.Fingerprint()
+	before.Close()
+
+	// The same device after the upgrade, now offering all three.
+	upgraded := sshServerWithKeys(t, rsaSigner, ecSigner, edSigner)
+	unpinned, err := DialSSH(ctx, SSHOptions{
+		Host: upgraded, Username: "root", Password: "x", Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("unpinned dial: %v", err)
+	}
+	preferred := unpinned.Fingerprint()
+	unpinned.Close()
+	if preferred == pin {
+		t.Fatal("the client negotiated the pinned key first, so this test does " +
+			"not exercise the case it is named for")
+	}
+
+	for name, fp := range map[string]string{
+		"rsa":     pin,
+		"ed25519": ssh.FingerprintSHA256(edSigner.PublicKey()),
+		"ecdsa":   ssh.FingerprintSHA256(ecSigner.PublicKey()),
+	} {
+		b, err := DialSSH(ctx, SSHOptions{
+			Host: upgraded, Username: "root", Password: "x", HostKeyFP: fp,
+			Timeout: 5 * time.Second,
+		})
+		if err != nil {
+			t.Errorf("%s pin: an unchanged key was refused because the device "+
+				"also holds other key types: %v", name, err)
+			continue
+		}
+		if b.Fingerprint() != fp {
+			t.Errorf("%s pin: connected on %s, not the pinned %s", name, b.Fingerprint(), fp)
+		}
+		b.Close()
+	}
+
+	// And it widens nothing: a box holding several keys, none of them the
+	// pinned one, is still refused, and the refusal still says why.
+	_, otherEd, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherEC, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := DialSSH(ctx, SSHOptions{
+		Host:     sshServerWithKeys(t, hostSigner(t, otherEC), hostSigner(t, otherEd)),
+		Username: "root", Password: "x", HostKeyFP: pin, Timeout: 5 * time.Second,
+	})
+	if err == nil {
+		b.Close()
+		t.Fatal("a box without the pinned key was accepted")
+	}
+	if !strings.Contains(err.Error(), "host key changed") {
+		t.Errorf("the search for the pinned key replaced the refusal with how "+
+			"the search ended: %v", err)
 	}
 }

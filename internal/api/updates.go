@@ -39,5 +39,5 @@ func (s *Server) writeUpdates(w http.ResponseWriter, r *http.Request, refresh bo
 	default:
 		status.InstallKind = "unknown"
 	}
-	writeJSON(w, http.StatusOK, status)
+	writeJSON(w, http.StatusOK, updatesResponse{Status: status, Install: s.installView(r, status)})
 }

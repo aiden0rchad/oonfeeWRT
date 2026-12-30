@@ -1,31 +1,117 @@
-.alerts-page { display: grid; gap: 20px; max-width: 1500px; margin: 0 auto; }
-.alerts-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.alerts-summary > div { padding: 22px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-1); display: grid; gap: 6px; }
-.alerts-summary span, .alerts-summary small { color: var(--text-secondary); font-size: 12px; }
-.alerts-summary strong { font-size: 30px; font-variant-numeric: tabular-nums; font-weight: 600; letter-spacing: -.035em; }
-.alerts-summary strong.alerts-summary-word { font-size: 25px; }
-.alerts-summary small { color: var(--text-muted); overflow-wrap: anywhere; }
-.alerts-fields { border: 0; padding: 0; margin: 0 0 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
-.alerts-fields > label { color: var(--text-secondary); font-size: 12px; display: grid; align-content: start; gap: 4px; }
-.alerts-fields select { width: 100%; height: 36px; }
-.alerts-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 16px; }
-.alerts-hint { color: var(--text-secondary); line-height: 1.7; margin: 0 0 14px; max-width: 110ch; }
-.alerts-checkbox { display: flex; align-items: center; gap: 8px; min-height: 36px; }
-.alerts-notice { color: var(--accent-text); background: var(--accent-soft); padding: 12px 16px; border-radius: 10px; }
-.alert-rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 370px), 1fr)); gap: 14px; }
-.alert-rule { padding: 22px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-1); min-width: 0; }
-.alert-rule-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-.alert-rule h2 { font-size: 15px; margin: 0 0 5px; overflow-wrap: anywhere; }
-.alert-rule-heading p, .alert-rule-reason, .alert-rule details p { color: var(--text-secondary); font-size: 12px; line-height: 1.65; }
-.alert-rule-heading p { margin: 0; }
-.alert-rule-reason { margin: 18px 0 12px; }
-.alert-rule-facts { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 11px; color: var(--text-muted); }
-.alert-rule details { margin-top: 16px; font-size: 12px; }
-.alert-rule summary { cursor: pointer; color: var(--accent-text); }
-.alert-state { display: inline-flex; padding: 4px 9px; border: 1px solid var(--border); border-radius: 20px; font-size: 11px; color: var(--text-secondary); white-space: nowrap; }
-.alert-state[data-state='firing'] { color: var(--critical); border-color: var(--critical); }
-.alert-state[data-state='pending'] { color: var(--accent-text); }
-.alert-incidents > article { display: grid; grid-template-columns: 1.4fr 1fr 1fr; align-items: start; gap: 16px; padding: 16px 0; border-top: 1px solid var(--border); }
-.alert-incidents p { color: var(--text-muted); font-size: 11px; margin: 5px 0 0; overflow-wrap: anywhere; }
-.alert-delivery-status { display: flex; flex-wrap: wrap; gap: 12px 26px; color: var(--text-secondary); margin-bottom: 16px; }
-@media (max-width: 720px) { .alerts-summary { grid-template-columns: 1fr; } .alerts-summary > div { grid-template-columns: 1fr auto; align-items: center; padding: 16px; } .alerts-summary small { grid-column: 1 / -1; } .alert-incidents > article { grid-template-columns: 1fr; gap: 10px; } }
+/* Insights → Alerts (design direction section 2): three tabs, no summary cards.
+   Incidents and Rules are the shared table; a rule opens in the property panel,
+   whose footer holds Save, Cancel and the two-step delete. */
+.alerts-page { display: grid; gap: var(--space-5); min-width: 0; max-width: 1400px; }
+
+/* The section tabs and Refresh on one row; the tabs are the shared page tabs, set into the page. */
+.alerts-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-width: 0; }
+.alerts-bar .page-tabs { flex: 1 1 auto; min-width: 0; padding: 0; }
+.alerts-bar > .ui-button { margin-left: auto; }
+
+.alerts-content { display: grid; gap: var(--space-5); min-width: 0; }
+.alerts-content:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.alerts-section { display: grid; gap: var(--space-3); min-width: 0; }
+.alerts-heading { margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-semibold); line-height: var(--leading-sm); }
+.alerts-heading:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.alerts-caveat { margin-top: 0; column-gap: var(--space-4); line-height: calc(20 / 13); }
+
+/* Unitless leading here and on the field labels, so lines grow with enlarged text instead of overlapping. */
+.alerts-empty, .alerts-text, .alerts-note, .alerts-notice {
+  min-width: 0; max-width: 72ch; margin: 0; color: var(--text-secondary);
+  font-size: var(--text-sm); line-height: calc(20 / 13); overflow-wrap: anywhere;
+}
+.alerts-empty { color: var(--text-primary); }
+.alerts-notice { color: var(--text-primary); }
+.alerts-reason { color: var(--text-secondary); }
+/* Warning and error lines on this page keep font-relative leading too, so a long channel error stays readable with
+ * enlarged text; the dot stays centred on the first line. */
+.alerts-page .insights-state { line-height: calc(20 / 13); }
+.alerts-page .insights-state > .insights-dot { margin-top: calc((1lh - 8px) / 2); }
+/* Longer evidence rules behind one quiet line, in the form's text size; 44 px to touch. */
+.alerts-details { min-width: 0; max-width: 72ch; }
+.alerts-details > summary { width: fit-content; min-height: 24px; color: var(--accent); font-size: var(--text-sm); line-height: calc(24 / 13); cursor: pointer; }
+.alerts-details > summary:hover { text-decoration: underline; text-underline-offset: 2px; }
+.alerts-details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.alerts-details > .alerts-text { margin-top: var(--space-2); }
+@media (pointer: coarse) { .alerts-details > summary { min-height: 44px; line-height: calc(44 / 13); } }
+
+/* Delivery: the facts as a property list, then the owner's form, at a reading width. */
+.alerts-delivery { max-width: 640px; gap: var(--space-4); }
+.alerts-delivery form, .alerts-panel-form { display: grid; gap: var(--space-4); min-width: 0; }
+/* One ntfy or Telegram channel: its facts, its disclosure and its actions, set off from the next by a rule. */
+.alerts-channel { display: grid; gap: var(--space-3); min-width: 0; padding-top: var(--space-4); border-top: 1px solid var(--border); }
+/* Editing a channel opens its form inside its card, under its actions, so the reader keeps their place. */
+.alerts-channel-form { display: grid; gap: var(--space-3); min-width: 0; margin-top: var(--space-3); }
+/* A field with a hint that stays under it (a placeholder disappears as you type). */
+.alerts-field { display: grid; gap: var(--space-2); min-width: 0; align-content: start; }
+.alerts-hint { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: calc(16 / 12); overflow-wrap: anywhere; }
+
+.alerts-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: var(--space-4); min-width: 0; margin: 0; padding: 0; border: 0; }
+.alerts-fields-panel { grid-template-columns: minmax(0, 1fr); }
+.alerts-fields > label { display: grid; gap: var(--space-2); min-width: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: calc(16 / 12); }
+.alerts-fields select {
+  width: 100%; height: 36px; padding: 0 var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-2);
+  background: var(--surface-0); color: var(--text-primary); font: inherit; font-size: var(--text-sm);
+}
+.alerts-checkbox { display: flex; align-items: center; gap: var(--space-3); min-height: 28px; color: var(--text-primary); font-size: var(--text-sm); line-height: calc(20 / 13); }
+.alerts-checkbox input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.alerts-actions, .alerts-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-width: 0; }
+.alerts-actions > span, .alerts-confirm > span { color: var(--text-primary); font-size: var(--text-sm); }
+/* In the footer the delete pair sits at the far end, away from Save. */
+.property-panel-footer .alerts-confirm { margin-left: auto; }
+/* Below 720 px the pair takes its own line, the question above its two buttons, so neither button is left alone. */
+@media (max-width: 719.98px) {
+  :is(.property-panel-footer, .alerts-actions) .alerts-confirm { flex-basis: 100%; margin-left: 0; }
+  :is(.property-panel-footer, .alerts-actions) .alerts-confirm > span { flex-basis: 100%; }
+}
+.alerts-panel-notice { flex-basis: 100%; color: var(--text-secondary); font-size: var(--text-xs); line-height: calc(16 / 12); }
+.alerts-panel-error { flex-basis: 100%; margin: 0; color: var(--critical); font-size: var(--text-xs); line-height: calc(16 / 12); overflow-wrap: anywhere; }
+
+/* List rows below 720 px: the state word and two facts. These lists are never windowed (at most 100 incidents and
+ * 50 rules, under the DataGrid's 150-row threshold), so a row may grow: with enlarged text its lines keep
+ * font-relative leading instead of overlapping, and the state word ("Firing, warning", "Awaiting evidence") wraps
+ * under itself rather than being cut, so the urgency is always readable. */
+.alerts-page .dg[data-mode='list'] .dg-table tr[data-row] { grid-template-rows: auto auto auto; height: auto; min-height: 56px; }
+.alerts-page .dg[data-mode='list'] td > .dg-cell { height: auto; line-height: calc(20 / 13); }
+/* The name and the device-and-start line wrap rather than clip: on a phone with enlarged text the start time and
+ * the end of a long rule name are what tell two incidents apart. The state cell already says "awaiting evidence",
+ * so the name's own copy of it is for table rows only. */
+.alerts-page .dg[data-mode='list'] td[data-slot='face'] > .dg-cell,
+.alerts-page .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { white-space: normal; overflow-wrap: anywhere; }
+.alerts-page .dg[data-mode='list'] td[data-slot='fact'] > .dg-cell { line-height: calc(16 / 12); }
+.alerts-page .dg[data-mode='list'] td[data-slot='fact'] { max-width: none; }
+.alerts-page .dg[data-mode='list'] .alerts-name-awaiting { display: none; }
+.alerts-page .dg[data-mode='list'] td[data-slot='state'] { max-width: 45vw; white-space: normal; }
+.alerts-page .dg[data-mode='list'] td[data-slot='state'] > .dg-cell { overflow: visible; }
+.alerts-page .dg[data-mode='list'] td[data-slot='state'] .ui-status { align-items: baseline; }
+.alerts-page .dg[data-mode='list'] td[data-slot='state'] .ui-status-dot { align-self: center; }
+/* A failed delivery takes a line of its own under the device and start, the whole row wide, so the failure count is
+ * never squeezed out by a long first fact (it was, at 390 px). */
+.alerts-page .dg[data-mode='list'] td[data-slot='fact']:has(.alerts-delivery-fact) { grid-row: 3; grid-column: 1 / -1; }
+.alerts-delivery-fact { display: inline-flex; flex-wrap: wrap; column-gap: var(--space-4); row-gap: var(--space-1); }
+/* The table cell: the channels' states, then the webhook's on a line of its own; both wrap within the column. */
+.alerts-delivery-cell { display: grid; row-gap: var(--space-1); min-width: 0; }
+
+/* Table rows (720 px and wider), for the same reason: every cell keeps font-relative leading and grows with enlarged
+ * text rather than being cut at the bottom. The urgency and state words also wrap under themselves rather than being
+ * shortened with an ellipsis; names and other secondary facts still ellipsise on one line, with the full text on
+ * hover, focus and in the panel (4.12). Group headers grow with their text. */
+.alerts-page .dg[data-mode='table'] td { line-height: calc(20 / 13); }
+.alerts-page .dg[data-mode='table'] td > .dg-cell { height: auto; }
+.alerts-page .dg[data-mode='table'] td[data-kind='state'] { white-space: normal; }
+.alerts-page .dg[data-mode='table'] td[data-kind='state'] > .dg-cell { overflow: visible; }
+.alerts-page .dg[data-mode='table'] td[data-kind='state'] .ui-status { align-items: baseline; }
+.alerts-page .dg[data-mode='table'] td[data-kind='state'] .ui-status-dot { align-self: center; }
+.alerts-page .dg .dg-table tr.dg-group > td { height: auto; }
+.alerts-page .dg .dg-table tr.dg-group .dg-cell { height: auto; line-height: calc(16 / 12); white-space: normal; }
+
+/* Locked: the notice and the Enabled control together, above the settings. */
+.alerts-lock { display: grid; gap: var(--space-2); }
+
+@media (pointer: coarse) {
+  .alerts-checkbox { min-height: 44px; }
+  .alerts-checkbox input { width: 20px; height: 20px; }
+  .alerts-fields select { height: 44px; }
+  /* min-height overrides the field's inline 36 px height. */
+  .alerts-fields input:not([type='checkbox']) { min-height: 44px; }
+}

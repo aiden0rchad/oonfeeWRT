@@ -183,6 +183,36 @@ describe('Diagnostics', () => {
     expect(mocks.diagnostics).toHaveBeenCalledTimes(2)
   })
 
+  describe('history rows (round 2)', () => {
+    const failed: DiagnosticJob = { ...queuedJob, id: 'job-failed', state: 'failed', phase: 'Collection stopped', error: 'collector timed out after 30 s',
+      finished_at: Date.now(), expires_at: Date.now() + 60_000, progress_percent: 40 }
+    const done: DiagnosticJob = { ...queuedJob, id: 'job-done', state: 'completed', phase: 'Complete', progress_percent: 100,
+      finished_at: Date.now(), expires_at: Date.now() + 60_000, size_bytes: 2_048 }
+    it('below 720 px shows the failure reason under the state and keeps Download in the row\'s action slot', async () => {
+      vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} }))
+      mocks.diagnostics.mockResolvedValue(descriptor([done, failed]))
+      render(<Diagnostics />)
+      expect((await screen.findByText(/Collection stopped · collector timed out after 30 s/)).className).toBe('history-reason')
+      const download = screen.getByRole('button', { name: /^Download ZIP/ })
+      expect(download.closest('td')?.getAttribute('data-slot')).toBe('state')
+    })
+    it('at every width the expiry and the whole failure reason, with its phase, are in the first cell (round 3, C and E)', async () => {
+      mocks.diagnostics.mockResolvedValue(descriptor([done, failed]))
+      render(<Diagnostics />)
+      const reason = await screen.findByText('Collection stopped · collector timed out after 30 s')
+      expect(reason.className).toBe('history-reason')
+      expect(reason.closest('td')?.textContent).toMatch(/expires /)
+      expect(reason.getAttribute('title')).toBeNull()
+      expect(screen.queryByRole('columnheader', { name: /Detail|Expires/ })).toBeNull()
+    })
+    it('names each Download button after its bundle', async () => {
+      mocks.diagnostics.mockResolvedValue(descriptor([done, { ...done, id: 'job-done-2', finished_at: Date.now() + 5_000, expires_at: Date.now() + 70_000 }]))
+      render(<Diagnostics />)
+      const names = (await screen.findAllByRole('button', { name: /^Download ZIP/ })).map((b) => b.getAttribute('aria-label'))
+      expect(new Set(names).size).toBe(2)
+    })
+  })
+
   it('downloads only a completed ZIP and uses the server filename', async () => {
     const completed: DiagnosticJob = {
       ...queuedJob,
@@ -205,7 +235,7 @@ describe('Diagnostics', () => {
     vi.stubGlobal('URL', { createObjectURL, revokeObjectURL })
 
     render(<Diagnostics />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Download ZIP' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Download ZIP/ }))
 
     await waitFor(() => expect(mocks.downloadDiagnostics).toHaveBeenCalledWith('job/complete', 10_000_000, 2_048))
     expect(createObjectURL).toHaveBeenCalledOnce()
@@ -239,7 +269,7 @@ describe('Diagnostics', () => {
     vi.stubGlobal('URL', { createObjectURL, revokeObjectURL })
 
     render(<Diagnostics />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Download ZIP' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Download ZIP/ }))
 
     await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:diagnostics'))
     expect(document.querySelector('a[download="diagnostics.zip"]')).toBeNull()

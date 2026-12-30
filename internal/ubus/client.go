@@ -522,6 +522,12 @@ func (c *Client) postRaw(ctx context.Context, body []byte, out any) error {
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSuccessResponseBytes+1))
 	if err != nil {
+		// Judged from the read's own error: a read the caller's context cut
+		// short says so, the same as a request it cut short. A failure that
+		// came first stays a failure even if the context is cancelled after.
+		if ctxErr := cancelledBy(ctx, err); ctxErr != nil {
+			return fmt.Errorf("ubus transport: %w", ctxErr)
+		}
 		return errors.New("ubus transport: could not read response body")
 	}
 	if len(raw) > maxSuccessResponseBytes {
@@ -540,7 +546,7 @@ func (c *Client) postRaw(ctx context.Context, body []byte, out any) error {
 // line/header, which net/http includes in its error. Only locally generated,
 // allowlisted facts cross this boundary.
 func safeTransportError(ctx context.Context, err error) error {
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctxErr := cancelledBy(ctx, err); ctxErr != nil {
 		return fmt.Errorf("ubus transport: %w", ctxErr)
 	}
 	var pin *certificatePinError
@@ -558,6 +564,17 @@ func safeTransportError(ctx context.Context, err error) error {
 		return errors.New("ubus transport: request timed out")
 	}
 	return errors.New("ubus transport: request failed")
+}
+
+// cancelledBy is the caller context's error when the operation's own error
+// carries it, so the context cut the operation short; nil otherwise. Reading
+// ctx.Err() alone would let a cancellation that came after a completed
+// network failure (a reset, a refused login) disguise that failure.
+func cancelledBy(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+		return ctxErr
+	}
+	return nil
 }
 
 // responseContentClass classifies without returning header bytes. Content-Type

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { api } from '../lib/api'
 import { live } from '../lib/live'
 import type {
@@ -8,19 +8,24 @@ import type {
   ClientObservabilityMetric,
   ClientObservabilityPathInterval,
 } from '../lib/api'
-import { Banner, Card } from '../components/ui'
+import { Banner } from '../components/ui'
+import { PanelSection } from '../components/PropertyPanel'
+import { dateTimeMs, dbm, decimal, latency, measure, percent, rate } from '../lib/format'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const ROLLUP_MS = 5 * 60 * 1000
 
-export function ClientObservability({ client, onClose }: { client: Client; onClose: () => void }) {
-  const closeButton = useRef<HTMLButtonElement>(null)
+/**
+ * The client panel's Insights tab: one 24-hour investigation in which a single
+ * time cursor drives every chart, the event spine and the path. The panel owns
+ * the heading, closing and focus; this is only the tab's body. In 440 px the
+ * panes stack (cursor, events, analysis); shown full width they sit side by side.
+ */
+export function ClientObservability({ client }: { client: Client }) {
   const [data, setData] = useState<ClientObservabilityData | null>(null)
   const [error, setError] = useState('')
   const [cursorTs, setCursorTs] = useState(() => Date.now())
   const [selectedEventID, setSelectedEventID] = useState<number | null>(null)
-  const onCloseRef = useRef(onClose)
-  onCloseRef.current = onClose
 
   useEffect(() => {
     let active = true
@@ -63,25 +68,6 @@ export function ClientObservability({ client, onClose }: { client: Client; onClo
     return live.watch(watchedAP)
   }, [watchedAP])
 
-  // This is part of the four-pane workspace, not a modal over its filter and
-  // client panes. Escape still closes it and focus returns to the opener, but
-  // Tab remains free to traverse all four visible panes.
-  useEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onCloseRef.current()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    requestAnimationFrame(() => closeButton.current?.focus())
-    return () => {
-      window.removeEventListener('keydown', onKey)
-      if (previous?.isConnected) previous.focus()
-    }
-  }, [])
-
   const index = data ? bucketIndex(data.timestamps, data.bucket_ms, cursorTs) : -1
   const selectedEvent = data
     ? data.events.find((event) => event.id === selectedEventID) ?? nearestEvent(data.events, cursorTs)
@@ -102,47 +88,29 @@ export function ClientObservability({ client, onClose }: { client: Client; onClo
   }), [data])
 
   return (
-    <>
-      <header className="client-observability-toolbar">
-        <div className="client-observability-heading">
+    <div className="client-observability">
+    <div className="client-observability-workspace">
+      {data && (
+        <section aria-label="Shared investigation cursor" className="client-observability-cursor">
           <div>
-            <strong id="client-observability-title" style={{ fontSize: 14 }}>
-              Client observability · {client.name || client.mac}
-            </strong>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>{client.mac}</div>
-          </div>
-          <button
-            ref={closeButton}
-            type="button"
-            onClick={onClose}
-            aria-label="Close client observability"
-            style={closeStyle}
-          >
-            ×
-          </button>
-        </div>
-        {data && (
-          <section aria-label="Shared investigation cursor" className="client-observability-cursor">
-            <div>
-              <label htmlFor="client-observability-cursor" style={{ fontSize: 12, fontWeight: 600 }}>
-                Investigation time
-              </label>
-              <div aria-live="polite" style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
-                {new Date(cursorTs).toLocaleString()} · one cursor controls every chart, event and path below
-              </div>
+            <label htmlFor="client-observability-cursor" style={{ fontSize: 12, fontWeight: 600 }}>
+              Investigation time
+            </label>
+            <div aria-live="polite" style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+              {dateTimeMs(cursorTs)} · one cursor controls every chart, event and path below
             </div>
-            <input
-              id="client-observability-cursor"
-              type="range"
-              min={data.from}
-              max={data.to}
-              step={1000}
-              value={cursorTs}
-              onChange={(event) => moveCursor(Number(event.target.value))}
-            />
-          </section>
-        )}
-      </header>
+          </div>
+          <input
+            id="client-observability-cursor"
+            type="range"
+            min={data.from}
+            max={data.to}
+            step={1000}
+            value={cursorTs}
+            onChange={(event) => moveCursor(Number(event.target.value))}
+          />
+        </section>
+      )}
 
       <aside className="client-observability-events" aria-label="Event spine">
         {data ? (
@@ -154,11 +122,11 @@ export function ClientObservability({ client, onClose }: { client: Client; onClo
             truncated={data.data_contract.events_truncated}
           />
         ) : (
-          <Card title="Event spine">
+          <PanelSection title="Event spine">
             <div role="status" style={mutedStyle}>
               {error ? 'Events are unavailable while this investigation cannot load.' : 'Loading client events…'}
             </div>
-          </Card>
+          </PanelSection>
         )}
       </aside>
 
@@ -213,7 +181,8 @@ export function ClientObservability({ client, onClose }: { client: Client; onClo
           </>
         )}
       </section>
-    </>
+    </div>
+    </div>
   )
 }
 
@@ -225,7 +194,7 @@ function EventSpine({ events, selected, cursorTs, onSelect, truncated }: {
   truncated: boolean
 }) {
   return (
-    <Card title="Event spine">
+    <PanelSection title="Event spine">
       <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 8 }}>
         Exact persisted events for this client; selecting one moves the shared cursor.
       </div>
@@ -234,7 +203,7 @@ function EventSpine({ events, selected, cursorTs, onSelect, truncated }: {
           No sourced client event was returned. Historical router-log coverage for this interval is unavailable.
         </div>
       ) : (
-        <ol aria-label="Client events" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 6 }}>
+        <ol aria-label="Client events" className="client-observability-event-list">
           {events.map((event) => {
             const active = selected?.id === event.id
             return (
@@ -252,7 +221,7 @@ function EventSpine({ events, selected, cursorTs, onSelect, truncated }: {
                 >
                   <span style={{ display: 'block', fontSize: 11, fontWeight: 600 }}>{event.event}</span>
                   <span style={{ display: 'block', fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>
-                    {new Date(event.ts).toLocaleTimeString()} · {event.source}
+                    {dateTimeMs(event.ts)} · {event.source}
                     {event.source_id ? ` #${event.source_id}` : ''}
                   </span>
                 </button>
@@ -269,15 +238,15 @@ function EventSpine({ events, selected, cursorTs, onSelect, truncated }: {
         </dl>
       )}
       {truncated && <div role="note" style={{ ...mutedStyle, marginTop: 8 }}>Event limit reached; this spine is incomplete.</div>}
-    </Card>
+    </PanelSection>
   )
 }
 
 function PathSummary({ interval, cursorTs }: { interval?: ClientObservabilityPathInterval; cursorTs: number }) {
   return (
-    <Card title="Path at cursor">
+    <PanelSection title="Path at cursor">
       {!interval ? (
-        <div style={mutedStyle}>No persisted topology interval contains {new Date(cursorTs).toLocaleTimeString()}.</div>
+        <div style={mutedStyle}>No persisted topology interval contains {dateTimeMs(cursorTs)}.</div>
       ) : (
         <div style={{ display: 'grid', gap: 7 }}>
           {(interval.paths ?? []).map((path, index) => {
@@ -300,7 +269,7 @@ function PathSummary({ interval, cursorTs }: { interval?: ClientObservabilityPat
           {(interval.gaps ?? []).length > 0 && <div role="note" style={mutedStyle}>{interval.gaps.join(' · ')}</div>}
         </div>
       )}
-    </Card>
+    </PanelSection>
   )
 }
 
@@ -316,12 +285,12 @@ function MetricGroup({ title, subtitle, metrics, timestamps, bucketMs, index, cu
   formula?: ClientObservabilityData['experience_formula']
 }) {
   return (
-    <Card title={title}>
+    <PanelSection title={title}>
       {subtitle && <div style={{ ...mutedStyle, marginBottom: 8 }}>{subtitle}</div>}
       {formula && (
         <div role="note" style={{ ...mutedStyle, marginBottom: 8 }}>
-          {formula.name}: RSSI {formula.weights.rssi * 100}% · retry delta {formula.weights.retry_delta * 100}% ·
-          TX failure delta {formula.weights.tx_fail_delta * 100}%. {formula.missing_policy}.
+          {formula.name}: RSSI {percent(formula.weights.rssi * 100)} · retry delta {percent(formula.weights.retry_delta * 100)} ·
+          TX failure delta {percent(formula.weights.tx_fail_delta * 100)}. {formula.missing_policy}.
         </div>
       )}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: 10 }}>
@@ -337,7 +306,7 @@ function MetricGroup({ title, subtitle, metrics, timestamps, bucketMs, index, cu
           />
         ))}
       </div>
-    </Card>
+    </PanelSection>
   )
 }
 
@@ -425,7 +394,7 @@ function MetricChart({ metric, timestamps, bucketMs, index, cursorTs, onCursor }
             ? `${formatMetric(Math.min(selectedMin, selectedMax), metric.unit)} – ${formatMetric(Math.max(selectedMin, selectedMax), metric.unit)}`
             : 'Unavailable'}
         </span>
-        <span>{selectedCount == null ? 'Source sample count: Unavailable' : `Source samples: ${selectedCount}`}</span>
+        <span>{selectedCount == null ? 'Source sample count: Unavailable' : `Source samples: ${decimal(selectedCount)}`}</span>
       </div>
       {view === 'chart' && (averages.length === 0 ? (
         <div style={{ ...emptyChartStyle, height: 86 }}>{metric.availability.reason || 'Unavailable'}</div>
@@ -436,7 +405,7 @@ function MetricChart({ metric, timestamps, bucketMs, index, cursorTs, onCursor }
           height="86"
           role="img"
           aria-describedby={tooltipID}
-          aria-label={`${metric.label} rollup averages with stored minimum and maximum bands at ${new Date(cursorTs).toLocaleString()}`}
+          aria-label={`${metric.label} rollup averages with stored minimum and maximum bands at ${dateTimeMs(cursorTs)}`}
           onPointerMove={(event) => {
             const box = event.currentTarget.getBoundingClientRect()
             if (box.width <= 0 || timestamps.length === 0) return
@@ -495,7 +464,7 @@ function MetricChart({ metric, timestamps, bucketMs, index, cursorTs, onCursor }
       <div style={mutedStyle}>
         {metric.availability.state} · {metric.availability.observed_points}/{metric.availability.expected_points} buckets ·
         {' '}{metric.availability.source.replace('_', ' ')}
-        {metric.availability.gaps.length > 0 && ` · ${metric.availability.gaps.length} gap${metric.availability.gaps.length === 1 ? '' : 's'}`}
+        {metric.availability.gaps.length > 0 && ` · ${decimal(metric.availability.gaps.length)} gap${metric.availability.gaps.length === 1 ? '' : 's'}`}
       </div>
     </section>
   )
@@ -530,20 +499,18 @@ function isFiniteNumber(value: number | null | undefined): value is number {
 }
 
 function formatBucketWindow(timestamp: number, bucketMs: number): string {
-  return `${new Date(timestamp).toLocaleString()} – ${new Date(timestamp + bucketMs).toLocaleString()}`
+  return `${dateTimeMs(timestamp)} – ${dateTimeMs(timestamp + bucketMs)}`
 }
 
 function formatMetric(value: number | null | undefined, unit: string): string {
   if (value == null || !Number.isFinite(value)) return 'Unavailable'
   if (unit === 'state') return value >= .5 ? 'Up' : 'Down'
-  const rendered = Math.abs(value) >= 100 || Number.isInteger(value) ? value.toFixed(0) : value.toFixed(1)
-  return unit === 'score' ? `${rendered}/100` : `${rendered} ${unit}`
+  if (unit === 'dBm') return dbm(value)
+  if (unit === 'ms') return latency(value)
+  if (unit === 'bps') return rate(value)
+  if (unit === 'score') return `${decimal(value)}/100`
+  return measure(value, unit, Math.abs(value) >= 100 ? 0 : 1)
 }
-
-const closeStyle = {
-  width: 30, height: 30, border: 0, borderRadius: 5, background: 'transparent',
-  color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 20,
-} as const
 
 const mutedStyle = { fontSize: 11, color: 'var(--text-muted)' } as const
 

@@ -307,6 +307,21 @@ func (h *Hub) Publish(deviceID int64, msg any) {
 	}
 }
 
+// Broadcast sends a fleet-wide notice to every connection, subscribed or not.
+// It carries no device data: it only tells a browser that its inventory may
+// now show figures that are no longer current, so it re-reads the list.
+func (h *Hub) Broadcast(msg any) {
+	h.mu.Lock()
+	conns := make([]*liveConn, 0, len(h.conns))
+	for c := range h.conns {
+		conns = append(conns, c)
+	}
+	h.mu.Unlock()
+	for _, c := range conns {
+		c.push(msg)
+	}
+}
+
 // ForgetDevice removes subscriptions bound to a reusable inventory ID. A
 // browser that was watching the removed router must not silently begin
 // receiving a different router's snapshots if SQLite assigns it the same ID.

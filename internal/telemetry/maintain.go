@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -37,7 +38,30 @@ type Maintainer struct {
 	// deletion and its in-memory purge. Without one lock around both halves, a
 	// drained row can cross an un-adoption boundary and meet a reused device ID.
 	Lifecycle sync.Locker
+
+	// pending holds, oldest first, the flushes whose write failed. Each later
+	// flush writes them again ahead of its own rows, in the same transaction,
+	// so rows reach the database in the order they were drained: a retried
+	// poll can never arrive after a later one for its window (which
+	// store.WriteRollups would take for a replay of a flush it has counted).
+	// Guarded by Lifecycle, like the drain.
+	pending []unwrittenFlush
 }
+
+// unwrittenFlush is one drained flush still waiting for a successful write.
+type unwrittenFlush struct {
+	rows     []store.RollupRow
+	failures int
+}
+
+// MaxWriteAttempts is how many failed writes a drained flush outlives before
+// it is dropped: an hour of five-minute ticks. A database that refuses writes
+// for longer loses its oldest readings rather than holding them without
+// bound, and a flush that can never be written (one bad row) holds the newer
+// ones back for at most that long. A dropped flush loses whole polls, every
+// row of each (a flush drains a poll whole), which reads as polls that never
+// ran: no stored record is left vouching for a poll whose rows are missing.
+const MaxWriteAttempts = 12
 
 // NewMaintainer wires one up with the shipped retention policy.
 func NewMaintainer(db *store.DB, samples *Store, log *slog.Logger) *Maintainer {
@@ -54,7 +78,8 @@ func NewMaintainer(db *store.DB, samples *Store, log *slog.Logger) *Maintainer {
 }
 
 // Run ticks until the context is cancelled, then performs one final flush of
-// every completed window. The window still in progress stays in memory and is
+// every completed window, plus the poll outcomes of the window in progress
+// (Store.FlushAtExit). The rest of that window stays in memory and is
 // discarded with the process: persisting it under the canonical bucket key
 // would let the next process overwrite it with a different partial aggregate.
 func (m *Maintainer) Run(ctx context.Context) {
@@ -81,8 +106,11 @@ func (m *Maintainer) Tick(ctx context.Context) { m.tick(ctx, false) }
 
 func (m *Maintainer) tick(ctx context.Context, final bool) {
 	now := m.now()
-	rows := m.flush(ctx, now)
+	rows := m.flush(ctx, now, final)
 	if final {
+		if lost := m.pendingRows(); lost > 0 {
+			m.Log.Error("telemetry rollups that could not be written are lost with the process", "rows", lost)
+		}
 		m.Log.Info("final completed telemetry flush", "rows", len(rows))
 		return
 	}
@@ -91,19 +119,28 @@ func (m *Maintainer) tick(ctx context.Context, final bool) {
 	if err != nil {
 		m.Log.Error("could not prune events", "err", err)
 	}
-	if err := m.Store.FoldHourly(ctx, now); err != nil {
-		m.Log.Error("could not fold hourly rollups", "err", err)
-		return // pruning now would delete 5-minute rows that never got folded
-	}
+	// Rows still waiting to be written do not hold the fold or pruning back:
+	// WriteRollups folds a late row's hour again as it lands, and drops one
+	// whose hour was pruned meanwhile.
 	retention := m.Retention
 	retention.OpenWRTLogs = 0
 	retention.MaxOpenWRTEvents = 0
 	retention.MaxOpenWRTEventsPerDevice = 0
 	retention.MaxEvents = 0
+	retention.MaxAPITokenRequestEvents = 0
+	retention.MaxMCPCallEvents = 0
+	// PruneEvents above already applied the association bounds.
+	retention.AssociationEvents = 0
+	retention.MaxAssociationEvents = 0
+	if err := m.Store.FoldHourly(ctx, now); err != nil {
+		m.Log.Error("could not fold hourly rollups", "err", err)
+		// Pruning 5-minute rows now would delete ones that never got folded;
+		// the rest of retention does not depend on the fold.
+		retention.FiveMinute = 0
+	}
 	res, err := m.Store.Prune(ctx, now, retention)
 	if err != nil {
 		m.Log.Error("could not prune telemetry", "err", err)
-		return
 	}
 	res.Events = eventRows
 	// Clients age out on their own schedule. Randomised MACs mean one phone can
@@ -114,32 +151,91 @@ func (m *Maintainer) tick(ctx context.Context, final bool) {
 	} else if n > 0 {
 		m.Log.Debug("forgot inactive clients", "count", n)
 	}
-	if res.FiveMinute+res.Hourly+res.Events+res.Topology+res.RadioScans > 0 {
+	if res.FiveMinute+res.Hourly+res.Events+res.Topology+res.RadioScans+res.AdGuardHistory > 0 {
 		m.Log.Debug("pruned telemetry", "rollup_5m", res.FiveMinute,
 			"rollup_1h", res.Hourly, "events", res.Events,
-			"topology_intervals", res.Topology, "radio_scans", res.RadioScans)
+			"topology_intervals", res.Topology, "radio_scans", res.RadioScans,
+			"adguard_history_hours", res.AdGuardHistory)
 	}
 	if m.AfterTick != nil {
 		m.AfterTick()
 	}
 }
 
-func (m *Maintainer) flush(ctx context.Context, at time.Time) []Rollup {
+func (m *Maintainer) flush(ctx context.Context, at time.Time, final bool) []Rollup {
 	if m.Lifecycle != nil {
 		m.Lifecycle.Lock()
 		defer m.Lifecycle.Unlock()
 	}
-	rows := m.Samples.Flush(at)
+	var rows []Rollup
+	if final {
+		rows = m.Samples.FlushAtExit(at)
+	} else {
+		rows = m.Samples.Flush(at)
+	}
 	if len(rows) > 0 {
-		if err := m.Store.WriteRollups(ctx, toStoreRows(rows)); err != nil {
-			// Do not retry here. The samples are already drained from the ring,
-			// so a retry would have nothing to write; what matters is that the
-			// loss is visible rather than silent.
-			m.Log.Error("could not write telemetry rollups; this window is lost",
-				"rows", len(rows), "err", err)
+		m.pending = append(m.pending, unwrittenFlush{rows: toStoreRows(rows)})
+	}
+	if len(m.pending) == 0 {
+		return rows
+	}
+	batch := m.pending[0].rows
+	if len(m.pending) > 1 {
+		batch = make([]store.RollupRow, 0, m.pendingRowsLocked())
+		for _, f := range m.pending {
+			batch = append(batch, f.rows...)
 		}
 	}
+	err := m.Store.WriteRollups(ctx, batch)
+	if err == nil {
+		m.pending = nil
+		return rows
+	}
+	dropped, lost := 0, 0
+	for i := range m.pending {
+		m.pending[i].failures++
+		if m.pending[i].failures >= MaxWriteAttempts && i == dropped {
+			dropped++
+			lost += len(m.pending[i].rows)
+		}
+	}
+	m.pending = slices.Delete(m.pending, 0, dropped)
+	m.Log.Error("could not write telemetry rollups; they are kept and written again first at the next tick",
+		"rows", len(batch)-lost, "flushes", len(m.pending), "err", err)
+	if lost > 0 {
+		m.Log.Error("telemetry rollups that failed every write attempt are dropped",
+			"rows", lost, "attempts", MaxWriteAttempts)
+	}
 	return rows
+}
+
+// ForgetDevice drops a removed device's rows from the flushes waiting to be
+// written. Device IDs are reusable: a retry after the ID went to another
+// router would give it the removed one's history. The caller holds
+// Lifecycle across the inventory deletion, as the drain does.
+func (m *Maintainer) ForgetDevice(deviceID int64) {
+	for i := range m.pending {
+		m.pending[i].rows = slices.DeleteFunc(m.pending[i].rows,
+			func(r store.RollupRow) bool { return r.DeviceID == deviceID })
+	}
+	m.pending = slices.DeleteFunc(m.pending, func(f unwrittenFlush) bool { return len(f.rows) == 0 })
+}
+
+// pendingRows counts the rows still waiting to be written.
+func (m *Maintainer) pendingRows() int {
+	if m.Lifecycle != nil {
+		m.Lifecycle.Lock()
+		defer m.Lifecycle.Unlock()
+	}
+	return m.pendingRowsLocked()
+}
+
+func (m *Maintainer) pendingRowsLocked() int {
+	n := 0
+	for _, f := range m.pending {
+		n += len(f.rows)
+	}
+	return n
 }
 
 // DefaultClientTTL keeps a client for 30 days after it was last seen, which is
@@ -168,6 +264,7 @@ func toStoreRows(rows []Rollup) []store.RollupRow {
 		out = append(out, store.RollupRow{
 			DeviceID: r.DeviceID, Kind: string(r.Kind), Key: r.Key,
 			TS: r.TS, Avg: r.Avg, Min: r.Min, Max: r.Max, Cnt: r.Cnt,
+			PollFirst: r.PollFirst, PollLast: r.PollLast, RunStart: r.RunStart,
 		})
 	}
 	return out

@@ -63,7 +63,7 @@ func TestZZSetupRoaming(t *testing.T) {
 	seedRoamingSite(ctx, t, d, ids, os.Getenv("OONFEE_WLAN_SSID"),
 		os.Getenv("OONFEE_WLAN_KEY"))
 
-	prev, err := d.Preview(ctx)
+	prev, err := d.Preview(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

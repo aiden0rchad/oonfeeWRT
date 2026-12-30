@@ -1,0 +1,211 @@
+/* Settings (design direction 4.8): a 200 px sub-navigation, a hairline, then the section capped at 720 px. No cards:
+ * a section is a heading, a hairline and its rows. Line heights are the token pair as a number, so a line grows with
+ * the text. */
+
+.settings-page { min-width: 0; }
+
+.settings-layout { display: flex; align-items: stretch; min-width: 0; }
+
+.settings-nav {
+  display: grid;
+  flex: 0 0 200px;
+  align-content: start;
+  gap: var(--space-4);
+  width: 200px;
+  padding-right: var(--space-5);
+}
+
+.settings-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: calc(720px + var(--space-6));
+  padding-left: var(--space-6);
+  border-left: 1px solid var(--border);
+}
+
+/* ---- search ---- */
+.settings-search { display: grid; gap: var(--space-2); }
+.settings-search-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-2);
+  background: var(--surface-0);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+@media (pointer: coarse) { .settings-search-input { height: 44px; } }
+.settings-results { display: grid; margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--radius-2); background: var(--surface-1); }
+.settings-results li + li { border-top: 1px solid var(--border); }
+.settings-result {
+  display: grid;
+  gap: 0;
+  width: 100%;
+  padding: var(--space-3);
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.settings-result:hover { background: var(--surface-2); }
+.settings-result-label { font-size: var(--text-sm); font-weight: var(--weight-medium); line-height: calc(20 / 13); }
+.settings-result-detail { color: var(--text-secondary); font-size: var(--text-xs); line-height: calc(16 / 12); overflow-wrap: anywhere; }
+.settings-no-results { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); }
+
+/* ---- sections list ---- */
+.settings-nav-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.settings-nav-heading {
+  margin-top: var(--space-3);
+  padding: var(--space-4) var(--space-3) var(--space-2);
+  border-top: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: calc(16 / 12);
+}
+.settings-nav-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-2);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: calc(20 / 13);
+  text-decoration: none;
+}
+@media (pointer: coarse) { .settings-nav-link { min-height: 44px; } }
+.settings-nav-link:hover { background: var(--surface-2); }
+.settings-nav-link[aria-current='page'] { color: var(--text-primary); font-weight: var(--weight-medium); }
+.settings-nav-link[aria-current='page']::before { position: absolute; top: 6px; bottom: 6px; left: 0; width: 2px; background: var(--accent); content: ''; }
+
+/* ---- sections ---- */
+.settings-sections { display: grid; gap: 0; min-width: 0; }
+.settings-sections > .notice, .settings-sections > [role='alert'], .settings-sections > .settings-readonly { margin-bottom: var(--space-5); }
+.settings-loading { color: var(--text-secondary); font-size: var(--text-sm); }
+
+.settings-group { display: grid; gap: var(--space-4); min-width: 0; }
+.settings-group + .settings-group { margin-top: var(--space-7); padding-top: var(--space-7); border-top: 1px solid var(--border); }
+.settings-group-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0; }
+.settings-group-title { margin: 0; font-size: var(--text-md); font-weight: var(--weight-semibold); line-height: 1.3333334; overflow-wrap: anywhere; }
+.settings-group-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+/* Unitless, so the line grows with the text: a fixed 16 px under browser-enlarged text overlapped its own lines. */
+.settings-group-description { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: calc(16 / 12); }
+.settings-group-body { display: grid; gap: var(--space-4); min-width: 0; }
+
+.settings-row { display: grid; grid-template-columns: 200px minmax(0, 360px); gap: var(--space-4); align-items: baseline; }
+.settings-row-label { color: var(--text-secondary); font-size: var(--text-sm); line-height: calc(20 / 13); }
+.settings-row-control { min-width: 0; font-size: var(--text-sm); line-height: calc(20 / 13); overflow-wrap: anywhere; }
+.settings-row-help { margin-top: var(--space-2); color: var(--text-muted); font-size: var(--text-xs); line-height: calc(16 / 12); }
+
+.settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.settings-plan-form { display: grid; gap: var(--space-3); }
+.settings-plan-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 220px)); gap: var(--space-3) var(--space-4); margin: 0; padding: 0; border: 0; min-width: 0; }
+/* min-height overrides the field's inline 36 px height. */
+@media (pointer: coarse) { .settings-plan-fields input { min-height: 44px; } }
+.settings-readonly, .settings-readonly-inline { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: calc(16 / 12); }
+.settings-readonly-inline { flex-basis: 100%; }
+.settings-note, .settings-muted { color: var(--text-muted); font-size: var(--text-xs); line-height: calc(16 / 12); }
+.settings-note { margin: 0; }
+.settings-warning-line { color: var(--warning); font-size: var(--text-xs); line-height: calc(16 / 12); }
+
+/* r, k and v in one cell: the letter muted, the word in the text colour; unknown muted, mixed in the warning colour. */
+.roam-flags { display: inline-flex; flex-wrap: wrap; column-gap: var(--space-3); row-gap: var(--space-1); }
+.roam-flag { white-space: nowrap; }
+.roam-flag-letter { color: var(--text-muted); font-weight: 600; }
+.roam-flag[data-flag='unknown'] { color: var(--text-muted); }
+.roam-flag[data-flag='mixed'] { color: var(--warning); }
+.roam-skipped { margin: 0; padding-left: 18px; }
+.roam-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Desired, read back and runtime in a list row: one labelled block, labels aligned in their own column, each group
+ * wrapping only between whole r/k/v pairs. The cell height is lifted for it; SSID lists stay far below the grid's
+ * windowing threshold. */
+/* The label column has a floor in em (the labels share the list's font size): WebKit sizes a bare max-content track
+ * to the narrowest label and lets "Read back" run into its values. */
+.roam-list { display: inline-grid; grid-template-columns: minmax(5.5em, max-content) minmax(0, 1fr); column-gap: var(--space-3); row-gap: 2px; align-items: baseline; line-height: 1.4; }
+.roam-list-label { color: var(--text-secondary); font-size: var(--text-xs); white-space: nowrap; }
+/* Both tracks of the row and the fact cell grow with the text, so enlarged text stacks instead of overlapping. */
+.dg[data-mode='list'] .dg-table tr[data-row]:has(.roam-list) { grid-template-rows: auto auto; height: auto; min-height: 76px; }
+.dg[data-mode='list'] td[data-slot='fact']:has(.roam-list) { line-height: 1.4; }
+.dg[data-mode='list'] td[data-slot='fact'] > .dg-cell:has(> .roam-list) { height: auto; white-space: normal; }
+/* In a table cell the pairs wrap only between whole r/k/v pairs and the row grows to hold them, so a long reading
+ * ("r unknown k unknown v unknown") stacks instead of being cut. Rows stay uniform enough for the grid: SSID lists
+ * are far below its windowing threshold, where row heights are not measured. */
+.dg[data-mode='table'] td:has(> .dg-cell > .roam-flags) { white-space: normal; }
+.dg[data-mode='table'] .dg-cell:has(> .roam-flags) { height: auto; }
+/* A phone-width panel gives the evidence notes the width a 128 px label column would take. */
+@media (max-width: 479.98px) {
+  .roam-panel-section .prop-row { grid-template-columns: 88px minmax(0, 1fr); }
+}
+
+/* The control a search result found: a static backing for two seconds, removed by the page. */
+[data-setting][data-highlight='true'] { background: var(--surface-2); }
+
+/* A "Why?" after a one-line caveat. */
+.settings-why { display: inline; }
+@media (pointer: coarse) { .settings-why .details-popover-trigger { min-width: 44px; min-height: 44px; } }
+
+/* ---- editors in the property panel ---- */
+.settings-form { display: grid; gap: var(--space-4); max-width: 460px; }
+.settings-form-stack { display: grid; gap: var(--space-4); }
+.settings-checks { display: grid; gap: var(--space-3); }
+.settings-check { display: flex; align-items: center; gap: var(--space-3); font-size: var(--text-sm); cursor: pointer; }
+.settings-delete-confirm { flex-basis: 100%; }
+
+/* The section list's own toggle exists only below 720 px. */
+.settings-nav-toggle { display: none; }
+
+@media (max-width: 719.98px) {
+  .settings-layout { flex-direction: column; }
+  .settings-nav { flex-basis: auto; width: auto; padding-right: 0; padding-bottom: var(--space-5); }
+  .settings-nav-toggle {
+    display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+    box-sizing: border-box; width: 100%; min-height: 44px; padding: 0 var(--space-3);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-2); background: var(--surface-0);
+    color: var(--text-primary); cursor: pointer; font: inherit; font-size: var(--text-sm); font-weight: var(--weight-medium);
+  }
+  .settings-nav-toggle-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .settings-nav-list[data-open='false'] { display: none; }
+  .settings-content { max-width: none; padding-left: 0; border-left: 0; }
+  .settings-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+}
+
+/* ---- text behind one quiet line ---- */
+.settings-disclosure { color: var(--text-secondary); font-size: var(--text-xs); line-height: calc(16 / 12); }
+.settings-disclosure > summary { display: flex; align-items: center; gap: var(--space-2); width: fit-content; min-height: 24px; color: var(--text-secondary); cursor: pointer; list-style: none; }
+.settings-disclosure > summary::-webkit-details-marker { display: none; }
+.settings-disclosure > summary::before { box-sizing: border-box; flex: none; width: 6px; height: 6px; margin-right: var(--space-1); border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); content: ''; }
+.settings-disclosure[open] > summary::before { transform: rotate(45deg); }
+.settings-disclosure > summary:hover { color: var(--text-primary); }
+@media (pointer: coarse) { .settings-disclosure > summary { min-height: 44px; } }
+.settings-disclosure-body { display: grid; gap: var(--space-3); padding-top: var(--space-2); }
+.settings-disclosure-body p, .settings-disclosure-body ul { margin: 0; }
+.settings-disclosure-body ul { padding-left: var(--space-6); }
+.settings-sections + .settings-sections-after { margin-top: var(--space-7); padding-top: var(--space-7); border-top: 1px solid var(--border); }
+/* Standing text that must not be quieter than the list under it. */
+.settings-text { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); line-height: calc(20 / 13); }
+/* A line that belongs to the whole section, not to a group: room before what follows it. */
+.settings-sections > .settings-note { margin-bottom: var(--space-6); }
+/* The age after a state word in a history row: same size, quieter colour. */
+.settings-history-age { color: var(--text-secondary); }
+
+/* A job history row is one cell of up to three lines; a failure's reason wraps in full at every width. */
+.history-subject { display: grid; min-width: 0; font-size: var(--text-sm); line-height: calc(20 / 13); }
+.history-meta, .history-reason { font-size: var(--text-xs); line-height: calc(16 / 12); overflow-wrap: anywhere; white-space: normal; }
+.history-meta { color: var(--text-secondary); }
+.history-reason { color: var(--text-primary); }
+.dg .dg-table td:has(.history-subject) > .dg-cell { height: auto; padding-block: var(--space-2); overflow: visible; white-space: normal; text-overflow: clip; }
+.dg[data-mode='list'] .dg-table tr[data-row]:has(.history-subject) { grid-template-rows: auto; height: auto; min-height: 56px; }
+.dg[data-mode='list'] td[data-slot='face']:has(.history-subject) { grid-area: 1 / 1 / 2 / 3; }
+
+/* A history row's Download may wrap and grow downward (enlarged text); it is never cut by its column. */
+.history-download { display: block; min-width: 0; max-width: 100%; }
+.dg-table td .history-download .ui-button, .history-download .ui-button { max-width: 100%; height: auto; padding-block: var(--space-2); white-space: normal; overflow-wrap: anywhere; text-align: center; }
+.dg .dg-table td:has(.history-download) > .dg-cell { height: auto; padding-block: var(--space-2); overflow: visible; }
+.dg[data-mode='list'] td[data-slot='state']:has(.history-download) { max-width: 45vw; }

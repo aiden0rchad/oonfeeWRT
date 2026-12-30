@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api } from '../lib/api'
+import { isDemo } from '../lib/mode'
+import { decimal } from '../lib/format'
 import type {
   Client,
   FirewallRule,
@@ -18,14 +20,30 @@ import type {
   SiteZonePolicy,
   StaticRoute,
 } from '../lib/api'
-import { Banner, Button, Card, DataGrid, Field, Notice, PageHeader, SlideOver } from '../components/ui'
-import type { Column } from '../components/ui'
+import { Banner, Button, Card, DetailsPopover, Field, Status } from '../components/ui'
+import { Sheet } from '../components/Sheet'
+import { DataGrid } from '../components/DataGrid'
+import type { Column } from '../components/DataGrid'
+import { PageTabs } from '../components/PageTabs'
+import { useUrlFilters } from '../components/gridHooks'
+import { StateLine } from './InsightsState'
+import { ClientPolicyForm } from './ClientPolicyForm'
+import './PolicyEngine.css'
 
 const WAN = 'wan'
 const WAN_LABEL = 'Internet / WAN'
 
 type Tab = 'objects' | 'master' | 'zones'
-type PolicyState = 'Allow All' | 'Allow Return Traffic' | 'Block All' | 'Same zone'
+/** One word per matrix cell (design direction section 2). */
+type PolicyState = 'Allowed' | 'Return only' | 'Blocked' | 'Same zone'
+
+/** The open tab, with its value on a bare URL (`/policy`): the Zone matrix, the shipped landing view. */
+const POLICY_QUERY = { tab: '' }
+const TABS: Array<{ id: Tab; label: string; href: string }> = [
+  { id: 'objects', label: 'Objects', href: '/policy?tab=objects' },
+  { id: 'master', label: 'Master table', href: '/policy?tab=master' },
+  { id: 'zones', label: 'Zone matrix', href: '/policy' },
+]
 
 function hasForward(policy: SiteZonePolicy, destination: string) {
   return policy.forward_to.includes(destination)
@@ -38,24 +56,13 @@ function effectiveState(
   if (source !== WAN && destination !== WAN && source.name === destination.name) return 'Same zone'
   if (source === WAN) {
     return destination !== WAN && hasForward(destination, WAN)
-      ? 'Allow Return Traffic'
-      : 'Block All'
+      ? 'Return only'
+      : 'Blocked'
   }
   const destinationName = destination === WAN ? WAN : destination.name
-  if (hasForward(source, destinationName)) return 'Allow All'
-  if (destination !== WAN && hasForward(destination, source.name)) return 'Allow Return Traffic'
-  return 'Block All'
-}
-
-function StatePill({ state }: { state: PolicyState }) {
-  const colour = state === 'Allow All'
-    ? 'var(--good)'
-    : state === 'Block All'
-      ? 'var(--critical)'
-      : state === 'Allow Return Traffic'
-        ? 'var(--warning)'
-        : 'var(--text-muted)'
-  return <Pill colour={colour}>{state}</Pill>
+  if (hasForward(source, destinationName)) return 'Allowed'
+  if (destination !== WAN && hasForward(destination, source.name)) return 'Return only'
+  return 'Blocked'
 }
 
 function Pill({ colour, children }: { colour: string; children: ReactNode }) {
@@ -63,7 +70,7 @@ function Pill({ colour, children }: { colour: string; children: ReactNode }) {
     <span style={{
       display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
       minHeight: 24, padding: '3px 8px', border: `1px solid ${colour}`,
-      borderRadius: 999, color: colour, fontSize: 11, fontWeight: 600,
+      borderRadius: 999, color: colour, fontSize: 12, fontWeight: 600,
       textAlign: 'center',
     }}>
       {children}
@@ -89,9 +96,9 @@ function fallbackPolicyRows(zones: SiteZonePolicy[]): PolicyRow[] {
 
 export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void }) {
   const [site, setSite] = useState<Site | null>(null)
-  // Preserve the shipped landing surface while making the broader policy
-  // views one click away.
-  const [tab, setTab] = useState<Tab>('zones')
+  const [{ tab: tabParam }, setQuery] = useUrlFilters(POLICY_QUERY)
+  const tab: Tab = tabParam === 'objects' || tabParam === 'master' ? tabParam : 'zones'
+  const setTab = (next: Tab) => setQuery({ tab: next === 'zones' ? '' : next })
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
@@ -126,12 +133,10 @@ export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void
 
   if (!site) {
     return (
-      <div style={{ maxWidth: 1180 }}>
-        {loadError ? (
-          <div role="alert"><Banner tone="critical">{loadError}</Banner></div>
-        ) : (
-          <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Loading…</div>
-        )}
+      <div className="policy-page">
+        {loadError
+          ? <StateLine tone="critical" onRetry={() => void load()}>{loadError}</StateLine>
+          : <p className="policy-line">Loading…</p>}
       </div>
     )
   }
@@ -214,13 +219,12 @@ export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void
   }
 
   return (
-    <div style={{ display: 'grid', gap: 14, maxWidth: 1180 }}>
-      <PageHeader
-        title="Policy Engine"
-        purpose="One inspectable desired-state model for firewall, NAT, routes, client policy and zones."
-      />
-
-      {loadError && <div role="alert"><Banner tone="critical">{loadError}</Banner></div>}
+    <div className="policy-page">
+      <PageTabs label="Policy views" idPrefix="policy" current={tab} tabs={TABS} onSelect={(next) => {
+        setTab(next as Tab)
+        setSaved('')
+      }} />
+      {loadError && <StateLine tone="critical">{loadError}</StateLine>}
       {site.problems.length > 0 && (
         <div role="alert">
           <Banner tone="critical">
@@ -232,31 +236,21 @@ export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void
           </Banner>
         </div>
       )}
-      {saved && <Banner tone="accent">{saved} Preview and Apply are still required.</Banner>}
-      <Notice
-        tone="accent"
-        component="Policy change lifecycle"
-        summary="Every write here changes controller desired state only. No router changes until you Preview and Apply."
-        closedLabel="More information about policy changes"
-        openLabel="Hide policy change information"
-        details={(
-          <>
-            Object Manager compiles visible drafts; it never installs a hidden policy or silently
-            substitutes for an unavailable backend. Forwarded firewall and NAT changes govern new
-            flows; existing tracked sessions and NAT mappings may persist until conntrack expiry.
-          </>
-        )}
-        actions={onReviewChanges
-          ? <Button onClick={onReviewChanges}>Review changes</Button>
-          : undefined}
-      />
-
-      <PolicyTabs value={tab} onChange={(next) => {
-        setTab(next)
-        setSaved('')
-      }} />
-
-      <section role="tabpanel" id={`policy-panel-${tab}`} aria-labelledby={`policy-tab-${tab}`}>
+      {saved && <p className="policy-notice" role="status">{saved} Preview and Apply are still required.</p>}
+      {/* Staged changes are in the apply bar (every screen); its Review opens the change review. */}
+      <div className="policy-lifecycle">
+        <div className="policy-line">
+          <span>{isDemo ? 'Sample policy. Changes are disabled in this demo.' : 'Edits here change desired state only. No router changes until you Preview and Apply.'}</span>
+          <Why label="Why? About policy changes" title="Policy changes">
+            <p>
+              Object Manager compiles visible drafts; it never installs a hidden policy or silently
+              substitutes for an unavailable backend. Forwarded firewall and NAT changes govern new
+              flows; existing tracked sessions and NAT mappings may persist until conntrack expiry.
+            </p>
+          </Why>
+        </div>
+      </div>
+      <section className="policy-content" role="tabpanel" id="policy-panel" aria-labelledby={`policy-tab-${tab}`}>
         {tab === 'objects' && (
           <ObjectsPanel
             site={site}
@@ -277,49 +271,51 @@ export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void
             onEditClient={editClientFromMaster}
           />
         )}
-        {tab === 'zones' && <ZoneMatrix zones={zones} openEditor={openEditor} />}
+        {tab === 'zones' && <ZoneMatrix zones={zones} rows={rows} openEditor={openEditor} />}
       </section>
 
       {edited && (
-        <SlideOver title={`Traffic from ${edited.name}`} onClose={() => !busy && setEditing(null)}>
-          <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-            Choose every destination that devices in <strong>{edited.name}</strong> may initiate
-            traffic to. Replies to established traffic are allowed automatically.
-          </div>
-          {editError && <div role="alert"><Banner tone="critical">{editError}</Banner></div>}
-          <fieldset style={fieldsetStyle}>
-            <legend style={legendStyle}>Forward to</legend>
-            {zones.filter((zone) => zone.name !== edited.name).map((zone) => (
+        <Sheet title={`Traffic from ${edited.name}`} closable={!busy} onClose={() => setEditing(null)}>
+          <div style={{ display: 'grid', gap: 13 }}>
+            <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+              Choose every destination that devices in <strong>{edited.name}</strong> may initiate
+              traffic to. Replies to established traffic are allowed automatically.
+            </div>
+            {editError && <div role="alert"><Banner tone="critical">{editError}</Banner></div>}
+            <fieldset style={fieldsetStyle}>
+              <legend style={legendStyle}>Forward to</legend>
+              {zones.filter((zone) => zone.name !== edited.name).map((zone) => (
+                <DestinationToggle
+                  key={zone.name}
+                  name={zone.name}
+                  label={zone.name}
+                  checked={draft.includes(zone.name)}
+                  disabled={busy}
+                  onChange={(checked) => setDraft(toggleDestination(draft, zone.name, checked))}
+                />
+              ))}
               <DestinationToggle
-                key={zone.name}
-                name={zone.name}
-                label={zone.name}
-                checked={draft.includes(zone.name)}
+                name={WAN}
+                label={WAN_LABEL}
+                checked={draft.includes(WAN)}
                 disabled={busy}
-                onChange={(checked) => setDraft(toggleDestination(draft, zone.name, checked))}
+                onChange={(checked) => setDraft(toggleDestination(draft, WAN, checked))}
               />
-            ))}
-            <DestinationToggle
-              name={WAN}
-              label={WAN_LABEL}
-              checked={draft.includes(WAN)}
-              disabled={busy}
-              onChange={(checked) => setDraft(toggleDestination(draft, WAN, checked))}
-            />
-          </fieldset>
-          <Banner tone="accent">
-            Save records desired state only. Use Preview and Apply before any router changes.
-          </Banner>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <Button kind="primary" disabled={busy} onClick={saveZone}>
-              {busy ? 'Saving…' : 'Save source policy'}
-            </Button>
-            <Button disabled={busy} onClick={() => setEditing(null)}>Cancel</Button>
+            </fieldset>
+            <Banner tone="accent">
+              Save records desired state only. Use Preview and Apply before any router changes.
+            </Banner>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Button kind="primary" disabled={busy || isDemo} onClick={saveZone}>
+                {busy ? 'Saving…' : 'Save source policy'}
+              </Button>
+              <Button disabled={busy} onClick={() => setEditing(null)}>Cancel</Button>
+            </div>
           </div>
           {edited.explicit ? (
             <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
               {!confirmReset ? (
-                <Button disabled={busy} onClick={() => setConfirmReset(true)}>Reset policy</Button>
+                <Button disabled={busy || isDemo} onClick={() => setConfirmReset(true)}>Reset policy</Button>
               ) : (
                 <div style={{ display: 'grid', gap: 8 }}>
                   <Banner tone="warning">
@@ -337,186 +333,131 @@ export function PolicyEngine({ onReviewChanges }: { onReviewChanges?: () => void
               )}
             </div>
           ) : (
-            <div style={{ color: 'var(--text-muted)', fontSize: 11 }}>
+            <div className="policy-hint">
               This source already uses the legacy default: forward to {WAN_LABEL}.
             </div>
           )}
-        </SlideOver>
+        </Sheet>
       )}
     </div>
   )
 }
 
-function PolicyTabs({ value, onChange }: { value: Tab; onChange: (tab: Tab) => void }) {
-  const tabs: Array<{ id: Tab; label: string }> = [
-    { id: 'objects', label: 'Objects' },
-    { id: 'master', label: 'Master Table' },
-    { id: 'zones', label: 'Zone Matrix' },
-  ]
-
-  function moveFrom(current: Tab, key: string) {
-    const at = tabs.findIndex((tab) => tab.id === current)
-    let next = -1
-    if (key === 'ArrowRight') next = (at + 1) % tabs.length
-    if (key === 'ArrowLeft') next = (at - 1 + tabs.length) % tabs.length
-    if (key === 'Home') next = 0
-    if (key === 'End') next = tabs.length - 1
-    if (next < 0) return false
-    const target = tabs[next].id
-    onChange(target)
-    // All tab buttons stay mounted and keyed, so focus can move immediately;
-    // the state update then makes this same element the sole tab stop.
-    document.getElementById(`policy-tab-${target}`)?.focus()
-    return true
-  }
-
+/** "Why?" after a one-line caveat: the full text in a nonmodal popover. */
+function Why({ label, title, children }: { label: string; title: string; children: ReactNode }) {
   return (
-    <div className="policy-tabs" role="tablist" aria-label="Policy Engine views" style={{
-      display: 'flex', gap: 2, padding: 3, width: 'fit-content',
-      background: 'var(--surface-1)', border: '1px solid var(--border)', borderRadius: 8,
-    }}>
-      {tabs.map((tab) => (
-        <button
-          key={tab.id}
-          id={`policy-tab-${tab.id}`}
-          role="tab"
-          aria-selected={value === tab.id}
-          aria-controls={`policy-panel-${tab.id}`}
-          tabIndex={value === tab.id ? 0 : -1}
-          type="button"
-          onClick={() => onChange(tab.id)}
-          onKeyDown={(event) => {
-            if (moveFrom(tab.id, event.key)) event.preventDefault()
-          }}
-          style={{
-            minHeight: 30, padding: '0 13px', border: 0, borderRadius: 6,
-            cursor: 'pointer', fontSize: 12, fontWeight: 600,
-            color: value === tab.id ? 'var(--accent-text)' : 'var(--text-secondary)',
-            background: value === tab.id ? 'var(--accent-soft)' : 'transparent',
-          }}
-        >
-          {tab.label}
-        </button>
-      ))}
-    </div>
+    <DetailsPopover triggerLabel="Why?" triggerAriaLabel={label} openTriggerAriaLabel={label} title={title}
+      className="policy-why" panelClassName="policy-why-panel">
+      {children}
+    </DetailsPopover>
   )
 }
 
-function ZoneMatrix({ zones, openEditor }: {
+/** Enabled explicit records (firewall rules, port forwards) from one zone to another: they refine that cell. */
+function customRules(rows: PolicyRow[], source: string, destination: string) {
+  return rows.filter((row) => (row.kind === 'firewall_rule' || row.kind === 'port_forward') && row.enabled &&
+    stringScope(row, 'source_zone') === source && stringScope(row, 'destination_zone') === destination)
+}
+
+function ZoneMatrix({ zones, rows, openEditor }: {
   zones: SiteZonePolicy[]
+  rows: PolicyRow[]
   openEditor: (zone: SiteZonePolicy) => void
 }) {
+  const cell = (source: SiteZonePolicy | typeof WAN, destination: SiteZonePolicy | typeof WAN) => {
+    const sourceName = source === WAN ? WAN : source.name
+    const destinationName = destination === WAN ? WAN : destination.name
+    const sourceLabel = source === WAN ? WAN_LABEL : source.name
+    const destinationLabel = destination === WAN ? WAN_LABEL : destination.name
+    const state = effectiveState(source, destination)
+    const pair = `${sourceLabel} to ${destinationLabel}`
+    if (state === 'Same zone' || sourceName === destinationName) {
+      return (
+        <td key={destinationName}>
+          <div className="policy-cell" aria-label={`${pair}: Same zone`}
+            title={source === WAN ? undefined : 'Not firewall-controlled; same-zone traffic may remain on Layer 2'}
+          >Same zone</div>
+        </td>
+      )
+    }
+    const custom = customRules(rows, sourceName, destinationName)
+    const word = custom.length > 0 ? 'Custom' : state
+    const detail = custom.length > 0
+      ? ` (zone forwarding: ${state}; ${decimal(custom.length)} explicit ${custom.length === 1 ? 'rule' : 'rules'} in Master table)`
+      : ''
+    const customTitle = custom.length > 0 ? detail.slice(2, -1).replace(/^./, (c) => c.toUpperCase()) : undefined
+    const tone = word === 'Blocked' ? 'blocked' : word === 'Custom' ? 'custom' : undefined
+    if (source === WAN) {
+      return (
+        <td key={destinationName}>
+          <div className="policy-cell" data-tone={tone} aria-label={`${pair}: ${word}${detail}. Read only`}
+            title={`WAN-initiated allow is created as an explicit firewall rule or port forward${customTitle ? `. ${customTitle}` : ''}`}
+          >{word}</div>
+        </td>
+      )
+    }
+    return (
+      <td key={destinationName}>
+        <button type="button" className="policy-cell" data-tone={tone} title={customTitle}
+          aria-label={`${pair}: ${word}${detail}. Edit ${source.name} policy`}
+          onClick={() => openEditor(source)}
+        >{word}</button>
+      </td>
+    )
+  }
+
   return (
-    <div style={{ display: 'grid', gap: 14 }}>
-      <Notice
-        tone="accent"
-        popoverDetails
-        component="Zone Matrix scope"
-        summary="The Zone Matrix manages whole-zone forwarding only. Use Master Table for explicit firewall, port-forward, and route records."
-        closedLabel="More information about Zone Matrix scope"
-        openLabel="Hide Zone Matrix scope"
-        details={(
-          <>
+    <div className="policy-tab">
+      <div className="policy-line">
+        <span>Whole-zone forwarding only. Explicit firewall, port-forward and route records are in Master table.</span>
+        <Why label="Why? About Zone matrix scope" title="Zone matrix scope">
+          <p>
+            Rows are source zones; columns are destinations. Select an editable cell to
+            change the source zone&apos;s complete forwarding list. Same-zone traffic is not
+            controlled here and may remain on Layer 2 without reaching the firewall. A cell
+            reads Custom where explicit records in Master table refine it.
+          </p>
+          <p>
             WAN-initiated allow rules, port forwards, per-client or per-port rules, application
-            filtering, QoS, and DPI are not implemented by this Zone Matrix editor. QoS and
+            filtering, QoS, and DPI are not implemented by this Zone matrix editor. QoS and
             application identity remain capability-gated. Preview also checks foreign OpenWrt rule,
             redirect and include sections. For explicit gateway policies it also reads active
             nftables transit hooks and reachable rules, blocking custom or unreadable evidence. The
             terse runtime view cannot prove include-file provenance or inspect set contents, and{' '}
             <code>!fw4:</code> attribution comments can be imitated by direct custom rules.
-          </>
-        )}
-      />
+          </p>
+        </Why>
+      </div>
       {zones.length === 0 ? (
-        <Card title="Zone Matrix">
-          <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-            No managed routed zones. An enabled network with VLAN greater than 1 is required.
-          </div>
-        </Card>
+        <p className="policy-line">No managed routed zones. An enabled network with VLAN greater than 1 is required.</p>
       ) : (
-        <Card title="Zone Matrix" pad={false}>
-          <div style={{ overflowX: 'auto' }}>
-            <table aria-label="Zone policy matrix" style={{ width: '100%', borderCollapse: 'collapse', minWidth: 660 }}>
-              <caption style={{ textAlign: 'left', padding: '10px 14px', color: 'var(--text-secondary)', fontSize: 11 }}>
-                Rows are source zones; columns are destinations. Select an editable cell to
-                change the source zone&apos;s complete forwarding list. Same-zone traffic is not
-                controlled here and may remain on Layer 2 without reaching the firewall.
-              </caption>
-              <thead>
-                <tr>
-                  <th style={headerCell}>Source ↓ / Destination →</th>
-                  {zones.map((zone) => <th key={zone.name} scope="col" style={headerCell}>{zone.name}</th>)}
-                  <th scope="col" style={headerCell}>{WAN_LABEL}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {zones.map((source) => (
-                  <tr key={source.name}>
-                    <th scope="row" style={rowHeaderCell}>
-                      <div>{source.name}</div>
-                      <div style={{ color: 'var(--text-muted)', fontSize: 10, fontWeight: 400 }}>
-                        {source.explicit ? 'Explicit' : 'Legacy default'}
-                      </div>
-                    </th>
-                    {zones.map((destination) => {
-                      const state = effectiveState(source, destination)
-                      const same = source.name === destination.name
-                      return (
-                        <td key={destination.name} style={matrixCell}>
-                          {same ? (
-                            <div
-                              aria-label={`${source.name} to ${destination.name}: Same zone`}
-                              title="Not firewall-controlled; same-zone traffic may remain on Layer 2"
-                              style={readOnlyCell}
-                            ><StatePill state={state} /></div>
-                          ) : (
-                            <button
-                              type="button"
-                              aria-label={`${source.name} to ${destination.name}: ${state}. Edit ${source.name} policy`}
-                              onClick={() => openEditor(source)}
-                              style={editableCell}
-                            ><StatePill state={state} /></button>
-                          )}
-                        </td>
-                      )
-                    })}
-                    <td style={matrixCell}>
-                      <button
-                        type="button"
-                        aria-label={`${source.name} to ${WAN_LABEL}: ${effectiveState(source, WAN)}. Edit ${source.name} policy`}
-                        onClick={() => openEditor(source)}
-                        style={editableCell}
-                      ><StatePill state={effectiveState(source, WAN)} /></button>
-                    </td>
-                  </tr>
-                ))}
-                <tr>
-                  <th scope="row" style={rowHeaderCell}>
-                    <div>{WAN_LABEL}</div>
-                    <div style={{ color: 'var(--text-muted)', fontSize: 10, fontWeight: 400 }}>Read only</div>
+        <div className="policy-matrix-scroll" data-scroll-x>
+          <table className="policy-matrix" aria-label="Zone policy matrix">
+            <thead>
+              <tr>
+                <td className="policy-matrix-corner"><span className="policy-visually-hidden">Source zone, then destination</span></td>
+                {zones.map((zone) => <th key={zone.name} scope="col">{zone.name}</th>)}
+                <th scope="col">{WAN_LABEL}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {zones.map((source) => (
+                <tr key={source.name}>
+                  <th scope="row">
+                    {source.name}<span className="policy-matrix-origin">{source.explicit ? 'Explicit' : 'Legacy default'}</span>
                   </th>
-                  {zones.map((destination) => {
-                    const state = effectiveState(WAN, destination)
-                    return (
-                      <td key={destination.name} style={matrixCell}>
-                        <div
-                          aria-label={`${WAN_LABEL} to ${destination.name}: ${state}. Read only`}
-                          title="WAN-initiated allow is created as an explicit firewall rule or port forward"
-                          style={readOnlyCell}
-                        ><StatePill state={state} /></div>
-                      </td>
-                    )
-                  })}
-                  <td style={matrixCell}>
-                    <div aria-label={`${WAN_LABEL} to ${WAN_LABEL}: Same zone`} style={readOnlyCell}>
-                      <StatePill state="Same zone" />
-                    </div>
-                  </td>
+                  {zones.map((destination) => cell(source, destination))}
+                  {cell(source, WAN)}
                 </tr>
-              </tbody>
-            </table>
-          </div>
-        </Card>
+              ))}
+              <tr>
+                <th scope="row">{WAN_LABEL}<span className="policy-matrix-origin">Read only</span></th>
+                {zones.map((destination) => cell(WAN, destination))}
+                {cell(WAN, WAN)}
+              </tr>
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   )
@@ -541,47 +482,41 @@ function MasterTable({
   const [loadError, setLoadError] = useState('')
 
   const columns: Column<PolicyRow>[] = [
-    { key: 'name', header: 'Policy', required: true, render: (row) => row.name, sortBy: (row) => row.name },
-    { key: 'kind', header: 'Type', render: (row) => kindLabel(row.kind), sortBy: (row) => row.kind },
+    { key: 'name', header: 'Policy', width: 200, render: (row) => row.name, sortBy: (row) => row.name },
+    { key: 'kind', header: 'Type', width: 120, render: (row) => kindLabel(row.kind), sortBy: (row) => row.kind },
     {
-      key: 'enabled', header: 'State',
-      render: (row) => <Pill colour={row.enabled ? 'var(--good)' : 'var(--text-muted)'}>{row.enabled ? 'Enabled' : 'Disabled'}</Pill>,
+      key: 'enabled', header: 'State', kind: 'state', width: 104,
+      render: (row) => row.enabled
+        ? <Status value="enabled" word="Enabled" tone="neutral" />
+        : <Status value="disabled" word="Disabled" tone="neutral" />,
       sortBy: (row) => row.enabled ? 1 : 0,
     },
     {
-      key: 'order', header: 'Display order',
+      key: 'order', header: 'Display order', width: 140, priority: 3,
       render: (row) => `${scopeLabel(row.order_scope)} · ${row.order}`,
       sortBy: (row) => `${row.order_scope}:${String(row.order).padStart(10, '0')}`,
     },
     { key: 'scope', header: 'Effective scope', render: scopeText, sortBy: scopeText },
-    { key: 'origin', header: 'Origin', render: (row) => originLabel(row.origin), sortBy: (row) => row.origin },
+    { key: 'origin', header: 'Origin', width: 120, priority: 3, render: (row) => originLabel(row.origin), sortBy: (row) => row.origin },
     {
       key: 'renderable', header: 'Deployability',
       render: (row) => row.renderable
-        ? <Pill colour="var(--good)">Renderable</Pill>
-        : <span title={row.gated_reason}><Pill colour="var(--warning)">Gated</Pill>{row.gated_reason ? ` ${row.gated_reason}` : ''}</span>,
+        ? <Status value="renderable" word="Renderable" tone="neutral" />
+        : <span title={row.gated_reason}><Status value="gated" word="Gated" tone="warning" />{row.gated_reason ? ` ${row.gated_reason}` : ''}</span>,
       sortBy: (row) => row.renderable ? 1 : 0,
     },
     {
-      key: 'actions', header: 'Actions',
+      key: 'actions', header: 'Actions', width: 84,
       render: (row) => (
-        <button
-          type="button"
+        <Button
           aria-label={`Edit ${row.name}`}
           onClick={(event) => {
             event.stopPropagation()
             open(row)
           }}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter' && event.key !== ' ') return
-            event.preventDefault()
-            event.stopPropagation()
-            open(row)
-          }}
-          style={tableActionStyle}
         >
           Edit
-        </button>
+        </Button>
       ),
     },
   ]
@@ -603,24 +538,35 @@ function MasterTable({
   }
 
   return (
-    <div style={{ display: 'grid', gap: 14 }}>
+    <div className="policy-tab">
       <CapabilityStrip capabilities={capabilities} />
-      {loadError && <div role="alert"><Banner tone="critical">{loadError}</Banner></div>}
-      <Card
-        title="Master Table"
-        actions={<Button kind="primary" onClick={() => setEditing(emptyPolicy('firewall_rule'))}>Create rule</Button>}
-        pad={false}
-      >
-        <div style={{ padding: '9px 14px', borderBottom: '1px solid var(--border)', color: 'var(--text-secondary)', fontSize: 11 }}>
-          Ordered-for-display controller policy across zones, firewall, NAT, routes and client desired state.
-          Display order groups records for inspection; it does not claim UCI evaluation precedence. Semantically
-          overlapping managed rules are refused instead of relying on an order the controller does not own.
-          Explicit firewall, port-forward and static-route records are IPv4-only in this release; Client Block
-          covers IPv4 and IPv6 managed-zone forwarding.
-          Select a row to edit it at its source. A gate is an explicit refusal, not a deployment claim.
-        </div>
-        <DataGrid rows={rows} columns={columns} rowKey={(row) => row.id} onRowClick={open} empty="No policy records. Create a rule or configure a managed zone." />
-      </Card>
+      {loadError && <StateLine tone="critical">{loadError}</StateLine>}
+      <div className="policy-line">
+        <span>Display order groups records for inspection; it is not UCI evaluation precedence.</span>
+        <Why label="Why? About Master table order" title="Master table">
+          <p>
+            Ordered-for-display controller policy across zones, firewall, NAT, routes and client desired state.
+            Semantically overlapping managed rules are refused instead of relying on an order the controller
+            does not own.
+          </p>
+          <p>
+            Explicit firewall, port-forward and static-route records are IPv4-only in this release; Client Block
+            covers IPv4 and IPv6 managed-zone forwarding. Select a row to edit it at its source. A gate is an
+            explicit refusal, not a deployment claim.
+          </p>
+        </Why>
+      </div>
+      <DataGrid
+        tableLabel="Policy records"
+        noun="policy records"
+        rows={rows}
+        columns={columns}
+        rowKey={(row) => row.id}
+        onRowClick={open}
+        action={<Button kind="primary" disabled={isDemo} onClick={() => setEditing(emptyPolicy('firewall_rule'))}>Create rule</Button>}
+        list={{ state: 'enabled', facts: ['kind', 'scope'] }}
+        empty="No policy records. Create a rule or configure a managed zone."
+      />
       {editing && (
         <PolicyEditor
           site={site}
@@ -709,7 +655,7 @@ function PolicyEditor({
   }
 
   return (
-    <SlideOver title={creating ? 'Create policy rule' : `Edit ${draft.name}`} onClose={() => !busy && onClose()}>
+    <Sheet title={creating ? 'Create policy rule' : `Edit ${draft.name}`} closable={!busy} onClose={onClose}>
       <form onSubmit={save} style={{ display: 'grid', gap: 13 }}>
         {error && <div role="alert"><Banner tone="critical">{error}</Banner></div>}
         {creating && (
@@ -774,7 +720,7 @@ function PolicyEditor({
           Save writes desired state only. The rule reaches no router until a separate Preview and Apply.
         </Banner>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          <Button kind="primary" type="submit" disabled={busy}>
+          <Button kind="primary" type="submit" disabled={busy || isDemo}>
             {busy ? 'Saving…' : 'Save desired rule'}
           </Button>
           <Button disabled={busy} onClick={onClose}>Cancel</Button>
@@ -783,7 +729,7 @@ function PolicyEditor({
       {!creating && (
         <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
           {!confirmDelete ? (
-            <Button disabled={busy} onClick={() => setConfirmDelete(true)}>Delete rule</Button>
+            <Button disabled={busy || isDemo} onClick={() => setConfirmDelete(true)}>Delete rule</Button>
           ) : (
             <div style={{ display: 'grid', gap: 8 }}>
               <Banner tone="warning">
@@ -797,7 +743,7 @@ function PolicyEditor({
           )}
         </div>
       )}
-    </SlideOver>
+    </Sheet>
   )
 }
 
@@ -894,7 +840,7 @@ function FirewallFields({ value, zones, policySets, disabled, onChange }: {
             >
               {policySets.map((policySet) => (
                 <option key={policySet.id} value={policySet.id}>
-                  {policySet.name} · {policySet.members.length} member{policySet.members.length === 1 ? '' : 's'}
+                  {policySet.name} · {decimal(policySet.members.length)} member{policySet.members.length === 1 ? '' : 's'}
                 </option>
               ))}
             </SelectField>
@@ -1071,7 +1017,7 @@ function ObjectsPanel({
     if (objectKind === 'policy_set') {
       return policySets.map((policySet) => ({
         id: String(policySet.id),
-        label: `${policySet.name} · ${policySet.members.length} member${policySet.members.length === 1 ? '' : 's'}`,
+        label: `${policySet.name} · ${decimal(policySet.members.length)} member${policySet.members.length === 1 ? '' : 's'}`,
       }))
     }
     return [
@@ -1166,7 +1112,7 @@ function ObjectsPanel({
       {clientsCoverage && (
         <div role="alert">
           <Banner tone="warning">
-            Client inventory is incomplete: {clientsCoverage.returned} of {clientsCoverage.total} clients
+            Client inventory is incomplete: {decimal(clientsCoverage.returned)} of {decimal(clientsCoverage.total)} clients
             were returned. Device, group, named-set member and client-policy choices below show only
             that subset; absence from these lists does not mean a client or group does not exist.
           </Banner>
@@ -1308,7 +1254,7 @@ function ObjectsPanel({
               Compile is read-only. It produces concrete candidate records and verbatim capability gates; it does not persist or apply them.
               Secure/firewall drafts are IPv4-only in this release.
             </div>
-            <Button kind="primary" disabled={compiling} onClick={compile}>
+            <Button kind="primary" disabled={compiling || isDemo} onClick={compile}>
               {compiling ? 'Compiling…' : 'Compile visible drafts'}
             </Button>
           </div>
@@ -1357,7 +1303,7 @@ function ObjectsPanel({
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   <Button
                     kind="primary"
-                    disabled={savingDraft !== null || savedDrafts.has(index)}
+                    disabled={isDemo || savingDraft !== null || savedDrafts.has(index)}
                     onClick={() => saveCompiledDraft(policy, index)}
                   >
                     {savedDrafts.has(index) ? 'Saved to desired state' : savingDraft === index ? 'Saving…' : 'Save this draft'}
@@ -1367,7 +1313,7 @@ function ObjectsPanel({
               </section>
             ))}
             {onReviewChanges && compiledResult.drafts.some((_, index) => savedDrafts.has(index)) && (
-              <div><Button onClick={onReviewChanges}>Go to Preview / Apply</Button></div>
+              <div><Button onClick={onReviewChanges}>Review changes</Button></div>
             )}
           </div>
         </Card>
@@ -1469,7 +1415,7 @@ function PolicySetManager({
         actions={(
           <Button
             kind="primary"
-            disabled={!clientsLoaded || clients.length === 0}
+            disabled={isDemo || !clientsLoaded || clients.length === 0}
             onClick={() => {
               setEditing('new')
               setError('')
@@ -1487,7 +1433,7 @@ function PolicySetManager({
           </div>
           {clientsCoverage && (
             <div style={hintStyle}>
-              This request returned only {clientsCoverage.returned} of {clientsCoverage.total} observed clients.
+              This request returned only {decimal(clientsCoverage.returned)} of {decimal(clientsCoverage.total)} observed clients.
               New selections are bounded to that subset; existing members outside it remain visible and retained.
             </div>
           )}
@@ -1511,7 +1457,7 @@ function PolicySetManager({
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'start' }}>
                     <div>
                       <strong style={{ fontSize: 13 }}>{policySet.name}</strong>
-                      <div style={hintStyle}>Set #{policySet.id} · {policySet.members.length} resolved member{policySet.members.length === 1 ? '' : 's'}</div>
+                      <div style={hintStyle}>Set #{policySet.id} · {decimal(policySet.members.length)} resolved member{policySet.members.length === 1 ? '' : 's'}</div>
                     </div>
                     <Pill colour="var(--accent-text)">Reusable</Pill>
                   </div>
@@ -1534,7 +1480,7 @@ function PolicySetManager({
                       setError('')
                     }}>Edit set</Button>
                     {confirmDelete !== policySet.id ? (
-                      <Button disabled={deleting !== null} onClick={() => {
+                      <Button disabled={deleting !== null || isDemo} onClick={() => {
                         setConfirmDelete(policySet.id)
                         setError('')
                       }}>Delete set</Button>
@@ -1654,7 +1600,7 @@ function PolicySetEditor({
   }
 
   return (
-    <SlideOver title={initial ? `Edit named set · ${initial.name}` : 'Create named client set'} onClose={() => !busy && onClose()}>
+    <Sheet title={initial ? `Edit named set · ${initial.name}` : 'Create named client set'} closable={!busy} onClose={onClose}>
       <form onSubmit={save} style={{ display: 'grid', gap: 13 }}>
         {error && <div role="alert"><Banner tone="critical">{error}</Banner></div>}
         <Field
@@ -1667,7 +1613,7 @@ function PolicySetEditor({
         />
         <div style={hintStyle}>
           Membership comes from observed inventory, including offline clients retained by the controller.
-          {clientsCoverage && ` Only ${clientsCoverage.returned} of ${clientsCoverage.total} clients are in this response; existing out-of-subset members are labelled and retained.`}
+          {clientsCoverage && ` Only ${decimal(clientsCoverage.returned)} of ${decimal(clientsCoverage.total)} clients are in this response; existing out-of-subset members are labelled and retained.`}
         </div>
         <Field
           label="Filter observed clients"
@@ -1698,7 +1644,7 @@ function PolicySetEditor({
                   />
                   <span>
                     <strong>{client?.name || 'Unnamed client'}</strong>
-                    <span style={{ display: 'block', color: 'var(--text-muted)', fontSize: 11 }}>
+                    <span style={{ display: 'block', color: 'var(--text-muted)', fontSize: 12 }}>
                       {mac} · {availability}
                     </span>
                   </span>
@@ -1711,13 +1657,13 @@ function PolicySetEditor({
           Save updates controller desired state only. Referencing rules resolve current membership during Preview.
         </Banner>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          <Button kind="primary" type="submit" disabled={busy}>
+          <Button kind="primary" type="submit" disabled={busy || isDemo}>
             {busy ? 'Saving…' : 'Save named set'}
           </Button>
           <Button disabled={busy} onClick={onClose}>Cancel</Button>
         </div>
       </form>
-    </SlideOver>
+    </Sheet>
   )
 }
 
@@ -1726,84 +1672,44 @@ function ClientPolicyEditor({ client, onClose, onSaved }: {
   onClose: () => void
   onSaved: (client: { mac: string; blocked: boolean; fixed_ip?: string; group?: string }) => Promise<void>
 }) {
-  const [blocked, setBlocked] = useState(client.blocked)
-  const [fixedIP, setFixedIP] = useState(client.fixed_ip ?? '')
-  const [group, setGroup] = useState(client.group ?? '')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-
-  async function save(event: FormEvent) {
-    event.preventDefault()
-    setBusy(true)
-    setError('')
-    try {
-      const response = await api.saveClientPolicy(client.mac, {
-        blocked,
-        fixed_ip: fixedIP.trim(),
-        group: group.trim(),
-      })
-      await onSaved(response.client)
-    } catch (requestError) {
-      setError(message(requestError))
-    } finally {
-      setBusy(false)
-    }
-  }
-
   return (
-    <SlideOver title={`Client policy · ${client.name || client.mac}`} onClose={() => !busy && onClose()}>
-      <form onSubmit={save} style={{ display: 'grid', gap: 13 }}>
-        <div style={hintStyle}><code>{client.mac}</code>{client.ipv4 ? ` · observed ${client.ipv4}` : ''}</div>
-        {error && <div role="alert"><Banner tone="critical">{error}</Banner></div>}
-        <label style={checkStyle}>
-          <input type="checkbox" checked={blocked} disabled={busy} onChange={(event) => setBlocked(event.target.checked)} />
-          Block IPv4 and IPv6 managed-zone forwarded traffic
-        </label>
-        <div style={hintStyle}>
-          Covers every routed destination, including a foreign management LAN. Router input such as
-          DHCP/DNS and same-L2 traffic are excluded. Blocking affects new routed flows; existing
-          conntrack sessions may continue until expiry.
-        </div>
-        <Field label="Fixed IPv4 (blank clears)" placeholder="192.168.20.50" disabled={busy} value={fixedIP} onChange={(event) => setFixedIP(event.target.value)} />
-        <Field label="Client group (blank clears)" maxLength={128} disabled={busy} value={group} onChange={(event) => setGroup(event.target.value)} />
-        <Banner tone="accent">
-          Save records desired state only. Preview shows concrete firewall and DHCP sections per gateway.
-        </Banner>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Button kind="primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save client policy'}</Button>
-          <Button disabled={busy} onClick={onClose}>Cancel</Button>
-        </div>
-      </form>
-    </SlideOver>
+    <Sheet title={`Client policy · ${client.name || client.mac}`} closable={!busy} onClose={onClose}>
+      <ClientPolicyForm client={client} onSaved={onSaved} onCancel={onClose} onBusy={setBusy} />
+    </Sheet>
   )
 }
 
+/** The policy backends as one line of states; the reason for each gate behind "Why?". */
 function CapabilityStrip({ capabilities }: { capabilities: PolicyCapability[] }) {
   if (capabilities.length === 0) {
     return (
-      <Banner tone="warning">
-        This controller did not return policy capability gates. Preview remains authoritative;
-        no backend is assumed available.
-      </Banner>
+      // A standing fact of this controller, not an event: no alert role.
+      <p className="insights-state">
+        <span className="insights-dot" data-tone="warning" aria-hidden="true" />
+        <span>This controller did not return policy capability gates. Preview remains authoritative; no backend is assumed available.</span>
+      </p>
     )
   }
+  const gated = capabilities.filter((capability) => !capability.available && capability.reason)
   return (
-    <Card title="Policy backends">
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-        {capabilities.map((capability) => (
-          <span key={capability.kind} title={capability.reason} style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
-            <Pill colour={capability.available ? 'var(--good)' : 'var(--warning)'}>
-              {kindLabel(capability.kind)} · {capability.available ? 'available' : 'gated'}
-            </Pill>
-          </span>
-        ))}
-      </div>
-      {capabilities.filter((capability) => !capability.available && capability.reason).map((capability) => (
-        <div key={`${capability.kind}-reason`} style={{ ...hintStyle, marginTop: 7 }}>
-          <strong>{kindLabel(capability.kind)}:</strong> {capability.reason}
-        </div>
+    <div className="policy-line policy-backends" role="group" aria-label="Policy backends">
+      <span>Backends:</span>
+      {capabilities.map((capability) => (
+        <span key={capability.kind} title={capability.reason}>
+          <Status value={capability.available ? 'available' : 'gated'}
+            word={`${kindLabel(capability.kind)} ${capability.available ? 'available' : 'gated'}`}
+            tone={capability.available ? 'neutral' : 'warning'} />
+        </span>
       ))}
-    </Card>
+      {gated.length > 0 && (
+        <Why label="Why? About gated backends" title="Gated backends">
+          {gated.map((capability) => (
+            <p key={capability.kind}><strong>{kindLabel(capability.kind)}:</strong> {capability.reason}</p>
+          ))}
+        </Why>
+      )}
+    </div>
   )
 }
 
@@ -1832,9 +1738,9 @@ function OutcomeToggle({
       <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
       <span>
         <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600 }}>
-          {title}{unavailable && <span style={{ color: 'var(--warning)', fontSize: 10 }}>GATED</span>}
+          {title}{unavailable && <span style={{ color: 'var(--warning)', fontSize: 12 }}>Gated</span>}
         </span>
-        <span style={{ display: 'block', color: 'var(--text-muted)', fontSize: 11, marginTop: 2 }}>{detail}</span>
+        <span style={{ display: 'block', color: 'var(--text-secondary)', fontSize: 12, marginTop: 2 }}>{detail}</span>
       </span>
     </label>
   )
@@ -2172,42 +2078,16 @@ function policySetMembers(policySets: PolicySet[], id: number) {
   return policySet?.members.join(', ') || 'unavailable'
 }
 
-const headerCell = {
-  padding: '9px 10px', borderBottom: '1px solid var(--border)',
-  borderRight: '1px solid var(--border)', background: 'var(--surface-2)',
-  color: 'var(--text-secondary)', fontSize: 11, fontWeight: 600,
-  textAlign: 'left' as const, whiteSpace: 'nowrap' as const,
-}
-
-const rowHeaderCell = {
-  ...headerCell, minWidth: 140, background: 'var(--surface-1)', color: 'var(--text-primary)',
-}
-
-const matrixCell = {
-  minWidth: 130, padding: 0, borderRight: '1px solid var(--border)',
-  borderBottom: '1px solid var(--border)', textAlign: 'center' as const,
-}
-
-const editableCell = {
-  width: '100%', minHeight: 58, padding: 8, border: 0,
-  background: 'transparent', color: 'inherit', cursor: 'pointer',
-}
-
-const readOnlyCell = {
-  minHeight: 58, padding: 8, display: 'flex', alignItems: 'center',
-  justifyContent: 'center', background: 'var(--surface-0)',
-}
-
 const fieldsetStyle = { display: 'grid', gap: 9, border: 0, padding: 0, margin: 0 }
 const legendStyle = { fontSize: 12, fontWeight: 600, marginBottom: 6 }
 const checkStyle = { display: 'flex', alignItems: 'center', gap: 7, fontSize: 12 }
-const hintStyle = { color: 'var(--text-muted)', fontSize: 11 }
+const hintStyle = { color: 'var(--text-muted)', fontSize: 12 }
 const stepTitleStyle = { marginBottom: 8, color: 'var(--text-primary)', fontSize: 12, fontWeight: 600 }
 
 const chipStyle = {
   display: 'inline-flex', alignItems: 'center', gap: 6, minHeight: 26,
   padding: '2px 4px 2px 9px', border: '1px solid var(--border-strong)',
-  borderRadius: 999, background: 'var(--surface-2)', color: 'var(--text-primary)', fontSize: 11,
+  borderRadius: 999, background: 'var(--surface-2)', color: 'var(--text-primary)', fontSize: 12,
 }
 
 const chipRemoveStyle = {
@@ -2223,17 +2103,5 @@ const draftCardStyle = {
 const codeStyle = {
   margin: 0, padding: 10, overflowX: 'auto' as const, border: '1px solid var(--border)',
   borderRadius: 6, background: 'var(--surface-1)', color: 'var(--text-secondary)',
-  fontSize: 11, lineHeight: 1.5, whiteSpace: 'pre-wrap' as const,
-}
-
-const tableActionStyle = {
-  minHeight: 26,
-  padding: '2px 9px',
-  border: '1px solid var(--border-strong)',
-  borderRadius: 5,
-  background: 'var(--surface-2)',
-  color: 'var(--accent-text)',
-  cursor: 'pointer',
-  fontSize: 11,
-  fontWeight: 600,
+  fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap' as const,
 }

@@ -2,52 +2,56 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"strings"
 )
 
-// verifySchemaV27 checks the column added onto networks. The rest of that
-// table is older than v27, so this does not restate every column: an exact
-// list would fail the moment a later migration appends another one, and it
-// would also have to duplicate defaults that schema.sql already owns.
 func verifySchemaV27(ctx context.Context, q schemaInspector) error {
-	rows, err := q.QueryContext(ctx, `PRAGMA table_info(networks)`)
-	if err != nil {
+	if err := verifyTableColumns(ctx, q, "api_tokens", []schemaColumn{
+		{name: "id", typeName: "INTEGER", primaryKey: 1},
+		{name: "admin_id", typeName: "INTEGER", notNull: 1},
+		{name: "name", typeName: "TEXT", notNull: 1},
+		{name: "secret_hash", typeName: "BLOB", notNull: 1},
+		{name: "role", typeName: "TEXT", notNull: 1, defaultSQL: schemaDefault("'viewer'")},
+		{name: "created_at", typeName: "INTEGER", notNull: 1},
+		{name: "expires_at", typeName: "INTEGER", notNull: 1},
+		{name: "last_used_at", typeName: "INTEGER"},
+	}); err != nil {
 		return fmt.Errorf("store: schema v27 attestation: %w", err)
 	}
-	defer rows.Close()
-	var (
-		found schemaColumn
-		seen  bool
-	)
-	for rows.Next() {
-		var cid int
-		var column schemaColumn
-		var defaultSQL sql.NullString
-		if err := rows.Scan(&cid, &column.name, &column.typeName, &column.notNull,
-			&defaultSQL, &column.primaryKey); err != nil {
-			return fmt.Errorf("store: schema v27 attestation: %w", err)
-		}
-		if column.name != "allow_router_access" {
-			continue
-		}
-		seen = true
-		column.typeName = strings.ToUpper(strings.TrimSpace(column.typeName))
-		if defaultSQL.Valid {
-			column.defaultSQL = schemaDefault(defaultSQL.String)
-		}
-		found = column
-	}
-	if err := rows.Err(); err != nil {
+	if err := verifyForeignKeys(ctx, q, "api_tokens", []schemaForeignKey{{
+		from: "admin_id", table: "admins", to: "id", onDelete: "CASCADE",
+	}}); err != nil {
 		return fmt.Errorf("store: schema v27 attestation: %w", err)
 	}
-	if !seen {
-		return fmt.Errorf("store: schema v27 attestation: networks.allow_router_access is missing")
+	if err := verifyIndex(ctx, q, "api_tokens", "api_tokens_secret_hash",
+		[]string{"secret_hash"}, 1, 0, ""); err != nil {
+		return fmt.Errorf("store: schema v27 attestation: %w", err)
 	}
-	if found.typeName != "INTEGER" || found.notNull != 1 || found.primaryKey != 0 ||
-		found.defaultSQL == nil || *found.defaultSQL != "0" {
-		return fmt.Errorf("store: schema v27 attestation: allow_router_access is %+v, want INTEGER NOT NULL DEFAULT 0", found)
+	if err := verifyIndex(ctx, q, "api_tokens", "api_tokens_admin",
+		[]string{"admin_id"}, 0, 0, ""); err != nil {
+		return fmt.Errorf("store: schema v27 attestation: %w", err)
+	}
+	var definition string
+	if err := q.QueryRowContext(ctx,
+		`SELECT sql FROM sqlite_master WHERE type='table' AND name='api_tokens'`).Scan(&definition); err != nil {
+		return fmt.Errorf("store: schema v27 attestation: read api_tokens definition: %w", err)
+	}
+	normalized := normalizeSchemaSQL(definition)
+	checks, err := schemaCheckExpressions(normalized)
+	if err != nil || !equalSchemaStrings(checks, []string{
+		"length(name)>=1 and length(name)<=64",
+		"length(secret_hash)=32",
+		"role in ('viewer','operator','admin')",
+		"expires_at>created_at",
+	}) {
+		return fmt.Errorf("store: schema v27 attestation: api_tokens has CHECK constraints %q", checks)
+	}
+	if !strings.Contains(normalized, "autoincrement") {
+		return fmt.Errorf("store: schema v27 attestation: api_tokens ids could be reused")
+	}
+	if err := refuseAPITokenTriggers(ctx, q); err != nil {
+		return fmt.Errorf("store: schema v27 attestation: %w", err)
 	}
 	return nil
 }

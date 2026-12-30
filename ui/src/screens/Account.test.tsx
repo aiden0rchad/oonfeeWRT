@@ -78,8 +78,13 @@ describe('My Account', () => {
 
     expect(await screen.findByRole('button', { name: /revoke current session/i })).toBeTruthy()
     expect(document.body.textContent).toContain('192.168.1.10')
-    expect(screen.getByText('Current session')).toBeTruthy()
+    expect(screen.getByText('This session')).toBeTruthy()
     expect(screen.getByText('Current')).toBeTruthy()
+    // The profile is a property list; the session count is the sessions heading, once.
+    expect(screen.getByRole('heading', { name: 'Profile' })).toBeTruthy()
+    expect(screen.getByText('Username').nextElementSibling?.textContent).toBe('owner')
+    expect(screen.getByRole('heading', { name: 'Active sessions · 2' })).toBeTruthy()
+    expect(screen.queryByText('My account')).toBeNull()
     expect(document.body.textContent).toContain('192.168.1.11')
     expect(api.account).toHaveBeenCalledOnce()
     expect(api.accountSessions).toHaveBeenCalledOnce()
@@ -134,11 +139,31 @@ describe('My Account', () => {
     renderAccount()
 
     await screen.findByRole('button', { name: /revoke session from 192\.168\.1\.11/i })
-    expect(screen.getByText('Active sessions').parentElement?.textContent).toContain('2')
+    expect(screen.getByRole('heading', { name: 'Active sessions · 2' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /revoke session from 192\.168\.1\.11/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Revoke 192.168.1.11' }))
 
-    await waitFor(() => expect(screen.getByText('Active sessions').parentElement?.textContent).toContain('1'))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Active sessions · 1' })).toBeTruthy())
     expect(screen.queryByText('192.168.1.11')).toBeNull()
+  })
+
+  it('offers Manage accounts, a link to Settings, only when it is given', async () => {
+    const onManageAccounts = vi.fn()
+    const view = renderAccount({ onManageAccounts })
+    const link = await screen.findByRole('link', { name: 'Manage accounts' })
+    expect(link.getAttribute('href')).toBe('/settings?section=accounts')
+    fireEvent.click(link)
+    expect(onManageAccounts).toHaveBeenCalledOnce()
+    view.unmount()
+    renderAccount()
+    await screen.findByRole('heading', { name: 'Profile' })
+    expect(screen.queryByRole('link', { name: 'Manage accounts' })).toBeNull()
+  })
+
+  it('keeps the confirmation before a session is revoked: nothing is sent by the first click', async () => {
+    renderAccount()
+    fireEvent.click(await screen.findByRole('button', { name: /revoke session from 192\.168\.1\.11/i }))
+    expect(api.revokeAccountSession).not.toHaveBeenCalled()
+    expect(screen.getByText('Revocation is immediate and cannot be undone. It does not change the account password.')).toBeTruthy()
   })
 })

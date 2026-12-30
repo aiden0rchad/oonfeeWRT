@@ -17,7 +17,15 @@ status=0
 
 # Values that are obviously placeholders. Kept as one list so a reviewer can see
 # exactly what is being excused, rather than the exclusions being scattered.
+#
+# The second line excuses fixtures by their exact value, not by field name, so
+# a real value assigned to the same field is still reported: the MQTT and
+# Telegram test fixtures, three made-up DiscoveryToken identifiers, and a
+# `data-token=` DOM selector, which is not an assignment at all. They are
+# listed because the history half scans every pushed branch, so one branch's
+# fixtures fail this check on all the others.
 FAKE='not-a-real|plaintext-passphrase|hunter2|s3cret|example|placeholder|redacted|the-routers-admin|timing-equaliser|a-sufficiently-long|a-mesh-passphrase|mesh-health-check|<redacted>'
+FAKE="$FAKE|broker-secret|AAHsentinelTokenNeverReturned|AAHfakeTokenForLocalFakeOnly|00000000000003e9|0123456789abcdef|fedcba9876543210|data-token="
 
 say() { printf '%s\n' "$*"; }
 

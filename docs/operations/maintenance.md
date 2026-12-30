@@ -22,7 +22,8 @@ their operational boundaries:
    Re-probe changed device identity first. No installation runs from this page.
 4. Use **Settings → Integrations** for explicit AdGuard or WireGuard observations. Checks
    are not automatically scheduled, do not configure services, and may require
-   a separately installed/granted read helper for WireGuard.
+   a separately installed/granted read helper for WireGuard. AdGuard Home
+   history is the one scheduled read, and only after an Owner turns it on.
 5. Keep the [schema-23 recovery unit](../installation/upgrades.md#evaluate-development-without-losing-a-stable-rollback)
    before upgrading from v0.1.5 to schema 25. Document endpoint changes and external
    notification destinations as well as router desired state.
@@ -194,6 +195,8 @@ unavailable; it does not invalidate the rest of an otherwise useful poll.
 
 The per-device poll-interval control can make baseline polling slower, not faster than the controller default. Use it for constrained or remote hardware. After saving, the daemon re-registers the device so the new interval takes effect without restart.
 
+An administrator can pause polling of an adopted device from the Manage tab of its panel, and resume it there. A paused device keeps its record, configuration, stored history and alert rules; the controller holds no poller for it and sends it nothing. Pausing does not close the router's ubus session either: the controller drops its side, and the router expires the session itself. The automatic 802.11k neighbour cycle and the fleet-wide on-air check leave a paused device out, and so do the site preview and Apply: the review lists it as not checked, and nothing is written to it until it is resumed and previewed again. (The preview API can plan it anyway when the request names it in `include_paused`; the UI does not.) The pause is stored, so it survives a controller restart. A paused device is shown as paused, never as offline, and an offline alert rule on it neither raises nor resolves an incident. After a resume the device is shown as unknown, not offline, until its first poll attempt, so the old last-seen time cannot raise an offline alert. Explicit actions on that one device (re-probe, ACL refresh, LLDP, radio scan, un-adopt) still contact it. Pausing and resuming are recorded as `device.paused` and `device.resumed` audit events.
+
 ## Automatic retention
 
 The controller holds raw telemetry in memory temporarily and stores completed rollups in SQLite:
@@ -207,7 +210,7 @@ The controller holds raw telemetry in memory temporarily and stores completed ro
 | One event's encoded text/detail | 64 KiB aggregate limit |
 | Closed topology intervals | 31 days; active intervals remain |
 | RF scans | newest terminal run per device/radio; active work preserved |
-| Speed tests | newest three terminal attempts, plus any active test |
+| Speed tests | newest 500 terminal attempts, plus any active test |
 | Diagnostic downloads | 15 minutes; up to 20 job records |
 | Backup downloads | 15 minutes; up to five job records |
 | Restore upload/preview state | 30 minutes; up to five uploads and five previews |
@@ -229,11 +232,15 @@ These are release engineering bounds, not substitutes for monitoring the host's 
 The Dashboard speed test:
 
 - runs from the controller process, not a router;
-- uses Cloudflare's `https://speed.cloudflare.com/__down` and `__up` endpoints;
+- uses Cloudflare's `https://speed.cloudflare.com/__down` and `__up` endpoints,
+  or, when the Owner has chosen one, the `backend/garbage.php` and
+  `backend/empty.php` endpoints of their own LibreSpeed server;
 - transfers approximately 10 MiB down and 5 MiB up;
 - is bounded to 30 seconds;
-- may temporarily saturate the normal WAN route;
-- exposes the controller host's public IP and test requests to Cloudflare;
+- may temporarily saturate the normal WAN route, or with a LibreSpeed server
+  the path to it;
+- exposes the controller host's public IP and test requests to Cloudflare, or
+  the address it uses to reach the Owner's LibreSpeed server to that server;
 - measures idle latency/jitter and throughput, not loaded latency/jitter.
 
 The Run action is the plan-bound acknowledgement. Do not schedule repeated tests; v0.1.8 exposes an explicit operator action, not an automatic test loop.

@@ -34,6 +34,7 @@ function site(zones: ReturnType<typeof zone>[]) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  window.history.replaceState(null, '', '/policy')
   api.policies.mockResolvedValue({ rows: [], capabilities: [] })
   api.clients.mockResolvedValue({
     clients: [], total: 0, limit: 5000, offset: 0,
@@ -42,43 +43,48 @@ beforeEach(() => {
 })
 
 describe('Policy Engine', () => {
-  it('moves roving tab focus with arrows and Home/End while keeping one tab stop', async () => {
+  it('shows the views as page tabs with their own URL, one tab stop, and arrow, Home and End movement', async () => {
     api.site.mockResolvedValue(site([zone('Office', ['wan'], false)]))
     render(<PolicyEngine />)
 
-    const heading = await screen.findByRole('heading', { level: 1, name: 'Policy Engine' })
-    expect(heading.closest('.page-header')).toBeTruthy()
-    expect(screen.getByText(/One inspectable desired-state model/)).toBeTruthy()
-    const objects = await screen.findByRole('tab', { name: 'Objects' })
-    const master = screen.getByRole('tab', { name: 'Master Table' })
-    const zones = screen.getByRole('tab', { name: 'Zone Matrix' })
+    expect(await screen.findByRole('table', { name: 'Zone policy matrix' })).toBeTruthy()
+    expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0) // the shell owns the page's h1
+    const objects = screen.getByRole('tab', { name: 'Objects' })
+    const master = screen.getByRole('tab', { name: 'Master table' })
+    const zones = screen.getByRole('tab', { name: 'Zone matrix' })
     expect(zones.getAttribute('aria-selected')).toBe('true')
     expect(zones.tabIndex).toBe(0)
     expect(objects.tabIndex).toBe(-1)
     expect(master.tabIndex).toBe(-1)
+    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(zones.id)
 
     zones.focus()
     fireEvent.keyDown(zones, { key: 'ArrowRight' })
-    expect(objects.getAttribute('aria-selected')).toBe('true')
-    expect(document.activeElement).toBe(objects)
-    expect(objects.tabIndex).toBe(0)
-    expect(zones.tabIndex).toBe(-1)
+    expect(screen.getByRole('tab', { name: 'Objects' }).getAttribute('aria-selected')).toBe('true')
+    expect(window.location.search).toBe('?tab=objects')
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Objects' })))
 
-    fireEvent.keyDown(objects, { key: 'ArrowRight' })
-    expect(master.getAttribute('aria-selected')).toBe('true')
-    expect(document.activeElement).toBe(master)
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'End' })
+    expect(screen.getByRole('tab', { name: 'Zone matrix' }).getAttribute('aria-selected')).toBe('true')
+    expect(window.location.search).toBe('')
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Zone matrix' })))
 
-    fireEvent.keyDown(master, { key: 'End' })
-    expect(zones.getAttribute('aria-selected')).toBe('true')
-    expect(document.activeElement).toBe(zones)
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Home' })
+    expect(screen.getByRole('tab', { name: 'Objects' }).getAttribute('aria-selected')).toBe('true')
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Objects' }), { key: 'ArrowLeft' })
+    expect(screen.getByRole('tab', { name: 'Zone matrix' }).getAttribute('aria-selected')).toBe('true')
 
-    fireEvent.keyDown(zones, { key: 'Home' })
-    expect(objects.getAttribute('aria-selected')).toBe('true')
-    expect(document.activeElement).toBe(objects)
+    fireEvent.click(screen.getByRole('tab', { name: 'Master table' }))
+    expect(window.location.search).toBe('?tab=master')
+    expect(await screen.findByRole('table', { name: 'Policy records' })).toBeTruthy()
+  })
 
-    fireEvent.keyDown(objects, { key: 'ArrowLeft' })
-    expect(zones.getAttribute('aria-selected')).toBe('true')
-    expect(document.activeElement).toBe(zones)
+  it('opens the view named in the URL', async () => {
+    window.history.replaceState(null, '', '/policy?tab=master')
+    api.site.mockResolvedValue(site([zone('Office', ['wan'], false)]))
+    render(<PolicyEngine />)
+    expect((await screen.findByRole('tab', { name: 'Master table' })).getAttribute('aria-selected')).toBe('true')
+    expect(screen.queryByRole('table', { name: 'Zone policy matrix' })).toBeNull()
   })
 
   it('renders asymmetric forwarding as allow-all in one direction and return-only in the other', async () => {
@@ -86,32 +92,52 @@ describe('Policy Engine', () => {
       zone('Office', ['Guest']),
       zone('Guest', []),
     ]))
-    const reviewChanges = vi.fn()
-    render(<PolicyEngine onReviewChanges={reviewChanges} />)
+    render(<PolicyEngine />)
 
     expect(await screen.findByRole('button', {
-      name: 'Office to Guest: Allow All. Edit Office policy',
+      name: 'Office to Guest: Allowed. Edit Office policy',
     })).toBeTruthy()
-    expect(screen.getByRole('button', {
-      name: 'Guest to Office: Allow Return Traffic. Edit Guest policy',
-    })).toBeTruthy()
+    const returnOnly = screen.getByRole('button', {
+      name: 'Guest to Office: Return only. Edit Guest policy',
+    })
+    expect(returnOnly.textContent).toBe('Return only')
+    // Only Blocked and Custom carry a state colour.
+    expect(returnOnly.getAttribute('data-tone')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Guest to Internet / WAN: Blocked. Edit Guest policy' }).getAttribute('data-tone')).toBe('blocked')
     const diagonal = screen.getByLabelText('Office to Office: Same zone')
     expect(diagonal.closest('button')).toBeNull()
     expect(diagonal.getAttribute('title')).toMatch(/Not firewall-controlled/i)
-    expect(screen.getByText(/Same-zone traffic is not controlled here/i)).toBeTruthy()
-    expect(screen.getAllByText('Allow Return Traffic').length).toBeGreaterThan(0)
-    const lifecycle = screen.getByRole('group', { name: 'Information: Policy change lifecycle' })
-    expect(within(lifecycle).getByText(/No router changes until you Preview and Apply/i)).toBeTruthy()
-    const lifecycleToggle = within(lifecycle).getByText('More information about policy changes')
-    const lifecycleDetails = lifecycleToggle.closest('details')
-    expect(lifecycleDetails?.open).toBe(false)
-    const review = within(lifecycle).getByRole('button', { name: 'Review changes' })
-    expect(review.closest('.notice-disclosure')).toBeNull()
-    fireEvent.click(review)
-    expect(reviewChanges).toHaveBeenCalledTimes(1)
-    fireEvent.click(lifecycleToggle)
-    expect(lifecycleDetails?.open).toBe(true)
-    expect(within(lifecycle).getByText(/Forwarded firewall and NAT changes govern new flows; existing tracked sessions and NAT mappings may persist until conntrack expiry/i)).toBeTruthy()
+    expect(screen.getByText(/No router changes until you Preview and Apply/i)).toBeTruthy()
+    // Staged changes are reviewed from the apply bar, on every screen: the page itself has no such button.
+    expect(screen.queryByRole('button', { name: 'Review changes' })).toBeNull()
+    const why = screen.getByRole('button', { name: 'Why? About policy changes' })
+    expect(why.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(why)
+    expect(screen.getByText(/Forwarded firewall and NAT changes govern new flows; existing tracked sessions and NAT mappings may persist until conntrack expiry/i)).toBeTruthy()
+  })
+
+  it('reads Custom where explicit rules refine a zone pair, keeping the zone verdict in the cell name', async () => {
+    api.site.mockResolvedValue({
+      ...site([zone('Office', ['Guest', 'wan']), zone('Guest', [])]),
+      policies: [
+        { id: 'policy:1', record_id: 1, origin: 'manual', kind: 'firewall_rule', name: 'Printer', enabled: true,
+          order: 1, order_scope: 'firewall', effective_scope: { source_zone: 'Guest', destination_zone: 'Office' },
+          mutable: true, renderable: true, rule: {} },
+        { id: 'policy:2', record_id: 2, origin: 'manual', kind: 'firewall_rule', name: 'Off rule', enabled: false,
+          order: 2, order_scope: 'firewall', effective_scope: { source_zone: 'Office', destination_zone: 'Guest' },
+          mutable: true, renderable: true, rule: {} },
+      ],
+    })
+    render(<PolicyEngine />)
+    const custom = await screen.findByRole('button', {
+      name: 'Guest to Office: Custom (zone forwarding: Return only; 1 explicit rule in Master table). Edit Guest policy',
+    })
+    expect(custom.textContent).toBe('Custom')
+    expect(custom.getAttribute('data-tone')).toBe('custom')
+    // Sighted users get the zone-level state too.
+    expect(custom.getAttribute('title')).toBe('Zone forwarding: Return only; 1 explicit rule in Master table')
+    // A disabled rule refines nothing.
+    expect(screen.getByRole('button', { name: 'Office to Guest: Allowed. Edit Office policy' })).toBeTruthy()
   })
 
   it('keeps an explicit empty forwarding list distinct from the legacy default', async () => {
@@ -119,10 +145,10 @@ describe('Policy Engine', () => {
     render(<PolicyEngine />)
 
     const outbound = await screen.findByRole('button', {
-      name: 'Guest to Internet / WAN: Block All. Edit Guest policy',
+      name: 'Guest to Internet / WAN: Blocked. Edit Guest policy',
     })
     expect(screen.getByLabelText(
-      'Internet / WAN to Guest: Block All. Read only',
+      'Internet / WAN to Guest: Blocked. Read only',
     )).toBeTruthy()
     fireEvent.click(outbound)
     const dialog = screen.getByRole('dialog', { name: 'Traffic from Guest' })
@@ -135,10 +161,10 @@ describe('Policy Engine', () => {
     render(<PolicyEngine />)
 
     const outbound = await screen.findByRole('button', {
-      name: 'Office to Internet / WAN: Allow All. Edit Office policy',
+      name: 'Office to Internet / WAN: Allowed. Edit Office policy',
     })
     expect(screen.getByLabelText(
-      'Internet / WAN to Office: Allow Return Traffic. Read only',
+      'Internet / WAN to Office: Return only. Read only',
     )).toBeTruthy()
     expect(screen.getAllByText(/legacy default/i).length).toBeGreaterThan(0)
     fireEvent.click(outbound)
@@ -155,25 +181,20 @@ describe('Policy Engine', () => {
     render(<PolicyEngine />)
 
     const inbound = await screen.findByLabelText(
-      'Internet / WAN to Office: Allow Return Traffic. Read only',
+      'Internet / WAN to Office: Return only. Read only',
     )
     expect(inbound.closest('button')).toBeNull()
     expect(inbound.getAttribute('title')).toMatch(/created as an explicit firewall rule or port forward/i)
     expect(screen.queryByRole('button', { name: /Edit Internet \/ WAN policy/i })).toBeNull()
-    const scope = screen.getByRole('group', { name: 'Information: Zone Matrix scope' })
-    expect(within(scope).getByText(/manages whole-zone forwarding only/i)).toBeTruthy()
-    const scopeToggle = within(scope).getByRole('button', {
-      name: 'More information about Zone Matrix scope',
-    })
-    expect(scopeToggle.getAttribute('aria-expanded')).toBe('false')
-    expect(scope.querySelector('details')).toBeNull()
-    fireEvent.click(scopeToggle)
-    expect(scopeToggle.getAttribute('aria-expanded')).toBe('true')
-    const scopeDetails = screen.getByRole('dialog', {
-      name: 'Information: Zone Matrix scope',
-    })
+    expect(screen.getByText(/Whole-zone forwarding only/i)).toBeTruthy()
+    const why = screen.getByRole('button', { name: 'Why? About Zone matrix scope' })
+    expect(why.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(why)
+    expect(why.getAttribute('aria-expanded')).toBe('true')
+    const scopeDetails = screen.getByRole('dialog', { name: 'Zone matrix scope' })
+    expect(scopeDetails.textContent).toMatch(/Same-zone traffic is not controlled here/i)
     expect(scopeDetails.textContent).toMatch(
-      /WAN-initiated allow rules, port forwards, per-client or per-port rules, application filtering, QoS, and DPI are not implemented by this Zone Matrix editor/i,
+      /WAN-initiated allow rules, port forwards, per-client or per-port rules, application filtering, QoS, and DPI are not implemented by this Zone matrix editor/i,
     )
     expect(scopeDetails.textContent).toMatch(
       /explicit gateway policies it also reads active nftables transit hooks and reachable rules/i,
@@ -195,7 +216,7 @@ describe('Policy Engine', () => {
     render(<PolicyEngine />)
 
     fireEvent.click(await screen.findByRole('button', {
-      name: 'Office to Guest: Block All. Edit Office policy',
+      name: 'Office to Guest: Blocked. Edit Office policy',
     }))
     const dialog = screen.getByRole('dialog', { name: 'Traffic from Office' })
     expect((within(dialog).getByRole('checkbox', { name: 'Internet / WAN' }) as HTMLInputElement).checked).toBe(true)
@@ -218,7 +239,7 @@ describe('Policy Engine', () => {
     render(<PolicyEngine />)
 
     fireEvent.click(await screen.findByRole('button', {
-      name: 'Office to Internet / WAN: Block All. Edit Office policy',
+      name: 'Office to Internet / WAN: Blocked. Edit Office policy',
     }))
     const dialog = screen.getByRole('dialog', { name: 'Traffic from Office' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Reset policy' }))
@@ -227,7 +248,7 @@ describe('Policy Engine', () => {
 
     await waitFor(() => expect(api.resetZonePolicy).toHaveBeenCalledWith('Office'))
     expect(await screen.findByRole('button', {
-      name: 'Office to Internet / WAN: Allow All. Edit Office policy',
+      name: 'Office to Internet / WAN: Allowed. Edit Office policy',
     })).toBeTruthy()
   })
 
@@ -259,7 +280,7 @@ describe('Policy Engine', () => {
     render(<PolicyEngine />)
 
     fireEvent.click(await screen.findByRole('button', {
-      name: 'Office to Internet / WAN: Allow All. Edit Office policy',
+      name: 'Office to Internet / WAN: Allowed. Edit Office policy',
     }))
     const dialog = screen.getByRole('dialog', { name: 'Traffic from Office' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save source policy' }))
@@ -295,11 +316,11 @@ describe('Policy Engine', () => {
     api.policies.mockResolvedValue({ rows: master.policies, capabilities: master.policy_capabilities })
     render(<PolicyEngine />)
 
-    fireEvent.click(await screen.findByRole('tab', { name: 'Master Table' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Master table' }))
     expect(await screen.findByText('Camera HTTPS')).toBeTruthy()
     expect(screen.getByText(/Gateway WRT reports firewall4 unknown/i)).toBeTruthy()
     expect(screen.getByText(/address families: ipv4/i)).toBeTruthy()
-    expect(screen.getByText(/Display order groups records for inspection; it does not claim UCI evaluation precedence/i)).toBeTruthy()
+    expect(screen.getByText(/Display order groups records for inspection; it is not UCI evaluation precedence/i)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Create rule' }))
     const dialog = screen.getByRole('dialog', { name: 'Create policy rule' })
@@ -332,10 +353,9 @@ describe('Policy Engine', () => {
     api.policies.mockResolvedValue({ rows: [], capabilities: [] })
     render(<PolicyEngine />)
 
-    fireEvent.click(await screen.findByRole('tab', { name: 'Master Table' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Master table' }))
     const edit = await screen.findByRole('button', { name: 'Edit Lab route' })
-    edit.focus()
-    fireEvent.keyDown(edit, { key: 'Enter' })
+    fireEvent.click(edit)
     const dialog = screen.getByRole('dialog', { name: 'Edit Lab route' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete rule' }))
     expect(within(dialog).getByText(/Existing router state remains unchanged until Preview and Apply/i)).toBeTruthy()
@@ -550,7 +570,7 @@ describe('Policy Engine', () => {
     api.savePolicy.mockImplementation(async (policy) => ({ ...policy, id: 9 }))
     render(<PolicyEngine />)
 
-    fireEvent.click(await screen.findByRole('tab', { name: 'Master Table' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Master table' }))
     expect(await screen.findByText(/source set: Cameras \(#4\)/i)).toBeTruthy()
     expect(screen.getByText(/source macs: 00:11:22:33:44:55/i)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Create rule' }))
@@ -624,7 +644,7 @@ describe('Policy Engine', () => {
 
     fireEvent.click(await screen.findByRole('tab', { name: 'Objects' }))
     const warning = await screen.findByRole('alert')
-    expect(warning.textContent).toMatch(/incomplete: 1 of 6001 clients were returned/i)
+    expect(warning.textContent).toMatch(/incomplete: 1 of 6,001 clients were returned/i)
     expect(warning.textContent).toMatch(/absence from these lists does not mean a client or group does not exist/i)
     fireEvent.change(screen.getByLabelText('Object type'), { target: { value: 'device' } })
     expect(await screen.findByLabelText('Object (partial client inventory)')).toBeTruthy()
@@ -643,7 +663,7 @@ describe('Policy Engine', () => {
     render(<PolicyEngine />)
 
     expect(await screen.findByText('stale validation problem')).toBeTruthy()
-    fireEvent.click(screen.getByRole('tab', { name: 'Master Table' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Master table' }))
     fireEvent.click(screen.getByRole('button', { name: 'Create rule' }))
     let dialog = screen.getByRole('dialog', { name: 'Create policy rule' })
     fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'First rule' } })
@@ -672,7 +692,7 @@ describe('Policy Engine', () => {
     api.policies.mockRejectedValueOnce(new Error('policy refresh unavailable'))
     render(<PolicyEngine />)
 
-    fireEvent.click(await screen.findByRole('tab', { name: 'Master Table' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Master table' }))
     fireEvent.click(screen.getByRole('button', { name: 'Create rule' }))
     let dialog = screen.getByRole('dialog', { name: 'Create policy rule' })
     fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: saved.name } })
@@ -720,7 +740,7 @@ describe('Policy Engine', () => {
     })
     render(<PolicyEngine />)
 
-    fireEvent.click(await screen.findByRole('tab', { name: 'Master Table' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Master table' }))
     expect(await screen.findByText(/including foreign management LAN; excludes DHCP\/DNS\/router input and same-L2; existing conntrack sessions may continue until expiry/i)).toBeTruthy()
     fireEvent.click(await screen.findByRole('tab', { name: 'Objects' }))
     expect(await screen.findByText(/Client Block covers IPv4 and IPv6 traffic routed from managed zones to every destination/i)).toBeTruthy()
