@@ -379,6 +379,16 @@ func (db *DB) ensureNetworkChangeSafe(ctx context.Context, replacement *model.Ne
 	if err != nil {
 		return err
 	}
+	ports := 0
+	for _, role := range site.PortRoles {
+		if role.Mode == model.PortRoleAccess && (role.NetworkID == deleting ||
+			(replacement != nil && role.NetworkID == replacement.ID && (!replacement.Enabled || replacement.VLAN <= 1))) {
+			ports++
+		}
+	}
+	if ports > 0 {
+		return fmt.Errorf("store: %d port(s) still use this network; move or delete their access roles first", ports)
+	}
 	found := false
 	networks := make([]model.Network, 0, len(site.Networks)+1)
 	for _, current := range site.Networks {
@@ -594,7 +604,7 @@ func decodeIPv6JSON(raw string) (model.IPv6Config, error) {
 	return config, nil
 }
 
-// DeleteNetwork removes a network, refusing while a WLAN still points at it.
+// DeleteNetwork removes a network, refusing while a WLAN or access port still points at it.
 //
 // The foreign key would catch this too, but as an opaque constraint error. A
 // WLAN referencing a deleted network renders nothing and reports no reason,
@@ -619,13 +629,6 @@ func (db *DB) DeleteNetwork(ctx context.Context, id int) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after a successful Commit
-	// An access role points at this network. Deleting the row would forget the
-	// port and the next render would leave it out of VLAN 1. Trunk keeps the
-	// role so the renderer can put the port back on the management VLAN.
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE port_roles SET mode='trunk', network_id=NULL WHERE network_id=?`, id); err != nil {
-		return fmt.Errorf("store: release port roles for network %d: %w", id, err)
-	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM networks WHERE id=?`, id)
 	if err != nil {
 		return err

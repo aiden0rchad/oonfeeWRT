@@ -7,8 +7,8 @@ import (
 
 // PortRoleMode is how one LAN port carries the site's VLANs.
 //
-// Trunk is the historical render: the port stays an untagged member of the
-// device's existing VLAN 1, and every VLAN this controller adds is tagged.
+// Trunk keeps VLAN 1 as the router has it and tags every panel VLAN.
+// A released access port regains only the VLAN 1 token we recorded removing.
 // Access puts the port untagged on exactly one site network whose VLAN is
 // greater than 1, and takes it out of the others — including VLAN 1 — so a
 // switch that does not understand tags sees only that network.
@@ -19,8 +19,8 @@ const (
 	PortRoleAccess PortRoleMode = "access"
 )
 
-// PortRole is one LAN port on one device. A missing row means trunk, and the
-// renderer treats that absence as "do not edit VLAN 1".
+// PortRole is one LAN port on one device. A missing row means trunk.
+// The renderer restores VLAN 1 only from a router-side removal record.
 type PortRole struct {
 	DeviceID  int64
 	Port      string

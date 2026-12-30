@@ -99,7 +99,7 @@ func (s *Server) handleSavePortRole(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not read the device")
 		return
 	}
-	if !lanPortAllowed(dev.CapsJSON, role.Port) {
+	if role.Mode == model.PortRoleAccess && !lanPortAllowed(dev.CapsJSON, role.Port) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf(
 			"%q is not one of this device's known LAN ports. WAN is not assigned here. Re-probe the device if the port list is stale",
 			role.Port))

@@ -3965,7 +3965,7 @@ describe('Settings — wireless uplinks', () => {
       name: 'Allow clients to reach this router',
     }) as HTMLInputElement
     expect(box.checked).toBe(false)
-    expect(within(dialog).getByText('Apply writes this value to the zone Input policy.')).toBeTruthy()
+    expect(within(dialog).getByText('This opens the router for every network in the same zone, including the web interface (LuCI), SSH and ubus.')).toBeTruthy()
     const save = within(dialog).getByRole('button', { name: 'Save' }) as HTMLButtonElement
     expect(save.disabled).toBe(true)
 
@@ -4931,6 +4931,31 @@ describe('Unadopt', () => {
     expect(screen.queryByText(/Nothing of ours is left/)).toBeNull()
     expect(screen.getByText('wireless.oowrt_wlan1_radio1')).toBeTruthy()
     expect(screen.getByText(/Configuration hand-back was not proved complete/)).toBeTruthy()
+  })
+
+  it('warns when ports need repair after configuration and footprint removal succeeded', async () => {
+    const residue = 'port lan4 on br-lan was not restored to VLAN 1 and may be in no VLAN; put it back by hand'
+    api.unadopt.mockResolvedValueOnce({
+      removed_from_inventory: true,
+      reverted_sections: 1,
+      config_revert_complete: true,
+      config_remains: [],
+      login_removed: true,
+      acl_removed: true,
+      footprint_remains: false,
+      needs_operator_credential: false,
+      residue: [residue],
+    })
+    await attemptRemoval()
+
+    const banner = await screen.findByText(/Cleanup needs attention on the device/)
+    expect(banner.style.borderColor).toBe('var(--warning)')
+    expect(screen.getByText(residue)).toBeTruthy()
+    expect(screen.getByText('rpcd login removed')).toBeTruthy()
+    expect(screen.getByText('ACL file removed')).toBeTruthy()
+    expect(screen.queryByText(/Nothing of ours is left/)).toBeNull()
+    expect(screen.queryByText(/configuration or the controller footprint remains/i)).toBeNull()
+    expect(screen.queryByText(/Configuration hand-back was not proved complete/)).toBeNull()
   })
 
   // The speed bump has to be re-earned. Someone who ticks the forced-removal
@@ -6682,6 +6707,7 @@ describe('Settings — LAN port roles', () => {
     fireEvent.click((await screen.findAllByText('lan2'))[0])
     const dialog = await screen.findByRole('dialog', { name: 'gateway · lan2' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Access' }))
+    expect(within(dialog).getByText('Do not choose the port this device, or another managed device, is connected through.')).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Dom (VLAN 50)' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save port role' }))
 
@@ -6710,6 +6736,30 @@ describe('Settings — LAN port roles', () => {
     expect(within(dialog).getByText(/disabled or on VLAN 1/)).toBeTruthy()
     fireEvent.click(dom)
     expect(save.disabled).toBe(false)
+  })
+
+  it('lists a saved port that is no longer reported and only offers Trunk', async () => {
+    api.site.mockResolvedValue({ ...site, port_roles: [{ device_id: 7, port: 'lan4', mode: 'access', network_id: 2 }] })
+    api.savePortRole.mockResolvedValue({ port_role: {}, note: 'saved' })
+    render(<Settings initialTab="networks" devices={[{ id: 7, name: 'gateway', role: 'gateway', adopted: true } as never]} />)
+    fireEvent.click((await screen.findAllByText('lan4'))[0])
+    const dialog = await screen.findByRole('dialog', { name: 'gateway · lan4' })
+    expect(within(dialog).queryByRole('button', { name: 'Access' })).toBeNull()
+    expect(within(dialog).getByText(/no longer reported/)).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: 'Trunk' }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save port role' }))
+    await waitFor(() => expect(api.savePortRole).toHaveBeenCalledWith({ device_id: 7, port: 'lan4', mode: 'trunk' }))
+  })
+
+  it('hides router access on VLAN 1 and explains restoration', async () => {
+    api.site.mockResolvedValue(site)
+    render(<Settings initialTab="networks" devices={[]} />)
+    fireEvent.click(within(await screen.findByRole('table', { name: 'Networks' })).getAllByText('lan')[0])
+    const dialog = await screen.findByRole('dialog', { name: 'lan' })
+    expect(within(dialog).queryByRole('checkbox', { name: 'Allow clients to reach this router' })).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Why? About LAN port roles' }))
+    expect(await screen.findByText(/Switching an access port back to trunk returns it to VLAN 1 as it was before/)).toBeTruthy()
   })
 
   it('opens a saved access port on its saved role, and lists an unsaved port as a trunk', async () => {

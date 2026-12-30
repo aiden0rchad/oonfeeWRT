@@ -2,6 +2,7 @@ package applyengine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -420,8 +421,7 @@ func invalidPatchSet(op Op) bool {
 		}
 	}
 	for option, values := range op.Lists {
-		switch option {
-		case OwnershipTag, ".type", ".name", "device", "vlan", "local", "vlan_filtering":
+		if op.Config != "network" || option != "ports" {
 			return true
 		}
 		if values == nil {
@@ -597,7 +597,8 @@ func (e *Engine) awaitRevert(ctx context.Context, applier *ubus.Client, plan Pla
 }
 
 // preApply is what each planned option held before anything was staged, keyed
-// by config/section/option. A missing entry means the read failed.
+// by config/section/option. Values are canonical JSON strings or arrays.
+// A missing entry means the read failed.
 //
 // found is vestigial on the reference firmware and the reason is worth knowing.
 // Measured 2026-08-17 (IMPLEMENTATION §14): rpcd answers a missing OPTION — and
@@ -624,7 +625,7 @@ type preApply map[[3]string]struct {
 func (e *Engine) snapshotPlanned(ctx context.Context, c *ubus.Client, plan Plan) preApply {
 	out := preApply{}
 	for _, op := range plan.Ops {
-		if op.Kind == OpDelete || len(op.Values) == 0 {
+		if op.Kind == OpDelete || (len(op.Values) == 0 && len(op.Lists) == 0) {
 			continue
 		}
 		section := op.Section
@@ -634,18 +635,14 @@ func (e *Engine) snapshotPlanned(ctx context.Context, c *ubus.Client, plan Plan)
 		if section == "" {
 			continue
 		}
-		for k := range op.Values {
-			var got struct {
-				Value string `json:"value"`
-			}
-			err := c.Call(ctx, "uci", "get", map[string]any{
-				"config": op.Config, "section": section, "option": k}, &got)
+		for k := range plannedValues(op) {
+			value, err := readOptionValue(ctx, c, op.Config, section, k)
 			key := [3]string{op.Config, section, k}
 			if err == nil {
 				out[key] = struct {
 					value string
 					found bool
-				}{got.Value, true}
+				}{value, true}
 				continue
 			}
 			var se *ubus.StatusError
@@ -675,7 +672,7 @@ func (e *Engine) snapshotPlanned(ctx context.Context, c *ubus.Client, plan Plan)
 // which is the engine's one alarming signal spent on a non-event.
 func planStillApplied(ctx context.Context, verify *ubus.Client, plan Plan, before preApply) (still, checked bool, err error) {
 	for _, op := range plan.Ops {
-		if op.Kind == OpDelete || len(op.Values) == 0 {
+		if op.Kind == OpDelete || (len(op.Values) == 0 && len(op.Lists) == 0) {
 			continue
 		}
 		section := op.Section
@@ -685,7 +682,7 @@ func planStillApplied(ctx context.Context, verify *ubus.Client, plan Plan, befor
 		if section == "" {
 			continue
 		}
-		for k, want := range op.Values {
+		for k, want := range plannedValues(op) {
 			// Skip options that already held the planned value: after a revert
 			// they read the same as after an apply, so they answer a different
 			// question from the one being asked. An option we could not read
@@ -695,11 +692,7 @@ func planStillApplied(ctx context.Context, verify *ubus.Client, plan Plan, befor
 			if !known || (prev.found && prev.value == want) {
 				continue
 			}
-			var out struct {
-				Value string `json:"value"`
-			}
-			callErr := verify.Call(ctx, "uci", "get", map[string]any{
-				"config": op.Config, "section": section, "option": k}, &out)
+			value, callErr := readOptionValue(ctx, verify, op.Config, section, k)
 			if callErr != nil {
 				var se *ubus.StatusError
 				if errors.As(callErr, &se) &&
@@ -710,12 +703,50 @@ func planStillApplied(ctx context.Context, verify *ubus.Client, plan Plan, befor
 				return false, checked, callErr
 			}
 			checked = true
-			if out.Value == want {
+			if value == want {
 				return true, checked, nil
 			}
 		}
 	}
 	return false, checked, nil
+}
+
+// JSON keeps scalar and list shapes distinct and preserves list order.
+func plannedValues(op Op) map[string]string {
+	values := make(map[string]string, len(op.Values)+len(op.Lists))
+	for k, v := range op.Values {
+		raw, _ := json.Marshal(v)
+		values[k] = string(raw)
+	}
+	for k, v := range op.Lists {
+		raw, _ := json.Marshal(v)
+		values[k] = string(raw)
+	}
+	return values
+}
+
+func readOptionValue(ctx context.Context, c *ubus.Client, config, section, option string) (string, error) {
+	var out struct {
+		Value any `json:"value"`
+	}
+	if err := c.Call(ctx, "uci", "get", map[string]any{"config": config, "section": section, "option": option}, &out); err != nil {
+		return "", err
+	}
+	switch value := out.Value.(type) {
+	case nil:
+		out.Value = ""
+	case string:
+	case []any:
+		for _, item := range value {
+			if _, ok := item.(string); !ok {
+				return "", fmt.Errorf("invalid UCI list value for %s.%s.%s", config, section, option)
+			}
+		}
+	default:
+		return "", fmt.Errorf("invalid UCI value for %s.%s.%s", config, section, option)
+	}
+	raw, err := json.Marshal(out.Value)
+	return string(raw), err
 }
 
 func (e *Engine) now() time.Time {

@@ -28,6 +28,9 @@ import (
 // OwnershipTag marks every section we create.
 const OwnershipTag = "oonfeewrt"
 
+// VLAN1PortsTag records the exact VLAN 1 tokens removed for access ports.
+const VLAN1PortsTag = OwnershipTag + "_vlan1_ports"
+
 // NamePrefix distinguishes our sections at a glance in /etc/config, which
 // matters when a human is reading the file over SSH wondering what touched it.
 const NamePrefix = "oowrt"
@@ -460,6 +463,14 @@ func Render(site model.Site, dev model.Device, caps *capability.Registry, existi
 		secs, oms, m := renderNetwork(n, dev, caps, existing, portDecision.Access)
 		for _, sec := range secs {
 			if sec.Config == "network" && sec.Type == "bridge-vlan" {
+				sec.Manages = append(sec.Manages, VLAN1PortsTag)
+				for _, port := range sortedRecordPorts(portDecision.Records) {
+					token := portDecision.Records[port]
+					target, access := portDecision.Access[port]
+					if (access && target == n.ID) || (!access && portPresent(tokenizePorts(strings.Fields(existing.In("network")[sec.Name][VLAN1PortsTag])), port)) {
+						sec.Lists[VLAN1PortsTag] = append(sec.Lists[VLAN1PortsTag], token)
+					}
+				}
 				rep.Conflicts = append(rep.Conflicts,
 					foreignBridgeVLANConflicts(sec, existing)...)
 			}

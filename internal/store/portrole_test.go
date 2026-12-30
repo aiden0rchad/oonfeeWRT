@@ -2,12 +2,13 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/model"
 )
 
-func TestPortRoleRoundTripAndNetworkDeleteBecomesTrunk(t *testing.T) {
+func TestPortRoleRoundTripAndNetworkChangesAreGuarded(t *testing.T) {
 	db := open(t)
 	ctx := context.Background()
 	dev := &Device{MAC: "aa:aa:aa:aa:aa:10", Host: "192.0.2.10", Name: "gateway", Role: "gateway"}
@@ -39,15 +40,38 @@ func TestPortRoleRoundTripAndNetworkDeleteBecomesTrunk(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.DeleteNetwork(ctx, dom.ID); err != nil {
+	for _, edit := range []string{"delete", "disable", "VLAN 1"} {
+		changed := *dom
+		var err error
+		switch edit {
+		case "delete":
+			err = db.DeleteNetwork(ctx, dom.ID)
+		case "disable":
+			changed.Enabled = false
+			err = db.SaveNetwork(ctx, &changed)
+		case "VLAN 1":
+			changed.VLAN = 1
+			err = db.SaveNetwork(ctx, &changed)
+		}
+		if err == nil || !strings.Contains(err.Error(), "1 port(s) still use") {
+			t.Fatalf("%s: %v", edit, err)
+		}
+	}
+	dom.VLAN = 60
+	if err := db.SaveNetwork(ctx, dom); err != nil {
 		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := db.SavePortRole(ctx, model.PortRole{DeviceID: dev.ID, Port: "lan2", Mode: model.PortRoleTrunk}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	site, err = db.Site(ctx)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(site.PortRoles) != 0 {
+		t.Fatalf("trunk rows=%+v err=%v", site.PortRoles, err)
 	}
-	if len(site.PortRoles) != 1 || site.PortRoles[0].Mode != model.PortRoleTrunk || site.PortRoles[0].NetworkID != 0 {
-		t.Fatalf("after network delete, roles = %+v, want an explicit trunk", site.PortRoles)
+	if err := db.DeleteNetwork(ctx, dom.ID); err != nil {
+		t.Fatal(err)
 	}
 }
 

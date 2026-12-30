@@ -20,10 +20,15 @@ and ntfy, Telegram, and Web Push alert delivery.
 
 **Settings → Networks** gains two controls. **LAN port roles** can make a LAN
 port an untagged access port of one network with VLAN 2 or higher; that port
-leaves VLAN 1. A port with no saved role stays a trunk. **Allow clients to
-reach this router** sets the input policy of a network's firewall zone and is
-off until an operator turns it on. The upgrade changes neither; saving either one changes
-the controller only, until Preview and Apply.
+leaves VLAN 1. Trunk means no saved role. Switching back restores VLAN 1 only
+when the controller removed the port, using its exact recorded token. A network
+cannot be deleted, disabled or moved to VLAN 1 while an access port uses it.
+Un-adopt restores recorded ports before deleting controller-owned VLANs; any
+ports it cannot restore are listed for manual repair. **Allow clients to
+reach this router** is available above VLAN 1. It opens the router, including
+LuCI, SSH and ubus, for every network in the same firewall zone, and stays off
+until an operator turns it on. The upgrade changes neither control; saving
+either one changes the controller only, until Preview and Apply.
 
 These are development notes, not a new release tag or a claim that release
 artifacts have been published. See the [upgrade guide](../installation/upgrades.md#upgrading-from-v0-1-8-unreleased)

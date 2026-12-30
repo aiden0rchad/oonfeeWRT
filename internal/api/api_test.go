@@ -2323,6 +2323,10 @@ func TestNetworkRouterAccessPartialUpdateDoesNotResetOtherFields(t *testing.T) {
 	if updated.Code != http.StatusOK {
 		t.Fatalf("partial update status %d: %s", updated.Code, updated.Body.String())
 	}
+	detail := waitDiagnosticAudit(t, h, "site.network_saved")
+	if detail["allow_router_access"] != true {
+		t.Fatalf("audit=%v", detail)
+	}
 	body = h.json(updated)
 	if body["name"] != "dom" || body["vlan"] != float64(50) ||
 		body["cidr"] != "192.168.50.1/24" || body["zone"] != "dom" || body["enabled"] != true ||

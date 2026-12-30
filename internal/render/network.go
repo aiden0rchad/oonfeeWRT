@@ -19,7 +19,8 @@ import (
 // modifies the device's existing `lan` interface or its `br-lan` device, and it
 // does not turn VLAN filtering on. The one foreign edit is the ports list of
 // the existing VLAN 1 bridge-vlan, and only when an operator saved a LAN port
-// role — see decideLANPortRoles. That edit does not adopt the section, does
+// role or a recorded port is released. See decideLANPortRoles. The edit does
+// not adopt the section, does
 // not move `lan` off `br-lan.1`, and is refused when it would remove VLAN 1's
 // last untagged member. Everything else a human or the firmware wrote stays
 // untouched. That is the ownership rule, and here it has a consequence worth

@@ -1277,6 +1277,7 @@ function NetworksSection({
 }
 
 interface LANPortRow {
+  known: boolean
   key: string
   deviceID: number
   device: string
@@ -1300,11 +1301,19 @@ function LANPortRoles({
 }) {
   const mode = usePanelMode()
   const noop = useCallback(() => {}, [])
-  const rows: LANPortRow[] = (site.lan_ports ?? []).flatMap((entry) => entry.ports.map((port) => {
+  const ports = (site.lan_ports ?? []).flatMap((entry) => entry.ports.map((port) => ({ device_id: entry.device_id, port, known: true })))
+  for (const role of site.port_roles ?? []) {
+    if (!ports.some((p) => p.device_id === role.device_id && p.port === role.port)) {
+      ports.push({ device_id: role.device_id, port: role.port, known: false })
+    }
+  }
+  const rows: LANPortRow[] = ports.map((entry) => {
+    const port = entry.port
     const saved = (site.port_roles ?? []).find((role) => role.device_id === entry.device_id && role.port === port)
     const access = saved?.mode === 'access'
     const net = access ? site.networks.find((network) => network.id === saved.network_id) : undefined
     return {
+      known: entry.known,
       key: `${entry.device_id}:${port}`,
       deviceID: entry.device_id,
       device: devices.find((device) => device.id === entry.device_id)?.name || `Device ${entry.device_id}`,
@@ -1313,7 +1322,7 @@ function LANPortRoles({
       networkID: saved?.network_id ?? 0,
       summary: access ? `Access · ${net ? `${net.name} (VLAN ${net.vlan})` : 'unknown network'}` : 'Trunk',
     }
-  }))
+  })
   const columns: Column<LANPortRow>[] = [
     { key: 'port', header: 'Port', width: 120, required: true, render: (row) => <strong data-lan-port={row.key}>{row.port}</strong>, sortBy: (row) => row.port },
     { key: 'device', header: 'Device', width: 180, render: (row) => row.device, sortBy: (row) => row.device },
@@ -1334,6 +1343,7 @@ function LANPortRoles({
               only (VLAN 2 or higher) and is removed from VLAN 1, so an ordinary
               switch behind that port sees a single network. WAN is not listed.
               The default trunk does not change a port you have not assigned.
+              Switching an access port back to trunk returns it to VLAN 1 as it was before.
             </span>
           </Why>
         </>}
@@ -1373,7 +1383,7 @@ function PortRoleEditor({
   onChanged: () => void
 }) {
   const accessNets = site.networks.filter((n) => n.enabled && n.vlan > 1)
-  const [mode, setMode] = useState(row.mode)
+  const [mode, setMode] = useState(row.known ? row.mode : 'trunk')
   const [networkID, setNetworkID] = useState(row.networkID || (accessNets[0]?.id ?? 0))
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
@@ -1427,11 +1437,13 @@ function PortRoleEditor({
               label="Role"
               options={[
                 { v: 'trunk', l: 'Trunk' },
-                { v: 'access', l: 'Access' },
+                ...(row.known ? [{ v: 'access', l: 'Access' }] : []),
               ]}
               value={[mode]}
               onChange={([value]) => setMode(value as PortRole['mode'])}
             />
+            {!row.known && <p className="settings-note">This port is no longer reported by the device. Choose Trunk to clear its saved role.</p>}
+            {mode === 'access' && <p className="settings-note">Do not choose the port this device, or another managed device, is connected through.</p>}
             {mode === 'access' && (accessNets.length === 0 ? (
               <p role="note" className="settings-note">
                 Add a network with VLAN 2 or higher before assigning an access port.
@@ -2152,13 +2164,14 @@ function NetworkEditor({
                 {policyWarning}
               </div>
             )}
-            {/* Apply copies this onto the shared firewall zone's Input policy: off is REJECT, on is ACCEPT. */}
-            <Toggle
-              label="Allow clients to reach this router"
-              on={draft.allow_router_access}
-              onChange={(v) => setDraft({ ...draft, allow_router_access: v })}
-            />
-            <p className="settings-note">Apply writes this value to the zone Input policy.</p>
+            {draft.vlan > 1 && <>
+              <Toggle
+                label="Allow clients to reach this router"
+                on={draft.allow_router_access}
+                onChange={(v) => setDraft({ ...draft, allow_router_access: v })}
+              />
+              <p className="settings-note">This opens the router for every network in the same zone, including the web interface (LuCI), SSH and ubus.</p>
+            </>}
             <Toggle
               label="Enabled"
               on={draft.enabled}

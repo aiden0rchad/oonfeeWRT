@@ -265,12 +265,41 @@ when the rollback window expires.
 If the outcome is reported as **unknown** or **possible write**, treat the
 router as changed until independently inspected.
 
+## LAN port roles
+
+A LAN port is a trunk by default, with no saved role. VLAN 1 stays exactly as
+the router has it now, and panel VLANs are tagged. An access role makes the
+port untagged on one enabled network above VLAN 1. Do not choose the port this
+device, or another managed device, is connected through.
+
+When Apply removes a port from VLAN 1, it records the exact original token on
+the owned access VLAN. Switching back to Trunk clears the role and restores
+that token. A port the controller never removed is never added to VLAN 1.
+The record follows the port when its network or VLAN number changes.
+
+Access is refused if the port also belongs to an operator-owned VLAN other
+than VLAN 1, or if removing it would leave management without an untagged
+member. If VLAN 1 cannot be edited safely, an already applied access port
+stays on its access network. Preview cautions name every port moving into or
+out of VLAN 1. A network cannot be deleted, disabled or changed to VLAN 1
+while access roles use it; move or clear those roles first.
+
+**Allow clients to reach this router** is available for VLANs above 1. It opens
+the router for every network in the same firewall zone, including LuCI, SSH
+and ubus. Saving either control changes only desired state; Preview and Apply
+change the router.
+
+Un-adopt appends recorded tokens missing from VLAN 1 before deleting owned
+network sections, in the same commit. It leaves existing tokens and their
+order intact. If VLAN 1 is ambiguous or its ports are not a UCI list, cleanup
+continues and lists the ports needing manual repair.
+
 ## Coexist with LuCI and existing UCI
 
 oonfeeWRT ordinarily writes only sections it created and recorded.
 Human-managed sections remain visible but are not silently rewritten, except
-for the explicit, allowlisted management-LAN IPv6 option patches documented
-above. This has three consequences:
+for the explicit, allowlisted management-LAN IPv6 option patches and the
+recorded VLAN 1 port moves documented above. This has three consequences:
 
 - foreign configuration can block a requested intent when both would control
   the same effective behavior;

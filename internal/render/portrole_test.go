@@ -52,7 +52,7 @@ func TestAccessPortIsUntaggedOnItsVLANOnly(t *testing.T) {
 	doc, rep, err := Render(accessSite(model.PortRole{
 		DeviceID: 7, Port: "lan2", Mode: model.PortRoleAccess, NetworkID: 1,
 	}), gateway(), netCaps(), existing)
-	if err != nil || rep.HasConflicts() || len(rep.Omissions) != 0 {
+	if err != nil || rep.HasConflicts() || len(rep.Omissions) != 1 || rep.Omissions[0].Kind != KindCaution {
 		t.Fatalf("render: %v conflicts=%+v omissions=%+v", err, rep.Conflicts, rep.Omissions)
 	}
 	if got := strings.Join(sectionsIn(doc, "network")["oowrt_bv50"].Lists["ports"], " "); got != "lan1:t lan2:u* lan3:t lan4:t" {
@@ -146,12 +146,12 @@ func TestAccessKeepsEarlierPortsWhenALaterOneWouldEmptyVLAN1(t *testing.T) {
 	if got := strings.Join(sectionsIn(doc, "network")["oowrt_bv60"].Lists["ports"], " "); strings.Contains(got, "lan2:u*") || !strings.Contains(got, "lan2:t") {
 		t.Fatalf("Internal ports = %q, want lan2 still tagged", got)
 	}
-	if len(rep.Omissions) != 1 || !strings.Contains(rep.Omissions[0].Reason, "lan2") {
+	if len(rep.Omissions) != 2 || rep.Omissions[0].Kind != KindCaution || !strings.Contains(rep.Omissions[1].Reason, "lan2") {
 		t.Fatalf("omissions = %+v", rep.Omissions)
 	}
 }
 
-func TestExplicitTrunkRestoresAMissingVLAN1Member(t *testing.T) {
+func TestTrunkNeverAddsAnUnrecordedVLAN1Member(t *testing.T) {
 	existing := vlan1WithPorts("lan1:u*")
 	doc, rep, err := Render(accessSite(model.PortRole{
 		DeviceID: 7, Port: "lan2", Mode: model.PortRoleTrunk,
@@ -159,8 +159,8 @@ func TestExplicitTrunkRestoresAMissingVLAN1Member(t *testing.T) {
 	if err != nil || len(rep.Omissions) != 0 {
 		t.Fatalf("err=%v omissions=%+v", err, rep.Omissions)
 	}
-	if got := strings.Join(doc.Patches[0].Lists["ports"], " "); got != "lan1:u* lan2:u*" {
-		t.Fatalf("VLAN 1 ports = %q", got)
+	if len(doc.Patches) != 0 {
+		t.Fatalf("unrecorded trunk changed VLAN 1: %+v", doc.Patches)
 	}
 	if got := strings.Join(sectionsIn(doc, "network")["oowrt_bv50"].Lists["ports"], " "); got != "lan1:t lan2:t lan3:t lan4:t" {
 		t.Fatalf("trunk port was not tagged on the panel VLAN: %q", got)
@@ -219,10 +219,224 @@ func TestTaggedVLAN1MemberCanLeaveWithoutCountingAsManagement(t *testing.T) {
 	doc, rep, err := Render(accessSite(model.PortRole{
 		DeviceID: 7, Port: "lan2", Mode: model.PortRoleAccess, NetworkID: 1,
 	}), gateway(), netCaps(), existing)
-	if err != nil || len(rep.Omissions) != 0 {
+	if err != nil || len(rep.Omissions) != 1 || rep.Omissions[0].Kind != KindCaution {
 		t.Fatalf("err=%v omissions=%+v", err, rep.Omissions)
 	}
 	if got := strings.Join(doc.Patches[0].Lists["ports"], " "); got != "lan1:u*" {
 		t.Fatalf("VLAN 1 ports = %q", got)
+	}
+}
+
+func renderPorts(t *testing.T, site model.Site, existing Existing) (Doc, Report) {
+	t.Helper()
+	doc, rep, err := Render(site, gateway(), netCaps(), existing)
+	if err != nil || rep.HasConflicts() {
+		t.Fatalf("render: %v conflicts=%+v", err, rep.Conflicts)
+	}
+	return doc, rep
+}
+
+func appliedPorts(existing Existing, doc Doc) Existing {
+	existing = materializeDoc(existing, doc)
+	for _, patch := range doc.Patches {
+		for key, list := range patch.Lists {
+			existing.Configs[patch.Config][patch.Section][key] = strings.Join(list, " ")
+			existing.Configs[patch.Config][patch.Section][ListsKey] = key
+		}
+	}
+	return existing
+}
+
+func TestAccessReleaseRestoresOnlyTheExactRecordedToken(t *testing.T) {
+	for _, token := range []string{"lan4:u*", "lan4:t", "lan4"} {
+		t.Run(token, func(t *testing.T) {
+			site := accessSite(model.PortRole{DeviceID: 7, Port: "lan4", Mode: model.PortRoleAccess, NetworkID: 1})
+			existing := vlan1WithPorts("lan1 " + token)
+			doc, rep := renderPorts(t, site, existing)
+			if len(rep.Omissions) != 1 || rep.Omissions[0].Kind != KindCaution || !strings.Contains(rep.Omissions[0].Reason, "loses its management connection") {
+				t.Fatalf("caution=%+v", rep.Omissions)
+			}
+			if got := sectionsIn(doc, "network")["oowrt_bv50"].Lists[VLAN1PortsTag]; len(got) != 1 || got[0] != token {
+				t.Fatalf("record=%v", got)
+			}
+			existing = appliedPorts(existing, doc)
+			doc, rep = renderPorts(t, site, existing)
+			if ops := doc.Plan(existing).Ops; len(ops) != 0 {
+				t.Fatalf("second render=%+v", ops)
+			}
+			if len(rep.Omissions) != 0 {
+				t.Fatalf("unchanged render cautions=%+v", rep.Omissions)
+			}
+			site.PortRoles = nil
+			doc, rep = renderPorts(t, site, existing)
+			if got := strings.Join(doc.Patches[0].Lists["ports"], " "); got != "lan1 "+token {
+				t.Fatalf("restored=%q", got)
+			}
+			if len(rep.Omissions) != 1 || rep.Omissions[0].Kind != KindCaution {
+				t.Fatalf("release=%+v", rep.Omissions)
+			}
+			foundDelete := false
+			for _, op := range doc.Plan(existing).Ops {
+				if op.Section == "oowrt_bv50" && op.Option == VLAN1PortsTag && op.Kind == applyengine.OpDelete {
+					foundDelete = true
+				}
+			}
+			if !foundDelete {
+				t.Fatal("stale list record was not deleted")
+			}
+			existing = appliedPorts(existing, doc)
+			doc, _ = renderPorts(t, site, existing)
+			if len(doc.Plan(existing).Ops) != 0 {
+				t.Fatal("release was not idempotent")
+			}
+		})
+	}
+}
+
+func TestAccessWithoutVLAN1MembershipHasNoRecord(t *testing.T) {
+	site := accessSite(model.PortRole{DeviceID: 7, Port: "lan4", Mode: model.PortRoleAccess, NetworkID: 1})
+	existing := vlan1WithPorts("lan1")
+	doc, rep := renderPorts(t, site, existing)
+	if len(doc.Patches) != 0 || len(rep.Omissions) != 0 || len(sectionsIn(doc, "network")["oowrt_bv50"].Lists[VLAN1PortsTag]) != 0 {
+		t.Fatalf("unexpected edits: %+v %+v", doc.Patches, rep.Omissions)
+	}
+	existing = appliedPorts(existing, doc)
+	site.PortRoles = []model.PortRole{{DeviceID: 7, Port: "lan4", Mode: model.PortRoleTrunk}}
+	doc, _ = renderPorts(t, site, existing)
+	if len(doc.Patches) != 0 {
+		t.Fatalf("unrecorded release=%+v", doc.Patches)
+	}
+}
+
+func TestRemovalRecordFollowsNetworkAndVLANChanges(t *testing.T) {
+	for _, changeVLAN := range []bool{false, true} {
+		t.Run(map[bool]string{false: "move network", true: "change VLAN"}[changeVLAN], func(t *testing.T) {
+			site := accessSite(model.PortRole{DeviceID: 7, Port: "lan4", Mode: model.PortRoleAccess, NetworkID: 1})
+			existing := vlan1WithPorts("lan1 lan4:t")
+			doc, _ := renderPorts(t, site, existing)
+			existing = appliedPorts(existing, doc)
+			if changeVLAN {
+				site.Networks = site.Networks[:1]
+				site.Networks[0].VLAN = 60
+			} else {
+				site.PortRoles[0].NetworkID = 2
+			}
+			doc, _ = renderPorts(t, site, existing)
+			got := sectionsIn(doc, "network")["oowrt_bv60"].Lists[VLAN1PortsTag]
+			if len(got) != 1 || got[0] != "lan4:t" {
+				t.Fatalf("record=%v", got)
+			}
+			existing = appliedPorts(existing, doc)
+			// Plan application deletes the old section when the VLAN number changes.
+			if changeVLAN {
+				delete(existing.Configs["network"], "oowrt_bv50")
+			}
+			site.PortRoles = nil
+			doc, _ = renderPorts(t, site, existing)
+			if got := strings.Join(doc.Patches[0].Lists["ports"], " "); got != "lan1 lan4:t" {
+				t.Fatalf("release=%s", got)
+			}
+		})
+	}
+}
+
+func TestAccessRefusesForeignMembershipAndAllTaggedManagement(t *testing.T) {
+	for _, foreign := range []bool{false, true} {
+		existing := vlan1WithPorts("lan1:t lan4:t")
+		reason := "only tagged"
+		if foreign {
+			existing = vlan1WithPorts("lan1 lan4")
+			existing.Configs["network"]["guest_manual"] = map[string]string{".type": "bridge-vlan", "device": "br-lan", "vlan": "10", "ports": "lan4:t", ListsKey: "ports"}
+			reason = "guest_manual (VLAN 10)"
+		}
+		site := accessSite(model.PortRole{DeviceID: 7, Port: "lan4", Mode: model.PortRoleAccess, NetworkID: 1})
+		doc, rep := renderPorts(t, site, existing)
+		if len(doc.Patches) != 0 || len(rep.Omissions) != 1 || !strings.Contains(rep.Omissions[0].Reason, reason) {
+			t.Fatalf("patch=%+v omission=%+v", doc.Patches, rep.Omissions)
+		}
+	}
+}
+
+func TestAppliedAccessSurvivesUneditableVLAN1(t *testing.T) {
+	for _, shape := range []string{"zero", "two", "option"} {
+		t.Run(shape, func(t *testing.T) {
+			site := accessSite(model.PortRole{DeviceID: 7, Port: "lan4", Mode: model.PortRoleAccess, NetworkID: 1})
+			existing := vlan1WithPorts("lan1 lan4")
+			doc, _ := renderPorts(t, site, existing)
+			existing = appliedPorts(existing, doc)
+			switch shape {
+			case "zero":
+				delete(existing.Configs["network"], "their_bv1")
+			case "two":
+				existing.Configs["network"]["another_bv1"] = map[string]string{".type": "bridge-vlan", "device": "br-lan", "vlan": "1", "ports": "lan2", ListsKey: "ports"}
+			case "option":
+				delete(existing.Configs["network"]["their_bv1"], ListsKey)
+			}
+			doc, rep := renderPorts(t, site, existing)
+			if len(doc.Patches) != 0 || len(rep.Omissions) != 0 {
+				t.Fatalf("patches=%+v omissions=%+v", doc.Patches, rep.Omissions)
+			}
+			if got := strings.Join(sectionsIn(doc, "network")["oowrt_bv50"].Lists["ports"], " "); !strings.Contains(got, "lan4:u*") {
+				t.Fatalf("access retagged: %s", got)
+			}
+			site.PortRoles = nil
+			doc, rep = renderPorts(t, site, existing)
+			if len(doc.Patches) != 0 || len(rep.Omissions) != 1 || !strings.Contains(rep.Omissions[0].Reason, "not put back") {
+				t.Fatalf("release=%+v %+v", doc.Patches, rep.Omissions)
+			}
+		})
+	}
+}
+
+func TestReleaseRunsBeforeLastUntaggedCheck(t *testing.T) {
+	existing := vlan1WithPorts("lan1")
+	existing.Configs["network"]["oowrt_bv50"] = map[string]string{".type": "bridge-vlan", "device": "br-lan", "vlan": "50", OwnershipTag: "1", "ports": "lan3:u*", VLAN1PortsTag: "lan3", ListsKey: "ports " + VLAN1PortsTag}
+	site := accessSite(model.PortRole{DeviceID: 7, Port: "lan1", Mode: model.PortRoleAccess, NetworkID: 1})
+	doc, rep := renderPorts(t, site, existing)
+	if len(doc.Patches) != 1 || strings.Join(doc.Patches[0].Lists["ports"], " ") != "lan3" || len(rep.Omissions) != 2 {
+		t.Fatalf("patch=%+v omissions=%+v", doc.Patches, rep.Omissions)
+	}
+}
+
+func TestInvalidAccessNetworkReleasesRecordedPort(t *testing.T) {
+	for _, invalid := range []string{"missing", "disabled", "VLAN 1"} {
+		t.Run(invalid, func(t *testing.T) {
+			site := accessSite(model.PortRole{DeviceID: 7, Port: "lan4", Mode: model.PortRoleAccess, NetworkID: 1})
+			existing := vlan1WithPorts("lan1 lan4:t")
+			doc, _ := renderPorts(t, site, existing)
+			existing = appliedPorts(existing, doc)
+			switch invalid {
+			case "missing":
+				site.Networks = site.Networks[1:]
+			case "disabled":
+				site.Networks[0].Enabled = false
+			case "VLAN 1":
+				site.Networks[0].VLAN = 1
+			}
+			decision := decideLANPortRoles(site, gateway(), netCaps(), existing)
+			if decision.Patch == nil || strings.Join(decision.Patch.Lists["ports"], " ") != "lan1 lan4:t" || len(decision.Access) != 0 {
+				t.Fatalf("decision=%+v", decision)
+			}
+			if len(decision.Omissions) != 2 || decision.Omissions[1].Kind != KindCaution {
+				t.Fatalf("omissions=%+v", decision.Omissions)
+			}
+			for _, omission := range decision.Omissions {
+				if strings.Contains(omission.Reason, "Nothing was staged") {
+					t.Fatalf("false omission: %+v", omission)
+				}
+			}
+		})
+	}
+}
+
+func TestRefusedAccessReleasesItsRemovalRecord(t *testing.T) {
+	site := accessSite(model.PortRole{DeviceID: 7, Port: "lan4", Mode: model.PortRoleAccess, NetworkID: 1})
+	existing := vlan1WithPorts("lan1 lan4")
+	doc, _ := renderPorts(t, site, existing)
+	existing = appliedPorts(existing, doc)
+	existing.Configs["network"]["manual10"] = map[string]string{".type": "bridge-vlan", "device": "br-lan", "vlan": "10", "ports": "lan4:t", ListsKey: "ports"}
+	doc, rep := renderPorts(t, site, existing)
+	if len(doc.Patches) != 1 || strings.Join(doc.Patches[0].Lists["ports"], " ") != "lan1 lan4" || len(rep.Omissions) != 2 {
+		t.Fatalf("patch=%+v omissions=%+v", doc.Patches, rep.Omissions)
 	}
 }

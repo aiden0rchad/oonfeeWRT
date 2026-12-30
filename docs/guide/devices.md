@@ -425,7 +425,10 @@ not turn an inferred client path into permanent truth.
 ## Un-adopt safely
 
 Un-adoption first plans restoration/removal of controller-owned configuration,
-then removes the scoped login and ACL. It does not rewrite human-owned UCI.
+then removes the scoped login and ACL. Before deleting owned access VLANs,
+it restores the exact recorded VLAN 1 port tokens, appending only missing ports.
+If VLAN 1 cannot be edited safely, cleanup continues and lists the ports that
+must be put back by hand. Other human-owned UCI is preserved.
 That also means it does not reconstruct earlier values for the option-only
 management-LAN IPv6 patches that an operator explicitly Applied in v0.1.4.
 Switch the desired IPv6 policy deliberately before un-adoption or restore the

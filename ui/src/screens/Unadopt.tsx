@@ -204,14 +204,17 @@ export function Unadopt({
 
   if (result) {
     const hasConfigResidue = (result.config_remains?.length ?? 0) > 0
-    const hasAnyResidue = result.footprint_remains || hasConfigResidue
+    const hasManagedResidue = result.footprint_remains || hasConfigResidue
+    const hasAnyResidue = hasManagedResidue || (result.residue?.length ?? 0) > 0
     return (
       <div style={{ display: 'grid', gap: 12 }}>
         {result.removed_from_inventory ? (
           <Banner tone={hasAnyResidue ? 'warning' : 'accent'}>
             <strong>{deviceName}</strong> was removed.{' '}
             {hasAnyResidue
-              ? 'Managed configuration or the controller footprint remains on the device — see below.'
+              ? (hasManagedResidue
+                ? 'Managed configuration or the controller footprint remains on the device — see below.'
+                : 'Cleanup needs attention on the device. See below.')
               : 'Nothing of ours is left on it.'}
           </Banner>
         ) : result.needs_operator_credential ? (

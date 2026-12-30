@@ -27,14 +27,17 @@ import (
 //
 // VLAN 1 is not our section. The patch replaces only its ports list. It does
 // not set vlan_filtering, does not move interface lan, and does not adopt the
-// section. With no saved role on the device the function returns nothing, so
-// a default trunk render is byte-for-byte the historical one.
+// section. Only tokens recorded when removing a port may be restored.
 
 type lanPortDecision struct {
+	// Records maps a port to the exact VLAN 1 token removed for its access role.
+	Records map[string]string
 	// Access maps a LAN port to the site network it joins untagged. Ports
 	// absent from the map are trunks and are tagged on every panel VLAN.
-	Access    map[string]int
-	Patch     *Patch
+	Access map[string]int
+	// Patch changes only the existing VLAN 1 membership, when it is editable.
+	Patch *Patch
+	// Omissions includes refused roles, deferred releases and movement cautions.
 	Omissions []Omission
 }
 
@@ -63,113 +66,244 @@ func bridgeVLANPorts(caps *capability.Registry, access map[string]int, networkID
 	return out
 }
 
-func decideLANPortRoles(site model.Site, dev model.Device, caps *capability.Registry, existing Existing) lanPortDecision {
-	var decision lanPortDecision
+func decideLANPortRoles(
+	site model.Site, dev model.Device, caps *capability.Registry, existing Existing,
+) lanPortDecision {
+	decision := lanPortDecision{Access: map[string]int{}, Records: map[string]string{}}
 	roles := portRolesFor(site, dev.ID)
-	if len(roles) == 0 {
+	if caps == nil || caps.Ports.Bridge == "" {
+		decision.Omissions = omittedPortRoles(roles, site, caps)
 		return decision
 	}
-	if caps == nil || caps.Ports.Bridge == "" || len(lanPortsOf(caps)) == 0 || !bridgeIsVLANAware(caps, existing) {
-		decision.Omissions = append(decision.Omissions, omittedPortRoles(roles, site, caps)...)
+	bridge := caps.Ports.Bridge
+	names := make([]string, 0, len(existing.In("network")))
+	for name := range existing.In("network") {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	decision.Records = readLANRemovalRecords(existing, bridge, names)
+	desired, omissions := applicableLANPortRoles(site, roles, caps, existing, names)
+	decision.Omissions = omissions
+	sections := vlan1SectionNames(existing, bridge)
+	current, why := editableVLAN1Ports(caps, existing, sections)
+	if why != "" {
+		decision.keepAppliedLANPortRoles(roles, desired, existing, bridge, names, sections, why)
 		return decision
 	}
-	for _, role := range roles {
-		if !lanPortKnown(caps, role.Port) {
-			decision.Omissions = append(decision.Omissions, Omission{
-				WLAN: role.Port,
-				Reason: fmt.Sprintf("port %q is not one of this device's known LAN ports, so its "+
-					"role was not applied. WAN is never assigned from here. The port list is the "+
-					"one the board reported (%s)", role.Port, strings.Join(lanPortsOf(caps), ", ")),
-			})
+	tokens := decision.releaseLANPorts(tokenizePorts(current), desired, existing, bridge, names)
+	tokens = decision.moveLANAccessPorts(tokens, roles, desired)
+	if strings.Join(portTokens(tokens), " ") != strings.Join(current, " ") {
+		decision.Patch = &Patch{
+			Config: "network", Section: sections[0],
+			Lists: map[string][]string{"ports": portTokens(tokens)},
 		}
 	}
-	sections := vlan1SectionNames(existing, caps.Ports.Bridge)
-	if len(sections) != 1 {
-		decision.Omissions = append(decision.Omissions, vlan1Unavailable(roles, site, caps.Ports.Bridge,
-			"needs exactly one VLAN 1 bridge-vlan section, and this device has "+itoa(len(sections)))...)
-		return decision
-	}
-	name := sections[0]
-	vals := existing.In("network")[name]
-	current, listed := portsList(vals)
-	if !listed {
-		decision.Omissions = append(decision.Omissions, vlan1Unavailable(roles, site, caps.Ports.Bridge,
-			"has a VLAN 1 bridge-vlan whose ports option is not a UCI list. Rewriting an "+
-				"option-shaped ports value is stored and then ignored by netifd")...)
-		return decision
-	}
+	return decision
+}
 
-	byPort := map[string]model.PortRole{}
-	for _, role := range roles {
-		if lanPortKnown(caps, role.Port) {
-			byPort[role.Port] = role
-		}
-	}
-	tokens := tokenizePorts(current)
-	access := map[string]int{}
-	for _, port := range lanPortsOf(caps) {
-		role, saved := byPort[port]
-		if !saved {
-			// Implicit trunk. Leave whatever token VLAN 1 already has, and do
-			// not add a port the operator never put there. That is what keeps
-			// a single access role from rewriting every other port.
+// Read all owned sections so records follow a port across network/VLAN moves.
+func readLANRemovalRecords(existing Existing, bridge string, names []string) map[string]string {
+	records := map[string]string{}
+	for _, name := range names {
+		vals := existing.In("network")[name]
+		if vals[".type"] != "bridge-vlan" || vals["device"] != bridge || vals[OwnershipTag] != "1" {
 			continue
 		}
-		if role.Mode == model.PortRoleTrunk {
-			if !portPresent(tokens, port) {
-				tokens = append(tokens, bridgePort{raw: port + ":u*", name: port, untagged: true})
+		if listed, _ := StoredAsList(vals, VLAN1PortsTag); !listed {
+			continue
+		}
+		for _, token := range tokenizePorts(strings.Fields(vals[VLAN1PortsTag])) {
+			if _, ok := records[token.name]; !ok {
+				records[token.name] = token.raw
 			}
+		}
+	}
+	return records
+}
+
+func applicableLANPortRoles(
+	site model.Site, roles []model.PortRole, caps *capability.Registry, existing Existing, names []string,
+) (map[string]model.Network, []Omission) {
+	bridge := caps.Ports.Bridge
+	var omissions []Omission
+	desired := map[string]model.Network{}
+	for _, role := range roles {
+		if role.Mode != model.PortRoleAccess {
 			continue
 		}
 		net, ok := site.NetworkByID(role.NetworkID)
 		if !ok || !net.Enabled || net.VLAN <= 1 {
-			if !portPresent(tokens, port) {
-				tokens = append(tokens, bridgePort{raw: port + ":u*", name: port, untagged: true})
-			}
-			decision.Omissions = append(decision.Omissions, Omission{
-				WLAN: portRoleLabel(net, port),
-				Reason: fmt.Sprintf("port %s was not made an access port%s: the network is missing, "+
-					"disabled, or VLAN %d, and VLAN 1 is the existing management LAN. The port stays "+
-					"a trunk. Nothing was staged for this role",
-					port, networkClause(net), vlanOrZero(net)),
-			})
+			omissions = append(omissions, Omission{WLAN: role.Port,
+				Reason: fmt.Sprintf("port %s was not made an access port: its network is missing, "+
+					"disabled, or on VLAN 1. "+
+					"It is treated as a trunk; VLAN 1 is restored only if a removal was recorded", role.Port)})
 			continue
 		}
-		if portPresent(tokens, port) {
-			next := withoutPort(tokens, port)
-			if countUntagged(tokens) > 0 && countUntagged(next) == 0 {
-				decision.Omissions = append(decision.Omissions, Omission{
-					WLAN: net.Name,
-					Reason: fmt.Sprintf("port %s was not made an access port of %s (VLAN %d): removing it "+
-						"would leave VLAN 1 on %s with no untagged member, which is the management LAN. "+
-						"The port stays a trunk and nothing was staged for this role. Leave another LAN "+
-						"port untagged on VLAN 1 first",
-						port, net.Name, net.VLAN, caps.Ports.Bridge),
-				})
+		if !lanPortKnown(caps, role.Port) {
+			omissions = append(omissions, Omission{WLAN: role.Port,
+				Reason: fmt.Sprintf("port %q is not one of this device's known LAN ports. "+
+					"WAN is never assigned here. Clear this role by choosing Trunk", role.Port)})
+			continue
+		}
+		foreign := false
+		for _, name := range names {
+			vals := existing.In("network")[name]
+			vid, _ := strconv.Atoi(strings.TrimSpace(vals["vlan"]))
+			if vals[".type"] != "bridge-vlan" || vals["device"] != bridge || vals[OwnershipTag] == "1" || vid == 1 {
 				continue
 			}
+			if portPresent(tokenizePorts(strings.Fields(vals["ports"])), role.Port) {
+				omissions = append(omissions, Omission{WLAN: net.Name,
+					Reason: fmt.Sprintf("port %s was not made an access port%s: "+
+						"it belongs to operator-owned section %s "+
+						"(VLAN %s). Remove that membership by hand first",
+						role.Port, networkClause(net), name, vals["vlan"])})
+				foreign = true
+				break
+			}
+		}
+		if foreign {
+			continue
+		}
+		desired[role.Port] = net
+	}
+	return desired, omissions
+}
+
+func editableVLAN1Ports(
+	caps *capability.Registry, existing Existing, sections []string,
+) ([]string, string) {
+	var current []string
+	why := ""
+	if !bridgeIsVLANAware(caps, existing) {
+		why = "has no VLAN-aware LAN bridge this controller can edit"
+	} else if len(sections) != 1 {
+		why = "needs exactly one VLAN 1 bridge-vlan section, and this device has " + itoa(len(sections))
+	} else {
+		var listed bool
+		current, listed = portsList(existing.In("network")[sections[0]])
+		if !listed {
+			// An option-shaped value is ignored by netifd. Do not turn ambiguous
+			// management configuration into a working list as a side effect.
+			why = "has a VLAN 1 bridge-vlan whose ports option is not a UCI list"
+		}
+	}
+	return current, why
+}
+
+func (decision *lanPortDecision) keepAppliedLANPortRoles(
+	roles []model.PortRole, desired map[string]model.Network, existing Existing,
+	bridge string, names, sections []string, why string,
+) {
+	for _, role := range roles {
+		net, ok := desired[role.Port]
+		if !ok {
+			continue
+		}
+		present, applied := false, false
+		for _, name := range sections {
+			ports := strings.Fields(existing.In("network")[name]["ports"])
+			present = present || portPresent(tokenizePorts(ports), role.Port)
+		}
+		for _, name := range names {
+			vals := existing.In("network")[name]
+			if vals[".type"] != "bridge-vlan" || vals["device"] != bridge || vals[OwnershipTag] != "1" {
+				continue
+			}
+			ports, listed := portsList(vals)
+			for _, token := range tokenizePorts(ports) {
+				applied = applied || (listed && token.name == role.Port && token.untagged)
+			}
+		}
+		if !present && applied {
+			decision.Access[role.Port] = net.ID
+			continue
+		}
+		decision.Omissions = append(decision.Omissions, Omission{WLAN: net.Name,
+			Reason: fmt.Sprintf("port %s was not made an access port%s: %s %s. No VLAN 1 patch was staged",
+				role.Port, networkClause(net), bridge, why)})
+	}
+	for _, port := range sortedRecordPorts(decision.Records) {
+		if _, ok := desired[port]; !ok {
+			decision.Omissions = append(decision.Omissions, Omission{WLAN: port,
+				Reason: fmt.Sprintf("port %s was not put back in VLAN 1: %s %s. "+
+					"Restore its recorded token %s by hand if needed", port, bridge, why, decision.Records[port])})
+		}
+	}
+}
+
+func (decision *lanPortDecision) releaseLANPorts(
+	tokens []bridgePort, desired map[string]model.Network, existing Existing, bridge string, names []string,
+) []bridgePort {
+	// Releases run first: a restored management member can make an access move safe.
+	for _, port := range sortedRecordPorts(decision.Records) {
+		if _, ok := desired[port]; ok {
+			continue
+		}
+		if !portPresent(tokens, port) {
+			tokens = append(tokens, tokenizePorts([]string{decision.Records[port]})...)
+			source := "its access VLAN"
+			for _, name := range names {
+				vals := existing.In("network")[name]
+				if vals[".type"] == "bridge-vlan" && vals["device"] == bridge && vals[OwnershipTag] == "1" &&
+					portPresent(tokenizePorts(strings.Fields(vals[VLAN1PortsTag])), port) {
+					source = "VLAN " + vals["vlan"]
+					break
+				}
+			}
+			decision.Omissions = append(decision.Omissions, Omission{Kind: KindCaution, WLAN: port,
+				Reason: fmt.Sprintf("port %s leaves %s and joins VLAN 1 with its original token %s",
+					port, source, decision.Records[port])})
+		}
+		delete(decision.Records, port)
+	}
+	return tokens
+}
+
+func (decision *lanPortDecision) moveLANAccessPorts(
+	tokens []bridgePort, roles []model.PortRole, desired map[string]model.Network,
+) []bridgePort {
+	for _, role := range roles {
+		port := role.Port
+		net, ok := desired[port]
+		if !ok {
+			continue
+		}
+
+		if portPresent(tokens, port) {
+			next := withoutPort(tokens, port)
+			if len(next) == 0 || countUntagged(tokens) == 0 || countUntagged(next) == 0 {
+				decision.Omissions = append(decision.Omissions, Omission{WLAN: net.Name,
+					Reason: fmt.Sprintf("port %s was not made an access port%s: removing it would empty VLAN 1, "+
+						"leave no untagged member, or VLAN 1 has only tagged members. "+
+						"Leave another LAN port untagged on VLAN 1 first", port, networkClause(net))})
+				delete(decision.Records, port)
+				continue
+			}
+			for _, token := range tokens {
+				if token.name == port {
+					decision.Records[port] = token.raw
+					break
+				}
+			}
 			tokens = next
+			decision.Omissions = append(decision.Omissions, Omission{Kind: KindCaution, WLAN: port,
+				Reason: fmt.Sprintf("port %s leaves VLAN 1 and joins %s (VLAN %d). "+
+					"If this port is this device's own uplink or leads to another managed device, "+
+					"that device loses its management connection", port, net.Name, net.VLAN)})
 		}
-		access[port] = net.ID
+		decision.Access[port] = net.ID
 	}
-	desired := portTokens(tokens)
-	if len(desired) == 0 && len(current) > 0 {
-		decision.Omissions = append(decision.Omissions, Omission{
-			WLAN: "VLAN 1",
-			Reason: fmt.Sprintf("LAN port roles on %s were not applied because they would empty the "+
-				"VLAN 1 ports list. Nothing was staged", caps.Ports.Bridge),
-		})
-		return decision
+	return tokens
+}
+
+func sortedRecordPorts(records map[string]string) []string {
+	ports := make([]string, 0, len(records))
+	for port := range records {
+		ports = append(ports, port)
 	}
-	decision.Access = access
-	if strings.Join(desired, " ") != strings.Join(current, " ") {
-		decision.Patch = &Patch{
-			Config:  "network",
-			Section: name,
-			Lists:   map[string][]string{"ports": desired},
-		}
-	}
-	return decision
+	sort.Strings(ports)
+	return ports
 }
 
 func portRolesFor(site model.Site, deviceID int64) []model.PortRole {
@@ -328,24 +462,6 @@ func omittedPortRoles(roles []model.PortRole, site model.Site, caps *capability.
 	return out
 }
 
-func vlan1Unavailable(roles []model.PortRole, site model.Site, bridge, why string) []Omission {
-	var out []Omission
-	for _, role := range roles {
-		if role.Mode != model.PortRoleAccess {
-			continue
-		}
-		net, _ := site.NetworkByID(role.NetworkID)
-		out = append(out, Omission{
-			WLAN: portRoleLabel(net, role.Port),
-			Reason: fmt.Sprintf("port %s was not made an access port%s: %s %s. Creating a VLAN 1 section, "+
-				"or enabling filtering, is the edit that takes the management LAN down. The port stays a "+
-				"trunk and nothing was staged for this role",
-				role.Port, networkClause(net), bridge, why),
-		})
-	}
-	return out
-}
-
 func portRoleLabel(net model.Network, port string) string {
 	if net.Name != "" {
 		return net.Name
@@ -361,11 +477,4 @@ func networkClause(net model.Network) string {
 		return fmt.Sprintf(" of %s (VLAN %d)", net.Name, net.VLAN)
 	}
 	return fmt.Sprintf(" of %s", net.Name)
-}
-
-func vlanOrZero(net model.Network) int {
-	if net.VLAN == 0 {
-		return 0
-	}
-	return net.VLAN
 }

@@ -11,11 +11,14 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/capability"
 	"github.com/aiden0rchad/oonfeewrt/internal/crypt"
+	"github.com/aiden0rchad/oonfeewrt/internal/render"
 	"github.com/aiden0rchad/oonfeewrt/internal/ubus"
 )
 
@@ -297,6 +300,12 @@ func (a *Adopter) Unadopt(ctx context.Context, controller configCaller, boot Boo
 	for _, cfg := range distinctConfigs(owned) {
 		group := sectionsInConfig(owned, cfg)
 		staged := true
+		if cfg == "network" {
+			if err := restoreVLAN1Ports(ctx, controller, group, rep); err != nil {
+				rep.Errors = append(rep.Errors, fmt.Errorf("restore VLAN 1 ports: %w", err))
+				staged = false
+			}
+		}
 		for _, s := range group {
 			err := controller.Call(ctx, "uci", "delete", map[string]any{
 				"config": s.Config, "section": s.Section}, nil)
@@ -360,6 +369,95 @@ func (a *Adopter) Unadopt(ctx context.Context, controller configCaller, boot Boo
 	return rep, nil
 }
 
+// Restore before deleting the owned records, in the same session and commit.
+func restoreVLAN1Ports(ctx context.Context, c configCaller, owned []Section, rep *UnadoptReport) error {
+	var out struct {
+		Values map[string]map[string]any `json:"values"`
+	}
+	if err := c.Call(ctx, "uci", "get", map[string]any{"config": "network"}, &out); err != nil {
+		return err
+	}
+	records := map[string]map[string]string{}
+	for _, section := range owned {
+		vals := out.Values[section.Section]
+		if vals[".type"] != "bridge-vlan" || vals[render.OwnershipTag] != "1" {
+			continue
+		}
+		bridge, _ := vals["device"].(string)
+		raw, ok := vals[render.VLAN1PortsTag].([]any)
+		if !ok || bridge == "" {
+			continue
+		}
+		if records[bridge] == nil {
+			records[bridge] = map[string]string{}
+		}
+		for _, item := range raw {
+			token, ok := item.(string)
+			if !ok {
+				continue
+			}
+			port, _, _ := strings.Cut(token, ":")
+			if port != "" {
+				records[bridge][port] = token
+			}
+		}
+	}
+	bridges := make([]string, 0, len(records))
+	for bridge := range records {
+		bridges = append(bridges, bridge)
+	}
+	sort.Strings(bridges)
+	for _, bridge := range bridges {
+		var sections []string
+		present := map[string]bool{}
+		for name, vals := range out.Values {
+			vlan, _ := vals["vlan"].(string)
+			vid, err := strconv.Atoi(strings.TrimSpace(vlan))
+			if vals[".type"] != "bridge-vlan" || vals["device"] != bridge || err != nil || vid != 1 {
+				continue
+			}
+			sections = append(sections, name)
+			switch raw := vals["ports"].(type) {
+			case []any:
+				for _, item := range raw {
+					if token, ok := item.(string); ok {
+						port, _, _ := strings.Cut(token, ":")
+						present[port] = true
+					}
+				}
+
+			}
+		}
+		var ports []string
+		for port := range records[bridge] {
+			ports = append(ports, port)
+		}
+		sort.Strings(ports)
+		var current []any
+		editable := false
+		if len(sections) == 1 {
+			current, editable = out.Values[sections[0]]["ports"].([]any)
+		}
+		restored := append([]any(nil), current...)
+		for _, port := range ports {
+			if present[port] {
+				continue
+			}
+			if !editable {
+				rep.UnrestoredPorts = append(rep.UnrestoredPorts, port+" on "+bridge)
+				continue
+			}
+			restored = append(restored, records[bridge][port])
+		}
+		if len(restored) != len(current) {
+			if err := c.Call(ctx, "uci", "set", map[string]any{"config": "network", "section": sections[0], "values": map[string]any{"ports": restored}}, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // ErrOperatorRequired signals that phase 2 needs the device admin credential.
 var ErrOperatorRequired = errors.New("adoption: removing the login and ACL file " +
 	"requires the device's operator credential — the controller deliberately " +
@@ -383,12 +481,16 @@ type UnadoptReport struct {
 	ACLPath              string
 	User                 string
 	Errors               []error
+	UnrestoredPorts      []string
 }
 
 // Residue describes what is still on the device, for the fallback screen shown
 // when the operator credential is unavailable.
 func (r *UnadoptReport) Residue() []string {
 	var out []string
+	for _, port := range r.UnrestoredPorts {
+		out = append(out, "port "+port+" was not restored to VLAN 1 and may be in no VLAN; put it back by hand")
+	}
 	for _, s := range r.ConfigRemains {
 		out = append(out, fmt.Sprintf("config section %s.%s", s.Config, s.Section))
 	}

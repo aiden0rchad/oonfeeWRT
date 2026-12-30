@@ -36,16 +36,18 @@ func (db *DB) portRolesOn(ctx context.Context, q siteReader) ([]model.PortRole, 
 	return out, rows.Err()
 }
 
-// SavePortRole inserts or replaces one LAN port role.
-//
-// Trunk stores a row rather than deleting one. Absence means "the renderer
-// has never been asked about this port" and must not edit VLAN 1. An explicit
-// trunk is how a port that was an access port gets back onto VLAN 1.
+// SavePortRole saves an access role. Trunk deletes the row, idempotently.
 func (db *DB) SavePortRole(ctx context.Context, role model.PortRole) error {
 	db.siteMu.Lock()
 	defer db.siteMu.Unlock()
 	if err := role.ValidateShape(); err != nil {
 		return fmt.Errorf("store: %w", err)
+	}
+	if role.Mode == model.PortRoleTrunk {
+		if _, err := db.sql.ExecContext(ctx, `DELETE FROM port_roles WHERE device_id=? AND port=?`, role.DeviceID, role.Port); err != nil {
+			return fmt.Errorf("store: clear LAN port role: %w", err)
+		}
+		return nil
 	}
 	var networkID any
 	if role.Mode == model.PortRoleAccess {

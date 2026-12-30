@@ -853,7 +853,7 @@ func (s *Server) handleSaveNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.logSiteChange(r.Context(), "site.network_saved", map[string]any{
-		"network": n.ID, "name": n.Name, "vlan": n.VLAN,
+		"network": n.ID, "name": n.Name, "vlan": n.VLAN, "allow_router_access": n.AllowRouterAccess,
 	})
 	writeJSON(w, http.StatusOK, viewNetwork(n))
 }

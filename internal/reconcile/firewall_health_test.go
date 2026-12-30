@@ -84,13 +84,15 @@ func TestFirewallRuntimeVerifierAcceptsFW4ZoneAndServiceShape(t *testing.T) {
 	}
 }
 
-// UCI zone input ACCEPT makes fw4 use chain policy accept and skip the
-// reject_from_<zone> tail. That is the open path the switch asked for, so the
-// health check must not demand the tail and then roll the Apply back. REJECT
-// still demands it. Forward and the base chains stay closed in both cases.
+// For input ACCEPT, fw4 emits jump accept_from_<zone> in input_<zone>.
+// A stale closed tail must fail; REJECT still requires that tail.
 func TestZoneInputPolicySelectsInputTailRequirement(t *testing.T) {
 	t.Run("accept does not require an input reject tail", func(t *testing.T) {
 		records := dropJump(fw4HealthRecords(), "input_guest", "reject_from_guest")
+		records = append(records,
+			nftChainRecord("inet", "fw4", "accept_from_guest", "", ""),
+			nftRuleRecord("inet", "fw4", "input_guest", "", map[string]any{"jump": map[string]any{"target": "accept_from_guest"}}),
+			nftRuleRecord("inet", "fw4", "accept_from_guest", "", nftMetaMatch("iifname", "br-guest"), map[string]any{"accept": nil}))
 		want := fw4HealthExpectation()
 		want.openInput = map[string]bool{"guest": true}
 		runtime, err := parseNFTRuntime(nftJSON(t, records...))
@@ -102,13 +104,28 @@ func TestZoneInputPolicySelectsInputTailRequirement(t *testing.T) {
 		}
 	})
 
+	for _, target := range []string{"reject_from_guest", "drop_from_guest"} {
+		t.Run("accept refuses stale "+target, func(t *testing.T) {
+			records := fw4HealthRecords()
+			if target == "drop_from_guest" {
+				records = dropJump(records, "input_guest", "reject_from_guest")
+				records = append(records, nftChainRecord("inet", "fw4", target, "", ""),
+					nftRuleRecord("inet", "fw4", target, "", map[string]any{"drop": nil}),
+					nftRuleRecord("inet", "fw4", "input_guest", "", map[string]any{"jump": map[string]any{"target": target}}))
+			}
+			want := fw4HealthExpectation()
+			want.openInput = map[string]bool{"guest": true}
+			assertFirewallRuntimeRejected(t, records, want, "still has a default reject/drop input path")
+		})
+	}
+
 	t.Run("reject still requires an input reject tail", func(t *testing.T) {
 		records := dropJump(fw4HealthRecords(), "input_guest", "reject_from_guest")
 		assertFirewallRuntimeRejected(t, records, fw4HealthExpectation(), "no default reject/drop input path")
 	})
 
 	t.Run("accept still requires a forward reject tail", func(t *testing.T) {
-		records := dropJump(fw4HealthRecords(), "forward_guest", "reject_to_guest")
+		records := dropJump(dropJump(fw4HealthRecords(), "input_guest", "reject_from_guest"), "forward_guest", "reject_to_guest")
 		want := fw4HealthExpectation()
 		want.openInput = map[string]bool{"guest": true}
 		assertFirewallRuntimeRejected(t, records, want, "no default reject/drop forwarding path")

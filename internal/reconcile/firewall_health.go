@@ -30,8 +30,8 @@ type firewallRuntimeExpectation struct {
 	touchedSources map[string]bool
 	desiredZones   map[string]bool
 	// openInput is the rendered zone input policy. True means UCI input is
-	// ACCEPT, so fw4 gives input_<zone> policy accept and does not install
-	// reject_from_<zone>. That open path is the desired state. False keeps
+	// ACCEPT, so fw4 emits a jump to accept_from_<zone> in input_<zone>.
+	// A stale reject/drop tail means the change was not loaded. False keeps
 	// the closed-tail requirement. Forward stays closed either way.
 	openInput      map[string]bool
 	desiredDevices map[string]map[string]bool
@@ -501,11 +501,11 @@ func (want *firewallRuntimeExpectation) verify(runtime *nftRuntime) error {
 		if diff := firstSetDifference(forwardDevices, want.desiredDevices[source]); diff != "" {
 			return fmt.Errorf("managed zone %q forward dispatch still includes device %q", source, diff)
 		}
-		// ACCEPT zone input makes the chain policy accept and omits the reject
-		// tail. Requiring that tail would fail the health check and roll the
-		// Apply back. REJECT still needs the closed tail. Forward stays REJECT,
-		// so its tail is required in both cases. The input and forward BASE
-		// chains are checked above and stay non-ACCEPT.
+		// fw4 uses accept_from_<zone> for open input. A closed tail means
+		// the UCI change was not loaded. Forward remains closed either way.
+		if want.openInput[source] && runtime.hasClosedTail(input, "reject_from_"+source, "drop_from_"+source) {
+			return fmt.Errorf("managed zone %q still has a default reject/drop input path", source)
+		}
 		if !want.openInput[source] && !runtime.hasClosedTail(input, "reject_from_"+source, "drop_from_"+source) {
 			return fmt.Errorf("managed zone %q has no default reject/drop input path", source)
 		}
