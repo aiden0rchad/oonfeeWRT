@@ -370,19 +370,50 @@ func ownerGet(t *testing.T, d *Daemon, path string) []byte {
 	return w.Body.Bytes()
 }
 
-func TestScopeWithoutGatewayKeepsAnUpstreamBehindARoutingDevice(t *testing.T) {
-	s := collector.Snapshot{Networks: []collector.Network{
-		{Name: "lan", CIDR: "192.0.2.1/24"}, {Name: "wan", CIDR: "198.51.100.2/24", Upstream: true},
-	}}
-	if scope := scopeWithoutGateway(s, store.ScopeUpstream, false); scope != "" {
-		t.Fatalf("scope=%q: a second network may be a real upstream side", scope)
+// Access points need not have the same networks. The client row is shared, so
+// one with a guest network and one without must agree on a host both see.
+func TestScopeWithoutGatewayDoesNotDependOnWhoPolledLast(t *testing.T) {
+	ctx := context.Background()
+	d := openDaemon(t)
+	adopted := int64(1)
+	const wired, phone, moved = "02:00:00:00:f0:02", "02:00:00:00:c0:01", "02:00:00:00:c0:02"
+	at := time.Now()
+	snapshot := func(n int, networks []collector.Network, stations map[string]collector.LiveStation, hosts ...collector.Host) collector.Snapshot {
+		dev := &store.Device{MAC: fmt.Sprintf("02:00:00:00:00:%02x", n), Host: fmt.Sprintf("192.0.2.%d", 10+n), Name: fmt.Sprintf("ap-%d", n),
+			Role: "ap", Functions: []string{"ap", "switch"}, ManagementMode: "monitor_only", AdoptedAt: &adopted}
+		if err := d.Store.UpsertDevice(ctx, dev); err != nil {
+			t.Fatal(err)
+		}
+		return collector.Snapshot{DeviceID: dev.ID, MAC: dev.MAC, Name: dev.Name, At: at, Tier: collector.Baseline, APsFresh: true,
+			Networks: networks, Hosts: append([]collector.Host{{MAC: wired, IPv4: []string{"192.0.2.200"}}}, hosts...),
+			APs: []collector.AP{{Iface: "phy0-ap0", Stations: stations}}}
 	}
-	if scope := scopeWithoutGateway(s, store.ScopeUpstream, true); scope != store.ScopeLocal {
-		t.Fatalf("scope=%q, want local for a client that joined", scope)
+	lan := collector.Network{Name: "lan", CIDR: "192.0.2.11/24", Upstream: true}
+	guest := collector.Network{Name: "guest", CIDR: "198.51.100.1/24"}
+	joined := collector.LiveStation{Iface: "phy0-ap0", Authorized: true}
+	// The first access point has no neighbour entry for the phone, and an
+	// older address than the second for the other client.
+	one := snapshot(1, []collector.Network{lan}, map[string]collector.LiveStation{phone: joined, moved: joined},
+		collector.Host{MAC: moved, IPv4: []string{"192.0.2.50"}})
+	two := snapshot(2, []collector.Network{lan, guest}, nil,
+		collector.Host{MAC: phone, IPv4: []string{"192.0.2.101"}}, collector.Host{MAC: moved, IPv4: []string{"192.0.2.51"}})
+	for round, s := range []collector.Snapshot{one, two, one, two, two, one} {
+		d.recordClients(ctx, s)
+		clients, err := d.Store.Clients(ctx, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, c := range clients {
+			got[c.MAC] = c.Scope
+		}
+		if got[wired] != store.ScopeUnknown || got[phone] != store.ScopeLocal || got[moved] != store.ScopeLocal {
+			t.Fatalf("poll %d by %s: scopes=%v, want the wired host unknown and both joined clients local", round, s.Name, got)
+		}
 	}
-	// No address is no determination, so it withdraws nothing.
-	if scope := scopeWithoutGateway(collector.Snapshot{Networks: s.Networks[:1]}, store.ScopeUnknown, false); scope != "" {
-		t.Fatalf("scope=%q for a host without an address, want the device's own answer", scope)
+	// A host the device itself places keeps that answer.
+	if scope := scopeWithoutGateway(store.ScopeLocal, false); scope != "" {
+		t.Fatalf("scope=%q, want the device's own answer", scope)
 	}
 }
 

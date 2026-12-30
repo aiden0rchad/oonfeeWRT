@@ -645,7 +645,7 @@ func (d *Daemon) recordClients(ctx context.Context, s collector.Snapshot) {
 		c := store.SeenClient{DeviceID: s.DeviceID, MAC: h.MAC, Name: h.Name,
 			IPv4: ipv4, Scope: scope}
 		if withoutGateway {
-			c.InventoryScope = scopeWithoutGateway(s, scope, joinedClient(stations[h.MAC]))
+			c.InventoryScope = scopeWithoutGateway(scope, joinedClient(stations[h.MAC]))
 		}
 		seen = append(seen, c)
 	}
@@ -709,18 +709,17 @@ func joinedClient(sightings []collector.LiveStation) bool {
 // itself, because the router is reached through it, so every client of that
 // network came out upstream and was left out of every count. Having joined one
 // of our own access points proves a client is on this network. A host that is
-// only a neighbour on the device's sole network is on neither side of
-// anything: it may be a wired client, or the router. A device with a second
-// network keeps its answer, because it may be routing between the two.
-func scopeWithoutGateway(s collector.Snapshot, scope string, joined bool) string {
+// only a neighbour there is on neither side of anything: it may be a wired
+// client, or the router.
+//
+// That holds however many networks the device has. The inventory row is shared
+// by the fleet, so an access point with a guest network that kept saying
+// "upstream" would undo what one without it says, at every poll.
+func scopeWithoutGateway(scope string, joined bool) string {
 	if joined {
 		return store.ScopeLocal
 	}
-	names := map[string]bool{}
-	for _, n := range s.Networks {
-		names[n.Name] = true
-	}
-	if scope == store.ScopeUpstream && len(names) == 1 {
+	if scope == store.ScopeUpstream {
 		return store.ScopeUnknown
 	}
 	return ""

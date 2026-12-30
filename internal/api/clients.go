@@ -461,7 +461,7 @@ func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 			"subnets their address falls in; \"upstream\" means the interface " +
 			"carrying the default route. With no gateway adopted, a client that " +
 			"has joined an adopted access point is local, and a host that is only " +
-			"a neighbour on a device's one network is unknown, because it may be " +
+			"a neighbour on the network with that route is unknown, because it may be " +
 			"a wired client or the router. Otherwise unknown means no address was observed, " +
 			"the address matched none of the successfully read subnets, or a " +
 			"device's network-interface or installed-route evidence could not be read. Open Devices and " +

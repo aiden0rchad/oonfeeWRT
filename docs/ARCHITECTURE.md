@@ -1042,7 +1042,8 @@ rules are not inferred from the main table.
 two sides the table tells apart: an access point's default route leaves through
 the LAN itself. The inventory then takes a station that has joined an adopted
 access point (hostapd `authorized`, not `wds`) as `local`, and a neighbour that
-would be `upstream` on a device's only network as `unknown`. The per-device
+would be `upstream` as `unknown`, however many networks the device has: the
+row is shared by the fleet, so the answer must not depend on who polled last. The per-device
 observation that MAC policy reads keeps the table's answer.
 
 `unknown` is a real answer and must not collapse into `local`. A host that has

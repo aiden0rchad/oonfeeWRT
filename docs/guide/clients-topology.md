@@ -119,9 +119,10 @@ If no gateway is adopted, for example because the router does not run OpenWrt,
 an access point reaches the router through its LAN, so the interface with its
 default route is not an upstream side. A client that has joined an adopted
 access point then counts as **This network**. A host known only as a neighbour
-on a device's one network is **Unknown**: it may be a wired client or the
-router itself. A device with a second IPv4 network may be routing, so its
-neighbours keep the ordinary rule. A 4-address (WDS) link is not a client.
+on the network with that route is **Unknown**: it may be a wired client or the
+router itself. A 4-address (WDS) link is not a client. If you adopt a gateway
+later, a client already labelled **This network** keeps that label until its
+address changes, even where the gateway places it elsewhere.
 
 Inventory scope alone cannot authorize exact-MAC firewall sets, direct-MAC
 Secure rules, block intent, or fixed IPv4 intent. A **This network** label that
