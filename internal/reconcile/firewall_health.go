@@ -29,6 +29,11 @@ type firewallService struct {
 type firewallRuntimeExpectation struct {
 	touchedSources map[string]bool
 	desiredZones   map[string]bool
+	// openInput is the rendered zone input policy. True means UCI input is
+	// ACCEPT, so fw4 emits a jump to accept_from_<zone> in input_<zone>.
+	// A stale reject/drop tail means the change was not loaded. False keeps
+	// the closed-tail requirement. Forward stays closed either way.
+	openInput      map[string]bool
 	desiredDevices map[string]map[string]bool
 	desiredEdges   map[string]map[string]bool
 	destinationSet map[string]bool
@@ -98,6 +103,7 @@ func buildFirewallRuntimeExpectation(plan *DevicePlan) (*firewallRuntimeExpectat
 	want := &firewallRuntimeExpectation{
 		touchedSources: map[string]bool{},
 		desiredZones:   map[string]bool{},
+		openInput:      map[string]bool{},
 		desiredDevices: map[string]map[string]bool{},
 		desiredEdges:   map[string]map[string]bool{},
 		// lan is device-owned and can never be selected as a managed
@@ -249,6 +255,10 @@ func buildFirewallRuntimeExpectation(plan *DevicePlan) (*firewallRuntimeExpectat
 				want.destinationSet[zone] = true
 				if want.touchedSources[zone] {
 					want.desiredZones[zone] = true
+					if want.openInput == nil {
+						want.openInput = map[string]bool{}
+					}
+					want.openInput[zone] = strings.EqualFold(strings.TrimSpace(section.Values["input"]), "ACCEPT")
 					want.desiredDevices[zone] = map[string]bool{}
 					for _, network := range section.Lists["network"] {
 						device, ok := networkDevices[network]
@@ -491,7 +501,12 @@ func (want *firewallRuntimeExpectation) verify(runtime *nftRuntime) error {
 		if diff := firstSetDifference(forwardDevices, want.desiredDevices[source]); diff != "" {
 			return fmt.Errorf("managed zone %q forward dispatch still includes device %q", source, diff)
 		}
-		if !runtime.hasClosedTail(input, "reject_from_"+source, "drop_from_"+source) {
+		// fw4 uses accept_from_<zone> for open input. A closed tail means
+		// the UCI change was not loaded. Forward remains closed either way.
+		if want.openInput[source] && runtime.hasClosedTail(input, "reject_from_"+source, "drop_from_"+source) {
+			return fmt.Errorf("managed zone %q still has a default reject/drop input path", source)
+		}
+		if !want.openInput[source] && !runtime.hasClosedTail(input, "reject_from_"+source, "drop_from_"+source) {
 			return fmt.Errorf("managed zone %q has no default reject/drop input path", source)
 		}
 		if !runtime.hasClosedTail(forward, "reject_to_"+source, "drop_to_"+source) {

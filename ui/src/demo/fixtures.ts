@@ -1410,6 +1410,7 @@ export const site: Site = { name: 'Studio demonstration', uuid: '00000000-0000-4
     { id: 2, name: 'guests', vlan: 20, cidr: '198.51.100.1/25', zone: 'guest', ipv6: { mode: 'preserve', assignment_length: 64 }, enabled: true,
       dhcp: { enabled: true, start: 20, limit: 100, leasetime: '2h' } },
   ],
+  lan_ports: [1, CORE].map((id) => ({ device_id: id, ports: switchPorts[id].filter((name) => name !== 'wan') })), port_roles: [],
   zones: [{ name: 'lan', forward_to: ['wan'], explicit: true }, { name: 'guest', forward_to: ['wan'], explicit: true }],
   policies: policyRows, policy_sets: policySets, policy_capabilities: policyCapabilities, problems: [], overrides: [], overridable: [], override_note: 'Isolated demonstration: configuration writes are disabled.',
 }

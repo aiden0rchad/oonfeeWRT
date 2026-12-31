@@ -2,6 +2,7 @@ package adoption
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -31,13 +32,15 @@ func newFaultConfigCaller(sections ...Section) *faultConfigCaller {
 	return c
 }
 
-func (c *faultConfigCaller) Call(_ context.Context, object, method string, args, _ any) error {
+func (c *faultConfigCaller) Call(_ context.Context, object, method string, args, out any) error {
 	if object != "uci" {
 		return fmt.Errorf("unexpected object %s", object)
 	}
 	m, _ := args.(map[string]any)
 	config, _ := m["config"].(string)
 	switch method {
+	case "get":
+		return json.Unmarshal([]byte(`{"values":{}}`), out)
 	case "delete":
 		section, _ := m["section"].(string)
 		ref := config + "." + section

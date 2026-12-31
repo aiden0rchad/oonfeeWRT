@@ -11,11 +11,14 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/capability"
 	"github.com/aiden0rchad/oonfeewrt/internal/crypt"
+	"github.com/aiden0rchad/oonfeewrt/internal/render"
 	"github.com/aiden0rchad/oonfeewrt/internal/ubus"
 )
 
@@ -54,6 +57,8 @@ type Adopter struct {
 	// to prove that the endpoint still reports the MAC identified before SSH made
 	// any changes.
 	VerifyController func(context.Context, *ubus.Client) error
+	// ForceUnadopt allows removing unrestorable records without an operator channel.
+	ForceUnadopt bool
 	// Now is injectable for tests.
 	Now func() time.Time
 }
@@ -297,7 +302,22 @@ func (a *Adopter) Unadopt(ctx context.Context, controller configCaller, boot Boo
 	for _, cfg := range distinctConfigs(owned) {
 		group := sectionsInConfig(owned, cfg)
 		staged := true
+		var restoration vlan1Restoration
+		if cfg == "network" {
+			var err error
+			restoration, err = restoreVLAN1Ports(ctx, controller, group)
+			if err != nil {
+				rep.Errors = append(rep.Errors, fmt.Errorf("restore VLAN 1 ports: %w", err))
+				staged = false
+			}
+		}
+		var deleting, retained []Section
 		for _, s := range group {
+			if boot == nil && !a.ForceUnadopt && len(restoration.deferred[s.Section]) > 0 {
+				retained = append(retained, s)
+				continue
+			}
+			deleting = append(deleting, s)
 			err := controller.Call(ctx, "uci", "delete", map[string]any{
 				"config": s.Config, "section": s.Section}, nil)
 			if err != nil && !isMissing(err) {
@@ -307,6 +327,8 @@ func (a *Adopter) Unadopt(ctx context.Context, controller configCaller, boot Boo
 			}
 		}
 		if !staged {
+			rep.PendingPorts = append(rep.PendingPorts,
+				restoration.pendingRecords("network changes were not committed")...)
 			// Successful deletes in this config are only session-local so far.
 			// Discard them rather than committing a partial hand-back.
 			if err := controller.Call(ctx, "uci", "revert",
@@ -319,6 +341,8 @@ func (a *Adopter) Unadopt(ctx context.Context, controller configCaller, boot Boo
 		if err := controller.Call(ctx, "uci", "commit",
 			map[string]any{"config": cfg}, nil); err != nil {
 			rep.Errors = append(rep.Errors, fmt.Errorf("commit %s: %w", cfg, err))
+			rep.PendingPorts = append(rep.PendingPorts,
+				restoration.pendingRecords("the network commit was not proved")...)
 			// A failed response does not prove whether the commit landed. Clear
 			// any session-local delta, keep the sections in ConfigRemains, and
 			// preserve the controller footprint so a retry can determine it.
@@ -329,11 +353,24 @@ func (a *Adopter) Unadopt(ctx context.Context, controller configCaller, boot Boo
 			}
 			return rep, fmt.Errorf("adoption: could not prove the revert of %s committed", cfg)
 		}
-		rep.Reverted = append(rep.Reverted, group...)
-		rep.ConfigRemains = removeSections(rep.ConfigRemains, cfg)
+		rep.Reverted = append(rep.Reverted, deleting...)
+		rep.ConfigRemains = append(removeSections(rep.ConfigRemains, cfg), retained...)
+		// Advice describes committed deletions only. A discarded transaction left
+		// the access membership intact, so restoring it by hand would duplicate it.
+		rep.Notes = append(rep.Notes, restoration.notes...)
+		if len(retained) == 0 {
+			rep.UnrestoredPorts = append(rep.UnrestoredPorts, restoration.unrestored...)
+		}
+		for _, section := range retained {
+			for _, port := range restoration.records[section.Section] {
+				rep.PendingPorts = append(rep.PendingPorts, fmt.Sprintf(
+					"port %s remains recorded in network.%s until the operator credential "+
+						"is supplied or removal is forced", port, section.Section))
+			}
+		}
 	}
 	if controller != nil {
-		rep.ConfigRevertComplete = true
+		rep.ConfigRevertComplete = len(rep.ConfigRemains) == 0
 	}
 
 	// ---- phase 2: remove the footprint ----
@@ -360,6 +397,169 @@ func (a *Adopter) Unadopt(ctx context.Context, controller configCaller, boot Boo
 	return rep, nil
 }
 
+type vlan1Restoration struct {
+	unrestored []string
+	deferred   map[string][]string
+	records    map[string][]string
+	notes      []string
+}
+
+// Record descriptions are safe to report even when a write failed. They do
+// not tell the operator to restore membership that may still be applied.
+func (r vlan1Restoration) pendingRecords(why string) []string {
+	var sections, notes []string
+	for section := range r.records {
+		sections = append(sections, section)
+	}
+	sort.Strings(sections)
+	for _, section := range sections {
+		for _, port := range r.records[section] {
+			notes = append(notes, fmt.Sprintf(
+				"port %s had a removal record in network.%s; %s. Inspect membership before making changes",
+				port, section, why))
+		}
+	}
+	return notes
+}
+
+// Restore before deleting the owned records, in the same session and commit.
+// Results remain tentative until that commit succeeds.
+func restoreVLAN1Ports(ctx context.Context, c configCaller, owned []Section) (vlan1Restoration, error) {
+	result := vlan1Restoration{deferred: map[string][]string{}, records: map[string][]string{}}
+	var out struct {
+		Values map[string]map[string]any `json:"values"`
+	}
+	if err := c.Call(ctx, "uci", "get", map[string]any{"config": "network"}, &out); err != nil {
+		return result, err
+	}
+	records := map[string]map[string]string{}
+	sources := map[string]map[string][]string{}
+	for _, section := range owned {
+		vals := out.Values[section.Section]
+		if vals[".type"] != "bridge-vlan" || vals[render.OwnershipTag] != "1" {
+			continue
+		}
+		bridge, _ := vals["device"].(string)
+		raw, ok := vals[render.VLAN1PortsTag].([]any)
+		if !ok || bridge == "" {
+			continue
+		}
+		if records[bridge] == nil {
+			records[bridge] = map[string]string{}
+			sources[bridge] = map[string][]string{}
+		}
+		for _, item := range raw {
+			token, ok := item.(string)
+			if !ok {
+				continue
+			}
+			port, _, _ := strings.Cut(token, ":")
+			if port != "" {
+				records[bridge][port] = token
+				sources[bridge][port] = append(sources[bridge][port], section.Section)
+				result.records[section.Section] = append(result.records[section.Section],
+					fmt.Sprintf("%s on %s (token %s)", port, bridge, token))
+			}
+		}
+	}
+	var bridges []string
+	for bridge := range records {
+		bridges = append(bridges, bridge)
+	}
+	sort.Strings(bridges)
+	for _, bridge := range bridges {
+		var sections []string
+		present := map[string]bool{}
+		for name, vals := range out.Values {
+			vlan, _ := vals["vlan"].(string)
+			vid, err := strconv.Atoi(strings.TrimSpace(vlan))
+			if vals[".type"] != "bridge-vlan" || vals["device"] != bridge || err != nil || vid != 1 {
+				continue
+			}
+			sections = append(sections, name)
+			if raw, ok := vals["ports"].([]any); ok {
+				for _, item := range raw {
+					if token, ok := item.(string); ok {
+						port, _, _ := strings.Cut(token, ":")
+						present[port] = true
+					}
+				}
+			}
+		}
+		var ports []string
+		for port := range records[bridge] {
+			ports = append(ports, port)
+		}
+		sort.Strings(ports)
+		var current []any
+		editable := false
+		if len(sections) == 1 {
+			current, editable = out.Values[sections[0]]["ports"].([]any)
+		}
+		restored := append([]any(nil), current...)
+		for _, port := range ports {
+			token := records[bridge][port]
+			_, flags, _ := strings.Cut(token, ":")
+			section, vlan := foreignUntaggedVLAN(out.Values, bridge, port)
+			if !strings.Contains(flags, "t") && section != "" {
+				result.notes = append(result.notes, fmt.Sprintf(
+					"port %s with recorded token %s is untagged in operator-owned section %s "+
+						"(VLAN %s); VLAN 1 was left alone", port, token, section, vlan))
+				continue
+			}
+			if present[port] {
+				continue
+			}
+			if !editable {
+				detail := fmt.Sprintf("%s on %s (token %s)", port, bridge, token)
+				result.unrestored = append(result.unrestored, detail)
+				for _, source := range sources[bridge][port] {
+					result.deferred[source] = append(result.deferred[source], detail)
+				}
+				continue
+			}
+			restored = append(restored, token)
+		}
+		if len(restored) != len(current) {
+			if err := c.Call(ctx, "uci", "set", map[string]any{
+				"config": "network", "section": sections[0], "values": map[string]any{"ports": restored},
+			}, nil); err != nil {
+				return result, err
+			}
+		}
+	}
+	return result, nil
+}
+
+func foreignUntaggedVLAN(values map[string]map[string]any, bridge, port string) (string, string) {
+	var names []string
+	for name := range values {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		vals := values[name]
+		vlan, _ := vals["vlan"].(string)
+		vid, _ := strconv.Atoi(strings.TrimSpace(vlan))
+		if vals[".type"] != "bridge-vlan" || vals["device"] != bridge ||
+			vals[render.OwnershipTag] == "1" || vid == 1 {
+			continue
+		}
+		members, _ := vals["ports"].([]any)
+		for _, item := range members {
+			token, ok := item.(string)
+			if !ok {
+				continue
+			}
+			member, flags, _ := strings.Cut(token, ":")
+			if member == port && !strings.Contains(flags, "t") {
+				return name, vlan
+			}
+		}
+	}
+	return "", ""
+}
+
 // ErrOperatorRequired signals that phase 2 needs the device admin credential.
 var ErrOperatorRequired = errors.New("adoption: removing the login and ACL file " +
 	"requires the device's operator credential — the controller deliberately " +
@@ -383,12 +583,19 @@ type UnadoptReport struct {
 	ACLPath              string
 	User                 string
 	Errors               []error
+	UnrestoredPorts      []string
+	PendingPorts         []string
+	Notes                []string
 }
 
 // Residue describes what is still on the device, for the fallback screen shown
 // when the operator credential is unavailable.
 func (r *UnadoptReport) Residue() []string {
 	var out []string
+	out = append(out, r.PendingPorts...)
+	for _, port := range r.UnrestoredPorts {
+		out = append(out, "port "+port+" was not restored to VLAN 1 and may be in no VLAN; put it back by hand")
+	}
 	for _, s := range r.ConfigRemains {
 		out = append(out, fmt.Sprintf("config section %s.%s", s.Config, s.Section))
 	}
@@ -415,6 +622,11 @@ func (r *UnadoptReport) CleanupCommands() []string {
 		for _, s := range sectionsInConfig(r.ConfigRemains, cfg) {
 			if !identifier.MatchString(s.Section) {
 				continue
+			}
+			if cfg == "network" {
+				out = append(out,
+					"# Add any recorded entries below to the VLAN 1 section's ports before deleting this section.",
+					"uci -q get network."+s.Section+"."+render.VLAN1PortsTag)
 			}
 			out = append(out, "uci -q delete "+cfg+"."+s.Section)
 			verified = append(verified, s)

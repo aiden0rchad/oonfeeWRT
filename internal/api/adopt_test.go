@@ -725,3 +725,25 @@ func TestAdoptLogsExactlyOneOutcome(t *testing.T) {
 		t.Error("a failed adoption was not recorded")
 	}
 }
+
+func TestUnadoptPortReportPreservesTokensAndNotes(t *testing.T) {
+	h, e := harnessWithEnroller(t)
+	e.unaRes = &UnadoptResult{
+		Removed: true, ConfigRevertComplete: true, LoginRemoved: true, ACLRemoved: true,
+		Residue: []string{"port lan4 on br-lan (token lan4:u*) was not restored to VLAN 1; put it back by hand"},
+		Notes:   []string{"port lan3 with recorded token lan3:u* remains in manual10 (VLAN 10); VLAN 1 was left alone"},
+	}
+	dev := h.seedDevice("ap-ports", true, nil)
+	w := h.do(http.MethodPost, "/api/v1/devices/"+itoa(int(dev.ID))+"/unadopt", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var report UnadoptResult
+	if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Residue) != 1 || !strings.Contains(report.Residue[0], "token lan4:u*") ||
+		len(report.Notes) != 1 || !strings.Contains(report.Notes[0], "token lan3:u*") {
+		t.Fatalf("report lost port details: %+v", report)
+	}
+}

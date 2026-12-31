@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -304,6 +305,9 @@ func TestStagedSectionsCarryOwnershipTag(t *testing.T) {
 		t.Fatalf("fresh: %v", err)
 	}
 	defer fresh.Destroy(ctx)
+	if got := marker(t, fresh, "oonfeewrt_probe"); got != "TAGGED" {
+		t.Fatalf("marker=%q, want TAGGED", got)
+	}
 
 	var out struct {
 		Values map[string]string `json:"values"`
@@ -347,17 +351,56 @@ func TestOptionPatchLeavesExistingSectionUnowned(t *testing.T) {
 	}
 }
 
+func TestPortListPatchReplacesMembershipWithoutOwnership(t *testing.T) {
+	ctx := context.Background()
+	c := dial(t)
+	seed(t, c, "network", "BASE_PORTS")
+
+	p := Plan{Timeout: 2 * time.Second, AcknowledgeTraversal: true, Ops: []Op{{
+		Kind: OpSet, Config: "network", Section: "probe", Patch: true,
+		Lists: map[string][]string{"ports": {"lan1:u*", "lan3"}},
+	}}}
+	if _, err := fastEngine().Apply(ctx, c, p,
+		func(context.Context, *ubus.Client) error { return nil }); err != nil {
+		t.Fatalf("Apply port list patch: %v", err)
+	}
+	fresh, err := c.FreshSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Destroy(ctx)
+	var out struct {
+		Values map[string]any `json:"values"`
+	}
+	if err := fresh.Call(ctx, "uci", "get", map[string]any{
+		"config": "network", "section": "probe"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Values[OwnershipTag] != nil {
+		t.Fatalf("list patch claimed the section: %v", out.Values)
+	}
+	if out.Values["marker"] != "BASE_PORTS" {
+		t.Fatalf("list patch rewrote unrelated options: %v", out.Values)
+	}
+	got, ok := out.Values["ports"].([]any)
+	if !ok || len(got) != 2 || got[0] != "lan1:u*" || got[1] != "lan3" {
+		t.Fatalf("ports = %#v, want the replacement list", out.Values["ports"])
+	}
+}
+
 func TestInvalidPatchShapesAreRejectedBeforeApply(t *testing.T) {
 	tests := []Op{
+		{Kind: OpSet, Config: "network", Section: "probe", Lists: map[string][]string{"value": {"unsafe"}}, Patch: true},
+		{Kind: OpSet, Config: "oonfeewrt_probe", Section: "probe", Lists: map[string][]string{"ports": {"lan1"}}, Patch: true},
 		{Kind: OpAdd, Config: "oonfeewrt_probe", Type: "probe", Name: "probe", Patch: true},
 		{Kind: OpDelete, Config: "oonfeewrt_probe", Section: "probe", Option: "marker", Patch: true},
 		{Kind: OpSet, Config: "oonfeewrt_probe", Section: "probe", Values: map[string]string{OwnershipTag: "1"}, Patch: true},
-		{Kind: OpSet, Config: "oonfeewrt_probe", Section: "probe", Lists: map[string][]string{"value": {"x"}}, Patch: true},
+		{Kind: OpSet, Config: "network", Section: "probe", Lists: map[string][]string{"device": {"br-lan"}}, Patch: true},
 	}
 	for i, op := range tests {
 		c := dial(t)
 		if _, err := fastEngine().Apply(context.Background(), c,
-			Plan{Timeout: 2 * time.Second, Ops: []Op{op}}, nil); err == nil {
+			Plan{Timeout: 2 * time.Second, AcknowledgeTraversal: true, Ops: []Op{op}}, nil); err == nil {
 			t.Errorf("case %d: invalid patch was accepted", i)
 		}
 	}
@@ -554,5 +597,132 @@ func TestApplyRefusesWhenStagingConsumesRollbackBudget(t *testing.T) {
 	}
 	if len(changes.Changes) != 0 {
 		t.Fatalf("budget refusal left staged changes behind: %v", changes.Changes)
+	}
+}
+
+func TestListOnlyConfirmFailureDistinguishesRollback(t *testing.T) {
+	for _, survives := range []bool{false, true} {
+		name, section := "reverted", "list_confirm_reverted"
+		if survives {
+			name, section = "still applied", "list_confirm_survives"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			c := dial(t)
+			const config = "oonfeewrt_probe"
+			// Like seed, tolerate a section left by an earlier run, then reset its baseline.
+			_ = c.Call(ctx, "uci", "add", map[string]any{
+				"config": config, "type": "probe", "name": section,
+			}, nil)
+			if err := c.Call(ctx, "uci", "set", map[string]any{
+				"config": config, "section": section,
+				"values": map[string]any{"ports": []string{"lan1", "lan4:t"}, OwnershipTag: "1"},
+			}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Call(ctx, "uci", "commit", map[string]any{"config": config}, nil); err != nil {
+				t.Fatal(err)
+			}
+			p := Plan{Timeout: 2 * time.Second, Ops: []Op{{
+				Kind: OpSet, Config: config, Section: section,
+				Lists: map[string][]string{"ports": {"lan1"}},
+			}}}
+			res, err := fastEngine().Apply(ctx, c, p, func(hctx context.Context, applying *ubus.Client) error {
+				if survives {
+					// Model a lost confirm response after the router accepted it.
+					if err := applying.Call(hctx, "uci", "confirm", map[string]any{}, nil); err != nil {
+						return err
+					}
+				}
+				applying.Destroy(hctx)
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if survives {
+				if res.Outcome != Unknown || !res.Stranded || !strings.Contains(res.Reason, "STILL PRESENT") {
+					t.Fatalf("surviving list=%+v", res)
+				}
+			} else if res.Outcome != Reverted || res.Stranded {
+				t.Fatalf("clean rollback=%+v", res)
+			}
+
+			fresh, err := c.FreshSession(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fresh.Close()
+			var out struct {
+				Value []string `json:"value"`
+			}
+			if err := fresh.Call(ctx, "uci", "get", map[string]any{
+				"config": config, "section": section, "option": "ports",
+			}, &out); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"lan1", "lan4:t"}
+			if survives {
+				want = []string{"lan1"}
+			}
+			if !slices.Equal(out.Value, want) {
+				t.Fatalf("committed ports=%v, want %v", out.Value, want)
+			}
+		})
+	}
+}
+
+func TestListSnapshotSkipsUnchangedValuesAndPreservesOrder(t *testing.T) {
+	ctx := context.Background()
+	c := dial(t)
+	const config, section = "oonfeewrt_probe2", "list_snapshot_order"
+	// Repeated runs may leave the section behind; set still resets the list.
+	_ = c.Call(ctx, "uci", "add", map[string]any{
+		"config": config, "type": "probe", "name": section,
+	}, nil)
+	if err := c.Call(ctx, "uci", "set", map[string]any{
+		"config": config, "section": section,
+		"values": map[string]any{"ports": []string{"lan1", "lan4"}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Call(ctx, "uci", "commit", map[string]any{"config": config}, nil); err != nil {
+		t.Fatal(err)
+	}
+	p := Plan{Ops: []Op{{
+		Kind: OpSet, Config: config, Section: section,
+		Lists: map[string][]string{"ports": {"lan1", "lan4"}},
+	}}}
+	before := fastEngine().snapshotPlanned(ctx, c, p)
+	state, checked, err := planStillApplied(ctx, c, p, before)
+	if err != nil || checked || state != (planState{}) {
+		t.Fatalf("unchanged: state=%+v checked=%v err=%v", state, checked, err)
+	}
+	p.Ops[0].Lists["ports"] = []string{"lan4", "lan1"}
+	state, checked, err = planStillApplied(ctx, c, p, before)
+	if err != nil || !checked || state.every {
+		t.Fatalf("order: state=%+v checked=%v err=%v", state, checked, err)
+	}
+	state, checked, err = planStillApplied(ctx, c, p, preApply{})
+	if err != nil || checked || state != (planState{}) {
+		t.Fatalf("unreadable: state=%+v checked=%v err=%v", state, checked, err)
+	}
+}
+
+func TestForeignListPatchAllowlist(t *testing.T) {
+	for _, test := range []struct {
+		config, option string
+		invalid        bool
+	}{
+		{"network", "ports", false},
+		{"network", "value", true},
+		{"network", "device", true},
+		{"wireless", "ports", true},
+		{"firewall", "ports", true},
+	} {
+		op := Op{Kind: OpSet, Config: test.config, Section: "foreign", Patch: true, Lists: map[string][]string{test.option: {"lan1"}}}
+		if got := invalidPatchSet(op); got != test.invalid {
+			t.Errorf("%s.%s invalid=%v, want %v", test.config, test.option, got, test.invalid)
+		}
 	}
 }

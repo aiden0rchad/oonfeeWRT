@@ -204,21 +204,26 @@ export function Unadopt({
 
   if (result) {
     const hasConfigResidue = (result.config_remains?.length ?? 0) > 0
-    const hasAnyResidue = result.footprint_remains || hasConfigResidue
+    const hasManagedResidue = result.footprint_remains || hasConfigResidue
+    const hasAnyResidue = hasManagedResidue || (result.residue?.length ?? 0) > 0
     return (
       <div style={{ display: 'grid', gap: 12 }}>
         {result.removed_from_inventory ? (
           <Banner tone={hasAnyResidue ? 'warning' : 'accent'}>
             <strong>{deviceName}</strong> was removed.{' '}
             {hasAnyResidue
-              ? 'Managed configuration or the controller footprint remains on the device — see below.'
+              ? (hasManagedResidue
+                ? 'Managed configuration or the controller footprint remains on the device — see below.'
+                : 'Cleanup needs attention on the device. See below.')
               : 'Nothing of ours is left on it.'}
           </Banner>
         ) : result.needs_operator_credential ? (
           <Banner>
-            {deviceName} is still in the inventory. Phase 1 finished; removing
-            the login and the ACL file needs the device's administrator
-            credential.
+            {deviceName} is still in the inventory.{' '}
+            {result.config_revert_complete === false
+              ? 'Configuration carrying recorded VLAN 1 port tokens is retained. '
+              : 'Phase 1 finished. '}
+            Finishing cleanup needs the device's administrator credential.
           </Banner>
         ) : (
           /* Not the same thing, and it used to say it was. This branch is
@@ -248,6 +253,7 @@ export function Unadopt({
                 Managed configuration still present or unproved: <code>{section}</code>
               </li>
             ))}
+            {result.notes?.map((note) => <li key={note}>{note}</li>)}
             <li>rpcd login {result.login_removed ? 'removed' : 'still present'}</li>
             <li>ACL file {result.acl_removed ? 'removed' : 'still present'}</li>
           </ul>

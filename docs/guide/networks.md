@@ -265,12 +265,69 @@ when the rollback window expires.
 If the outcome is reported as **unknown** or **possible write**, treat the
 router as changed until independently inspected.
 
+## LAN port roles
+
+A LAN port is a trunk by default, with no saved role. VLAN 1 stays exactly as
+the router has it now, and panel VLANs are tagged. An access role makes the
+port untagged on one enabled network above VLAN 1. Do not choose the port this
+device, or another managed device, is connected through.
+
+When Apply removes a port from VLAN 1, it records the exact original token on
+the owned access VLAN. Switching back to Trunk clears the role and restores
+that token. A port the controller never removed is never added to VLAN 1.
+If the operator has since made that port untagged on another VLAN, an untagged
+record is discarded with a notice naming the port, token, section and VLAN;
+VLAN 1 is left alone. Tagged foreign membership and tagged recorded tokens
+still permit restoration.
+
+The record follows the port when its network or VLAN number changes. A deferred
+release moves its record to another emitted owned VLAN section, or keeps the
+old section, with only the waiting ports, when none is emitted. An unknown bridge name also preserves the
+carrier section. A port the device no longer reports as a LAN port is not put
+back: its record is kept, and Preview names it, until the port returns or the
+device is un-adopted. The last management-port check counts only untagged
+ports the device reports, so a network card you added to VLAN 1 by hand does not
+count.
+
+A network with no wired ports on this device is reported in Preview. Its
+bridge-VLAN has no ports list; a stale list is deleted instead of writing an
+empty UCI array.
+
+Access is refused if the port also belongs to an operator-owned VLAN other
+than VLAN 1, or if removing it would leave management without an untagged
+member. If VLAN 1 cannot be edited safely, an already applied access port
+stays on its access network. Preview cautions name every port moving into or
+out of VLAN 1. A network cannot be deleted, disabled or changed to VLAN 1
+while access roles use it; move or clear those roles first.
+
+**Allow clients to reach this router** is available for VLANs above 1. It opens
+the router for every network in the same firewall zone, including LuCI, SSH
+and ubus. Saving either control changes only desired state; Preview and Apply
+change the router.
+
+Un-adopt appends recorded tokens missing from VLAN 1 before deleting owned
+network sections, in the same commit. It leaves existing tokens and their
+order intact. It also leaves a port alone when its recorded token is untagged
+and the operator has since made it untagged on another VLAN. That is an
+informational note, with the exact token, rather than advice to repair the port.
+
+If VLAN 1 is ambiguous or its ports are not a UCI list, the initial call keeps
+sections carrying unrestorable records until the administrator credential is
+supplied or removal is forced. This preserves the records across a controller
+restart. The final report names each port and exact token needing manual
+repair, after the network commit succeeds. A discarded transaction produces
+no repair advice because the access membership is still intact.
+
+Manual cleanup commands show each remaining network section's removal records
+before deleting it. Inspect them and add the appropriate entries to VLAN 1
+before deletion, observing the foreign-untagged membership rule above.
+
 ## Coexist with LuCI and existing UCI
 
 oonfeeWRT ordinarily writes only sections it created and recorded.
 Human-managed sections remain visible but are not silently rewritten, except
-for the explicit, allowlisted management-LAN IPv6 option patches documented
-above. This has three consequences:
+for the explicit, allowlisted management-LAN IPv6 option patches and the
+recorded VLAN 1 port moves documented above. This has three consequences:
 
 - foreign configuration can block a requested intent when both would control
   the same effective behavior;

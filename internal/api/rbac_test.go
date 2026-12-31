@@ -115,6 +115,7 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"POST /api/v1/site/networks",
 		"POST /api/v1/site/networks/{id}",
 		"DELETE /api/v1/site/networks/{id}",
+		"POST /api/v1/site/port-roles",
 		"POST /api/v1/site/zones/{name}",
 		"DELETE /api/v1/site/zones/{name}",
 		"POST /api/v1/site/policies",

@@ -69,6 +69,8 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
 
   { key: 'network-list', tab: 'networks', anchor: 'networks-list', label: 'Add a network', help: 'Networks and their VLAN, address and firewall zone', terms: ['vlan', 'subnet', 'cidr'] },
   { key: 'network-zone', tab: 'networks', anchor: 'networks-list', label: 'Firewall zone', help: 'Open a network to change its zone', terms: ['fw4', 'zone'] },
+  { key: 'network-router-access', tab: 'networks', anchor: 'networks-list', label: 'Allow clients to reach this router', help: 'Open a network to change its zone Input policy', terms: ['router access', 'input', 'zone'] },
+  { key: 'lan-port-roles', tab: 'networks', anchor: 'lan-port-roles', label: 'LAN port roles', help: 'Make a LAN port a trunk, or an access port of one network', terms: ['trunk', 'access port', 'untagged', 'switch port', 'pvid'] },
   { key: 'network-dhcp', tab: 'networks', anchor: 'networks-list', label: 'DHCP server', help: 'Open a network to change its pool and lease time', terms: ['pool', 'lease'] },
   { key: 'network-ipv6', tab: 'networks', anchor: 'networks-list', label: 'IPv6', help: 'Open a network to choose router managed, prefix delegation or disabled', terms: ['prefix delegation', 'ra', 'dhcpv6'] },
 

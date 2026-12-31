@@ -1174,8 +1174,12 @@ repaired host route without creating a re-login storm.
 **Un-adoption must be a real, tested feature**, and it is deliberately *not* one
 click. It runs in two phases:
 
-1. Under the `oonfeewrt` credential: revert every UCI section we own. Fully
-   granted already, and it is the part that touches the user's config.
+1. Under the `oonfeewrt` credential: restore VLAN 1 tokens recorded when
+   removing access ports, then delete owned network sections in the same
+   uncommitted UCI session and commit. Restore only to exactly one VLAN 1
+   section with list-shaped ports, preserving existing members and order.
+   Cleanup continues when restoration is impossible and reports each port
+   needing manual repair. Revert the other UCI sections we own.
 2. Prompted for the **operator credential**, held in memory for that one
    transaction exactly as at adoption: delete the `config login 'oonfeewrt'`
    section from `/etc/config/rpcd`, then remove

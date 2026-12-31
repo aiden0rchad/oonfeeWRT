@@ -258,8 +258,8 @@ schema 24 or 25. Changing only the executable or image tag is not a rollback.
 ## What changes when upgrading from v0.1.8 (unreleased)
 
 The commands and the way back are in [Upgrade from v0.1.8 or earlier](#upgrade-from-v018)
-at the top of this page. The first start applies 19 ordered migrations,
-**25 → 44**. This is one-way: a v0.1.8 binary refuses the migrated database.
+at the top of this page. The first start applies 21 ordered migrations,
+**25 → 46**. This is one-way: a v0.1.8 binary refuses the migrated database.
 The controller copies the schema-25 database and `keyring.json` aside before
 it migrates; keep your runtime passphrase and the v0.1.8 binary or image, which
 it cannot copy for you. Do not edit schema metadata.

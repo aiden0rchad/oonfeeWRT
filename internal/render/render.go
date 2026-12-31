@@ -28,6 +28,9 @@ import (
 // OwnershipTag marks every section we create.
 const OwnershipTag = "oonfeewrt"
 
+// VLAN1PortsTag records the exact VLAN 1 tokens removed for access ports.
+const VLAN1PortsTag = OwnershipTag + "_vlan1_ports"
+
 // NamePrefix distinguishes our sections at a glance in /etc/config, which
 // matters when a human is reading the file over SSH wondering what touched it.
 const NamePrefix = "oowrt"
@@ -122,10 +125,16 @@ type Section struct {
 // would make pruning or un-adopt capable of deleting the operator's LAN.
 // Patches therefore cannot create or delete a section, never carry the
 // ownership marker, and are excluded from ownership and drift bookkeeping.
+//
+// Lists is the same idea for a UCI list. Replacing bridge-vlan `ports`
+// changes membership without adopting VLAN 1, which would let a later prune
+// delete the management VLAN. device, vlan and local are not list keys a
+// patch may write.
 type Patch struct {
 	Config  string
 	Section string
 	Values  map[string]string
+	Lists   map[string][]string
 	Deletes []string
 }
 
@@ -437,6 +446,11 @@ func Render(site model.Site, dev model.Device, caps *capability.Registry, existi
 	// Networks first: a WLAN attaches to one, and a config file that declares
 	// the interface before the wireless section referencing it reads the way a
 	// human would write it.
+	//
+	// Port roles are decided once, before any bridge-vlan is written. A port
+	// that cannot safely leave VLAN 1 stays a trunk in every section, instead
+	// of being untagged on a panel VLAN and still untagged on VLAN 1.
+	portDecision := decideLANPortRoles(site, dev, caps, existing)
 	var members []zoneMember
 	for _, n := range site.Networks {
 		if n.Enabled && n.VLAN <= 1 && dev.EffectiveFunctions().Routes() {
@@ -446,9 +460,18 @@ func Render(site model.Site, dev model.Device, caps *capability.Registry, existi
 				addPatch(&doc, &rep, patch)
 			}
 		}
-		secs, oms, m := renderNetwork(n, dev, caps, existing)
+		secs, oms, m := renderNetwork(n, dev, caps, existing, portDecision.Access)
 		for _, sec := range secs {
 			if sec.Config == "network" && sec.Type == "bridge-vlan" {
+				sec.Manages = append(sec.Manages, VLAN1PortsTag)
+				for _, port := range sortedRecordPorts(portDecision.Records) {
+					token := portDecision.Records[port]
+					target, access := portDecision.Access[port]
+					if access && target == n.ID {
+						sec.Lists[VLAN1PortsTag] = append(sec.Lists[VLAN1PortsTag], token)
+						delete(portDecision.Records, port)
+					}
+				}
 				rep.Conflicts = append(rep.Conflicts,
 					foreignBridgeVLANConflicts(sec, existing)...)
 			}
@@ -462,6 +485,11 @@ func Render(site model.Site, dev model.Device, caps *capability.Registry, existi
 		if m.iface != "" {
 			members = append(members, m)
 		}
+	}
+	portDecision.preserveRecords(&doc, existing, caps)
+	rep.Omissions = append(rep.Omissions, portDecision.Omissions...)
+	if portDecision.Patch != nil {
+		addPatch(&doc, &rep, *portDecision.Patch)
 	}
 	// Firewall zones last, and once per zone rather than once per network. See
 	// renderZones: a zone is identified by its name, so two networks sharing

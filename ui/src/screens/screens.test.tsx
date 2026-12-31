@@ -20,6 +20,7 @@ const api = {
   clientObservability: vi.fn(),
   saveNetwork: vi.fn(),
   deleteNetwork: vi.fn(),
+  savePortRole: vi.fn(),
   devices: vi.fn(),
   saveWLAN: vi.fn(),
   deleteWLAN: vi.fn(),
@@ -3940,6 +3941,41 @@ describe('Settings — wireless uplinks', () => {
     expect(sent.zone).toBe('iot')
   })
 
+  it('keeps router access off until the operator turns the switch on', async () => {
+    api.site.mockResolvedValue({
+      ...base,
+      wlans: [],
+      networks: [
+        {
+          id: 2,
+          name: 'dom',
+          vlan: 50,
+          cidr: '192.168.50.1/24',
+          zone: 'dom',
+          enabled: true,
+        },
+      ],
+    })
+    api.saveNetwork.mockResolvedValue({})
+    render(<Settings devices={[]} initialTab="networks" />)
+
+    fireEvent.click((await screen.findAllByText('dom'))[0])
+    const dialog = await screen.findByRole('dialog', { name: 'dom' })
+    const box = within(dialog).getByRole('checkbox', {
+      name: 'Allow clients to reach this router',
+    }) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    expect(within(dialog).getByText('This opens the router for every network in the same zone, including the web interface (LuCI), SSH and ubus.')).toBeTruthy()
+    const save = within(dialog).getByRole('button', { name: 'Save' }) as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+
+    fireEvent.click(box)
+    expect(api.saveNetwork).not.toHaveBeenCalled()
+    fireEvent.click(save)
+    await waitFor(() => expect(api.saveNetwork).toHaveBeenCalled())
+    expect(api.saveNetwork.mock.calls[0][0]).toMatchObject({ id: 2, zone: 'dom', allow_router_access: true })
+  })
+
   it('states the legacy WAN-only policy before moving a network into an unconfigured zone', async () => {
     api.site.mockResolvedValue({
       ...base,
@@ -4895,6 +4931,101 @@ describe('Unadopt', () => {
     expect(screen.queryByText(/Nothing of ours is left/)).toBeNull()
     expect(screen.getByText('wireless.oowrt_wlan1_radio1')).toBeTruthy()
     expect(screen.getByText(/Configuration hand-back was not proved complete/)).toBeTruthy()
+  })
+
+  it('warns when ports need repair after configuration and footprint removal succeeded', async () => {
+    const residue = 'port lan4 on br-lan was not restored to VLAN 1 and may be in no VLAN; put it back by hand'
+    api.unadopt.mockResolvedValueOnce({
+      removed_from_inventory: true,
+      reverted_sections: 1,
+      config_revert_complete: true,
+      config_remains: [],
+      login_removed: true,
+      acl_removed: true,
+      footprint_remains: false,
+      needs_operator_credential: false,
+      residue: [residue],
+    })
+    await attemptRemoval()
+
+    const banner = await screen.findByText(/Cleanup needs attention on the device/)
+    expect(banner.style.borderColor).toBe('var(--warning)')
+    expect(screen.getByText(residue)).toBeTruthy()
+    expect(screen.getByText('rpcd login removed')).toBeTruthy()
+    expect(screen.getByText('ACL file removed')).toBeTruthy()
+    expect(screen.queryByText(/Nothing of ours is left/)).toBeNull()
+    expect(screen.queryByText(/configuration or the controller footprint remains/i)).toBeNull()
+    expect(screen.queryByText(/Configuration hand-back was not proved complete/)).toBeNull()
+  })
+
+  it('keeps the recorded token visible through credentialed cleanup', async () => {
+    const pending = 'port lan4 on br-lan (token lan4:u*) remains recorded in network.oowrt_bv50 until the operator credential is supplied or removal is forced'
+    const final = 'port lan4 on br-lan (token lan4:u*) was not restored to VLAN 1 and may be in no VLAN; put it back by hand'
+    const inspect = 'uci -q get network.oowrt_bv50.oonfeewrt_vlan1_ports'
+    const deleting = 'uci -q delete network.oowrt_bv50'
+    api.unadopt.mockResolvedValueOnce({
+      removed_from_inventory: false,
+      reverted_sections: 0,
+      config_revert_complete: false,
+      config_remains: ['network.oowrt_bv50'],
+      login_removed: false,
+      acl_removed: false,
+      footprint_remains: true,
+      needs_operator_credential: true,
+      residue: [pending],
+      cleanup_commands: [
+        "# Add any recorded entries below to the VLAN 1 section's ports before deleting this section.",
+        inspect,
+        deleting,
+        'uci commit network',
+      ],
+    })
+    await attemptRemoval()
+    expect(await screen.findByText(/Configuration carrying recorded VLAN 1 port tokens is retained/)).toBeTruthy()
+    expect(screen.queryByText(/Phase 1 finished/)).toBeNull()
+    expect(screen.getByText(pending)).toBeTruthy()
+    const recipe = screen.getByText(/uci -q get network.oowrt_bv50.oonfeewrt_vlan1_ports/).textContent!
+    expect(recipe.indexOf(inspect)).toBeLessThan(recipe.indexOf(deleting))
+    expect(recipe.startsWith('# Add any recorded entries')).toBe(true)
+
+    api.unadopt.mockResolvedValueOnce({
+      removed_from_inventory: true,
+      reverted_sections: 1,
+      config_revert_complete: true,
+      config_remains: [],
+      login_removed: true,
+      acl_removed: true,
+      footprint_remains: false,
+      needs_operator_credential: false,
+      residue: [final],
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Supply the credential' }))
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'router-password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Remove completely' }))
+    expect(await screen.findByText(final)).toBeTruthy()
+    expect(screen.queryByText(pending)).toBeNull()
+    expect(screen.getByText(/Cleanup needs attention on the device/)).toBeTruthy()
+    expect(api.unadopt.mock.calls[1][1]).toMatchObject({ username: 'root', password: 'router-password' })
+  })
+
+  it('shows a foreign VLAN port note without recommending repair', async () => {
+    const note = 'port lan4 with recorded token lan4:u* is untagged in operator-owned section manual10 (VLAN 10); VLAN 1 was left alone'
+    api.unadopt.mockResolvedValueOnce({
+      removed_from_inventory: true,
+      reverted_sections: 1,
+      config_revert_complete: true,
+      login_removed: true,
+      acl_removed: true,
+      footprint_remains: false,
+      needs_operator_credential: false,
+      residue: [],
+      notes: [note],
+    })
+    await attemptRemoval()
+    expect(await screen.findByText(note)).toBeTruthy()
+    expect(screen.getByText(/Nothing of ours is left/)).toBeTruthy()
+    expect(screen.queryByText(/put it back by hand/)).toBeNull()
+    expect(screen.queryByText('Left on the device')).toBeNull()
   })
 
   // The speed bump has to be re-earned. Someone who ticks the forced-removal
@@ -6609,5 +6740,107 @@ describe('Settings — the hazard a rollback cannot undo', () => {
     if (!applyBtn().disabled) {
       throw new Error('a stale acknowledgement carried to a fresh preview')
     }
+  })
+})
+
+describe('Settings — LAN port roles', () => {
+  const site = {
+    name: 'Site',
+    uuid: 'abcdef01-2345-6789-abcd-ef0123456789',
+    wlans: [],
+    meshes: [],
+    uplinks: [],
+    groups: [],
+    networks: [
+      {
+        id: 1, name: 'lan', vlan: 1, cidr: '192.0.2.1/24', zone: 'lan', enabled: true,
+        ipv6: { mode: 'preserve', assignment_length: 64 },
+      },
+      {
+        id: 2, name: 'Dom', vlan: 50, cidr: '192.0.2.50/24', zone: 'dom', enabled: true,
+        ipv6: { mode: 'preserve', assignment_length: 64 },
+      },
+    ],
+    lan_ports: [{ device_id: 7, ports: ['lan1', 'lan2', 'lan3'] }],
+    port_roles: [],
+    problems: [],
+    overrides: [],
+    overridable: [],
+    override_note: '',
+  }
+
+  it('saves one LAN port as an access member of one network', async () => {
+    api.site.mockResolvedValue(site)
+    api.savePortRole.mockResolvedValue({ port_role: {}, note: 'saved' })
+    render(<Settings initialTab="networks" devices={[{ id: 7, name: 'gateway', role: 'gateway', adopted: true } as never]} />)
+
+    fireEvent.click((await screen.findAllByText('lan2'))[0])
+    const dialog = await screen.findByRole('dialog', { name: 'gateway · lan2' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Access' }))
+    expect(within(dialog).getByText('Do not choose the port this device, or another managed device, is connected through.')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Dom (VLAN 50)' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save port role' }))
+
+    await waitFor(() => expect(api.savePortRole).toHaveBeenCalledWith({
+      device_id: 7,
+      port: 'lan2',
+      mode: 'access',
+      network_id: 2,
+    }))
+  })
+
+  it('does not swap a saved network that can no longer be used for another one', async () => {
+    api.site.mockResolvedValue({
+      ...site,
+      networks: [...site.networks, { ...site.networks[1], id: 3, name: 'IoT', vlan: 30, zone: 'iot', enabled: false }],
+      port_roles: [{ device_id: 7, port: 'lan2', mode: 'access', network_id: 3 }],
+    })
+    render(<Settings initialTab="networks" devices={[{ id: 7, name: 'gateway', role: 'gateway', adopted: true } as never]} />)
+
+    fireEvent.click((await screen.findAllByText('lan2'))[0])
+    const dialog = await screen.findByRole('dialog', { name: 'gateway · lan2' })
+    const dom = within(dialog).getByRole('button', { name: 'Dom (VLAN 50)' })
+    const save = within(dialog).getByRole('button', { name: 'Save port role' }) as HTMLButtonElement
+    expect(dom.getAttribute('aria-pressed')).toBe('false')
+    expect(save.disabled).toBe(true)
+    expect(within(dialog).getByText(/disabled or on VLAN 1/)).toBeTruthy()
+    fireEvent.click(dom)
+    expect(save.disabled).toBe(false)
+  })
+
+  it('lists a saved port that is no longer reported and only offers Trunk', async () => {
+    api.site.mockResolvedValue({ ...site, port_roles: [{ device_id: 7, port: 'lan4', mode: 'access', network_id: 2 }] })
+    api.savePortRole.mockResolvedValue({ port_role: {}, note: 'saved' })
+    render(<Settings initialTab="networks" devices={[{ id: 7, name: 'gateway', role: 'gateway', adopted: true } as never]} />)
+    fireEvent.click((await screen.findAllByText('lan4'))[0])
+    const dialog = await screen.findByRole('dialog', { name: 'gateway · lan4' })
+    expect(within(dialog).queryByRole('button', { name: 'Access' })).toBeNull()
+    expect(within(dialog).getByText(/no longer reported/)).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: 'Trunk' }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save port role' }))
+    await waitFor(() => expect(api.savePortRole).toHaveBeenCalledWith({ device_id: 7, port: 'lan4', mode: 'trunk' }))
+  })
+
+  it('hides router access on VLAN 1 and explains restoration', async () => {
+    api.site.mockResolvedValue(site)
+    render(<Settings initialTab="networks" devices={[]} />)
+    fireEvent.click(within(await screen.findByRole('table', { name: 'Networks' })).getAllByText('lan')[0])
+    const dialog = await screen.findByRole('dialog', { name: 'lan' })
+    expect(within(dialog).queryByRole('checkbox', { name: 'Allow clients to reach this router' })).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Why? About LAN port roles' }))
+    expect(await screen.findByText(/Switching an access port back to trunk returns it to VLAN 1 as it was before/)).toBeTruthy()
+  })
+
+  it('opens a saved access port on its saved role, and lists an unsaved port as a trunk', async () => {
+    api.site.mockResolvedValue({ ...site, port_roles: [{ device_id: 7, port: 'lan2', mode: 'access', network_id: 2 }] })
+    render(<Settings initialTab="networks" devices={[{ id: 7, name: 'gateway', role: 'gateway', adopted: true } as never]} />)
+
+    expect(await screen.findByText('Access · Dom (VLAN 50)')).toBeTruthy()
+    expect(screen.getAllByText('Trunk')).toHaveLength(2)
+    fireEvent.click(screen.getAllByText('lan2')[0])
+    const dialog = await screen.findByRole('dialog', { name: 'gateway · lan2' })
+    expect(within(dialog).getByRole('button', { name: 'Access' }).getAttribute('aria-pressed')).toBe('true')
+    expect(within(dialog).getByRole('button', { name: 'Dom (VLAN 50)' }).getAttribute('aria-pressed')).toBe('true')
   })
 })

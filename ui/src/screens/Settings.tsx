@@ -21,6 +21,7 @@ import type {
   MeshLink,
   NeighbourDevice,
   NeighbourResult,
+  PortRole,
   SessionInfo,
   Site,
   SiteNetwork,
@@ -354,7 +355,7 @@ function EditorPanel({
   meta?: React.ReactNode
   /** The `data-*` name the subject cell of the list carries, and its value for this row. */
   rowAttr: string
-  rowID?: number | null
+  rowID?: number | string | null
   onClose: () => void
   footer?: React.ReactNode
   children: React.ReactNode
@@ -532,6 +533,7 @@ function NetworkSections({
       {tab === 'networks' && (
         <NetworksSection
           site={site}
+          devices={devices}
           readOnly={readOnly}
           onChanged={modelChanged}
           openPrimaryIPv6={initialNetworkSection === 'ipv6'}
@@ -1116,9 +1118,10 @@ function GroupPanel({
 // ---- Networks ----
 
 function NetworksSection({
-  site, readOnly, onChanged, openPrimaryIPv6 = false, onPrimaryIPv6Opened,
+  site, devices, readOnly, onChanged, openPrimaryIPv6 = false, onPrimaryIPv6Opened,
 }: {
   site: Site
+  devices: Device[]
   readOnly: string
   onChanged: () => void
   openPrimaryIPv6?: boolean
@@ -1127,6 +1130,8 @@ function NetworksSection({
   const mode = usePanelMode()
   // A network, or the blank one of the new-network form.
   const [editing, setEditing] = useState<SiteNetwork | 'new' | null>(null)
+  // The LAN port whose role is open. One panel at a time: opening either list's row closes the other's.
+  const [editingPort, setEditingPort] = useState<string | null>(null)
   const [focusIPv6Editor, setFocusIPv6Editor] = useState(false)
   const openedIPv6Intent = useRef(false)
   const primaryNetwork = site.networks.find((network) => network.vlan <= 1) ?? site.networks[0]
@@ -1209,7 +1214,7 @@ function NetworksSection({
           setup one network named <code>lan</code> on VLAN 1 is enough.
         </>}
         actions={
-          <Button kind="primary" disabled={!!readOnly} onClick={() => { setFocusIPv6Editor(false); setEditing('new') }}>
+          <Button kind="primary" disabled={!!readOnly} onClick={() => { setFocusIPv6Editor(false); setEditingPort(null); setEditing('new') }}>
             Add a network
           </Button>
         }
@@ -1225,6 +1230,7 @@ function NetworksSection({
           columns={columns}
           onRowClick={(n) => {
             setFocusIPv6Editor(false)
+            setEditingPort(null)
             setEditing(n)
           }}
           empty="No networks yet. Add one."
@@ -1242,6 +1248,15 @@ function NetworksSection({
           </div>
         ))}
       </Group>
+      <LANPortRoles
+        site={site}
+        devices={devices}
+        readOnly={readOnly}
+        open={editingPort}
+        onOpen={(key) => { setEditing(null); setEditingPort(key) }}
+        onClose={() => setEditingPort(null)}
+        onChanged={onChanged}
+      />
       {editing && (
         <NetworkEditor
           key={open ? open.id : 'new'}
@@ -1258,6 +1273,204 @@ function NetworksSection({
         />
       )}
     </>
+  )
+}
+
+interface LANPortRow {
+  known: boolean
+  key: string
+  deviceID: number
+  device: string
+  port: string
+  mode: PortRole['mode']
+  networkID: number
+  summary: string
+}
+
+/** Every LAN port the devices reported, with the role saved for it. A port with no saved role is a trunk. */
+function LANPortRoles({
+  site, devices, readOnly, open, onOpen, onClose, onChanged,
+}: {
+  site: Site
+  devices: Device[]
+  readOnly: string
+  open: string | null
+  onOpen: (key: string) => void
+  onClose: () => void
+  onChanged: () => void
+}) {
+  const mode = usePanelMode()
+  const noop = useCallback(() => {}, [])
+  const ports = (site.lan_ports ?? []).flatMap((entry) => entry.ports.map((port) => ({ device_id: entry.device_id, port, known: true })))
+  for (const role of site.port_roles ?? []) {
+    if (!ports.some((p) => p.device_id === role.device_id && p.port === role.port)) {
+      ports.push({ device_id: role.device_id, port: role.port, known: false })
+    }
+  }
+  const rows: LANPortRow[] = ports.map((entry) => {
+    const port = entry.port
+    const saved = (site.port_roles ?? []).find((role) => role.device_id === entry.device_id && role.port === port)
+    const access = saved?.mode === 'access'
+    const net = access ? site.networks.find((network) => network.id === saved.network_id) : undefined
+    return {
+      known: entry.known,
+      key: `${entry.device_id}:${port}`,
+      deviceID: entry.device_id,
+      device: devices.find((device) => device.id === entry.device_id)?.name || `Device ${entry.device_id}`,
+      port,
+      mode: access ? 'access' : 'trunk',
+      networkID: saved?.network_id ?? 0,
+      summary: access ? `Access · ${net ? `${net.name} (VLAN ${net.vlan})` : 'unknown network'}` : 'Trunk',
+    }
+  })
+  const columns: Column<LANPortRow>[] = [
+    { key: 'port', header: 'Port', width: 120, required: true, render: (row) => <strong data-lan-port={row.key}>{row.port}</strong>, sortBy: (row) => row.port },
+    { key: 'device', header: 'Device', width: 180, render: (row) => row.device, sortBy: (row) => row.device },
+    { key: 'role', header: 'Role', width: 240, render: (row) => row.summary, sortBy: (row) => row.summary },
+  ]
+  const row = rows.find((candidate) => candidate.key === open)
+  return (
+    <>
+      <Group
+        title="LAN port roles"
+        anchor="lan-port-roles"
+        description={<>
+          Each known LAN port is a trunk until you save another role.{' '}
+          <Why label="Why? About LAN port roles" title="LAN port roles">
+            <span>
+              A trunk stays in VLAN 1 exactly as the router has it now, and every
+              additional VLAN is tagged. An access port is untagged on one network
+              only (VLAN 2 or higher) and is removed from VLAN 1, so an ordinary
+              switch behind that port sees a single network. WAN is not listed.
+              The default trunk does not change a port you have not assigned.
+              Switching an access port back to trunk returns it to VLAN 1 as it was before.
+            </span>
+          </Why>
+        </>}
+      >
+        <DataGrid
+          tableLabel="LAN port roles"
+          noun="LAN ports"
+          rows={rows}
+          rowKey={(r) => r.key}
+          columns={columns}
+          list={{ state: 'role', facts: ['device'] }}
+          empty="No device has reported named LAN switch ports. Port names come from the board description read at adoption. WAN is omitted, and names are not guessed."
+          onRowClick={(r) => onOpen(r.key)}
+          panel={{
+            key: row?.key ?? null,
+            docked: mode === 'docked',
+            onFollow: (r) => onOpen(r.key),
+            onClose,
+            onOrder: noop,
+          }}
+        />
+      </Group>
+      {row && (
+        <PortRoleEditor key={row.key} row={row} site={site} readOnly={readOnly} onClose={onClose} onChanged={onChanged} />
+      )}
+    </>
+  )
+}
+
+function PortRoleEditor({
+  row, site, readOnly, onClose, onChanged,
+}: {
+  row: LANPortRow
+  site: Site
+  readOnly: string
+  onClose: () => void
+  onChanged: () => void
+}) {
+  const accessNets = site.networks.filter((n) => n.enabled && n.vlan > 1)
+  const [mode, setMode] = useState(row.known ? row.mode : 'trunk')
+  const [networkID, setNetworkID] = useState(row.networkID || (accessNets[0]?.id ?? 0))
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState('')
+  // A saved network that was since disabled or moved to VLAN 1 is not swapped for another: the operator picks one.
+  const activeNetwork = accessNets.some((n) => n.id === networkID) ? networkID : 0
+
+  async function save() {
+    setSaving(true)
+    setErr('')
+    try {
+      await api.savePortRole({
+        device_id: row.deviceID,
+        port: row.port,
+        mode,
+        ...(mode === 'access' ? { network_id: activeNetwork } : {}),
+      })
+      onChanged()
+      onClose()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <EditorPanel
+      name={`${row.device} · ${row.port}`}
+      meta="LAN port"
+      rowAttr="lan-port"
+      rowID={row.key}
+      onClose={onClose}
+      footer={<>
+        <Button
+          kind="primary"
+          aria-label="Save port role"
+          disabled={saving || (mode === 'access' && !activeNetwork) || !!readOnly}
+          onClick={save}
+        >
+          {saving ? 'Saving…' : 'Save'}
+        </Button>
+        <Button onClick={onClose}>Cancel</Button>
+        {readOnly && <span className="settings-readonly-inline">{readOnly}</span>}
+      </>}
+    >
+      <div className="settings-form-stack">
+        {err && <div role="alert"><Banner tone="critical">{err}</Banner></div>}
+        <PanelSection title="Port role">
+          <div style={{ display: 'grid', gap: 10 }}>
+            <Choice
+              label="Role"
+              options={[
+                { v: 'trunk', l: 'Trunk' },
+                ...(row.known ? [{ v: 'access', l: 'Access' }] : []),
+              ]}
+              value={[mode]}
+              onChange={([value]) => setMode(value as PortRole['mode'])}
+            />
+            {!row.known && <p className="settings-note">This port is no longer reported by the device. Choose Trunk to clear its saved role.</p>}
+            {mode === 'access' && <p className="settings-note">Do not choose the port this device, or another managed device, is connected through.</p>}
+            {mode === 'access' && (accessNets.length === 0 ? (
+              <p role="note" className="settings-note">
+                Add a network with VLAN 2 or higher before assigning an access port.
+                VLAN 1 is the router’s existing management LAN and cannot be the access network.
+              </p>
+            ) : (
+              <>
+                <Choice
+                  label="Network"
+                  options={accessNets.map((n) => ({ v: String(n.id), l: `${n.name} (VLAN ${n.vlan})` }))}
+                  value={[String(activeNetwork)]}
+                  onChange={([value]) => setNetworkID(Number(value))}
+                />
+                {!activeNetwork && (
+                  <p role="note" className="settings-note">
+                    The network saved for this port is disabled or on VLAN 1. Choose another network, or Trunk.
+                  </p>
+                )}
+              </>
+            ))}
+            <p className="settings-note">
+              Saving changes the site model only. Preview, then Apply, is what writes a router.
+            </p>
+          </div>
+        </PanelSection>
+      </div>
+    </EditorPanel>
   )
 }
 
@@ -1815,6 +2028,8 @@ function NetworkEditor({
   const [draft, setDraft] = useState({
     name: n.name, vlan: n.vlan, cidr: n.cidr ?? '', zone: n.zone,
     dhcp: { ...dhcpFor(n) }, ipv6: { ...ipv6For(n) }, enabled: n.enabled,
+    // Off when the field is absent: an older response never turns access on.
+    allow_router_access: n.allow_router_access === true,
   })
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -1845,6 +2060,7 @@ function NetworkEditor({
     draft.name !== n.name || draft.vlan !== n.vlan ||
     (draft.cidr || '') !== (n.cidr ?? '') || draft.zone !== n.zone ||
     draft.enabled !== n.enabled ||
+    draft.allow_router_access !== (n.allow_router_access === true) ||
     JSON.stringify(draft.dhcp) !== JSON.stringify(dhcpFor(n)) ||
     JSON.stringify(draft.ipv6) !== JSON.stringify(ipv6For(n))
 
@@ -1866,6 +2082,7 @@ function NetworkEditor({
           limit: draft.dhcp.limit,
           leasetime: draft.dhcp.leasetime.trim(),
         }, ipv6: { ...draft.ipv6 }, enabled: draft.enabled,
+        allow_router_access: draft.allow_router_access,
       })
       onChanged()
       onClose()
@@ -1947,6 +2164,14 @@ function NetworkEditor({
                 {policyWarning}
               </div>
             )}
+            {draft.vlan > 1 && <>
+              <Toggle
+                label="Allow clients to reach this router"
+                on={draft.allow_router_access}
+                onChange={(v) => setDraft({ ...draft, allow_router_access: v })}
+              />
+              <p className="settings-note">This opens the router for every network in the same zone, including the web interface (LuCI), SSH and ubus.</p>
+            </>}
             <Toggle
               label="Enabled"
               on={draft.enabled}
