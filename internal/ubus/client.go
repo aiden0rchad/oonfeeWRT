@@ -528,7 +528,7 @@ func (c *Client) postRaw(ctx context.Context, body []byte, out any) error {
 		if ctxErr := cancelledBy(ctx, err); ctxErr != nil {
 			return fmt.Errorf("ubus transport: %w", ctxErr)
 		}
-		return errors.New("ubus transport: could not read response body")
+		return noReplyError("ubus transport: could not read response body")
 	}
 	if len(raw) > maxSuccessResponseBytes {
 		return &ProtocolError{Code: 0, Message: fmt.Sprintf(
@@ -539,6 +539,19 @@ func (c *Client) postRaw(ctx context.Context, body []byte, out any) error {
 			Message: "decode JSON response: " + jsonDiagnostic(err)}
 	}
 	return nil
+}
+
+// noReplyError is a request the device may have received and served although no
+// answer came back. A request that was never delivered (no route, connection
+// refused, wrong certificate) is not one.
+type noReplyError string
+
+func (e noReplyError) Error() string { return string(e) }
+
+// ReplyLost reports whether err leaves open that the device served the request.
+func ReplyLost(err error) bool {
+	var lost noReplyError
+	return errors.As(err, &lost)
 }
 
 // safeTransportError never returns HTTP parser or redirect text. A server can
@@ -561,9 +574,12 @@ func safeTransportError(ctx context.Context, err error) error {
 	}
 	var timeout interface{ Timeout() bool }
 	if errors.As(err, &timeout) && timeout.Timeout() {
-		return errors.New("ubus transport: request timed out")
+		return noReplyError("ubus transport: request timed out")
 	}
-	return errors.New("ubus transport: request failed")
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return errors.New("ubus transport: request failed") // never delivered
+	}
+	return noReplyError("ubus transport: request failed")
 }
 
 // cancelledBy is the caller context's error when the operation's own error

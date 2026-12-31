@@ -62,7 +62,9 @@ func TestAKeptChangeThatIsNotHealthyIsNotApplied(t *testing.T) {
 		}
 		return nil
 	})
-	if err != nil || res.Outcome != Unknown || !strings.Contains(res.Reason, "went down") {
+	if err != nil || res.Outcome != Unknown || !res.Stranded || !strings.Contains(res.Reason, "STILL PRESENT") ||
+		!strings.Contains(res.Reason, "will not revert by itself") || !strings.Contains(res.Reason, "applying the previous model") ||
+		!strings.Contains(res.Reason, "went down") {
 		t.Fatalf("%+v, %v", res, err)
 	}
 }

@@ -2,8 +2,11 @@ package applyengine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -488,6 +491,7 @@ func (e *Engine) runHealth(ctx context.Context, applier *ubus.Client, health Hea
 // looking once the window is over.
 func (e *Engine) confirmPoll(ctx context.Context, applier *ubus.Client, deadline time.Time) (mayHaveLanded bool, _ error) {
 	var last error
+	noReply := false
 	for e.now().Before(deadline) {
 		err := applier.Call(ctx, "uci", "confirm", struct{}{}, nil)
 		if err == nil {
@@ -499,25 +503,23 @@ func (e *Engine) confirmPoll(ctx context.Context, applier *ubus.Client, deadline
 		// window on a call that cannot succeed.
 		var se *ubus.StatusError
 		if errors.As(err, &se) && se.Status == ubus.StatusPermissionDenied {
-			return mayHaveLanded, fmt.Errorf("confirm refused: not the applying session (%w)", err)
+			return false, fmt.Errorf("confirm refused: not the applying session (%w)", err)
 		}
 		if se != nil && se.Status == ubus.StatusNoData {
-			return true, fmt.Errorf("the device has no change waiting to be confirmed (%w)", err)
+			return noReply, fmt.Errorf("the device has no change waiting to be confirmed (%w)", err)
 		}
-		var denied *ubus.DeniedError
-		if se == nil && !errors.As(err, &denied) {
-			mayHaveLanded = true // no answer at all
-		}
+		// Any answer, and a request that was never delivered, prove nothing.
+		noReply = noReply || ubus.ReplyLost(err)
 		select {
 		case <-ctx.Done():
-			return mayHaveLanded, ctx.Err()
+			return false, ctx.Err()
 		case <-time.After(e.ConfirmInterval):
 		}
 	}
 	if last == nil {
 		last = errors.New("window expired")
 	}
-	return mayHaveLanded, last
+	return false, last
 }
 
 // awaitRevert waits out the timer and then checks, from a fresh session,
@@ -564,7 +566,7 @@ func (e *Engine) awaitRevert(ctx context.Context, applier *ubus.Client, plan Pla
 	// somebody else's config.
 	defer verify.Close()
 
-	stillThere, checked, checkErr := planStillApplied(ctx, verify, plan, before)
+	state, checked, checkErr := planStillApplied(ctx, verify, plan, before)
 	res.Finished = e.now()
 	switch {
 	case checkErr == nil && !checked:
@@ -576,22 +578,29 @@ func (e *Engine) awaitRevert(ctx context.Context, applier *ubus.Client, plan Pla
 		res.Outcome = Unknown
 		res.Stranded = true
 		res.Reason = fmt.Sprintf("%s; could not verify: %v", reason, checkErr)
-	case stillThere && recheck != nil:
+		if state == planMixed {
+			res.Reason = reason + "; " + checkErr.Error()
+		}
+	case state == planEvery && recheck != nil && !verify.Shared():
 		if err := recheck(verify); err != nil {
 			res.Outcome = Unknown
 			res.Stranded = true
 			res.HealthErr = err
-			res.Reason = fmt.Sprintf("%s; the device kept the change, but it is not healthy: %v", reason, err)
+			what := fmt.Sprintf("it is not healthy: %v", err)
+			if ctx.Err() != nil {
+				what = "its health could not be checked again in time"
+			}
+			res.Reason = fmt.Sprintf("%s; the change is STILL PRESENT and %s. It will not revert by "+
+				"itself; reverse it by applying the previous model", reason, what)
 			break
 		}
 		res.Outcome = Applied
 		res.Reason = "health passed and the device kept the change; its answer to the confirm was lost"
-	case stillThere:
+	case state == planEvery:
 		res.Outcome = Unknown
 		res.Stranded = true
-		res.Reason = reason + "; the change is STILL PRESENT — the device did not " +
-			"revert (rpcd likely restarted inside the window). Reverse it by " +
-			"applying the previous model."
+		res.Reason = reason + "; the change is STILL PRESENT and was not shown to be confirmed. " +
+			"It will not revert by itself; reverse it by applying the previous model"
 	default:
 		res.Outcome = Reverted
 		res.Reason = reason + "; the device reverted itself"
@@ -614,21 +623,36 @@ func planned(plan Plan) map[probe]string {
 		if section == "" {
 			continue
 		}
+		if op.Kind == OpDelete && op.Option == "" {
+			for at := range out {
+				if at.config == op.Config && at.section == section {
+					delete(out, at)
+				}
+			}
+		}
 		if op.Kind == OpDelete {
 			out[probe{op.Config, section, op.Option}] = ""
 			continue
 		}
+		delete(out, probe{op.Config, section, ""})
 		for option, value := range op.Values {
-			out[probe{op.Config, section, option}] = value
+			out[probe{op.Config, section, option}] = strconv.Quote(value)
 		}
 		for option, values := range op.Lists {
-			out[probe{op.Config, section, option}] = strings.Join(values, listSeparator)
+			out[probe{op.Config, section, option}] = listValue(values)
 		}
 	}
 	return out
 }
 
-const listSeparator = "\x1f"
+// Lists and scalars are different UCI types, even with one equal item.
+func listValue(values []string) string {
+	if len(values) == 0 {
+		return "" // Empty lists remove the option.
+	}
+	encoded, _ := json.Marshal(values)
+	return string(encoded)
+}
 
 // look reads one probe. rpcd answers a missing option, and a missing section,
 // with status 0 and an empty body (measured 2026-08-17, IMPLEMENTATION §14);
@@ -657,13 +681,13 @@ func look(ctx context.Context, c *ubus.Client, at probe) (string, error) {
 	}
 	switch v := got.Value.(type) {
 	case string:
-		return v, nil
+		return strconv.Quote(v), nil
 	case []any:
 		parts := make([]string, len(v))
 		for i := range v {
 			parts[i] = fmt.Sprint(v[i])
 		}
-		return strings.Join(parts, listSeparator), nil
+		return listValue(parts), nil
 	}
 	return "", nil
 }
@@ -687,31 +711,54 @@ func (e *Engine) snapshotPlanned(ctx context.Context, c *ubus.Client, plan Plan)
 	return out
 }
 
-// planStillApplied reports whether the plan's writes survive, and whether it
-// was able to check anything at all. "Nothing to check" must not read as
-// "reverted".
-//
-// Only probes that can DISTINGUISH the two states are consulted. render emits
-// an OpSet carrying the whole section, so most of its keys hold the value they
-// already held — the ownership tag above all, which a section we already own
-// still has after a clean revert. Comparing those matched on a key that could
-// never have differed and reported a perfect revert as Unknown and Stranded,
-// which is the engine's one alarming signal spent on a non-event.
-func planStillApplied(ctx context.Context, verify *ubus.Client, plan Plan, before preApply) (still, checked bool, err error) {
-	for at, want := range planned(plan) {
+type planState uint8
+
+const (
+	planNone planState = iota
+	planEvery
+	planMixed
+)
+
+// planStillApplied checks every distinguishing probe. Unchanged ownership
+// tags cannot distinguish a kept plan from a revert; unreadable baselines
+// cannot either. Nothing checked must not read as reverted.
+func planStillApplied(ctx context.Context, verify *ubus.Client, plan Plan, before preApply) (planState, bool, error) {
+	wants := planned(plan)
+	var probes []probe
+	for at := range wants {
+		probes = append(probes, at)
+	}
+	sort.Slice(probes, func(i, j int) bool { return probeName(probes[i]) < probeName(probes[j]) })
+	matched, checked := 0, 0
+	var differ []string
+	for _, at := range probes {
+		want := wants[at]
 		if prev, known := before[at]; !known || prev == want {
 			continue
 		}
 		value, err := look(ctx, verify, at)
 		if err != nil {
-			return false, checked, err
+			return planNone, checked > 0, err
 		}
-		checked = true
+		checked++
 		if value == want {
-			return true, checked, nil
+			matched++
+		} else {
+			differ = append(differ, probeName(at))
 		}
 	}
-	return false, checked, nil
+	if matched == 0 {
+		return planNone, checked > 0, nil
+	}
+	if matched == checked {
+		return planEvery, true, nil
+	}
+	return planMixed, true, fmt.Errorf("only part of the change is STILL PRESENT. It will not revert by itself; "+
+		"reverse it by applying the previous model. Not as planned: %s", strings.Join(differ, ", "))
+}
+
+func probeName(at probe) string {
+	return strings.TrimSuffix(at.config+"."+at.section+"."+at.option, ".")
 }
 
 func (e *Engine) now() time.Time {

@@ -91,7 +91,10 @@ already-landed contracts while finishing a milestone:
   state. Apply must rebuild and constant-time verify it, preflight every
   selected device before the first write, revalidate each plan at its device
   lock, require separate traversal/driver/caution/partial-fleet acknowledgments,
-  run Gateway last and abort later devices on first failure. Execution detaches
+  let Continue select only devices a stopped run never started, with a separate
+  checkbox naming devices to write and those left out on old settings; send
+  `acknowledge_partial_fleet:true` only from that agreement. Run Gateway last
+  and abort later devices on first failure. Execution detaches
   from HTTP cancellation, with a full `ApplyDrain` budget for each device;
   per-device quiesce waits through in-flight sink emission. Ownership-ledger failure after confirm
   is an error saying the device applied but controller recording failed;

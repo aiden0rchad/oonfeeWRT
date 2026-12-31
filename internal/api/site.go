@@ -192,8 +192,9 @@ type ApplyRequest struct {
 	// such as an open mesh or a wireless-uplink loop risk.
 	AcknowledgeCautions bool `json:"acknowledge_cautions,omitempty"`
 	// AcknowledgePartialFleet is required when DeviceIDs intentionally omits
-	// adopted devices. The controller UI never sets it; scoped API clients must
-	// say explicitly that they accept a temporarily inconsistent fleet.
+	// adopted devices. Continue in the UI sets it only after the
+	// operator agrees to the named devices and those left on old settings.
+	// Scoped API clients must also explicitly accept that inconsistency.
 	AcknowledgePartialFleet bool `json:"acknowledge_partial_fleet,omitempty"`
 }
 

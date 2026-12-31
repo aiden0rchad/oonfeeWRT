@@ -190,7 +190,7 @@ describe('while an apply runs, and after it', () => {
   })
 
   it('continues with the devices a stopped run never started, leaving out the one that failed', async () => {
-    const failed = device({ changes: [change], error: 'could not reach this device' })
+    const failed = device({ changes: [], error: 'could not reach this device' })
     const waiting = device({ device_id: 2, name: 'Workspace access point', changes: [change] })
     api.preview.mockResolvedValueOnce(preview([device({ changes: [change] }), waiting])).mockResolvedValue(preview([failed, waiting]))
     api.applySite.mockResolvedValue({ aborted: true, aborted_after: 'Studio gateway',
@@ -200,10 +200,98 @@ describe('while an apply runs, and after it', () => {
     fireEvent.click(screen.getByText('test: preview'))
     await screen.findAllByText('Studio gateway')
     fireEvent.click(within(sheet()!).getByRole('button', { name: /^Apply/ }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Continue with the other 1' }))
+    const continueButton = await screen.findByRole('button', { name: 'Continue with Workspace access point' }) as HTMLButtonElement
+    expect(continueButton.disabled).toBe(true)
+    const reasonID = continueButton.getAttribute('aria-describedby')
+    expect(reasonID).toBeTruthy()
+    expect(document.getElementById(reasonID!)?.textContent).toMatch(/Agree to apply only/)
+    expect(screen.getByText(/The remaining devices can continue/)).toBeTruthy()
+    const consent = screen.getByLabelText(/I agree to write Workspace access point only; leave Studio gateway out on their old settings/) as HTMLInputElement
+    expect(consent.checked).toBe(false)
+    fireEvent.click(continueButton)
+    expect(api.applySite).toHaveBeenCalledTimes(1)
+    fireEvent.click(consent)
+    expect(continueButton.disabled).toBe(false)
+    fireEvent.click(continueButton)
     await waitFor(() => expect(api.applySite).toHaveBeenCalledTimes(2))
     expect(api.applySite.mock.calls[0][0].device_ids).toBeUndefined()
     expect(api.applySite.mock.calls[1][0]).toMatchObject({ device_ids: [2], acknowledge_partial_fleet: true })
+  })
+
+  async function stoppedRun() {
+    const waiting = device({ changes: [change] })
+    const failed = device({ device_id: 2, name: 'Workspace access point', changes: [], error: 'unreachable' })
+    api.preview.mockResolvedValueOnce(preview([waiting, device({ device_id: 2, name: 'Workspace access point' })]))
+      .mockResolvedValue(preview([waiting, failed]))
+    api.applySite.mockResolvedValueOnce({
+      aborted: true, aborted_after: 'Workspace access point',
+      devices: [{ device_id: 2, name: 'Workspace access point', outcome: 'reverted', changes: 1 }],
+      remaining: [{ device_id: 1, name: 'Studio gateway' }],
+    })
+    render(<Probe />)
+    fireEvent.click(screen.getByText('test: preview'))
+    await screen.findByText('Studio gateway')
+    fireEvent.click(apply())
+    await screen.findByRole('button', { name: 'Continue with Studio gateway' })
+  }
+
+  it.each(['stage', 'invalidate'])('drops Continue after %s, including after another Preview', async (edit) => {
+    await stoppedRun()
+    fireEvent.click(screen.getByLabelText(/I agree to write/))
+    act(() => edit === 'stage' ? notifyStaged() : notifyInvalidated())
+    expect(screen.queryByRole('button', { name: /^Continue with/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Preview changes' }))
+    await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(3))
+    expect(screen.queryByRole('button', { name: /^Continue with/ })).toBeNull()
+  })
+
+  it('requires fresh partial consent after another Preview', async () => {
+    await stoppedRun()
+    fireEvent.click(screen.getByLabelText(/I agree to write/))
+    fireEvent.click(screen.getByRole('button', { name: 'Preview changes' }))
+    const consent = await screen.findByLabelText(/I agree to write/) as HTMLInputElement
+    expect(consent.checked).toBe(false)
+    expect((screen.getByRole('button', { name: 'Continue with Studio gateway' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('keeps Continue after a no-write refusal and clears it after a later write', async () => {
+    await stoppedRun()
+    api.applySite.mockRejectedValueOnce(new ApiError(409, 'Preview is stale', { write_state: 'none' }))
+    fireEvent.click(screen.getByLabelText(/I agree to write/))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with Studio gateway' }))
+    await screen.findByText('Preview is stale')
+    expect(screen.queryByRole('button', { name: /^Continue with/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Preview changes' }))
+    const next = await screen.findByRole('button', { name: 'Continue with Studio gateway' }) as HTMLButtonElement
+    expect(next.disabled).toBe(true)
+    expect((screen.getByLabelText(/I agree to write/) as HTMLInputElement).checked).toBe(false)
+    api.applySite.mockResolvedValueOnce({
+      aborted: false, devices: [{ device_id: 1, name: 'Studio gateway', outcome: 'applied', changes: 1 }],
+    })
+    api.preview.mockResolvedValue(preview([device({ changes: [] }), device({ device_id: 2, changes: [], error: 'unreachable' })]))
+    fireEvent.click(screen.getByLabelText(/I agree to write/))
+    fireEvent.click(next)
+    await waitFor(() => expect(api.applySite).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Continue with/ })).toBeNull())
+    expect(api.applySite.mock.calls[2][0]).toMatchObject({ device_ids: [1], acknowledge_partial_fleet: true })
+  })
+
+  it('uses a count when Continue includes more than one device', async () => {
+    const waiting = [device(), device({ device_id: 3, name: 'Hall access point' })]
+    const matched = device({ device_id: 4, name: 'Already applied access point', changes: [] })
+    api.preview.mockResolvedValueOnce(preview([...waiting, matched, device({ device_id: 2, name: 'Workspace access point' })]))
+      .mockResolvedValue(preview([...waiting, matched, device({ device_id: 2, name: 'Workspace access point', changes: [], error: 'unreachable' })]))
+    api.applySite.mockResolvedValueOnce({ aborted: true, aborted_after: 'Workspace access point',
+      devices: [{ device_id: 2, name: 'Workspace access point', outcome: 'error', reason: 'could not connect', changes: 0 }],
+      // Nothing was written to the unreachable device, so the controller lists it as not started too.
+      remaining: [{ device_id: 1, name: 'Studio gateway' }, { device_id: 2, name: 'Workspace access point' }, { device_id: 3, name: 'Hall access point' }] })
+    render(<Probe />)
+    fireEvent.click(screen.getByText('test: preview'))
+    await screen.findByText('Hall access point')
+    fireEvent.click(apply())
+    expect(await screen.findByRole('button', { name: 'Continue with the other 2' })).toBeTruthy()
+    expect(screen.queryByLabelText(/I agree to write.*Already applied access point/)).toBeNull()
+    expect(screen.getByLabelText(/I agree to write Studio gateway, Hall access point only; leave Workspace access point out/)).toBeTruthy()
   })
 
   it('keeps successful results and per-device outcomes in an open Review beyond eight seconds', async () => {

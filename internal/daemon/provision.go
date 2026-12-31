@@ -408,7 +408,7 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 				out.Aborted, out.AbortedAfter = true, dev.Name
 				break
 			}
-			if d.applies.isClosing() {
+			if len(previewed[dev.ID].Changes) > 0 && d.applies.isClosing() {
 				// The device before this one was seen through to its end.
 				reason := "the controller is stopping; nothing was written to this device"
 				out.Devices = append(out.Devices, api.DeviceApply{DeviceID: dev.ID, Name: dev.Name, Outcome: "error", Reason: reason})
@@ -452,7 +452,7 @@ func (d *Daemon) ApplySite(ctx context.Context, req api.ApplyRequest) (*api.Appl
 	if out.Aborted {
 		started := map[int64]bool{}
 		for _, row := range out.Devices {
-			started[row.DeviceID] = true
+			started[row.DeviceID] = row.Changes > 0 || row.Outcome == string(applyengine.Applied)
 		}
 		for _, dev := range state.devices {
 			if !skip(dev) && !started[dev.ID] && len(previewed[dev.ID].Changes) > 0 {
@@ -660,6 +660,11 @@ func (d *Daemon) applyDeviceBoundOperation(ctx context.Context, site model.Site,
 		}
 		out.Changes = len(plan.Plan.Ops)
 		if out.Changes > 0 {
+			// Shutdown may have begun while this device waited for its gate.
+			if d.applies.isClosing() {
+				out.Changes = 0
+				return fmt.Errorf("the controller is stopping; nothing was written to this device")
+			}
 			// An API token revoked or expired while this apply waited, or
 			// while an earlier device was written, stops it here. Past this
 			// point the device runs to its confirm or rollback.
@@ -820,7 +825,7 @@ func healthCheck(plan *reconcile.DevicePlan) applyengine.HealthCheck {
 				return nil
 			}
 			if terminalWirelessRuntimeFailure(wirelessErr) {
-				return fmt.Errorf("%w; the device will revert", wirelessErr)
+				return wirelessErr
 			}
 			if time.Now().After(deadline) {
 				break
@@ -841,7 +846,7 @@ func healthCheck(plan *reconcile.DevicePlan) applyengine.HealthCheck {
 				"on-air check finds and this cannot)",
 				ssidSettleTimeout, len(lingering), lingering)
 		}
-		return fmt.Errorf("%w; wireless runtime did not settle within %s, so the device will revert",
+		return fmt.Errorf("%w; wireless runtime did not settle within %s",
 			wirelessErr, ssidSettleTimeout)
 	}
 }
