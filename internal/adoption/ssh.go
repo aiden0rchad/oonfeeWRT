@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -104,13 +105,20 @@ func DialSSH(ctx context.Context, opt SSHOptions) (*SSHBootstrap, error) {
 	for {
 		b, wrongType, err := dialSSHOnce(ctx, opt, host, algos)
 		if wrongType == "" {
-			if err != nil && mismatch != nil {
-				// The device ran out of key types without presenting the
-				// pinned one. The first refusal is what happened; "no common
-				// algorithm" is only how the search ended.
+			var onPinned *pinnedKeyError
+			if err == nil || mismatch == nil || errors.As(err, &onPinned) {
+				// On the pinned key the later error is the answer: a wrong
+				// password is not a changed host key.
+				return b, err
+			}
+			// The pinned key was never presented, so the first refusal is what
+			// happened, however the search for the key ended. "No common
+			// algorithm" is the ordinary end and says nothing more.
+			var noCommon *ssh.AlgorithmNegotiationError
+			if errors.As(err, &noCommon) {
 				return nil, mismatch
 			}
-			return b, err
+			return nil, fmt.Errorf("%w (asking for the pinned key again also failed: %v)", mismatch, err)
 		}
 		if mismatch == nil {
 			mismatch = err
@@ -147,6 +155,12 @@ func hostKeyTypeOf(algo string) string {
 	}
 	return algo
 }
+
+// pinnedKeyError is a failure after the device proved it holds the pinned key.
+type pinnedKeyError struct{ err error }
+
+func (e *pinnedKeyError) Error() string { return e.err.Error() }
+func (e *pinnedKeyError) Unwrap() error { return e.err }
 
 // dialSSHOnce makes one connection attempt. wrongType is the type of the key
 // the device presented when that key is not the pinned one, and "" otherwise —
@@ -218,7 +232,13 @@ func dialSSHOnce(ctx context.Context, opt SSHOptions, host string,
 	c, chans, reqs, err := ssh.NewClientConn(conn, host, cfg)
 	if err != nil {
 		conn.Close()
-		return nil, wrongType, fmt.Errorf("adoption: SSH to %s: %w", host, err)
+		err = fmt.Errorf("adoption: SSH to %s: %w", host, err)
+		// The callback runs only once the key exchange has verified the
+		// device's signature, so the fingerprint is proof and not a claim.
+		if opt.HostKeyFP != "" && seen == opt.HostKeyFP {
+			err = &pinnedKeyError{err}
+		}
+		return nil, wrongType, err
 	}
 	// Cleared, and this half is load-bearing. The same connection carries every
 	// InstallACL and CreateLogin session afterwards, and adoption's full flow —

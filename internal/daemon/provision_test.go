@@ -1051,6 +1051,42 @@ func TestHealthCheckVerifiesARenamedSSIDStopped(t *testing.T) {
 	}
 }
 
+// A station joins an SSID and never broadcasts it. Turning an access point into
+// an uplink of its own network must still prove the old BSS is gone, and
+// removing an uplink must not wait for an SSID another access point publishes.
+func TestHealthCheckDoesNotCountAnUplinkAsBroadcasting(t *testing.T) {
+	ctx := context.Background()
+	c := ubus.New(ubus.Options{Host: startMock(t)})
+	if err := c.Login(ctx, "root", "good"); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	defer c.Close()
+	var onAir string
+	for ssid := range readSSIDs(ctx, c) {
+		onAir = ssid
+		break
+	}
+	if onAir == "" {
+		t.Fatal("the mock is broadcasting nothing")
+	}
+	existing := func(mode string) render.Existing {
+		return render.NewExisting(map[string]map[string]map[string]string{
+			"wireless": {"gone": {".type": "wifi-iface", "mode": mode, "ssid": onAir}}})
+	}
+	remove := applyengine.Plan{Ops: []applyengine.Op{
+		{Kind: applyengine.OpDelete, Config: "wireless", Section: "gone"}}}
+
+	if err := healthCheck(&reconcile.DevicePlan{Existing: existing("sta"), Plan: remove})(ctx, c); err != nil {
+		t.Errorf("removing an uplink waited for an SSID it never broadcast: %v", err)
+	}
+	toUplink := &reconcile.DevicePlan{Existing: existing("ap"), Plan: remove,
+		Doc: render.Doc{Sections: []render.Section{{Config: "wireless", Name: "oowrt_up1_radio0",
+			Values: map[string]string{"mode": "sta", "ssid": onAir}}}}}
+	if err := healthCheck(toUplink)(ctx, c); err == nil || !strings.Contains(err.Error(), "this change removed") {
+		t.Errorf("a lingering access point passed because the new uplink names its SSID: %v", err)
+	}
+}
+
 func TestFleetApplyStopsAfterAppliedDeviceOwnershipLedgerFailure(t *testing.T) {
 	ctx := context.Background()
 	d := openDaemon(t)
