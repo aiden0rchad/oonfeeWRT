@@ -97,8 +97,8 @@ func (s *Server) handleDeviceTrends(w http.ResponseWriter, r *http.Request) {
 		queried := false
 		switch {
 		case functions.Routes():
-			if _, gateway := s.dashboardGatewayTopology(ctx, []*store.Device{dev}, now); gateway != nil {
-				kind, key := string(telemetry.KindIfaceRx), gateway.RouteInterface
+			if key := s.provenWANInterface(ctx, dev, now); key != "" {
+				kind := string(telemetry.KindIfaceRx)
 				trend.Kind, trend.Key = &kind, &key
 				trend.Unit, trend.Meaning = "bytes/s", trendGatewayMeaning
 				wanKey[dev.ID] = key

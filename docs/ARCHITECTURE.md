@@ -1038,9 +1038,11 @@ name match, but never a first-interface guess. An ambiguous or unreadable
 mapping stays unknown and preserves the prior cache. Custom policy-routing
 rules are not inferred from the main table.
 
-**With no gateway adopted**, managed or monitor-only, no polled device has the
-two sides the table tells apart: an access point's default route leaves through
-the LAN itself. The inventory then takes a station that has joined an adopted
+**With no adopted gateway on the access point's network**, managed or
+monitor-only, nothing polled there has the two sides the table tells apart: the
+access point's default route leaves through the LAN itself. That is so when no
+gateway is adopted, and when every adopted one has reported its networks and
+none of them, WAN included, overlaps the network with that route. The inventory then takes a station that has joined an adopted
 access point (hostapd `authorized`, not `wds`) as `local`, and a neighbour that
 would be `upstream` as `unknown`, however many networks the device has: the
 row is shared by the fleet, so the answer must not depend on who polled last. The per-device

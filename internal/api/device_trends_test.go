@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -196,6 +197,37 @@ func TestDeviceTrendsGatewayUsesOnlyTheProvenWANInterface(t *testing.T) {
 	wantValues(t, trend.Values, map[int]float64{10: 1000, 11: 1500, 13: 2500})
 	if trend.AsOf == nil || *trend.AsOf != trendAsOf(13) {
 		t.Fatalf("as_of = %v, want %d", trend.AsOf, trendAsOf(13))
+	}
+}
+
+// A site has one managed gateway, so every further one is monitor only. Its WAN
+// is proven by the same evidence; only the site WAN is reserved for the managed
+// gateway.
+func TestMonitorOnlyGatewayHasItsOwnProvenWAN(t *testing.T) {
+	h := trendHarness(t)
+	gateway := seedDashboardGateway(t, h, "second-gateway", "wan0", trendNow, trendNow)
+	gateway.ManagementMode = "monitor_only"
+	if err := h.db.UpsertDevice(context.Background(), gateway); err != nil {
+		t.Fatal(err)
+	}
+	writeTrendRows(t, h, gateway, telemetry.KindIfaceRx, "wan0", map[int]float64{10: 1000})
+
+	trend := trendOf(t, readTrends(t, h), gateway.ID)
+	if trend.Key == nil || *trend.Key != "wan0" || trend.Reason != "" {
+		t.Fatalf("monitor-only gateway trend = %+v", trend)
+	}
+	wantValues(t, trend.Values, map[int]float64{10: 1000})
+
+	w := h.do(http.MethodGet, "/api/v1/devices/"+strconv.FormatInt(gateway.ID, 10), nil)
+	var detail deviceDetail
+	if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.ManagementMode != "monitor_only" || detail.WANInterface == nil || *detail.WANInterface != "wan0" {
+		t.Fatalf("mode=%q wan_interface=%v", detail.ManagementMode, detail.WANInterface)
+	}
+	if site := readDashboard(t, h).WAN.Gateway; site != nil {
+		t.Fatalf("a monitor-only gateway became the site WAN: %+v", site)
 	}
 }
 
