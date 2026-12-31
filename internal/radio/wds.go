@@ -12,13 +12,13 @@ import (
 // connected 4-address station, and iwinfo.devices lists it beside the access
 // point. It is a peer of that access point, not a BSS and not a radio.
 func IsWDSStation(ifaces []string, iface string) bool {
-	parent := wdsStationParent(iface)
+	parent := WDSStationParent(iface)
 	return parent != "" && slices.Contains(ifaces, parent)
 }
 
-// wdsStationParent returns the AP interface a hostapd WDS per-station
+// WDSStationParent returns the AP interface a hostapd WDS per-station
 // interface (`<ap>.sta<N>`) hangs off, or "" when the name is not one.
-func wdsStationParent(iface string) string {
+func WDSStationParent(iface string) string {
 	i := strings.LastIndex(iface, ".sta")
 	if i <= 0 || i+len(".sta") == len(iface) {
 		return ""

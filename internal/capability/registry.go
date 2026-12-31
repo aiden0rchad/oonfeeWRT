@@ -9,9 +9,13 @@
 package capability
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/aiden0rchad/oonfeewrt/internal/radio"
 )
 
 // State is what we learned about one capability.
@@ -251,6 +255,24 @@ type Registry struct {
 	// Notes carries anything the operator should read, including every reason a
 	// check came back NotObservable.
 	Notes []string
+}
+
+// UnmarshalJSON drops the WDS per-station interfaces that earlier probes stored
+// as radios (#49), so a device is not refused Preview until it is probed again,
+// and that probe does not report a radio as lost.
+func (r *Registry) UnmarshalJSON(b []byte) error {
+	type plain Registry
+	if err := json.Unmarshal(b, (*plain)(r)); err != nil {
+		return err
+	}
+	all := r.Radios
+	r.Radios = slices.DeleteFunc(slices.Clone(all), func(e Radio) bool {
+		parent := radio.WDSStationParent(e.Device)
+		return e.Section == "" && parent != "" && slices.ContainsFunc(all, func(o Radio) bool {
+			return o.Device == parent || o.Section != "" && o.Phy != "" && o.Phy == e.Phy
+		})
+	})
+	return nil
 }
 
 // NewRegistry returns an empty registry with all features Unknown.

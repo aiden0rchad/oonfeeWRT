@@ -139,6 +139,26 @@ func TestWDSStationInterfacesAreNotRadios(t *testing.T) {
 		"wlan0": "", "wlan1": "", "wlan9.sta1": ""})
 }
 
+func TestStoredWDSStationRadiosAreDroppedOnLoad(t *testing.T) {
+	stored := `{"Board":{"Model":"m"},"Radios":[
+		{"Section":"radio1","Device":"wlan1","Phy":"phy1"},
+		{"Section":"radio2","Device":"phy2-ap0","Phy":"phy2"},
+		{"Device":"wlan1.sta1","Phy":""},
+		{"Device":"phy2-ap1.sta3","Phy":"phy2"},
+		{"Device":"wlan9.sta1","Phy":"phy9"}]}`
+	var r Registry
+	if err := json.Unmarshal([]byte(stored), &r); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, radio := range r.Radios {
+		got = append(got, radio.Device)
+	}
+	if want := []string{"wlan1", "phy2-ap0", "wlan9.sta1"}; !reflect.DeepEqual(got, want) || r.Board.Model != "m" {
+		t.Fatalf("radios = %v model %q, want %v", got, r.Board.Model, want)
+	}
+}
+
 func assertEntrySections(t *testing.T, entries []radioEntry, want map[string]string) {
 	t.Helper()
 	if len(entries) != len(want) {

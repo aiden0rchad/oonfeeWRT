@@ -539,3 +539,40 @@ func TestDialSSHReportsAWrongPasswordOnThePinnedKeyAsThat(t *testing.T) {
 		t.Errorf("the refusal does not say that authentication failed: %v", err)
 	}
 }
+
+// A box that shows a different key once and then drops the connection has not
+// presented the pinned key either. How the search ended must not hide that.
+func TestDialSSHKeepsTheHostKeyWarningWhenTheNextDialIsDropped(t *testing.T) {
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg.AddHostKey(hostSigner(t, edKey))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for first := true; ; first = false {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			if first {
+				_, _, _, _ = ssh.NewServerConn(conn, cfg)
+			}
+			conn.Close()
+		}
+	}()
+	b, err := DialSSH(context.Background(), SSHOptions{Host: ln.Addr().String(),
+		Username: "root", Password: "x", HostKeyFP: "SHA256:another-key", Timeout: 5 * time.Second})
+	if err == nil {
+		b.Close()
+		t.Fatal("a box without the pinned key was accepted")
+	}
+	if !strings.Contains(err.Error(), "host key changed") {
+		t.Errorf("the host key warning was lost: %v", err)
+	}
+}

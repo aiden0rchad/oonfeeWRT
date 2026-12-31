@@ -14,8 +14,8 @@ func TestWDSStationParent(t *testing.T) {
 		"wlan0.10.sta2":  "wlan0.10",
 		"wlan0.sta1.100": "",
 	} {
-		if got := wdsStationParent(iface); got != want {
-			t.Errorf("wdsStationParent(%q) = %q, want %q", iface, got, want)
+		if got := WDSStationParent(iface); got != want {
+			t.Errorf("WDSStationParent(%q) = %q, want %q", iface, got, want)
 		}
 	}
 }
