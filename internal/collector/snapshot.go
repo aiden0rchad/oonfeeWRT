@@ -786,6 +786,14 @@ type LiveStation struct {
 	// zero are different: 0 dBm is a real, implausible reading and would draw
 	// as a perfect signal.
 	Signal *int
+	// Authorized is hostapd's flag for a station allowed to pass traffic: the
+	// handshake is done, or the network needs none. A client with a wrong
+	// password is associated without it. False when hostapd did not say.
+	Authorized bool
+	// WDS marks a 4-address station: another access point's or bridge's
+	// backhaul, which carries other devices' traffic and is not itself a
+	// device someone uses.
+	WDS bool
 	// Band is "2g", "5g" or "6g": the band of the radio this BSS belongs to,
 	// joined through IfaceRadios to the radio inventory of the same snapshot.
 	// Empty when that join cannot be made honestly: the inventory was never

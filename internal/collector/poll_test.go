@@ -301,6 +301,30 @@ func TestAPClientsWithoutAMapIsNotAnEmptyAP(t *testing.T) {
 	}
 }
 
+// A station still in its handshake is associated but not authorized, and a
+// wireless bridge's backhaul carries the wds flag. Both still count as
+// associated stations; what they prove is up to the reader.
+func TestAPClientsKeepTheAuthorizedAndWDSFlags(t *testing.T) {
+	var s Snapshot
+	if err := decodeAPClients("phy0-ap0")([]byte(`{"freq":2437,"clients":{
+		"02:00:00:ab:61:01":{"assoc":true,"authorized":true,"wds":false},
+		"02:00:00:ab:61:02":{"assoc":true,"authorized":false,"wds":false},
+		"02:00:00:ab:61:03":{"assoc":true,"authorized":true,"wds":true},
+		"02:00:00:ab:61:04":{"assoc":true}}}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	ap := s.ap("phy0-ap0")
+	if ap.Clients == nil || *ap.Clients != 4 {
+		t.Fatalf("clients=%v, want 4", ap.Clients)
+	}
+	for mac, want := range map[string][2]bool{"02:00:00:ab:61:01": {true, false}, "02:00:00:ab:61:02": {false, false},
+		"02:00:00:ab:61:03": {true, true}, "02:00:00:ab:61:04": {false, false}} {
+		if st := ap.Stations[mac]; st.Authorized != want[0] || st.WDS != want[1] {
+			t.Errorf("%s: authorized=%v wds=%v, want %v", mac, st.Authorized, st.WDS, want)
+		}
+	}
+}
+
 // hostapd lists stations it holds any state for, flagged; one only
 // authenticated, or still held by the BSS it roamed away from, has
 // "assoc": false. It is not a client there: not counted, no sighting, so a
