@@ -192,8 +192,9 @@ type ApplyRequest struct {
 	// such as an open mesh or a wireless-uplink loop risk.
 	AcknowledgeCautions bool `json:"acknowledge_cautions,omitempty"`
 	// AcknowledgePartialFleet is required when DeviceIDs intentionally omits
-	// adopted devices. The controller UI never sets it; scoped API clients must
-	// say explicitly that they accept a temporarily inconsistent fleet.
+	// adopted devices. Continue in the UI sets it only after the
+	// operator agrees to the named devices and those left as they are.
+	// Scoped API clients must also explicitly accept that inconsistency.
 	AcknowledgePartialFleet bool `json:"acknowledge_partial_fleet,omitempty"`
 }
 
@@ -226,6 +227,14 @@ type ApplyResult struct {
 	// in the queue were not touched.
 	Aborted      bool   `json:"aborted"`
 	AbortedAfter string `json:"aborted_after,omitempty"`
+	// Remaining are the devices of a stopped run that were never started and
+	// still have changes waiting. An apply of just these continues the run.
+	Remaining []RemainingDevice `json:"remaining,omitempty"`
+}
+
+type RemainingDevice struct {
+	DeviceID int64  `json:"device_id"`
+	Name     string `json:"name"`
 }
 
 // ---- wire types for the model ----

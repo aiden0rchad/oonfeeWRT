@@ -2566,6 +2566,8 @@ export interface ApplyResult {
   devices: DeviceApply[]
   aborted: boolean
   aborted_after?: string
+  /** Devices of a stopped run that were never started and still have changes waiting. */
+  remaining?: { device_id: number; name: string }[]
 }
 
 export type ApplyOperationState =

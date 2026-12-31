@@ -694,18 +694,18 @@ func TestListSnapshotSkipsUnchangedValuesAndPreservesOrder(t *testing.T) {
 		Lists: map[string][]string{"ports": {"lan1", "lan4"}},
 	}}}
 	before := fastEngine().snapshotPlanned(ctx, c, p)
-	still, checked, err := planStillApplied(ctx, c, p, before)
-	if err != nil || checked || still {
-		t.Fatalf("unchanged: still=%v checked=%v err=%v", still, checked, err)
+	state, checked, err := planStillApplied(ctx, c, p, before)
+	if err != nil || checked || state != (planState{}) {
+		t.Fatalf("unchanged: state=%+v checked=%v err=%v", state, checked, err)
 	}
 	p.Ops[0].Lists["ports"] = []string{"lan4", "lan1"}
-	still, checked, err = planStillApplied(ctx, c, p, before)
-	if err != nil || !checked || still {
-		t.Fatalf("order: still=%v checked=%v err=%v", still, checked, err)
+	state, checked, err = planStillApplied(ctx, c, p, before)
+	if err != nil || !checked || state.every {
+		t.Fatalf("order: state=%+v checked=%v err=%v", state, checked, err)
 	}
-	still, checked, err = planStillApplied(ctx, c, p, preApply{})
-	if err != nil || checked || still {
-		t.Fatalf("unreadable: still=%v checked=%v err=%v", still, checked, err)
+	state, checked, err = planStillApplied(ctx, c, p, preApply{})
+	if err != nil || checked || state != (planState{}) {
+		t.Fatalf("unreadable: state=%+v checked=%v err=%v", state, checked, err)
 	}
 }
 

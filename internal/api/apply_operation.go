@@ -148,7 +148,8 @@ func (s *Server) handleApplyOperation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// A disconnected browser must not cancel work whose durable ID it can poll.
-	// Daemon.TrackApply supplies the bounded fleet deadline and shutdown drain.
+	// Daemon.TrackApply supplies a full budget per device. Shutdown drains the
+	// current device and stops the fleet between devices.
 	res, applyErr := s.Provision.ApplySite(context.WithoutCancel(r.Context()), req)
 	if IsRouterWriteRefusal(applyErr) {
 		// Returned only when no device of this apply was written; a refusal

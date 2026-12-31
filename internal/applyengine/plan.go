@@ -124,10 +124,10 @@ const (
 	// present it as a failed change, not as a broken controller.
 	Reverted Outcome = "reverted"
 
-	// Unknown: confirm did not land AND the change is still present on a fresh
-	// read. Reachable whenever rpcd restarts inside the window, which destroys
-	// both the session that would confirm and the timer that would revert.
-	// Never render this as Applied.
+	// Unknown: a live change without proof of confirmation is never Applied.
+	// A lost reply counts only after a transport failure followed by NO_DATA,
+	// every distinguishing probe matches on an independent session, and health
+	// passes again; otherwise keep Unknown and Stranded.
 	Unknown Outcome = "unknown"
 )
 

@@ -638,7 +638,7 @@ const WHY = {
   signal: "no access point this controller manages is reporting this client, so nothing has measured its signal. Associated clients are read from hostapd on every poll — a client on another network's access point will never have a reading here.",
   signalAmbiguous: 'multiple managed AP or BSS observations currently report this MAC, so no single RSSI is attributed',
   retry: "the retry rate is the one radio figure hostapd does not report, so it comes from the focused poll tier. Open this client's access point from the Devices screen to start one; the figure appears after the next five-minute flush.",
-  scope: 'placement is unknown because no address was seen, the address matched none of the successfully read subnets, or a device\'s network-interface or installed-route evidence could not be read. Open Devices and check ‘What the controller cannot read here’; re-probe transient failures and re-adopt only for a permanent permission gap.',
+  scope: 'placement is unknown because no address was seen, the address matched none of the successfully read subnets, a device\'s network-interface or installed-route evidence could not be read, or no gateway is adopted and this device is only a neighbour of an access point, so it may be a wired client or the router. Open Devices and check ‘What the controller cannot read here’; re-probe transient failures and re-adopt only for a permanent permission gap.',
   firstSeen: 'the controller has no first-seen time stored for this client',
   // Band, by the controller's band_unknown reason. Short enough to print in the panel as well as the tooltip.
   band: "No access point this controller manages reported this client at the latest check, so no band is known.",

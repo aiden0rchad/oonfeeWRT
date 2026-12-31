@@ -528,6 +528,7 @@ func (d *Daemon) shutdownLifecycle(promoteRestore bool) error {
 	if apiSrv != nil {
 		apiSrv.CloseAdmission()
 	}
+	d.applies.close()
 
 	// 1. Stop taking work.
 	hctx, cancel := context.WithTimeout(context.Background(), d.Config.ShutdownGrace)
@@ -703,6 +704,7 @@ func (d *Daemon) Close() error {
 	if d.api != nil {
 		d.api.CloseAdmission()
 	}
+	d.applies.close()
 	stopCtx, cancelStop := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := d.stopNeighbourReconciler(stopCtx); err != nil {
 		errs = append(errs, fmt.Errorf("daemon: neighbour reconciler did not stop: %w", err))
