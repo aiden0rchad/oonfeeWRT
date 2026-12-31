@@ -111,6 +111,54 @@ func TestRadioEntriesOnlyCarryAuthoritativeSections(t *testing.T) {
 	})
 }
 
+// Issue #49, on the probe side. A connected 4-address station adds
+// `<ap>.sta<N>` to iwinfo.devices. Recorded as a radio, it made the renderer
+// resolve two radios to one wifi-device and refuse Preview and Apply for as
+// long as the station stayed connected.
+func TestWDSStationInterfacesAreNotRadios(t *testing.T) {
+	ctx := context.Background()
+	listed := []string{"wlan0", "wlan1", "wlan1.sta1", "wlan9.sta1"}
+
+	c := dial(t)
+	if err := c.Call(ctx, "__test", "reset", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := radiosWithInterfaces(ctx, c, listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// wlan9.sta1 has no parent in the list, so its name proves nothing.
+	assertEntrySections(t, entries, map[string]string{
+		"radio0": "radio0", "radio1": "radio1", "wlan9.sta1": ""})
+
+	entries, err = radiosWithInterfaces(ctx, emptyWirelessInventoryClient(t), listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEntrySections(t, entries, map[string]string{
+		"wlan0": "", "wlan1": "", "wlan9.sta1": ""})
+}
+
+func TestStoredWDSStationRadiosAreDroppedOnLoad(t *testing.T) {
+	stored := `{"Board":{"Model":"m"},"Radios":[
+		{"Section":"radio1","Device":"wlan1","Phy":"phy1"},
+		{"Section":"radio2","Device":"phy2-ap0","Phy":"phy2"},
+		{"Device":"wlan1.sta1","Phy":""},
+		{"Device":"phy2-ap1.sta3","Phy":"phy2"},
+		{"Device":"wlan9.sta1","Phy":"phy9"}]}`
+	var r Registry
+	if err := json.Unmarshal([]byte(stored), &r); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, radio := range r.Radios {
+		got = append(got, radio.Device)
+	}
+	if want := []string{"wlan1", "phy2-ap0", "wlan9.sta1"}; !reflect.DeepEqual(got, want) || r.Board.Model != "m" {
+		t.Fatalf("radios = %v model %q, want %v", got, r.Board.Model, want)
+	}
+}
+
 func assertEntrySections(t *testing.T, entries []radioEntry, want map[string]string) {
 	t.Helper()
 	if len(entries) != len(want) {

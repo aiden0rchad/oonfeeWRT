@@ -1666,7 +1666,7 @@ func (s *Snapshot) apsMatchDiscovery() bool {
 	// is not a gap. Without this exemption a single 4-address station would
 	// hold every count on the device unknown (#49).
 	missing := func(listed []string, iface string) bool {
-		return servesClients(s.IfaceModes, iface) && !asked[iface] && !isWDSStation(listed, iface)
+		return servesClients(s.IfaceModes, iface) && !asked[iface] && !radio.IsWDSStation(listed, iface)
 	}
 	if s.IfacesFresh {
 		for _, iface := range s.Ifaces {
@@ -2153,34 +2153,12 @@ func clientIfaces(ifaces []string, modes map[string]string) []string {
 		if !servesClients(modes, iface) {
 			continue
 		}
-		if isWDSStation(ifaces, iface) {
+		if radio.IsWDSStation(ifaces, iface) {
 			continue
 		}
 		out = append(out, iface)
 	}
 	return out
-}
-
-// isWDSStation reports whether iface is a WDS per-station netdev of an AP in
-// the same list.
-func isWDSStation(ifaces []string, iface string) bool {
-	parent := wdsStationParent(iface)
-	return parent != "" && slices.Contains(ifaces, parent)
-}
-
-// wdsStationParent returns the AP interface a hostapd WDS per-station
-// interface (`<ap>.sta<N>`) hangs off, or "" when the name is not one.
-func wdsStationParent(iface string) string {
-	i := strings.LastIndex(iface, ".sta")
-	if i <= 0 || i+len(".sta") == len(iface) {
-		return ""
-	}
-	for _, r := range iface[i+len(".sta"):] {
-		if r < '0' || r > '9' {
-			return ""
-		}
-	}
-	return iface[:i]
 }
 
 // discoverIfaces lists the wireless interfaces in a single call.

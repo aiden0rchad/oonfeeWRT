@@ -723,9 +723,12 @@ func healthCheck(plan *reconcile.DevicePlan) applyengine.HealthCheck {
 	dhcpCheck := dhcpRuntimePlanFor(plan)
 	requiredInterfaces := ownedInterfacesForPlan(plan)
 	wirelessCheck := wirelessRuntimePlanFor(plan)
+	// A station (a wireless uplink) joins an SSID and broadcasts none, so it
+	// counts on neither side of the removed-SSID check below.
 	wantSSIDs := map[string]bool{}
 	for _, s := range plan.Doc.Sections {
-		if s.Config == "wireless" && s.Values["ssid"] != "" && s.Values["disabled"] != "1" {
+		if s.Config == "wireless" && s.Values["ssid"] != "" && s.Values["disabled"] != "1" &&
+			s.Values["mode"] != "sta" {
 			wantSSIDs[s.Values["ssid"]] = true
 		}
 	}
@@ -779,7 +782,7 @@ func healthCheck(plan *reconcile.DevicePlan) applyengine.HealthCheck {
 		if !ok {
 			continue
 		}
-		if ssid := prev["ssid"]; ssid != "" && !wantSSIDs[ssid] {
+		if ssid := prev["ssid"]; ssid != "" && prev["mode"] != "sta" && !wantSSIDs[ssid] {
 			// Not one we are also writing: an SSID moved between sections, or
 			// kept under a new section name, is still meant to be on the air.
 			goneSSIDs[ssid] = true
