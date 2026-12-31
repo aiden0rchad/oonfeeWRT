@@ -17,16 +17,13 @@ It is **not firmware**. The controller runs on a Linux or macOS computer, NAS, m
 | HTTPS access through an existing host | [Put a reverse proxy in front](../installation/reverse-proxy.md) |
 | To connect the first router | [First adoption](first-adoption.md) |
 
-::: info v0.1.8 and schema 25
-Installation examples target **v0.1.8**, schema **25**, including Statistics,
-Reports, Alerts, editable topology, Firmware catalogue checks, Integrations,
-Accounts, and mobile improvements. v0.1.7 introduced the Precision sidebar and
-compact fleet presentation; v0.1.8 retains them while fixing LLDP null-ledger
-rendering and shared-PHY radio identity, without a new migration. Open Firmware and
-Integrations inside Settings; Statistics, Reports, and Alerts are under Insights.
-Preserve a matching pre-upgrade recovery
-unit before opening existing controller data; returning to v0.1.5 requires
-its schema-23 database, keyring, runtime passphrase, and binary/image.
+::: info v0.2.0 and schema 44
+Installation examples target **v0.2.0**, schema **44**. The redesigned interface
+has eight navigation sections; Statistics, Reports, Alerts, and Logs are under
+Insights. Firmware, Integrations, and account administration are in Settings.
+Supported older versions upgrade directly. Before migrating, the controller
+copies the database and keyring aside. Keep the runtime passphrase and old
+binary/image for returning. See [upgrades](../installation/upgrades.md#upgrade-from-v018).
 The isolated demo has no database or router connection and performs no migration.
 :::
 
@@ -114,9 +111,9 @@ overwritten.
 9. Confirm that the device is online and review unavailable capability sources.
 10. Make desired-state changes only when ready. **Preview** first, read every warning, then **Apply**.
 
-::: info Unreleased navigation after v0.1.8
+::: info Navigation in v0.2.0
 The eight-destination rail and the account, adoption and Settings locations
-described next are new after v0.1.8.
+described next are new in v0.2.0.
 :::
 
 The navigation rail has eight destinations: **Dashboard**, **Devices**,
@@ -173,10 +170,10 @@ Unavailable features are capability-gated. For example, a legacy `swconfig` devi
   not use ARP or mDNS. A Docker bridge usually requires add-by-address.
 - The controller has no native TLS listener.
 - Existing networks upgrade to **Router managed** IPv6 and receive no IPv6
-  router write merely from installing v0.1.8. Prefix delegation and Disabled
+  router write merely from installing v0.2.0. Prefix delegation and Disabled
   remain explicit Preview-and-Apply choices.
 - The speed test runs on the controller host through Cloudflare, not on the router. It transfers about 15 MiB and is bounded to 30 seconds.
-- Cloud remote access, automatic NAT traversal, native mobile apps, firmware execution, gateway-run speed tests, DPI/application identification, and universal PoE or switch control are not included in v0.1.8. Flow visibility is documented as a gated feasibility track only.
+- Cloud remote access, automatic NAT traversal, native mobile apps, firmware execution, gateway-run speed tests, DPI/application identification, and universal PoE or switch control are not included in v0.2.0. Flow visibility is documented as a gated feasibility track only.
 
 ## Next steps
 

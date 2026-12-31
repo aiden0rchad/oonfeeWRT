@@ -1,20 +1,20 @@
 ---
 title: CLI and environment reference
-description: Exact oonfeewrtd and recovery helper flags, environment variables, defaults, and safe command examples for v0.1.8.
+description: Exact oonfeewrtd and recovery helper flags, environment variables, defaults, and safe command examples for v0.2.0.
 ---
 
 # CLI and environment reference
 
-This reference applies to **v0.1.8** and its `oonfeewrtd` and
+This reference applies to **v0.2.0** and its `oonfeewrtd` and
 `oonfeewrt-recoverycheck` executables. Matching artifacts are available only
 after the exact-tag workflow and GitHub release complete.
 
 ::: info Version and command boundary
-v0.1.8 corrects LLDP rendering and shared-PHY radio identity while retaining
-v0.1.6 and v0.1.7 schema 25; it does
-not add a CLI command for firmware flashing, installing the optional helper,
-or extracting a newer backup into v0.1.5. Use a matching executable/recovery
-helper and follow [migration and rollback](../installation/upgrades.md).
+v0.2.0 uses schema 44. Use matching daemon and recovery-helper executables;
+the helper accepts only its own schema and never migrates a database.
+There is no CLI command for firmware flashing or extracting a newer backup
+into an older controller. Follow [migration and rollback](../installation/upgrades.md#upgrade-from-v018).
+
 The separate synthetic preview commands are documented in
 [Explore the isolated demo](../guide/demo.md); they never open controller data.
 :::
@@ -37,12 +37,11 @@ oonfeewrtd [flags]
 | `-healthcheck` | false | Probe the configured listener's `/healthz` and exit without opening controller data |
 | `-revoke-all-api-tokens` | false | Remove every API token from the stopped controller's database, turn MQTT publishing and AdGuard Home history off, and exit; refuses while the controller runs or a restore is pending. Run it after putting a filesystem backup back |
 | `-version` | false | Print the embedded version and exit without opening controller data |
-| `-h`, `-help` | — | Print standard flag help; v0.1.8 then exits non-zero (a known CLI quirk) |
+| `-h`, `-help` | — | Print standard flag help; v0.2.0 then exits non-zero (a known CLI quirk) |
 
-::: info Unreleased after v0.1.8
+::: info New in v0.2.0
 The `-trusted-proxies` flag (and `OONFEE_TRUSTED_PROXIES`) and the
-`-revoke-all-api-tokens` recovery flag are new after v0.1.8. Use a branch
-build for these options; the v0.1.8 binary rejects these flags.
+`-revoke-all-api-tokens` recovery flag are included in v0.2.0.
 :::
 
 Flags are parsed after environment configuration, so an explicit flag overrides
@@ -98,10 +97,10 @@ starting with an empty keyring.
 oonfeewrtd -version
 ```
 
-For release v0.1.8 the output must be:
+For release v0.2.0 the output must be:
 
 ```text
-v0.1.8
+v0.2.0
 ```
 
 ### Interactive local start
@@ -168,7 +167,7 @@ application behavior; neither adds a daemon flag or environment variable.
   contains fields outside the share-safe allowlist.
 - Effective-WAN evidence is collected automatically for adopted gateways on the
   network/topology cycle. Existing v0.1.2 adoptions need no CLI migration, ACL
-  refresh, or re-adoption. There is no manual-WAN-selection flag in v0.1.8.
+  refresh, or re-adoption. There is no manual-WAN-selection flag in v0.2.0.
 
 v0.1.4 adds per-network IPv6 policy, router-time observation, topology
 projection fixes, and filter- and page-independent current state/action UI for
@@ -202,7 +201,7 @@ clears them. Evidence outside the 30-day age and five-minute future-skew window
 is rejected independently of cleanup. Existing blocked/fixed-address intent
 can still be cleared one client at a time.
 
-The Phase 5 flow-visibility page is a feasibility record. v0.1.8 adds no
+The Phase 5 flow-visibility page is a feasibility record. v0.2.0 adds no
 `nlbwmon`, `netifyd`, DPI, or flow-collector daemon flag and installs no such
 package.
 
@@ -210,18 +209,11 @@ package.
 host-side publish address. It is not read by `oonfeewrtd` and does not replace
 the container's `OONFEE_LISTEN=:8080`.
 
-v0.1.8 retains v0.1.6 and v0.1.7 database schema **25** without a new migration.
-From v0.1.5, the existing automatic path is
-**23 → 24 → 25**: persistent alert state, then encrypted AdGuard Home settings.
-It does not create rules, connect a service, install a helper, or configure
-routers. Older supported versions apply their existing migrations first.
-Before startup, preserve and verify the matching pre-upgrade database, keyring,
-runtime passphrase, and old executable/image. A v0.1.5 executable cannot open
-schema 24 or 25. A rollback must restore its schema-23 recovery unit; changing
-only the executable or image tag is not a rollback. Returning to v0.1.4 needs
-its own schema-20 unit. There is no CLI schema-downgrade or firmware-flashing
-override. CLI compatibility does not extend the current REST/WebSocket surface
-into a stable third-party API guarantee.
+v0.2.0 migrates supported older databases directly to **schema 44**. Before
+migration it copies the database and keyring aside. Keep the runtime passphrase
+and old executable/image. Returning requires that matching copy and old
+version. No CLI override downgrades schema or flashes firmware. CLI compatibility
+does not imply a stable third-party REST/WebSocket API guarantee.
 
 ## Healthcheck
 

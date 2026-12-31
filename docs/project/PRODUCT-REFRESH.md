@@ -1,8 +1,8 @@
 # v0.1.6 product refresh and release checklist
 
-> The unreleased branch includes opt-in ntfy, Telegram and browser Web Push delivery.
+> v0.2.0 includes opt-in ntfy, Telegram and browser Web Push delivery.
 
-Release target: **v0.1.6**, database **schema 25**, prepared September 12, 2026.
+Historical release target: **v0.1.6**, database **schema 25**, prepared September 12, 2026.
 The user approved this release. This is a delivery checklist, not evidence
 that publication has finished. The exact tagged workflow, checksummed archives,
 signed OCI image, and GitHub release establish publication; preserve all older

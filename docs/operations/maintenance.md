@@ -6,13 +6,13 @@ oonfeeWRT is designed as one long-running controller process with bounded storag
 
 <span id="v0-1-7-workspaces-in-the-maintenance-routine"></span>
 
-## v0.1.8 workspaces in the maintenance routine
+## v0.2.0 workspaces in the maintenance routine
 
-v0.1.8 is the deployment baseline below. Its Precision navigation brings
+v0.2.0 is the deployment baseline below. Its redesigned navigation brings
 together the investigative screens introduced in v0.1.6 without changing
 their operational boundaries:
 
-1. Use **Workspace → Dashboard** for fresh fleet evidence, **Insights → Statistics**
+1. Use **Dashboard** for fresh fleet evidence, **Insights → Statistics**
    for a common historical window, and **Insights → Reports** for an equal-length comparison. Check
    observed/expected coverage before interpreting changes or exporting CSV.
 2. Review **Insights → Alerts** for active, unknown, and resolved conditions. Unknown
@@ -20,16 +20,16 @@ their operational boundaries:
    Owners configure rules and opt-in webhooks, while other roles can read them.
 3. Use **Settings → Firmware → Check** only when you intend an external catalogue request.
    Re-probe changed device identity first. No installation runs from this page.
-4. Use **Settings → Integrations** for explicit AdGuard or WireGuard observations. Checks
-   are not automatically scheduled, do not configure services, and may require
-   a separately installed/granted read helper for WireGuard. AdGuard Home
-   history is the one scheduled read, and only after an Owner turns it on.
-5. Keep the [schema-23 recovery unit](../installation/upgrades.md#evaluate-development-without-losing-a-stable-rollback)
-   before upgrading from v0.1.5 to schema 25. Document endpoint changes and external
+4. Use **Settings → Integrations** for saved connection state and explicit checks.
+   WireGuard peer reads run every five minutes; existing adoptions need a
+   separately acknowledged access refresh. AdGuard Home history is scheduled
+   only after an Owner turns it on. These reads do not configure services.
+5. Keep the [matching recovery unit](../installation/upgrades.md#upgrade-from-v018)
+   before upgrading from older versions to schema 44. Document endpoint changes and external
    notification destinations as well as router desired state.
 
 The polished topology/inventory views do not improve a missing source by
-themselves. A browser-local layout can be reset without a router action. If
+themselves. The shared topology layout can be changed without a router action. If
 the only goal is UI exploration, use the [isolated demo](../guide/demo.md).
 
 ## Prerequisites and impact
@@ -83,13 +83,13 @@ The daemon writes human-readable structured logs to standard error. Read them th
 For Compose:
 
 ```sh
-OONFEE_VERSION=v0.1.8 docker compose logs --tail=200 oonfeewrt
+OONFEE_VERSION=v0.2.0 docker compose logs --tail=200 oonfeewrt
 ```
 
 To follow new Compose output:
 
 ```sh
-OONFEE_VERSION=v0.1.8 docker compose logs --follow oonfeewrt
+OONFEE_VERSION=v0.2.0 docker compose logs --follow oonfeewrt
 ```
 
 ### Retained private log
@@ -201,7 +201,7 @@ An administrator can pause polling of an adopted device from the Manage tab of i
 
 The controller holds raw telemetry in memory temporarily and stores completed rollups in SQLite:
 
-| Data | v0.1.8 retention/bound |
+| Data | v0.2.0 retention/bound |
 |---|---|
 | Five-minute average/min/max/count | 14 days |
 | Hourly average/min/max/count | 396 days (13 months) |
@@ -243,7 +243,7 @@ The Dashboard speed test:
   the address it uses to reach the Owner's LibreSpeed server to that server;
 - measures idle latency/jitter and throughput, not loaded latency/jitter.
 
-The Run action is the plan-bound acknowledgement. Do not schedule repeated tests; v0.1.8 exposes an explicit operator action, not an automatic test loop.
+The Run action is the plan-bound acknowledgement. Do not schedule repeated tests; v0.2.0 exposes an explicit operator action, not an automatic test loop.
 
 ## Generate safe diagnostics
 
@@ -252,7 +252,7 @@ Owners and administrators can open **Settings → Diagnostics**.
 <DocScreenshot
   src="diagnostics" :width="1600" :height="1000"
   alt="Settings Diagnostics workspace for generating a stored-only support bundle"
-  caption="Review Settings → Diagnostics before preparing support evidence. Expand More information for the stored-only collection boundary and the information excluded from the bundle."
+  caption="Earlier layout: Review Settings → Diagnostics before preparing support evidence. Expand More information for the stored-only collection boundary and the information excluded from the bundle."
 />
 
 The bundle:
@@ -291,7 +291,7 @@ For a foreground binary, press `Ctrl-C` once and wait. A second signal is an eme
 For Compose:
 
 ```sh
-OONFEE_VERSION=v0.1.8 docker compose stop
+OONFEE_VERSION=v0.2.0 docker compose stop
 ```
 
 The supplied service grants 150 seconds. Avoid `docker kill` during Apply or restore confirmation.
@@ -347,7 +347,7 @@ from the 15-minute route/interface observation. Equal-metric distinct
 defaults, ECMP/multipath, policy routing, or a kernel device that cannot map to
 one active logical interface are intentional evidence gaps. After correcting
 a normal DHCP/static/PPPoE route, wait for the next network/topology cycle.
-Upgrading from v0.1.4 to v0.1.8 does not require re-adoption. Existing devices
+Upgrading from v0.1.4 to v0.2.0 does not require re-adoption. Existing devices
 remain Managed and their scoped access keeps ordinary polling and management
 working. Source-relative MAC provenance begins with the next successful
 managed-Gateway poll; active MAC intent fails Preview closed until every

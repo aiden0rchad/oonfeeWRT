@@ -5,7 +5,7 @@ description: What oonfeeWRT stores, for how long, and what must be backed up tog
 
 # Data and retention
 
-oonfeeWRT v0.1.8 keeps configuration, evidence, and audit history locally. It
+oonfeeWRT v0.2.0 keeps configuration, evidence, and audit history locally. It
 does not require a cloud account or external database.
 
 ## Storage locations
@@ -30,13 +30,15 @@ serve it as static content.
 
 <span id="v0-1-7-retains-schema-25"></span>
 
-### Schema 43 on the unreleased branch
+### Schema 44 in v0.2.0
 
-This branch migrates schema 25 → 44 on first start. A v0.1.8 binary refuses
+v0.2.0 migrates supported older databases to schema 44 on first start,
+including schema 25 → 44 from v0.1.8. Before migration it copies the database
+and keyring aside; keep the runtime passphrase and old version to return. A v0.1.8 binary refuses
 the migrated database; keep a matching pre-upgrade recovery unit. The following
 schema-25 history describes v0.1.8.
 
-### v0.1.8 retains schema 25
+### Historical v0.1.8 retains schema 25
 
 v0.1.8 adds no migration over v0.1.6 or v0.1.7. v0.1.5 uses schema 23;
 v0.1.6 introduced schema 24 for bounded

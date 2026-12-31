@@ -1,26 +1,38 @@
 # Release notes
 
-The latest tagged version described here is v0.1.8. The development branch is
-**unreleased after v0.1.8** and uses **schema 44**. Its
-[development notes](../releases/unreleased.md)
-and [upgrade boundary](../installation/upgrades.md#upgrading-from-v0-1-8-unreleased)
-apply to the new features in these guides. The release history below retains
-the behavior of each named version.
-
-The **v0.1.8 release** uses database **schema 25**. Its source
-preparation date is September 17, 2026. The completed exact-tag workflow and
-GitHub release—not source preparation or a tag alone—establish publication and
-artifact availability.
+This page describes v0.2.0, database **schema 44**, prepared December 31, 2026.
+Artifacts are usable only after the exact `v0.2.0` tag workflow and GitHub
+release have completed. Source preparation or a tag alone does not establish
+publication. Historical sections retain each named version's behavior.
 
 ## Current release
 
-- [v0.1.8 release and downloads](https://github.com/aiden0rchad/oonfeeWRT/releases/tag/v0.1.8)
-- [v0.1.8 release notes](../releases/v0.1.8.md)
+- [v0.2.0 release and downloads](https://github.com/aiden0rchad/oonfeeWRT/releases/tag/v0.2.0)
+- [v0.2.0 release notes](../releases/v0.2.0.md)
+- [Next-release notes](../releases/unreleased.md)
 - [All GitHub releases](https://github.com/aiden0rchad/oonfeeWRT/releases)
 
-v0.1.8 fixes LLDP null-ledger rendering and shared-PHY radio targeting. It
-retains the v0.1.7 Precision interface, schema 25, and existing router authority.
-Historical versioned release notes and artifacts remain unchanged.
+## Changes in v0.2.0 {#changes-in-v0-2-0}
+
+v0.2.0 adds the redesigned eight-section interface, shared topology arrangement,
+Wi-Fi quality and roaming views, availability reports, switch ports and rack
+layout, WireGuard observations, and 500-result speed-test history. Optional
+connections include ntfy, Telegram, browser push, MQTT, Home Assistant, AdGuard
+history, API tokens, and read-only assistant access.
+
+Apply now gives each device its full time budget, records evidence-based
+results, and requires agreement before continuing a partial fleet. Preview blocks
+all Apply when an enabled WLAN has an invalid password. See the
+[release notes](../releases/v0.2.0.md) for fixes and validation limits.
+
+Supported older versions upgrade directly to schema 44. The controller copies
+the database and keyring aside before migration; retain the runtime passphrase
+and old version for rollback. Follow the
+[upgrade guide](../installation/upgrades.md#upgrade-from-v018).
+
+**Update from here** is switched off in v0.2.0 because the build has no
+release-signing key. Use Docker or the script. `latest` and `0.2` point to
+v0.2.0; `0.1` stays on v0.1.8.
 
 ## Changes in v0.1.8 {#changes-in-v0-1-8}
 
@@ -178,7 +190,7 @@ storage is available. The
 [separate demo build](../guide/demo.md) uses only original synthetic fixtures
 and cannot contact a real controller or router.
 
-The unreleased branch adds ntfy, Telegram and browser Web Push delivery; each
+v0.2.0 adds ntfy, Telegram and browser Web Push delivery; each
 requires Owner configuration. The limitations below describe v0.1.6 only.
 
 In v0.1.6, SNMP, Web Push, Telegram-specific delivery, complete localization, virtual
@@ -353,7 +365,7 @@ un-adoption, or broader Filogic hardware.
 ## Verify what you run
 
 For a standalone archive, verify its entry in `SHA256SUMS` before extracting
-or installing it. For the OCI image, pin `v0.1.8` or the immutable digest and
+or installing it. For the OCI image, pin `v0.2.0` or the immutable digest and
 verify the GitHub Actions keyless signature as shown in the [Docker Compose
 guide](../installation/docker.md).
 
@@ -368,7 +380,7 @@ The daemon prints its build version with:
 oonfeewrtd -version
 ```
 
-v0.1.8, v0.1.7, and v0.1.6 target database schema **25**. Historical v0.1.5 targets schema **23**;
+v0.2.0 targets database schema **44**. Historical v0.1.8, v0.1.7, and v0.1.6 target schema **25**. Historical v0.1.5 targets schema **23**;
 these are different compatibility boundaries.
 
 | Transition | Schema/data effect | Router-access effect |
@@ -379,7 +391,7 @@ these are different compatibility boundaries.
 | v0.1.4 → v0.1.5 | Migrates schema 20 → 21 → 22 → 23; existing devices become Managed, policy-set tables/references are added, then per-device client provenance, observation/global-client MAC indexes, and the hardened one-managed-Gateway index are added | Startup makes no router write or inferred provenance; selecting Monitor only later uses the reviewed ACL lifecycle to install the distinct read-only ACL |
 | v0.1.5 → v0.1.4 | Restore the matching pre-upgrade schema-20 database, keyring, and passphrase; v0.1.4 cannot open schema 23 | Controller rollback does not revert router configuration applied while v0.1.5 was running |
 | v0.1.5 → v0.1.6 | Schema 23 → 24 → 25; persistent alerts then encrypted integration settings | No automatic helper installation, DNS/VPN change, or firmware flash |
-| v0.1.8 → unreleased branch | Back up first; startup migrates schema 25 → 44 | One-way; v0.1.8 refuses schema 44. Restore the matching pre-upgrade schema-25 recovery unit to return |
+| Supported older versions → v0.2.0 | Startup makes a safety copy and migrates directly to schema 44 (25 → 44 from v0.1.6–v0.1.8) | No automatic router write; refresh existing access for WireGuard, temperature, or managed-AP usteer reads. To return, restore the matching safety copy and old version |
 | v0.1.6 → v0.1.5 | Restore the matching pre-upgrade schema-23 database, keyring, runtime passphrase, and released binary/image | A schema-24/25 database or newer portable backup cannot be opened by v0.1.5 |
 | v0.1.6 → v0.1.7 | Schema 25; no new migration; keep a verified pre-upgrade recovery unit | Presentation/navigation changes only; no re-adoption, automatic helper installation, or firmware execution |
 | v0.1.7 → v0.1.6 | Schema 25; no schema boundary crossed; retain the matching recovery unit and old binary/image | Replacing the controller does not undo router configuration applied while either version ran |
@@ -392,4 +404,4 @@ controller migrates supported older state at startup and refuses unsupported
 downgrades. A rollback across a schema boundary restores the matching
 pre-upgrade database and `keyring.json`; changing only the binary or image tag
 is not a data rollback. Historical `v0.1.0-rc.1` uses schema 17 and must not
-open schema-19, schema-20, schema-23, or schema-25 state.
+open schema-19, schema-20, schema-23, schema-25, or schema-44 state.

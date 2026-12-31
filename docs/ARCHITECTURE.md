@@ -1,5 +1,11 @@
 # oonfeeWRT — Architecture
 
+> **v0.2.0:** The current controller uses schema 44 and the redesigned interface.
+> Supported older databases migrate directly after a database/keyring safety
+> copy. This document retains dated architecture and hardware evidence; see
+> [current architecture](concepts/architecture.md) and
+> [v0.2.0 notes](releases/v0.2.0.md).
+
 > **v0.1.6 supersession (2026-09-12):** This document preserves dated
 > architecture and hardware evidence. v0.1.6 uses schema 25
 > (23 → 24 alerts → 25 encrypted integrations). The

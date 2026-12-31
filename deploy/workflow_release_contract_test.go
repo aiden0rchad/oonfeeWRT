@@ -16,7 +16,7 @@ func TestReleaseWorkflowContract(t *testing.T) {
 		"ref: ${{ github.sha }}",
 		"go test -count=1 ./...",
 		"go vet ./...",
-		"go test -race -count=1 ./...",
+		"go test -race -count=1 -timeout 30m ./...",
 		"npm --prefix ui ci --no-audit",
 		"npm --prefix ui test",
 		"npm --prefix ui run test:browser:install",
@@ -48,6 +48,11 @@ func TestReleaseWorkflowContract(t *testing.T) {
 		if !strings.Contains(release, required) {
 			t.Errorf("release workflow lost %q", required)
 		}
+	}
+	// A test that fits CI's limit but not the gate's fails only after the tag.
+	const race = "go test -race -count=1 -timeout 30m ./..."
+	if !strings.Contains(readWorkflow(t, "../.github/workflows/ci.yml"), race) {
+		t.Errorf("CI and the release gate run the race detector differently; want %q in both", race)
 	}
 	if strings.Count(release, "needs: gate") != 1 {
 		t.Error("container publication must depend directly on the release gate")

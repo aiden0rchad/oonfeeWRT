@@ -12,13 +12,12 @@ API tokens are under **Settings → API tokens**.
 
 Settings opens at **Site**. **Networks**, **Wireless**, and **Access point
 groups** are separate sections. General and Audit events are under
-**Insights → Logs**. The procedures below use this unreleased branch's
-navigation; v0.1.8 uses the earlier Accounts workspace.
+**Insights → Logs**. The procedures below use v0.2.0 navigation.
 
 <DocScreenshot
   src="accounts-profile" :width="1600" :height="1000"
   alt="Accounts My account tab with profile, password, and active-session controls"
-  caption="Your identity, password and sessions are now under the avatar menu → My account. Owners manage other users under Settings → Accounts."
+  caption="Earlier layout: Your identity, password and sessions are now under the avatar menu → My account. Owners manage other users under Settings → Accounts."
 />
 
 This picture shows the earlier layout.
@@ -44,7 +43,7 @@ Roles are hierarchical: each higher role includes the lower role's permissions.
 
 Audit events are more sensitive than ordinary General events. The API applies additional authorization after it knows an event's scope.
 
-In v0.1.8, every signed-in role can read Statistics, Reports,
+In v0.2.0, every signed-in role can read Statistics, Reports,
 Alerts, firmware inventory, and saved integration metadata. Administrator or
 Owner is required to run firmware-catalogue, AdGuard, or WireGuard checks.
 Only the Owner edits alert rules/delivery or saves/removes AdGuard credentials;
@@ -81,7 +80,7 @@ Use a unique password for each person. Do not create one shared “admin” acco
 <DocScreenshot
   src="accounts-manage" :width="1600" :height="1000"
   alt="Accounts Manage accounts tab with the account form and role selector"
-  caption="Settings → Accounts starts new users at Read-only. The description below Role changes with the selection so owners can compare privileges before creating an account."
+  caption="Earlier layout: Settings → Accounts starts new users at Read-only. The description below Role changes with the selection so owners can compare privileges before creating an account."
 />
 
 This picture shows the earlier layout.
@@ -189,8 +188,8 @@ The last enabled owner cannot be deleted.
 
 ## API tokens
 
-::: info Unreleased after v0.1.8
-API tokens and their Settings controls below are new after v0.1.8.
+::: info New in v0.2.0
+API tokens and their Settings controls below are new in v0.2.0.
 :::
 
 Use an API token for a script or integration instead of sharing an account password.

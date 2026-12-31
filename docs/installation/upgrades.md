@@ -2,15 +2,12 @@
 
 oonfeeWRT keeps controller state in SQLite plus a separate keyring. Upgrade safety depends on preserving a matching database/keyring/passphrase set before replacing a binary or image.
 
-> **Outcome:** The controller runs v0.1.8 with its existing state intact, and you retain a verified recovery unit matching the version you may need to restore.
+> **Outcome:** The controller runs v0.2.0 at schema 44 with its existing state intact, and you retain a verified recovery unit matching the version you may need to restore.
 
 ## Upgrade from v0.1.8 or earlier {#upgrade-from-v018}
 
-::: info Unreleased after v0.1.8
-The automatic safety copy, `upgrade.sh`, and the steps below are new after
-v0.1.8. They apply to the first release after v0.1.8. Release v0.1.8 and
-earlier do not make a safety copy.
-:::
+The automatic safety copy and `upgrade.sh` are new in v0.2.0. Supported older
+versions upgrade directly to schema 44; no intermediate install is needed.
 
 The database migration is one-way. An older controller refuses a migrated
 database. Before it migrates, the new controller copies the database and the
@@ -21,11 +18,10 @@ passphrase file. It is never copied.
 
 ### Docker Compose
 
-Run these in the directory that holds your `docker-compose.yml`. Replace
-`vX.Y.Z` with the release you are installing.
+Run these in the directory that holds your `docker-compose.yml`.
 
 ```sh
-echo "OONFEE_VERSION=vX.Y.Z" >> .env
+echo "OONFEE_VERSION=v0.2.0" >> .env
 docker compose pull
 docker compose up -d
 ```
@@ -41,8 +37,8 @@ Download the script, then run it. It needs `curl`, `tar`, and `sha256sum` or
 
 ```sh
 curl --fail --location --output upgrade.sh \
-  https://raw.githubusercontent.com/aiden0rchad/oonfeeWRT/main/deploy/upgrade.sh
-sh upgrade.sh -v vX.Y.Z -b /usr/local/bin/oonfeewrtd
+  https://raw.githubusercontent.com/aiden0rchad/oonfeeWRT/v0.2.0/deploy/upgrade.sh
+sh upgrade.sh -v v0.2.0 -b /usr/local/bin/oonfeewrtd
 ```
 
 Leave out `-v` to install the latest release. Leave out `-b` to use the first
@@ -51,6 +47,12 @@ HTTPS and stops if the checksum does not match. It keeps the old binary as
 `oonfeewrtd.previous` next to the new one. It does not run the binary, read your
 data directory, or touch your service. Use `sudo` only if you cannot write to
 the binary's directory.
+
+The script replaces only `oonfeewrtd`. It leaves the old
+`oonfeewrt-recoverycheck` in place. Install the matching helper from the
+checksum-verified v0.2.0 archive, following [the manual binary steps](#_2a-upgrade-a-standalone-binary).
+Each helper accepts only its own schema; a v0.1.8 helper refuses schema 44.
+Retain the old helper with the old version for checking the safety copy.
 
 Then restart the controller the way you normally start it (your service
 manager, or stop it and start it again in the terminal).
@@ -108,13 +110,14 @@ Start the controller again with the same passphrase file.
 
 ### Later updates
 
-After this upgrade, a standalone binary can update from **Settings → Updates**
+**Update from here** is switched off in v0.2.0 because the build has no
+release-signing key. A standalone binary built with a pinned key can update from **Settings → Updates**
 (see [Update from here](#update-from-here)). That works only when the release
 was built with a signing key. The page says so when it was not. Docker Compose
 installs keep using the commands above.
 
-::: info Development branch: controller release notices are not in published v0.1.8
-The current development branch adds **Settings → Updates**, a compact Settings
+::: info Controller release notices in v0.2.0
+v0.2.0 includes **Settings → Updates**, a compact Settings
 badge, and a first-load notice when the daemon's build-stamped executable
 version is strictly older than the latest published stable release. For
 example, v0.1.5 reports v0.1.6; extra commits or rebuilt images based on the
@@ -149,7 +152,7 @@ validated target in the deployment `.env` without changing the volume or
 passphrase:
 
 ```dotenv
-OONFEE_VERSION=vX.Y.Z
+OONFEE_VERSION=v0.2.0
 ```
 
 Then, from that Compose directory:
@@ -166,10 +169,8 @@ notice itself never installs, restarts, or runs these commands.
 
 ### Update from here (standalone binary, Owner only) {#update-from-here}
 
-::: info Unreleased after v0.1.8
-The Owner-operated `Update from here` standalone-binary workflow below
-is new after v0.1.8.
-:::
+**Update from here** is switched off in v0.2.0 because the build has no
+release-signing key. The workflow below requires a build with a pinned key.
 
 On a standalone binary install, the Owner sees an **Update from here** group on
 **Settings → Updates**. Container and unknown installs, Admins and Viewers never
@@ -213,7 +214,7 @@ The button stays off, with the reason shown, when:
 - the host is not Linux or macOS, or there is no newer release. Older releases
   are refused, including an older signed manifest served under a newer tag.
 
-Release builds pin the public key with
+A release build can pin the public key with
 `-ldflags "-X main.releaseSigningKey=<base64 public key>"`; the private key is
 kept offline and is never in this repository. `tools/releasesign` makes keys,
 manifests and signatures.
@@ -235,27 +236,13 @@ manifests and signatures.
   in the last minute can still be installed. Release tags are never reused.
 :::
 
-::: info Upgrading from v0.1.6 or v0.1.7
-v0.1.8 retains **schema 25** and adds no database migration over v0.1.6 or
-v0.1.7. Keep the same data volume and runtime passphrase, then refresh the
-browser after replacement. The upgrade does not require re-adoption, add router
-permissions, run an LLDP package action, or apply router configuration.
-Preserve a verified matching recovery unit and old binary/image first.
+::: info Older starting points
+v0.1.6, v0.1.7, and v0.1.8 use schema 25. v0.1.5 uses schema 23.
+All upgrade directly to v0.2.0 at schema 44, with a safety copy before the first
+migration. Keep the runtime passphrase and the old version for returning.
 :::
 
-::: warning Upgrading from v0.1.5 or earlier
-v0.1.5 uses schema **23**. v0.1.8 applies the migrations introduced in v0.1.6:
-schema **23 → 24 → 25**: persistent alert state, then encrypted AdGuard
-connection configuration. Starting v0.1.8 against your existing data performs
-the migrations; building or previewing the isolated demo does not.
-
-Before v0.1.8 opens your data, preserve a verified, matching
-**schema-23 database + keyring + runtime passphrase + v0.1.5 binary/image**.
-Use a disposable data copy if evaluating first. A v0.1.5 binary cannot open
-schema 24 or 25. Changing only the executable or image tag is not a rollback.
-:::
-
-## What changes when upgrading from v0.1.8 (unreleased)
+## What changes when upgrading from v0.1.8 to v0.2.0
 
 The commands and the way back are in [Upgrade from v0.1.8 or earlier](#upgrade-from-v018)
 at the top of this page. The first start applies 19 ordered migrations,
@@ -278,76 +265,36 @@ For backup operations behind a loopback reverse proxy, requests carrying
 `X-Forwarded-Proto: https`. A direct loopback request without forwarding
 headers remains accepted. See [reverse-proxy TLS](./reverse-proxy.md).
 
-## Upgrade v0.1.6 or v0.1.7 to v0.1.8 {#upgrade-v016-to-v017}
+## Upgrade v0.1.6 or v0.1.7 to v0.2.0 {#upgrade-v016-to-v017}
 
-1. Complete any in-flight operation, export and verify a backup, and retain
-   the matching database, keyring, runtime passphrase, and current v0.1.6 or
-   v0.1.7 binary/image.
-2. Stop the old controller cleanly. Replace it with the checksum-verified
-   v0.1.8 binary or pinned container, keeping the same data volume and passphrase.
-3. Start the controller and sign in again. Confirm `v0.1.8`, healthy service
-   status, expected devices, and the existing router-write gate state.
-4. Refresh the browser. If an LLDP ledger previously prevented the Devices page
-   from rendering, confirm an empty controller-added package list now says
-   **none recorded**. Do not reinstall LLDP or re-adopt for this display fix.
-5. For a device affected by shared-PHY radio collapse, inspect any earlier
-   Apply outcome and current wireless state, run **Re-probe capabilities**, and
-   generate a fresh Preview. Confirm distinct UCI `wifi-device` targets before
-   separately authorizing Apply. Stop if the targets remain ambiguous; do not
-   clear ownership or edit the database.
-
-The schema number is unchanged, but it is not a substitute for a recovery plan.
-For a controlled return to the earlier deployment, stop the new process,
-retain its current state separately, and restore the verified matching
-pre-upgrade recovery unit with the original binary/image. Never run two
-controllers against the same SQLite files. Restoring an older recovery point
-discards controller changes made since that point and does not undo router changes.
+Both start at schema 25 and upgrade directly to schema 44. Use
+[the procedure above](#upgrade-from-v018). Keep the old version and runtime
+passphrase; the controller makes the matching pre-migration safety copy.
+Refresh the browser after restart and verify inventory, health, and the
+router-write gate. No re-adoption or automatic Apply is required. New
+read-only observations may need a separately acknowledged access refresh.
 
 <span id="evaluate-development-without-losing-a-stable-rollback"></span>
 
-## Upgrade v0.1.5 to v0.1.8 {#upgrade-v015-to-v016}
+## Upgrade v0.1.5 to v0.2.0 {#upgrade-v015-to-v016}
 
-This direct upgrade uses the same schema-23 → 25 migration path introduced in
-v0.1.6; installing that intermediate version first is not required. The older
-section anchor is retained so existing recovery-guide bookmarks keep working.
+v0.1.5 starts at schema 23. Use [the same procedure](#upgrade-from-v018)
+to migrate directly through the intermediate schemas to **44**. No intermediate
+controller install is needed. Returning requires the schema-23 safety copy,
+its matching keyring, runtime passphrase, and v0.1.5 binary/image. A schema-44
+backup cannot be imported by v0.1.5.
 
-1. Export and verify a portable backup from v0.1.5. Keep its separate export
-   passphrase outside the backup itself.
-2. Also take the consistent raw database/keyring recovery unit described below,
-   while still on schema 23, and verify it with the **v0.1.5** recovery helper.
-   Retain the matching runtime passphrase and exact released binary/image.
-3. Stop the old daemon before copying or replacing a live data directory.
-   Never let two controllers open the same SQLite files.
-4. Start v0.1.8 only against the intended copy or upgrade target. Schema
-   24 stores alert rules, evaluation state, incidents, and bounded delivery
-   state; schema 25 stores encrypted AdGuard connection settings. Neither
-   migration installs a router helper or flashes firmware.
-5. Reauthenticate after restart. Verify devices, configuration, source
-   coverage, role gates, and backup access before enabling any new alert
-   delivery or service connection. An ordinary upgrade does not create alert
-   rules or configure an external integration for you.
-6. To return to v0.1.5, stop v0.1.8 and retain its schema-25 recovery unit
-   separately. Restore the untouched matching schema-23 unit and start the
-   v0.1.5 binary/image with its passphrase. Do not hand-edit the schema number.
+Earlier supported versions follow the same direct procedure. v0.1.4 starts at
+schema 20, v0.1.0–v0.1.3 at schema 19, and v0.1.0-rc.1 at schema 17. Keep each
+starting version and its runtime passphrase with its safety copy.
 
-Restoring older state loses controller edits made after the recovery point and
-does not undo router configuration or notifications already sent. A portable
-backup created by a schema-25 controller is not a way to feed
-newer state into v0.1.5. If only a **pre-upgrade** v0.1.5 portable backup
-remains, restore it through v0.1.5's staged restore in a fresh supported data
-directory; do not point that daemon at the migrated volume.
-
-When using the v0.1.8 portable-restore path, external alert delivery is
-paused, its pending outbox is cancelled, and evaluation/hold continuity resets.
-Rules, history, cooldowns, and encrypted destination settings are retained.
-An Owner reviews the restored environment and explicitly re-enables future
-delivery; old queued notifications are not replayed. This is separate from
-the router-write suppression gate. An ordinary startup upgrade does not
+A portable restore pauses external alert delivery, cancels queued notifications,
+and resets evaluation continuity. Review the restored environment before
+re-enabling delivery or router writes. An ordinary startup migration does not
 perform this restore-specific reset.
 
-For UI exploration without a database migration or router connection, use the
-[isolated demo](../guide/demo.md). The installation steps below target v0.1.8;
-historical rollback targets are documented separately at the end.
+For UI exploration without a database or router connection, use the
+[isolated demo](../guide/demo.md).
 
 ## Before you begin
 
@@ -361,48 +308,31 @@ historical rollback targets are documented separately at the end.
 
 <span id="version-facts-for-v0-1-7"></span>
 
-## Version facts for v0.1.8
+## Version facts for v0.2.0
 
-- v0.1.8 keeps v0.1.6 and v0.1.7 on controller database schema **25**. From v0.1.5/schema 23,
-  startup adds schema 24's durable alert snapshot/outbox and schema 25's
-  encrypted AdGuard connection. No rules, destinations, or helpers are enabled
-  automatically. Earlier supported databases run the earlier steps first:
-- Schema 20 → 21 adds `management_mode`; every existing device becomes
-  **Managed**, preserving v0.1.4 behavior. No router is silently converted to
-  Monitor only.
-- Schema 21 → 22 adds named policy sets, exact-MAC membership, and stable
-  firewall `source_set_id` references. Existing policy rules are preserved and
-  no set is invented.
-- Schema 22 → 23 adds source-relative `client_observations`, its MAC lookup,
-  and the case-insensitive global-client MAC index used by bounded policy
-  checks. It drops the legacy Gateway index before canonicalizing the
-  compatibility role, then rebuilds the one-managed-Gateway uniqueness guard
-  from `functions_json` plus `role`, preventing either representation from
-  bypassing the site limit. It does not infer provenance from merged global
-  client rows.
-- v0.1.5 cannot open schema 25; v0.1.4 cannot open schema 23 or 25.
-  Returning to either version requires its matching pre-upgrade database,
-  keyring, runtime passphrase, and binary/image—not only an older executable.
-- Startup migration does not contact or configure routers, install a package,
-  change ownership, or create an Apply plan.
-- Existing networks decode as **Router managed**, so startup does not change
-  their IPv6 settings. Prefix delegation or Disable still requires Preview and
-  Apply.
-- Existing router access remains sufficient for normal polling. Router-clock
-  status uses newly allowlisted read-only LuCI methods; already-adopted routers
-  need a separately reviewed controller-access refresh only if that clock
-  status is wanted. Re-adoption is not required.
-- Historical v0.1.0-rc.1 uses schema 17. v0.1.8 can migrate supported schema-17
-  state through schemas 18–25. Returning to the RC requires
-  restoring the untouched schema-17 backup, not merely replacing the executable
-  or image.
+- The current database schema is **44**. Supported older databases migrate
+  directly, with a safety copy of their database and keyring before migration.
+- v0.1.6–v0.1.8 use schema 25; v0.1.5 uses 23; v0.1.4 uses 20;
+  v0.1.0–v0.1.3 use 19; v0.1.0-rc.1 uses 17. Each older controller refuses
+  schema 44. Returning requires its matching data and old binary/image.
+- Migration preserves existing management modes, policy sets, and credentials.
+  Devices predating management modes become **Managed**. Migration does not
+  infer local client provenance or silently make a device Monitor only.
+- Migration does not configure routers, install packages, or run Apply. Existing
+  networks retain **Router managed** IPv6 policy until explicitly changed.
+- New WireGuard and thermal readings need an acknowledged access refresh on
+  existing devices. Managed-AP usteer status needs its separate read grant.
+  Re-adoption is not required.
+- `latest` and `0.2` point to v0.2.0. `0.1` stays on v0.1.8.
+- `upgrade.sh` replaces only the daemon. Install the matching recovery helper
+  from the archive; the v0.1.8 helper refuses schema 44.
 
 ## 1. Create a verified pre-upgrade backup
 
 Always use **Settings → Backup & Restore** to export an encrypted `.oowrtbak`,
 download it before it expires, record its separate export passphrase, and
 verify that the job completed. For the simplest direct rollback,
-also retain one of the raw recovery units below before v0.1.8 opens
+also retain one of the raw recovery units below before v0.2.0 opens
 the live data. The public recovery helper verifies raw databases but does not
 extract `.oowrtbak` files. Keep schema 23 for v0.1.5, schema 20 for v0.1.4,
 or the exact schema supported by your earlier rollback target. Verify with
@@ -447,7 +377,7 @@ Never copy only the main SQLite file while WAL is active. It may omit committed 
 
 ## 2A. Upgrade a standalone binary
 
-1. Download, checksum-verify, and extract v0.1.8 using [Install the binary](binary.md).
+1. Download, checksum-verify, and extract v0.2.0 using [Install the binary](binary.md).
 2. Stop the old daemon using the same process manager or foreground terminal that started it. Give it time to finish a graceful shutdown.
 3. Replace the executable:
 
@@ -469,25 +399,25 @@ Do not point a new process at a copied database while leaving the old process ru
 
 ## 2B. Upgrade Docker Compose
 
-Download the exact v0.1.8 Compose file beside the existing one, compare it,
+Download the exact v0.2.0 Compose file beside the existing one, compare it,
 and reapply only intentional local
 changes. Do not replace `.env`, `passphrase`, or the named volume:
 
 ```sh
 curl --fail --location \
-  --output docker-compose.yml.v0.1.8 \
-  https://raw.githubusercontent.com/aiden0rchad/oonfeeWRT/v0.1.8/deploy/docker-compose.yml
-diff -u docker-compose.yml docker-compose.yml.v0.1.8
-OONFEE_VERSION=v0.1.8 docker compose -f docker-compose.yml.v0.1.8 config --quiet
+  --output docker-compose.yml.v0.2.0 \
+  https://raw.githubusercontent.com/aiden0rchad/oonfeeWRT/v0.2.0/deploy/docker-compose.yml
+diff -u docker-compose.yml docker-compose.yml.v0.2.0
+OONFEE_VERSION=v0.2.0 docker compose -f docker-compose.yml.v0.2.0 config --quiet
 ```
 
-After reviewing the diff, replace `docker-compose.yml` with the v0.1.8 file or
+After reviewing the diff, replace `docker-compose.yml` with the v0.2.0 file or
 merge its changes deliberately. Update the existing `.env` without removing
 other intentional deployment values. Pin both the release and the publish
 address you intend to retain across future lifecycle commands:
 
 ```dotenv
-OONFEE_VERSION=v0.1.8
+OONFEE_VERSION=v0.2.0
 OONFEE_HTTP_BIND=127.0.0.1
 ```
 
@@ -566,17 +496,17 @@ In the browser:
     active until its separate recovery review is complete. Do not resume
     router writes merely to validate an upgrade.
 12. Run Preview before the next Apply; do not assume desired and observed state still match after downtime.
-13. Review **Statistics**, **Reports**, and the separate **Accounts** workspace.
+13. Review **Statistics**, **Reports**, and **Settings → Accounts**.
     Missing historical buckets must remain gaps, not zero activity.
 14. Review **Alerts**, **Firmware**, and **Integrations** without enabling a
     webhook, checking an external service, or installing the optional helper
     just to validate the upgrade. Fresh v0.1.5 upgrades have no alert rules or
-    AdGuard connection; firmware installation remains unavailable in v0.1.8.
+    AdGuard connection; controller firmware installation remains unavailable in v0.2.0.
 
 ## Roll back v0.1.5 to v0.1.4
 
 The following explains that earlier release transition. When rolling back
-directly from v0.1.8, retain its schema-25 recovery unit and use the same exact
+directly from v0.2.0, retain its schema-44 recovery unit and use the same exact
 pre-v0.1.5 schema-20 target below; schema 23 is not a compatible substitute.
 
 Do not point v0.1.4 at a database that v0.1.5 migrated to schema 23. Rollback is
@@ -606,7 +536,7 @@ before discarding either the old schema-23 data or the recovery artifact.
 
 ## Older rollback targets
 
-The v0.1.3 daemon uses schema 19 and cannot open schema 20, 23, or 25. Reaching
+The v0.1.3 daemon uses schema 19 and cannot open schema 20, 23, 25, or 44. Reaching
 v0.1.3 requires its own matching pre-v0.1.4 schema-19 database, keyring, and
 passphrase; do not use the v0.1.4 recovery point described above. A portable
 schema-19 backup must be restored through clean v0.1.3 state.
@@ -616,10 +546,10 @@ those rows exist in a pre-v0.1.1 backup.
 
 ## Roll back to v0.1.0-rc.1
 
-Do not point the RC daemon at a schema-19, schema-20, schema-23, or schema-25 database. Rollback is a data restore:
+Do not point the RC daemon at a schema-19, schema-20, schema-23, schema-25, or schema-44 database. Rollback is a data restore:
 
 1. Stop the stable controller.
-2. Retain its current database/keyring pair separately (schema 25 for v0.1.8).
+2. Retain its current database/keyring pair separately (schema 44 for v0.2.0).
 3. Restore the untouched schema-17 database and matching `keyring.json` captured before migration.
 4. Use the prior runtime passphrase file.
 5. Install the v0.1.0-rc.1 binary or image.

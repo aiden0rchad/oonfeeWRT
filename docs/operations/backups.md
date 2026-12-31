@@ -2,21 +2,15 @@
 
 oonfeeWRT state is not one interchangeable database file. `oonfeewrt.db` and its matching `keyring.json` are a recovery unit, and the runtime passphrase is required to unlock that keyring.
 
-The recommended v0.1.8 workflow packages the consistent database snapshot and matching wrapped key material into one encrypted `.oowrtbak` file. Schema-25 backups include device management modes, named policy sets, alert state, and encrypted integration settings.
+The recommended v0.2.0 workflow packages the consistent database snapshot and matching wrapped key material into one encrypted `.oowrtbak` file. Schema-44 backups include device management modes, named policy sets, alert state, and encrypted integration settings.
 
-::: warning v0.1.8 backups are not v0.1.5 downgrade artifacts
-This development branch is **unreleased after v0.1.8** and uses **schema 44**.
-The first start migrates schema 25 → 44; v0.1.8 cannot open it afterwards.
-Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
-and v0.1.8 binary/image before upgrading.
-
-v0.1.8 retains schema 25 from v0.1.6 and v0.1.7, with no additional migration.
-The earlier schema-24 and schema-25 migrations added persistent alerts and
-encrypted AdGuard connection settings. Protect those credentials as
-part of the matching database/keyring recovery unit. Keep a verified raw
-schema-23 recovery unit **before** upgrading if you need to return
-to v0.1.5; that older binary cannot open schema 24/25 or restore newer state.
-See [the rollback procedure](../installation/upgrades.md#evaluate-development-without-losing-a-stable-rollback).
+::: warning Schema-44 backups are not downgrade artifacts
+v0.2.0 migrates supported older databases directly to schema 44. v0.1.8 uses
+schema 25 and cannot open the result. Before migrating, the controller copies
+the database and keyring aside. Keep the runtime passphrase and old version.
+Returning requires that matching copy and the old binary/image; a schema-44
+portable backup cannot be imported by an older controller.
+See [the rollback procedure](../installation/upgrades.md#upgrade-from-v018).
 :::
 
 > **Outcome:** You have an encrypted off-host controller backup, its separately recorded export passphrase, and a tested understanding of the preview-first restore safety gate.
@@ -41,7 +35,7 @@ The `.oowrtbak` contains:
 
 It contains sensitive controller state, including account password hashes, configuration, inventory, and encrypted saved credentials. It does not back up foreign/unmanaged router UCI, router firmware, or arbitrary router files. Schema-23 source-relative client observations may be present in the encrypted artifact, but restore treats them as nonportable evidence and clears them from the prepared destination database.
 
-In v0.1.8, alert configuration/history and encrypted integration
+In v0.2.0, alert configuration/history and encrypted integration
 configuration are also database state. From schema 33, so are the site's
 shared topology arrangement and its operator pins, from schema 34 the
 [assistant access](../guide/assistant-access.md) setting, from schema 35 the
@@ -56,7 +50,7 @@ recovery planning. A controller backup is not a firmware rollback image.
 
 ### Restore and external delivery
 
-During disposable restore preparation, v0.1.8 pauses webhook
+During disposable restore preparation, v0.2.0 pauses external alert
 delivery and cancels the pending outbox before the prepared state can replace
 the controller. Alert rules, incident history, cooldowns, and the encrypted
 destination are retained, but old hold/evaluation continuity is reset. Browser
@@ -91,7 +85,7 @@ The export passphrase:
 <DocScreenshot
   src="backup-restore" :width="1600" :height="1000"
   alt="Settings Backup and Restore with encrypted export, router-write status, and restore-upload controls"
-  caption="The overview shows encrypted export, the router-write gate, and the start of restore upload. Opening the page does not start an export or restore."
+  caption="Earlier layout: The overview shows encrypted export, the router-write gate, and the start of restore upload. Opening the page does not start an export or restore."
 />
 
 The steps below cover export. Continue to [Preview a restore](#preview-a-restore)
@@ -243,10 +237,9 @@ For a named Compose volume, use portable export or established volume-backup too
 
 ### Putting a filesystem backup back
 
-::: info Unreleased after v0.1.8
+::: info New in v0.2.0
 The `-revoke-all-api-tokens` recovery command and the API-token, MQTT and
-AdGuard Home history recovery precautions below are new after v0.1.8.
-The v0.1.8 binary does not accept this command.
+AdGuard Home history recovery precautions below are new in v0.2.0.
 :::
 
 A filesystem copy keeps every [API token](accounts.md#api-tokens) that existed when it was taken, including tokens revoked since, whether MQTT publishing was on, and whether AdGuard Home history was polling. Portable restore removes the tokens and turns publishing and history off; a filesystem copy does none of that, so run this after putting the copy back and before the controller starts on it. The controller must be stopped; the command refuses while it runs or while a controller restore is pending, needs no passphrase, records one `auth.api_token_revoked` audit event per removed token, turns MQTT publishing off with an `integration.mqtt.disabled` audit event if it was on, and turns AdGuard Home history off with an `integration.adguard.history.disabled` audit event (reason `offline_recovery`) if it was on, keeping the stored hours and the interval:
@@ -268,7 +261,7 @@ It prints `removed N API token(s); the table is empty`, and, when publishing or 
 - Always pair the database with its exact `keyring.json`.
 - Preserve the runtime passphrase separately.
 - Do not mix files from two controllers even when their runtime passphrases match; each keyring contains a random data key.
-- On this unreleased branch (not v0.1.8), run `oonfeewrtd -revoke-all-api-tokens` on a filesystem copy before a controller serves from it; otherwise a token revoked after the copy was taken works again, the copy starts publishing to the MQTT broker the original publishes to, and it polls AdGuard Home with the saved credentials.
+- In v0.2.0, run `oonfeewrtd -revoke-all-api-tokens` on a filesystem copy before a controller serves from it; otherwise a token revoked after the copy was taken works again, the copy starts publishing to the MQTT broker the original publishes to, and it polls AdGuard Home with the saved credentials.
 - Do not delete old pre-schema-14 backups casually. They may contain plaintext WLAN/mesh keys and ownership verifiers that later migration cannot scrub outside the live store.
 - Do not point an older daemon at a newer unsupported schema.
 - Do not manually edit restore markers, suppression records, schema versions, or safety-artifact names.

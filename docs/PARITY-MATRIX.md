@@ -1,6 +1,8 @@
 # oonfeeWRT — Feature Parity Matrix
 
-> The unreleased branch includes opt-in ntfy, Telegram and browser Web Push delivery.
+> **v0.2.0, schema 44:** Includes opt-in ntfy, Telegram and browser Web Push
+> delivery. Dated checkpoints below retain their original scope; see the
+> [v0.2.0 notes](releases/v0.2.0.md) for the current release.
 
 > **v0.1.6 boundary (2026-09-12):** This is a dated comparison and
 > feasibility record, not a completion claim. See the maintained

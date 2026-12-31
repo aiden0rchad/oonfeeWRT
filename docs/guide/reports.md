@@ -14,7 +14,7 @@ time-series exploration.
 
 <div class="write-impact"><strong>Router write impact</strong><span>This page reads stored controller data only. It does not increase polling, run probes, contact a router, or change network configuration.</span></div>
 
-<DocScreenshot src="reports-overview" :width="1600" :height="1000" alt="Reports workspace with period selection, WAN summaries, and observed-interval coverage" caption="Compare the selected and previous periods together with their coverage. These are retained observations from one development network, not uptime or traffic-accounting guarantees." />
+<DocScreenshot src="reports-overview" :width="1600" :height="1000" alt="Reports workspace with period selection, WAN summaries, and observed-interval coverage" caption="Earlier layout: Compare the selected and previous periods together with their coverage. These are retained observations from one development network, not uptime or traffic-accounting guarantees." />
 
 ## Generate a report
 
@@ -79,9 +79,7 @@ proved, throughput is unavailable even when ICMP history exists.
 
 ## Routers
 
-::: info Unreleased after v0.1.8
-The Routers report below is new after v0.1.8.
-:::
+The Routers report below is new in v0.2.0.
 
 Below the WAN summaries, **Routers** lists every adopted router with these
 figures, each beside its own observed / expected intervals:
@@ -128,9 +126,7 @@ figures beside the WAN summaries.
 
 ## Clients
 
-::: info Unreleased after v0.1.8
-The Clients report below is new after v0.1.8.
-:::
+The Clients report below is new in v0.2.0.
 
 **Clients** gives each client its **availability**: the share of its coverage
 it was associated to Wi-Fi. **Coverage** is the time its presence could be read
@@ -175,9 +171,7 @@ first.
 
 ## Roaming
 
-::: info Unreleased after v0.1.8
-The Roaming report below is new after v0.1.8.
-:::
+The Roaming report below is new in v0.2.0.
 
 **Roaming** counts the recorded roams in the period per access-point pair and
 lists the newest 200 one by one, each with its time, the access point and

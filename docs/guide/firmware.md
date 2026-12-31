@@ -1,6 +1,6 @@
 # Firmware and optional router helper
 
-::: info Find Firmware in v0.1.8
+::: info Find Firmware in v0.2.0
 Open **Settings → Firmware**, or bookmark `/settings?section=firmware` on your
 controller. The older `/firmware` URL remains an alias for this tab. The page
 heading is **Settings**; the selected **Firmware** tab identifies its content.
@@ -23,7 +23,7 @@ OpenWrt SDK and hardware validation before deployment.
 
 <div class="write-impact"><strong>Router write impact</strong><span>Viewing inventory and checking the official release catalogue do not contact or change a router. Installing the optional helper is a separate, manual opt-in. Firmware installation remains an external, explicitly reviewed OpenWrt operation.</span></div>
 
-<DocScreenshot src="firmware-overview" :width="1600" :height="1000" alt="Firmware inventory showing reported versions and stored device identity facts" caption="Start with the reported firmware and stored board, target, and filesystem facts. Viewing this inventory does not query or change router firmware." />
+<DocScreenshot src="firmware-overview" :width="1600" :height="1000" alt="Firmware inventory showing reported versions and stored device identity facts" caption="Earlier layout: Start with the reported firmware and stored board, target, and filesystem facts. Viewing this inventory does not query or change router firmware." />
 
 ## Check for a maintenance update
 
@@ -40,7 +40,7 @@ OpenWrt SDK and hardware validation before deployment.
 5. Read the result and check time. Checks are on demand. Leaving the page open
    does not enable periodic downloads or upgrades.
 
-<DocScreenshot src="firmware-check" :width="1600" :height="1000" alt="Successful Current in branch catalogue result for a Linksys WRT3200ACM reporting OpenWrt 25.12.5" caption="On 12 September 2026, this device matched the catalogue's latest 25.12 maintenance release. Current in branch is a version-metadata result, not a security assessment or approval to flash." />
+<DocScreenshot src="firmware-check" :width="1600" :height="1000" alt="Successful Current in branch catalogue result for a Linksys WRT3200ACM reporting OpenWrt 25.12.5" caption="Earlier layout: On 12 September 2026, this device matched the catalogue's latest 25.12 maintenance release. Current in branch is a version-metadata result, not a security assessment or approval to flash." />
 
 This check matched the Linksys WRT3200ACM's stored `linksys,wrt3200acm` board,
 `mvebu/cortexa9` target, and `squashfs` filesystem to the official OpenWrt
@@ -90,7 +90,7 @@ current stored probe does not capture. See the
 The displayed checksum is the checksum **published in the HTTPS catalogue**.
 oonfeeWRT has not downloaded the firmware, checked its bytes, validated a
 signature, executed `sysupgrade -T`, or confirmed that settings can migrate.
-There is no enabled Install button in v0.1.8.
+There is no enabled Install button in v0.2.0.
 
 Before using an image outside the controller:
 
@@ -117,7 +117,7 @@ and [LuCI verification procedure](https://openwrt.org/docs/guide-quick-start/sys
 
 ## Preserve and recover controller access
 
-In development builds after v0.1.8, adoption and **Review or refresh controller
+In v0.2.0, adoption and **Review or refresh controller
 access payload** register `/usr/share/rpcd/acl.d/oonfeewrt.json` in
 `/etc/sysupgrade.conf`. This keeps the ACL alongside the controller login when
 an OpenWrt upgrade preserves settings, including upgrades through owut or

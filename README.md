@@ -27,58 +27,47 @@ does not need a dedicated machine and is not installed on the managed routers.
 
 <span id="v017--the-precision-interface"></span>
 
-## v0.1.8 — LLDP and shared-PHY reliability
+## v0.2.0 — Redesigned interface and safer upgrades
 
-[Read the complete v0.1.8 release notes](docs/releases/v0.1.8.md).
-Publication is established only by a completed exact `v0.1.8` tag workflow and
-[GitHub release](https://github.com/aiden0rchad/oonfeeWRT/releases/tag/v0.1.8);
+[Read the complete v0.2.0 release notes](docs/releases/v0.2.0.md).
+Publication is established only by a completed exact `v0.2.0` tag workflow and
+[GitHub release](https://github.com/aiden0rchad/oonfeeWRT/releases/tag/v0.2.0);
 source notes or a tag alone do not prove artifacts are ready.
 
-This patch release corrects two edge cases without adding router authority:
+- Eight navigation sections, tabbed device and client panels, and quick search.
+- Wi-Fi quality, roaming and availability reports, switch ports, rack layout,
+  WireGuard observations, and up to 500 speed tests.
+- Opt-in ntfy, Telegram, browser push, MQTT, Home Assistant, and assistant access.
+- A full Apply time budget per device, acknowledged continuation after a stopped
+  run, and evidence-based Applied, Reverted, and Unknown results.
+- Preview rejects invalid passwords on enabled Wi-Fi networks before any device
+  can be changed.
 
-- The Devices page accepts a null or omitted LLDP package list and reports an
-  empty controller-added list as **none recorded**, not “already installed.”
-  Existing errors, ownership, and rollback behavior are unchanged; no LLDP
-  reinstall, re-adoption, reset, or database edit is needed for this display
-  fix, and it does not claim to solve every LLDP installation failure.
-- Configured radios that share one PHY retain their actual UCI `wifi-device`
-  section keys through probe, Preview, and Apply. Invalid, duplicate, or
-  ambiguous targets are rejected before router writes.
-
-For a device affected by the earlier shared-PHY behavior, inspect any prior
-Apply outcome and current router state, re-probe the device, and review a fresh
-Preview for distinct radio targets before separately authorizing Apply. Do not
-clear ownership, edit the database, or re-adopt as recovery.
-
-This development branch is **unreleased after v0.1.8** and uses **schema 44**.
-The first start migrates schema 25 → 44; v0.1.8 cannot open it afterwards.
-Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
-and v0.1.8 binary/image before upgrading. The new version copies the database
-and keyring aside before it migrates; see
+v0.2.0 uses **schema 44**. Supported older versions upgrade directly; schema-25
+installations migrate **25 → 44**. v0.1.8 cannot open the result. Before migration,
+the controller copies the database and keyring aside. Keep the matching runtime
+passphrase and old binary/image; see
 [Upgrade from v0.1.8 or earlier](docs/installation/upgrades.md#upgrade-from-v018).
 
-v0.1.8 keeps database **schema 25**. Upgrades from v0.1.6 or v0.1.7 add no
-migration, router permission, package action, or automatic Apply. Older v0.1.5
-data still follows **23 → 24 → 25**. The v0.1.7 Precision interface and its
-September 12 screenshots remain representative.
+The September 12 screenshots show the **earlier layout**.
 
 ## Preview
 
-Real dark-mode screenshots captured while preparing the v0.1.7 interface.
+Real dark-mode screenshots of the earlier layout, captured while preparing v0.1.7.
 [Explore the visual tour and illustrated guides](https://aiden0rchad.github.io/oonfeeWRT/getting-started/visual-tour)
 for a screen-by-screen walkthrough and the capture dates and evidence limits.
 
 [![oonfeeWRT Dashboard with fleet health and Internet observations](docs/public/screenshots/dashboard-overview-dark.jpg)](docs/public/screenshots/dashboard-overview-dark.jpg)
 
-*Fleet health and Internet observations, with dedicated workspaces in the sidebar.*
+*Earlier layout: Fleet health and Internet observations, with dedicated workspaces in the sidebar.*
 
 [![Statistics showing historical traffic and ICMP charts](docs/public/screenshots/statistics-internet-dark.jpg)](docs/public/screenshots/statistics-internet-dark.jpg)
 
-*Traffic and ICMP history with the 24-hour range selected and source coverage kept visible.*
+*Earlier layout: Traffic and ICMP history with the 24-hour range selected and source coverage kept visible.*
 
 [![The Accounts workspace with aligned role selection and account management controls](docs/public/screenshots/accounts-manage-dark.jpg)](docs/public/screenshots/accounts-manage-dark.jpg)
 
-*A dedicated Accounts workspace with clear role descriptions and owner-only administration.*
+*Earlier layout: A dedicated Accounts workspace with clear role descriptions and owner-only administration.*
 
 ## What it provides
 
@@ -198,7 +187,7 @@ Requirements:
 
 - Docker with Compose support.
 
-After the completed exact-tag workflow and GitHub release establish v0.1.8
+After the completed exact-tag workflow and GitHub release establish v0.2.0
 publication, create a private working directory and download the release
 Compose file:
 
@@ -209,14 +198,14 @@ umask 077
 
 curl --fail --location \
   --output docker-compose.yml \
-  https://raw.githubusercontent.com/aiden0rchad/oonfeeWRT/v0.1.8/deploy/docker-compose.yml
+  https://raw.githubusercontent.com/aiden0rchad/oonfeeWRT/v0.2.0/deploy/docker-compose.yml
 
 head -c 32 /dev/urandom | base64 > passphrase
 sudo chown 65532:65532 passphrase
 sudo chmod 600 passphrase
 
 printf '%s\n' \
-  'OONFEE_VERSION=v0.1.8' \
+  'OONFEE_VERSION=v0.2.0' \
   'OONFEE_HTTP_BIND=127.0.0.1' > .env
 chmod 600 .env
 docker compose up -d
@@ -226,14 +215,14 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and create the first owner
 account. The default Compose configuration publishes HTTP only on host
 loopback, runs as UID 65532, drops all capabilities, uses a read-only root
 filesystem, and stores controller state in a named volume. It pulls
-`ghcr.io/aiden0rchad/oonfeewrt:v0.1.8` for `linux/amd64` or `linux/arm64`.
+`ghcr.io/aiden0rchad/oonfeewrt:v0.2.0` for `linux/amd64` or `linux/arm64`.
 
 The release Compose file also accepts a Compose-only host bind IP. When browsers
 must connect from another machine, change `.env` to the controller's specific
 management-LAN address, then recreate the service:
 
 ```dotenv
-OONFEE_VERSION=v0.1.8
+OONFEE_VERSION=v0.2.0
 OONFEE_HTTP_BIND=192.168.1.20
 ```
 
@@ -265,45 +254,28 @@ persistence, upgrades, and rollback, follow the
 
 <span id="upgrade-from-v016-or-earlier"></span>
 
-### Upgrade to v0.1.8
+### Upgrade to v0.2.0
 
-This development branch is **unreleased after v0.1.8** and uses **schema 44**.
-The first start migrates schema 25 → 44; v0.1.8 cannot open it afterwards.
-Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
-and v0.1.8 binary/image before upgrading. The new version copies the database
-and keyring aside before it migrates; see
-[Upgrade from v0.1.8 or earlier](docs/installation/upgrades.md#upgrade-from-v018).
+Every supported older version upgrades directly to **schema 44**. v0.1.6,
+v0.1.7, and v0.1.8 start at schema 25; v0.1.5 starts at schema 23 and runs the
+intermediate migrations too. Before migrating, the controller makes a safety
+copy of the database and keyring. Keep the runtime passphrase and old binary or
+image. Returning requires that copy and the old version, not just a binary swap.
 
-v0.1.6, v0.1.7, and v0.1.8 use **schema 25**. Upgrading from v0.1.6 or
-v0.1.7 adds no schema migration. Preserve a verified backup and matching
-recovery unit, replace the controller with the verified release while keeping
-the same data volume and runtime passphrase, then refresh the browser. An
-ordinary upgrade does not apply router changes automatically.
+Compose users should review the v0.2.0 Compose file and set
+`OONFEE_VERSION=v0.2.0`. The `latest` and `0.2` image tags point to v0.2.0;
+`0.1` stays on v0.1.8. Standalone users can use `upgrade.sh`, which replaces
+only `oonfeewrtd`; install the matching `oonfeewrt-recoverycheck` from the archive.
+The old v0.1.8 helper refuses schema 44. Follow the
+[upgrade and rollback guide](docs/installation/upgrades.md#upgrade-from-v018).
 
-When upgrading from v0.1.5, export and verify a portable backup. For a direct rollback,
-also retain a consistent pre-upgrade database/keyring pair or whole-volume
-snapshot and its matching runtime passphrase and v0.1.5 executable/image.
-v0.1.8 runs the existing migrations from schema 23 to 24 for persistent alert state, then schema
-25 for encrypted AdGuard Home settings. No alert rule, external connection,
-helper installation, or router configuration is created by migration.
-v0.1.5 cannot open schema 24 or 25. Restore the matching pre-upgrade schema-23
-recovery unit to roll back; replacing only the binary or image tag is not enough.
-
-A portable restore into v0.1.8 pauses external alert delivery and cancels its
-queued notifications. Review the restored destination and explicitly re-enable
+A portable restore pauses external alert delivery and cancels queued
+notifications. Review the restored destinations and explicitly re-enable
 delivery when ready; cancelled history is not replayed.
 
-Upgrades from v0.1.4 also apply the existing schema 20 → 21 → 22 → 23 steps.
-Keep a recovery unit matching the version you intend to return to.
+### Controller release notices
 
-Compose users should download or deliberately merge the v0.1.8 Compose file
-and pin the intended image tag or digest. Follow the [upgrade and rollback
-guide](docs/installation/upgrades.md) before changing the running version.
-
-### Controller release notices (development / unreleased)
-
-The current development branch adds authenticated controller release notices;
-published v0.1.8 does **not** contain this feature. The daemon compares its
+v0.2.0 includes authenticated controller release notices. The daemon compares its
 build-stamped executable version with the latest published stable oonfeeWRT
 release. For example, v0.1.5 reports v0.1.6, while extra commits or rebuilt
 images still based on v0.1.8 do not report v0.1.8 as an update.
@@ -334,7 +306,12 @@ verified matching database/keyring/passphrase recovery unit and the old
 binary/image, then follow the [upgrade guide](docs/installation/upgrades.md).
 Compose deployments pin the validated tag in `.env`, pull the `oonfeewrt`
 service image, and recreate that service while retaining its volume and
-passphrase. There is no one-click or automatic upgrade.
+passphrase.
+
+**Update from here** is switched off in v0.2.0 because this build has no
+release-signing key. With a pinned key, Owners of standalone installs can review
+and authorize an update under **Settings → Updates**. See
+[Update from here](docs/installation/upgrades.md#update-from-here).
 
 ## Common questions
 
@@ -393,7 +370,8 @@ described in the safety model below.
 
 - Apply uses `uci.apply` with a rollback window, then confirms only after the
   controller can read the expected state. An interrupted or unhealthy Apply
-  reverts on the router.
+  leaves the rollback timer active. **Reverted** requires a read of the old
+  state; without evidence the result is **Unknown** and may still be live.
 - Ownership tags restrict ordinary writes and cleanup to controller-created
   sections. Explicit management-LAN IPv6 policy uses separately reviewed,
   option-only patches to the exact supported existing sections.
@@ -476,7 +454,7 @@ passphrases.
   measured.
 - Native controller TLS, cloud remote access, multi-WAN management, manual WAN
   selection, gateway-run speed tests, DPI, and application-flow history are not
-  included in v0.1.8. The flow feasibility page is a gated research plan, not a
+  included in v0.2.0. The flow feasibility page is a gated research plan, not a
   shipped capability.
 - Optional LLDP may install official-feed packages. Adoption itself never
   installs a package, daemon, service, firmware, or executable.
@@ -513,6 +491,7 @@ oonfeeWRT rejects passphrases supplied through environment variables.
 
 - [Documentation site — capabilities, setup, guides, and troubleshooting](https://aiden0rchad.github.io/oonfeeWRT/)
 - [Install, upgrade, TLS, and recovery](docs/INSTALL.md)
+- [v0.2.0 release notes](docs/releases/v0.2.0.md)
 - [v0.1.8 release notes](docs/releases/v0.1.8.md)
 - [v0.1.7 release notes](docs/releases/v0.1.7.md)
 - [v0.1.6 release notes](docs/releases/v0.1.6.md)

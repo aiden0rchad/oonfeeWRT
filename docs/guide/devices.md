@@ -9,7 +9,7 @@ adoption never equals applying network configuration.
 ## The device lifecycle
 
 ::: info Device views
-On the unreleased branch after v0.1.8, the illustrated **Cards** and **List**
+In v0.2.0, the illustrated **Cards** and **List**
 views, and the fleet summary above the list, were replaced by one table. Adoption, management-mode fences, and
 configuration approval are unchanged.
 :::
@@ -226,7 +226,7 @@ Open a row, by click or with Enter or Space, for the detail workspace.
 <DocScreenshot
   src="devices-inventory" :width="1600" :height="1000"
   alt="Devices inventory with per-device status and management information"
-  caption="Use the inventory for a fleet-level check, then select a row for its evidence. An intentional Monitor only boundary is different from an offline device or an unavailable measurement."
+  caption="Earlier layout: Use the inventory for a fleet-level check, then select a row for its evidence. An intentional Monitor only boundary is different from an offline device or an unavailable measurement."
 />
 
 ## Use device detail
@@ -234,7 +234,7 @@ Open a row, by click or with Enter or Space, for the detail workspace.
 <DocScreenshot
   src="device-detail" :width="1600" :height="1000"
   alt="Device detail panel opened from the Devices inventory"
-  caption="The detail panel keeps the selected device's identity and observations together. Review capability and source notes before deciding that an absent measurement needs corrective action."
+  caption="Earlier layout: The detail panel keeps the selected device's identity and observations together. Review capability and source notes before deciding that an absent measurement needs corrective action."
 />
 
 The detail view can include:
@@ -251,9 +251,7 @@ The detail view can include:
 
 ### Read a switch's ports
 
-::: info Unreleased after v0.1.8
-The device Ports tab described below is new after v0.1.8.
-:::
+The device Ports tab described below is new in v0.2.0.
 
 A device with a switch function has a **Ports** tab; one without has none.
 It draws each port as a box, in name order (WAN first), with the caption
@@ -282,10 +280,8 @@ acknowledged ACL refresh below.
 
 ### Read a device's WireGuard peers
 
-::: info Unreleased after v0.1.8
 Automatic WireGuard peer collection and per-peer stale thresholds below are
-new after v0.1.8. The separate helper-backed check already existed.
-:::
+new in v0.2.0. The separate helper-backed check already existed.
 
 The **WireGuard** tab of a device shows its peers as the polls last read them,
 about every 5 minutes, through stock rpcd: `/usr/bin/wg show interfaces`,
@@ -335,7 +331,7 @@ can remain empty until that exact interface has collected samples. Dashboard
 adds a stricter series-catalog check before labeling data as WAN throughput.
 
 If the route cannot be mapped to exactly one active logical interface, the
-current v0.1.8 API explicitly reports no proved WAN interface and the UI leaves
+current v0.2.0 API explicitly reports no proved WAN interface and the UI leaves
 the WAN series unavailable. It does not guess from the metric catalog. Route
 evidence is refreshed on the slower network/topology cycle, approximately
 every 15 minutes; opening a focused device view does not make it a rapid
@@ -469,10 +465,8 @@ from the controller.
 
 ## CPU use and temperature
 
-::: info Unreleased after v0.1.8
 CPU busy-time readings from `/proc/stat` and thermal-zone temperature readings
-are new after v0.1.8.
-:::
+are new in v0.2.0.
 
 Open a device's overview for its current CPU and temperature readings. CPU use
 is busy time between two comparable `/proc/stat` reads, with per-core values
@@ -484,10 +478,8 @@ These observations do not change CPU settings, fans or thermal limits.
 
 ## Wi-Fi quality and clients per band
 
-::: info Unreleased after v0.1.8
 The per-access-point Wi-Fi quality score and per-band client counts below
-are new after v0.1.8.
-:::
+are new in v0.2.0.
 
 On an access point's overview, **Clients by band** groups the latest radio
 client counts by band; an unknown band remains unknown. **Wi-Fi quality**
