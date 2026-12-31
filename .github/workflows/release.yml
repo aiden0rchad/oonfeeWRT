@@ -16,7 +16,7 @@ jobs:
   gate:
     name: Exact-SHA release gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - name: Check out tagged source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,7 +62,8 @@ jobs:
           go test -count=1 ./...
           go vet ./...
       - name: Test Go with race detector
-        run: go test -race -count=1 ./...
+        # The limit is per package, as in ci.yml. The largest pass ten minutes.
+        run: go test -race -count=1 -timeout 30m ./...
       - name: Install UI dependencies
         run: npm --prefix ui ci --no-audit
       - name: Audit UI dependencies
