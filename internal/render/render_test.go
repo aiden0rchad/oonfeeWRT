@@ -39,7 +39,7 @@ func testSite() model.Site {
 		WLANs: []model.WLAN{{
 			ID: 3, SSID: "Home", NetworkID: 1, GroupID: 1,
 			Bands:    []model.Band{model.Band2G, model.Band5G},
-			Security: model.Security{Mode: model.SecSAEMixed, Key: "s3cret", PMF: model.PMFOptional},
+			Security: model.Security{Mode: model.SecSAEMixed, Key: "s3cret-pass", PMF: model.PMFOptional},
 			Roaming:  model.Roaming{FT: true, FTOverDS: true, KV: true},
 			Enabled:  true,
 		}},
@@ -74,7 +74,7 @@ func TestWLANFansOutAcrossBothBands(t *testing.T) {
 			t.Fatalf("missing section %s", want)
 		}
 		if s.Values["ssid"] != "Home" || s.Values["encryption"] != "sae-mixed" ||
-			s.Values["key"] != "s3cret" || s.Values["network"] != "lan" {
+			s.Values["key"] != "s3cret-pass" || s.Values["network"] != "lan" {
 			t.Errorf("%s has wrong core values: %v", want, s.Values)
 		}
 		if s.Values[OwnershipTag] != "1" {
@@ -509,7 +509,7 @@ func TestFastTransitionOnPSK2RequiresExplicitOptIn(t *testing.T) {
 // WPA3 without protected management frames produces an AP clients reject.
 func TestSAEForcesProtectedManagementFrames(t *testing.T) {
 	site := testSite()
-	site.WLANs[0].Security = model.Security{Mode: model.SecSAE, Key: "s3cret", PMF: model.PMFOptional}
+	site.WLANs[0].Security = model.Security{Mode: model.SecSAE, Key: "s3cret-pass", PMF: model.PMFOptional}
 	doc, _, err := Render(site, model.Device{ID: 7}, dualBandCaps(), Existing{})
 	if err != nil {
 		t.Fatalf("Render: %v", err)
@@ -1573,7 +1573,7 @@ func TestKnownDriverDefectsAreWarnedBeforeTheyLand(t *testing.T) {
 	site := testSite()
 	// PSK2 with PMF optional: precisely what was on the reference device.
 	site.WLANs[0].Security = model.Security{
-		Mode: model.SecPSK2, Key: "s3cret", PMF: model.PMFOptional,
+		Mode: model.SecPSK2, Key: "s3cret-pass", PMF: model.PMFOptional,
 	}
 
 	doc, rep, err := Render(site, model.Device{ID: 7, Role: "ap"}, marvellCaps(), Existing{})
@@ -1780,7 +1780,7 @@ func TestADefectDoesNotFollowTheDeviceOntoAnotherVendorsRadio(t *testing.T) {
 	site := testSite()
 	site.WLANs[0].Bands = []model.Band{model.Band5G}
 	site.WLANs[0].Security = model.Security{
-		Mode: model.SecSAE, Key: "s3cret", PMF: model.PMFRequired,
+		Mode: model.SecSAE, Key: "s3cret-pass", PMF: model.PMFRequired,
 	}
 
 	_, rep, err := Render(site, model.Device{ID: 7, Role: "ap"}, caps, Existing{})
@@ -1816,7 +1816,7 @@ func TestAnUnidentifiedRadioDoesNotSilenceADefect(t *testing.T) {
 	site := testSite()
 	site.WLANs[0].Bands = []model.Band{model.Band2G}
 	site.WLANs[0].Security = model.Security{
-		Mode: model.SecPSK2, Key: "s3cret", PMF: model.PMFOptional,
+		Mode: model.SecPSK2, Key: "s3cret-pass", PMF: model.PMFOptional,
 	}
 
 	_, rep, err := Render(site, model.Device{ID: 7, Role: "ap"}, caps, Existing{})
@@ -1989,7 +1989,7 @@ func TestPMFIsConstrainedByTheSecurityMode(t *testing.T) {
 	for _, c := range cases {
 		t.Run(string(c.mode)+"/"+string(c.pmf), func(t *testing.T) {
 			site := testSite()
-			site.WLANs[0].Security = model.Security{Mode: c.mode, Key: "s3cret", PMF: c.pmf}
+			site.WLANs[0].Security = model.Security{Mode: c.mode, Key: "s3cret-pass", PMF: c.pmf}
 			site.WLANs[0].Roaming = model.Roaming{}
 			doc, _, err := Render(site, model.Device{ID: 7, Role: "ap"}, dualBandCaps(), Existing{})
 			if err != nil {
@@ -2075,7 +2075,7 @@ func TestAPlaceholderHardwareNameDoesNotSilenceADefect(t *testing.T) {
 	site := testSite()
 	site.WLANs[0].Bands = []model.Band{model.Band2G} // lands on the placeholder radio
 	site.WLANs[0].Security = model.Security{
-		Mode: model.SecPSK2, Key: "s3cret", PMF: model.PMFOptional,
+		Mode: model.SecPSK2, Key: "s3cret-pass", PMF: model.PMFOptional,
 	}
 
 	_, rep, err := Render(site, model.Device{ID: 7, Role: "ap"}, caps, Existing{})
