@@ -696,6 +696,9 @@ func (d *Daemon) applyDeviceBoundOperation(ctx context.Context, site model.Site,
 			}
 			d.withdrawRadioEvidence(dev.ID)
 		}
+		if err != nil && res.Outcome == "" {
+			out.Changes = 0 // refused before the device was written
+		}
 		return err
 	})
 	if retErr != nil {

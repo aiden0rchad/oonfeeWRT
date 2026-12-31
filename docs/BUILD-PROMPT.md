@@ -92,7 +92,7 @@ already-landed contracts while finishing a milestone:
   selected device before the first write, revalidate each plan at its device
   lock, require separate traversal/driver/caution/partial-fleet acknowledgments,
   let Continue select only devices a stopped run never started, with a separate
-  checkbox naming devices to write and those left out on old settings; send
+  checkbox naming devices to write and those left as they are; send
   `acknowledge_partial_fleet:true` only from that agreement. Run Gateway last
   and abort later devices on first failure. Execution detaches
   from HTTP cancellation, with a full `ApplyDrain` budget for each device;

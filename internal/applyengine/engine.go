@@ -156,6 +156,16 @@ func (e *Engine) Apply(ctx context.Context, applier *ubus.Client, plan Plan, hea
 		if errors.As(err, &se) && se.Status == ubus.StatusPermissionDenied {
 			return res, fmt.Errorf("another apply is already armed on this device; retry after its window: %w", err)
 		}
+		if ubus.ReplyLost(err) {
+			// The device may have applied it and armed the rollback. Nobody
+			// will confirm, so see what became of it.
+			endWindow()
+			out := e.awaitRevert(ctx, applier, plan, armed, timeout,
+				fmt.Sprintf("the answer to the apply was lost: %v", err), before, nil)
+			e.discardStaged(ctx, applier, plan)
+			out.Started = res.Started
+			return out, nil
+		}
 		return res, fmt.Errorf("apply: %w", err)
 	}
 
@@ -550,8 +560,36 @@ func (e *Engine) awaitRevert(ctx context.Context, applier *ubus.Client, plan Pla
 		}
 	}
 
-	verify, err := applier.FreshSession(ctx)
-	if err != nil {
+	// A rollback restarts the network, so the first look may fail. One lost
+	// answer must not turn a clean revert into an alarm.
+	var (
+		verify   *ubus.Client
+		state    planState
+		checked  bool
+		checkErr error
+	)
+	for attempt := 1; ; attempt++ {
+		var err error
+		if verify, err = applier.FreshSession(ctx); err == nil {
+			state, checked, checkErr = planStillApplied(ctx, verify, plan, before)
+			if checkErr == nil {
+				break
+			}
+			err = checkErr
+		}
+		if attempt < verifyAttempts && ctx.Err() == nil {
+			if verify != nil {
+				verify.Close()
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(e.ConfirmInterval):
+			}
+			continue
+		}
+		if verify != nil {
+			break // it answered the login; report what it could not tell
+		}
 		res.Outcome = Unknown
 		res.Stranded = true
 		res.Reason = fmt.Sprintf("%s; could not open a session to verify the revert: %v", reason, err)
@@ -566,7 +604,6 @@ func (e *Engine) awaitRevert(ctx context.Context, applier *ubus.Client, plan Pla
 	// somebody else's config.
 	defer verify.Close()
 
-	state, checked, checkErr := planStillApplied(ctx, verify, plan, before)
 	res.Finished = e.now()
 	switch {
 	case checkErr == nil && !checked:
@@ -578,10 +615,11 @@ func (e *Engine) awaitRevert(ctx context.Context, applier *ubus.Client, plan Pla
 		res.Outcome = Unknown
 		res.Stranded = true
 		res.Reason = fmt.Sprintf("%s; could not verify: %v", reason, checkErr)
-		if state == planMixed {
-			res.Reason = reason + "; " + checkErr.Error()
-		}
-	case state == planEvery && recheck != nil && !verify.Shared():
+	case state.differs != "":
+		res.Outcome = Unknown
+		res.Stranded = true
+		res.Reason = reason + "; " + state.differs
+	case state.every && recheck != nil && !verify.Shared():
 		if err := recheck(verify); err != nil {
 			res.Outcome = Unknown
 			res.Stranded = true
@@ -596,7 +634,7 @@ func (e *Engine) awaitRevert(ctx context.Context, applier *ubus.Client, plan Pla
 		}
 		res.Outcome = Applied
 		res.Reason = "health passed and the device kept the change; its answer to the confirm was lost"
-	case state == planEvery:
+	case state.every:
 		res.Outcome = Unknown
 		res.Stranded = true
 		res.Reason = reason + "; the change is STILL PRESENT and was not shown to be confirmed. " +
@@ -607,6 +645,10 @@ func (e *Engine) awaitRevert(ctx context.Context, applier *ubus.Client, plan Pla
 	}
 	return res
 }
+
+// verifyAttempts bounds how often awaitRevert looks again after a failed read,
+// ConfirmInterval apart. The caller's deadline ends it sooner.
+const verifyAttempts = 6
 
 // probe is one place where a planned change can be seen on the device.
 type probe struct{ config, section, option string }
@@ -636,7 +678,10 @@ func planned(plan Plan) map[probe]string {
 		}
 		delete(out, probe{op.Config, section, ""})
 		for option, value := range op.Values {
-			out[probe{op.Config, section, option}] = strconv.Quote(value)
+			at := probe{op.Config, section, option}
+			if out[at] = strconv.Quote(value); value == "" {
+				out[at] = "" // uci removes an option set to nothing
+			}
 		}
 		for option, values := range op.Lists {
 			out[probe{op.Config, section, option}] = listValue(values)
@@ -711,50 +756,60 @@ func (e *Engine) snapshotPlanned(ctx context.Context, c *ubus.Client, plan Plan)
 	return out
 }
 
-type planState uint8
-
-const (
-	planNone planState = iota
-	planEvery
-	planMixed
-)
+// planState is what a look at the device found of a plan. The zero value means
+// that everything is back to what it was.
+type planState struct {
+	every bool
+	// differs says how the device holds neither all of the plan nor what was
+	// there before. It names options, never values.
+	differs string
+}
 
 // planStillApplied checks every distinguishing probe. Unchanged ownership
 // tags cannot distinguish a kept plan from a revert; unreadable baselines
 // cannot either. Nothing checked must not read as reverted.
-func planStillApplied(ctx context.Context, verify *ubus.Client, plan Plan, before preApply) (planState, bool, error) {
+func planStillApplied(ctx context.Context, verify *ubus.Client, plan Plan, before preApply) (state planState, checked bool, _ error) {
 	wants := planned(plan)
 	var probes []probe
 	for at := range wants {
 		probes = append(probes, at)
 	}
 	sort.Slice(probes, func(i, j int) bool { return probeName(probes[i]) < probeName(probes[j]) })
-	matched, checked := 0, 0
+	kept, back := 0, 0
 	var differ []string
 	for _, at := range probes {
-		want := wants[at]
-		if prev, known := before[at]; !known || prev == want {
+		prev, known := before[at]
+		if !known || prev == wants[at] {
 			continue
 		}
 		value, err := look(ctx, verify, at)
 		if err != nil {
-			return planNone, checked > 0, err
+			return planState{}, checked, err
 		}
-		checked++
-		if value == want {
-			matched++
-		} else {
-			differ = append(differ, probeName(at))
+		checked = true
+		switch value {
+		case wants[at]:
+			kept++
+			continue
+		case prev:
+			back++
 		}
+		differ = append(differ, probeName(at))
 	}
-	if matched == 0 {
-		return planNone, checked > 0, nil
+	switch {
+	case kept > 0 && len(differ) > 0:
+		state.differs = "only part of the change is STILL PRESENT. It will not revert by itself; " +
+			"reverse it by applying the previous model. Not as planned: " + strings.Join(differ, ", ")
+	case kept > 0:
+		state.every = true
+	case back == 0 && len(differ) > 0:
+		// Neither value: somebody edited it since, or the device stores it
+		// differently. A rollback restores whole files, so one option that is
+		// back shows the revert, and nothing here does.
+		state.differs = "the device holds neither the change nor what was there before, so the revert " +
+			"could not be confirmed. Check on the device: " + strings.Join(differ, ", ")
 	}
-	if matched == checked {
-		return planEvery, true, nil
-	}
-	return planMixed, true, fmt.Errorf("only part of the change is STILL PRESENT. It will not revert by itself; "+
-		"reverse it by applying the previous model. Not as planned: %s", strings.Join(differ, ", "))
+	return state, checked, nil
 }
 
 func probeName(at probe) string {

@@ -206,7 +206,7 @@ describe('while an apply runs, and after it', () => {
     expect(reasonID).toBeTruthy()
     expect(document.getElementById(reasonID!)?.textContent).toMatch(/Agree to apply only/)
     expect(screen.getByText(/The remaining devices can continue/)).toBeTruthy()
-    const consent = screen.getByLabelText(/I agree to write Workspace access point only; leave Studio gateway out on their old settings/) as HTMLInputElement
+    const consent = screen.getByLabelText(/I agree to write Workspace access point only; leave Studio gateway as they are/) as HTMLInputElement
     expect(consent.checked).toBe(false)
     fireEvent.click(continueButton)
     expect(api.applySite).toHaveBeenCalledTimes(1)
@@ -276,6 +276,24 @@ describe('while an apply runs, and after it', () => {
     expect(api.applySite.mock.calls[2][0]).toMatchObject({ device_ids: [1], acknowledge_partial_fleet: true })
   })
 
+  it('offers Continue when the run stopped at a device that has nothing left to change', async () => {
+    const matched = device({ changes: [] })
+    const waiting = device({ device_id: 2, name: 'Workspace access point' })
+    api.preview.mockResolvedValue(preview([matched, waiting]))
+    api.applySite.mockResolvedValue({ aborted: true, aborted_after: 'Studio gateway',
+      devices: [{ device_id: 1, name: 'Studio gateway', outcome: 'error', reason: 'desired managed state is not loaded in runtime', changes: 0 }],
+      remaining: [{ device_id: 2, name: 'Workspace access point' }] })
+    render(<Probe />)
+    fireEvent.click(screen.getByText('test: preview'))
+    await screen.findAllByText('Workspace access point')
+    fireEvent.click(apply())
+    const next = await screen.findByRole('button', { name: 'Continue with Workspace access point' })
+    fireEvent.click(screen.getByLabelText(/I agree to write Workspace access point only; leave Studio gateway as they are/))
+    fireEvent.click(next)
+    await waitFor(() => expect(api.applySite).toHaveBeenCalledTimes(2))
+    expect(api.applySite.mock.calls[1][0]).toMatchObject({ device_ids: [2], acknowledge_partial_fleet: true })
+  })
+
   it('uses a count when Continue includes more than one device', async () => {
     const waiting = [device(), device({ device_id: 3, name: 'Hall access point' })]
     const matched = device({ device_id: 4, name: 'Already applied access point', changes: [] })
@@ -291,7 +309,7 @@ describe('while an apply runs, and after it', () => {
     fireEvent.click(apply())
     expect(await screen.findByRole('button', { name: 'Continue with the other 2' })).toBeTruthy()
     expect(screen.queryByLabelText(/I agree to write.*Already applied access point/)).toBeNull()
-    expect(screen.getByLabelText(/I agree to write Studio gateway, Hall access point only; leave Workspace access point out/)).toBeTruthy()
+    expect(screen.getByLabelText(/I agree to write Studio gateway, Hall access point only; leave Workspace access point as they are/)).toBeTruthy()
   })
 
   it('keeps successful results and per-device outcomes in an open Review beyond eight seconds', async () => {

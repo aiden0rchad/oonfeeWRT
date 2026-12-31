@@ -17,9 +17,13 @@ import (
 
 // losingConfirm dials the device through a link that delivers the first
 // confirm and loses its reply.
-func losingConfirm(t *testing.T) *ubus.Client {
+func losingConfirm(t *testing.T) *ubus.Client { return losing(t, `"confirm"`, 0) }
+
+// losing dials the device through a link that delivers one call naming what,
+// after skip others, and loses its reply.
+func losing(t *testing.T, what string, skip int32) *ubus.Client {
 	t.Helper()
-	var lost atomic.Bool
+	var seen atomic.Int32
 	link := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		res, err := http.Post("http://"+mockAddr+r.URL.Path, "application/json", bytes.NewReader(body))
@@ -28,7 +32,7 @@ func losingConfirm(t *testing.T) *ubus.Client {
 			return
 		}
 		defer res.Body.Close()
-		if bytes.Contains(body, []byte(`"confirm"`)) && !lost.Swap(true) {
+		if bytes.Contains(body, []byte(what)) && seen.Add(1) == skip+1 {
 			_, _ = io.Copy(io.Discard, res.Body)
 			panic(http.ErrAbortHandler)
 		}
@@ -75,6 +79,34 @@ func TestARevertedDeleteIsSeenAsReverted(t *testing.T) {
 	p := Plan{Timeout: 2 * time.Second, Ops: []Op{{Kind: OpDelete, Config: "oonfeewrt_probe", Section: "probe"}}}
 	res, err := fastEngine().Apply(context.Background(), c, p, func(context.Context, *ubus.Client) error { return errors.New("no") })
 	if err != nil || res.Outcome != Reverted {
+		t.Fatalf("%+v, %v", res, err)
+	}
+}
+
+// The device applied it, armed the rollback, and could not say so. It is not
+// enough to report a failed request: the change was live.
+func TestALostAnswerToTheApplyIsFollowedUp(t *testing.T) {
+	c := losing(t, `"rollback"`, 0)
+	seed(t, c, "oonfeewrt_probe", "BEFORE")
+	res, err := fastEngine().Apply(context.Background(), c, plan("oonfeewrt_probe", "LOST"), func(context.Context, *ubus.Client) error {
+		t.Error("health ran although nobody can confirm")
+		return nil
+	})
+	if err != nil || res.Outcome != Reverted || !strings.Contains(res.Reason, "answer to the apply was lost") {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	if got := marker(t, dial(t), "oonfeewrt_probe"); got != "BEFORE" {
+		t.Fatalf("marker = %q", got)
+	}
+}
+
+// One lost answer while looking must not turn a clean revert into an alarm.
+func TestALostAnswerWhileVerifyingIsAskedAgain(t *testing.T) {
+	// The first login opens the applying session; the second verifies.
+	c := losing(t, `"login"`, 1)
+	seed(t, c, "oonfeewrt_probe", "BEFORE")
+	res, err := fastEngine().Apply(context.Background(), c, plan("oonfeewrt_probe", "BAD"), func(context.Context, *ubus.Client) error { return errors.New("no") })
+	if err != nil || res.Outcome != Reverted || res.Stranded {
 		t.Fatalf("%+v, %v", res, err)
 	}
 }

@@ -251,6 +251,13 @@ export function useApplyFlow(): ApplyFlowValue {
   return flow
 }
 
+function stoppedRunOf(result: ApplyResult) {
+  return {
+    remaining: (result.remaining ?? []).map((d) => d.device_id),
+    stoppedAt: result.aborted ? result.devices[result.devices.length - 1]?.device_id : undefined,
+  }
+}
+
 export function ApplyFlowProvider({
   canWrite = true,
   readOnlyReason = '',
@@ -271,7 +278,8 @@ export function ApplyFlowProvider({
   const [ackFatal, setAckFatal] = useState(false)
   const [ackCautions, setAckCautions] = useState(false)
   const [ackPartial, setAckPartial] = useState(false)
-  const [notStartedDevices, setNotStartedDevices] = useState<NonNullable<ApplyResult['remaining']>>([])
+  // What a stopped run left: the devices it did not write, and the one it stopped at.
+  const [stoppedRun, setStoppedRun] = useState<{ remaining: number[]; stoppedAt?: number }>({ remaining: [] })
   const [operationID, setOperationID] = useState(retainedApplyOperationID)
   const [operation, setOperation] = useState<ApplyOperation | null>(null)
   const [recoveringOperation, setRecoveringOperation] = useState(
@@ -318,7 +326,7 @@ export function ApplyFlowProvider({
     setAckFatal(false)
     setAckCautions(false)
     setAckPartial(false)
-    setNotStartedDevices([])
+    setStoppedRun({ remaining: [] })
     continuationGeneration.current += 1
     editGeneration.current += 1
     setStaged(true)
@@ -327,7 +335,7 @@ export function ApplyFlowProvider({
   // A change to the fleet that is not an edit (adopt, un-adopt, restore): the preview and consent go, nothing is staged.
   const invalidate = useCallback(() => {
     continuationGeneration.current += 1
-    setNotStartedDevices([])
+    setStoppedRun({ remaining: [] })
     previewGeneration.current += 1
     setPreview(null)
     setBusy((current) => current === 'preview' ? '' : current)
@@ -368,7 +376,7 @@ export function ApplyFlowProvider({
         // A recovered Apply covers the edits that preceded its submission, not edits saved since.
         const covers = () => { setHasApplied(true); if (editGeneration.current === applyEditGeneration.current) setStaged(false) }
         if (found.result) {
-          if (continuationGeneration.current === applyContinuationGeneration.current) setNotStartedDevices(found.result.remaining ?? [])
+          if (continuationGeneration.current === applyContinuationGeneration.current) setStoppedRun(stoppedRunOf(found.result))
           covers()
           setApplied(`Previous result: ${applyResultMessage(found.result)}`)
           setResultKind(found.result.aborted || found.state !== 'completed' ? 'attention' : 'success')
@@ -486,7 +494,7 @@ export function ApplyFlowProvider({
         ...(only.length > 0 ? { device_ids: only, acknowledge_partial_fleet: ackPartial } : {}),
       })
       setApplyInFlight(false)
-      if (continuationGeneration.current === applyContinuationGeneration.current) setNotStartedDevices(res.remaining ?? [])
+      if (continuationGeneration.current === applyContinuationGeneration.current) setStoppedRun(stoppedRunOf(res))
       resultMessage = applyResultMessage(res)
       setOperation({
         operation_id: res.operation_id ?? operationID,
@@ -654,12 +662,12 @@ export function ApplyFlowProvider({
       (fatal.length > 0 && !ackFatal) ||
       !canWrite
     const applyDisabled = disabledFor(preview?.devices ?? [])
-    const notStarted = new Set(notStartedDevices.map((d) => d.device_id))
-    const remaining = preview?.devices.filter((d) => notStarted.has(d.device_id) && d.changes.length > 0) ?? []
-    // Devices already matching the plan are not being left on old settings.
+    const remaining = preview?.devices.filter((d) => stoppedRun.remaining.includes(d.device_id) && d.changes.length > 0) ?? []
     const leftOut = preview?.devices.filter((d) => !remaining.includes(d) &&
-      (d.changes.length > 0 || d.error || d.blocked)) ?? []
-    const showContinue = remaining.length > 0 && (remaining.length < changedDevices || applyDisabled)
+      (d.changes.length > 0 || d.error || d.blocked || d.device_id === stoppedRun.stoppedAt)) ?? []
+    // A full Apply would stop at the same device again, also when that device has nothing left to change.
+    const showContinue = remaining.length > 0 && (remaining.length < changedDevices || applyDisabled ||
+      (stoppedRun.stoppedAt != null && !stoppedRun.remaining.includes(stoppedRun.stoppedAt)))
     const remainingReason = disabledFor(remaining)
       ? !canWrite ? readOnlyReason || 'This session cannot write to devices.'
         : busy !== '' ? 'Wait for the current request to finish.'
@@ -683,7 +691,7 @@ export function ApplyFlowProvider({
       runPreview, runApply, checkStatus, stage, openReview, previewChanges, closeReview, dismissResult,
     }
   }, [
-    preview, reviewedPreview, busy, err, applied, resultKind, ackTraversal, ackFatal, ackCautions, ackPartial, notStartedDevices, operationID, operation, applyInFlight, hasApplied,
+    preview, reviewedPreview, busy, err, applied, resultKind, ackTraversal, ackFatal, ackCautions, ackPartial, stoppedRun, operationID, operation, applyInFlight, hasApplied,
     recoveringOperation, staged, sheetOpen, canWrite, readOnlyReason, siteProblems, dismissed, quietErr, applyInFlight, hasApplied,
     runPreview, submitApply, checkStatus, stage, openReview, previewChanges, closeReview, dismissResult,
   ])
@@ -1159,7 +1167,7 @@ export function ReviewSheet() {
           {flow.showContinue && (
             <>
               <Toggle
-                label={`I agree to write ${flow.remaining.map((d) => d.name).join(', ')} only; ${flow.leftOut.length > 0 ? `leave ${flow.leftOut.map((d) => d.name).join(', ')} out on their old settings` : 'no other devices will be written'}.`}
+                label={`I agree to write ${flow.remaining.map((d) => d.name).join(', ')} only; ${flow.leftOut.length > 0 ? `leave ${flow.leftOut.map((d) => d.name).join(', ')} as they are` : 'no other devices will be written'}.`}
                 on={flow.ackPartial}
                 onChange={flow.setAckPartial}
               />

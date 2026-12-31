@@ -193,7 +193,7 @@ type ApplyRequest struct {
 	AcknowledgeCautions bool `json:"acknowledge_cautions,omitempty"`
 	// AcknowledgePartialFleet is required when DeviceIDs intentionally omits
 	// adopted devices. Continue in the UI sets it only after the
-	// operator agrees to the named devices and those left on old settings.
+	// operator agrees to the named devices and those left as they are.
 	// Scoped API clients must also explicitly accept that inconsistency.
 	AcknowledgePartialFleet bool `json:"acknowledge_partial_fleet,omitempty"`
 }

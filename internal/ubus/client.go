@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -498,9 +499,16 @@ func (c *Client) postRaw(ctx context.Context, body []byte, out any) error {
 	atomic.AddInt64(&c.requests, 1)
 	atomic.AddInt64(&c.bytesOut, int64(len(body)))
 
+	// Reported before the first byte leaves, so always ahead of any answer.
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteHeaders: func() { sent.Store(true) }}))
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return safeTransportError(ctx, err)
+		if err = safeTransportError(ctx, err); sent.Load() {
+			return lostReplyError{err}
+		}
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -528,7 +536,7 @@ func (c *Client) postRaw(ctx context.Context, body []byte, out any) error {
 		if ctxErr := cancelledBy(ctx, err); ctxErr != nil {
 			return fmt.Errorf("ubus transport: %w", ctxErr)
 		}
-		return noReplyError("ubus transport: could not read response body")
+		return lostReplyError{errors.New("ubus transport: could not read response body")}
 	}
 	if len(raw) > maxSuccessResponseBytes {
 		return &ProtocolError{Code: 0, Message: fmt.Sprintf(
@@ -541,16 +549,16 @@ func (c *Client) postRaw(ctx context.Context, body []byte, out any) error {
 	return nil
 }
 
-// noReplyError is a request the device may have received and served although no
-// answer came back. A request that was never delivered (no route, connection
-// refused, wrong certificate) is not one.
-type noReplyError string
+// lostReplyError is a transport failure after the request was sent: the device
+// may have served it although no usable answer came back.
+type lostReplyError struct{ error }
 
-func (e noReplyError) Error() string { return string(e) }
+func (e lostReplyError) Unwrap() error { return e.error }
 
 // ReplyLost reports whether err leaves open that the device served the request.
+// A connection that was never made cannot, and an answer of any kind settles it.
 func ReplyLost(err error) bool {
-	var lost noReplyError
+	var lost lostReplyError
 	return errors.As(err, &lost)
 }
 
@@ -574,12 +582,9 @@ func safeTransportError(ctx context.Context, err error) error {
 	}
 	var timeout interface{ Timeout() bool }
 	if errors.As(err, &timeout) && timeout.Timeout() {
-		return noReplyError("ubus transport: request timed out")
+		return errors.New("ubus transport: request timed out")
 	}
-	if errors.Is(err, syscall.ECONNREFUSED) {
-		return errors.New("ubus transport: request failed") // never delivered
-	}
-	return noReplyError("ubus transport: request failed")
+	return errors.New("ubus transport: request failed")
 }
 
 // cancelledBy is the caller context's error when the operation's own error

@@ -117,23 +117,25 @@ func TestSettlementRequiresEveryProbeAndAnIndependentSession(t *testing.T) {
 		name    string
 		values  map[string]any
 		shared  bool
-		state   planState
+		every   bool
+		differs string
 		outcome Outcome
 	}{
-		{"every", map[string]any{"a": "after", "b": "after", "c": "after"}, false, planEvery, Applied},
-		{"none", map[string]any{"a": "before", "b": "before", "c": "before"}, false, planNone, Reverted},
-		{"mixed", map[string]any{"a": "after", "b": "before", "c": "before"}, false, planMixed, Unknown},
-		{"shared", map[string]any{"a": "after", "b": "after", "c": "after"}, true, planEvery, Unknown},
+		{"every", map[string]any{"a": "after", "b": "after", "c": "after"}, false, true, "", Applied},
+		{"none", map[string]any{"a": "before", "b": "before", "c": "before"}, false, false, "", Reverted},
+		{"mixed", map[string]any{"a": "after", "b": "before", "c": "before"}, false, false, "wireless.probe.b, wireless.probe.c", Unknown},
+		// Nothing shows a revert when no option is back to what it was.
+		{"neither", map[string]any{"a": "edited", "b": "edited", "c": "edited"}, false, false, "wireless.probe.a, wireless.probe.b, wireless.probe.c", Unknown},
+		{"reverted, then edited", map[string]any{"a": "edited", "b": "before", "c": "before"}, false, false, "", Reverted},
+		{"shared", map[string]any{"a": "after", "b": "after", "c": "after"}, true, true, "", Unknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := verificationClient(t, tc.shared, tc.values)
 			for i := 0; i < 12; i++ {
 				state, checked, err := planStillApplied(context.Background(), c, p, before)
-				if state != tc.state || !checked || (err != nil) != (tc.state == planMixed) {
-					t.Fatalf("state = %v, %v, %v", state, checked, err)
-				}
-				if err != nil && (!strings.HasSuffix(err.Error(), "wireless.probe.b, wireless.probe.c") || strings.Contains(err.Error(), "before") || strings.Contains(err.Error(), "after")) {
-					t.Fatalf("unsafe or unordered probe reason: %v", err)
+				if err != nil || !checked || state.every != tc.every || (state.differs != "") != (tc.differs != "") ||
+					!strings.HasSuffix(state.differs, tc.differs) || strings.Contains(state.differs, "edited") {
+					t.Fatalf("state = %+v, %v, %v", state, checked, err)
 				}
 			}
 			e := New()
@@ -225,5 +227,12 @@ func TestListProbesKeepTheirUCIType(t *testing.T) {
 	p := planned(Plan{Ops: []Op{{Kind: OpSet, Config: "wireless", Section: "probe", Lists: map[string][]string{"list": {"item"}, "empty": {}}}}})
 	if scalar == list || p[probe{"wireless", "probe", "list"}] != list || p[probe{"wireless", "probe", "empty"}] != "" {
 		t.Fatalf("list and scalar probes were conflated: %v", p)
+	}
+}
+
+func TestAnOptionSetToNothingIsExpectedToBeGone(t *testing.T) {
+	p := planned(Plan{Ops: []Op{{Kind: OpSet, Config: "wireless", Section: "probe", Values: map[string]string{"empty": ""}}}})
+	if got := p[probe{"wireless", "probe", "empty"}]; got != "" {
+		t.Fatalf("probe wants %q; uci removes an option set to nothing", got)
 	}
 }

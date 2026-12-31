@@ -1090,7 +1090,7 @@ Before the first router write, every selected device must be plannable and
 unblocked. Traversal changes, radio-death driver defects and behavior cautions
 each get their own exact acknowledgment. Normal Apply selects the full fleet.
 Continue selects devices a stopped run never started, after a separate checkbox
-names those to write and those left out on old settings. Only that agreement
+names those to write and those left as they are. Only that agreement
 sends `acknowledge_partial_fleet:true`; API subsets require it too.
 
 Apply runs serially, Gateway last, and stops after the first non-applied result;

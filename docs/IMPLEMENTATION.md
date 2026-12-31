@@ -984,7 +984,7 @@ the opaque keyed token returned by Preview. It rejects the whole run for a site
 error, device plan error/conflict, missing traversal/driver/caution
 acknowledgment, or an intentionally narrowed fleet without
 `acknowledge_partial_fleet`. Continue in the UI requires a separate checkbox
-naming devices to write and those left out on old settings; only that agreement
+naming devices to write and those left as they are; only that agreement
 sends the partial-fleet acknowledgment. The token binds site intent, adopted
 device state, ownership rows and plans, including secret-bearing inputs without
 exposing a secret-derived verifier to the browser.
@@ -1181,7 +1181,7 @@ detached from request cancellation after admission:
 
 `device_ids` omitted means the complete adopted fleet. The UI requests
 a partial fleet only through Continue for devices a stopped run never started.
-Its separate checkbox names those to write and those left out on old settings;
+Its separate checkbox names those to write and those left as they are;
 only that agreement sends `acknowledge_partial_fleet:true`. The lowercase UUID
 idempotently binds one request; reusing it
 with different input is rejected, while replaying the same request returns its
