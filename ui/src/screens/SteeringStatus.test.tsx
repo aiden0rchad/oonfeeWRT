@@ -5,6 +5,7 @@ import { Settings } from './Settings'
 
 const mocks = vi.hoisted(() => ({
   site: vi.fn(), lastNeighbours: vi.fn(), meshHealth: vi.fn(), roamingStatus: vi.fn(), steeringStatus: vi.fn(),
+  signalMatrix: vi.fn(), clients: vi.fn(),
 }))
 
 vi.mock('../lib/api', async (importOriginal) => {
@@ -46,6 +47,10 @@ beforeEach(() => {
   mocks.meshHealth.mockResolvedValue({ links: [], note: '' })
   mocks.roamingStatus.mockResolvedValue({ ssids: [], skipped: [], note: 'No access point carries a WLAN yet.' })
   mocks.steeringStatus.mockResolvedValue(result)
+  // The signal matrix is on the same tab. Unmocked, its request really goes out, fails, and shows an alert of its own.
+  mocks.signalMatrix.mockResolvedValue({ from: 0, to: 0, bucket_s: 300, access_points: [], clients: [], sources: [],
+    setting: { rssi_dbm: null, dwell_min: 20, revision: 0, changed_at: null, changed_by: '' } })
+  mocks.clients.mockResolvedValue({ clients: [], total: 0 })
 })
 
 const rowOf = (table: HTMLElement, name: string) => within(table).getByText(name).closest('tr') as HTMLElement

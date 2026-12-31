@@ -71,6 +71,11 @@ type SeenClient struct {
 	Name     string
 	IPv4     string
 	Scope    string
+	// InventoryScope, when set, is stored in the inventory in place of Scope.
+	// Scope stays the device's own observation, the one MAC policy reads
+	// (policyMACScopeProblemsOn). ScopeUnknown here also withdraws a stored
+	// ScopeUpstream; as a Scope, unknown never replaces a stored scope.
+	InventoryScope string
 }
 
 // UpsertClients records the hosts a poll saw, in one transaction.
@@ -94,6 +99,8 @@ func (db *DB) UpsertClients(ctx context.Context, seen []SeenClient, now int64) e
 	// fifteen minutes, so a poll in between could otherwise downgrade a client
 	// that was correctly classified back to "unknown" — and the grid would
 	// flicker devices in and out of the view for reasons no operator could see.
+	// The one exception is SeenClient.InventoryScope, which says that a stored
+	// "upstream" was no determination.
 	stmt, err := tx.PrepareContext(ctx, `
 INSERT INTO clients (mac, name, ip, scope, first_seen, last_seen)
 VALUES (?,?,?,?,?,?)
@@ -101,6 +108,7 @@ ON CONFLICT(mac) DO UPDATE SET
   name  = CASE WHEN excluded.name  != '' THEN excluded.name  ELSE clients.name  END,
   ip    = CASE WHEN excluded.ip    != '' THEN excluded.ip    ELSE clients.ip    END,
   scope = CASE
+    WHEN ? AND clients.scope = ? THEN excluded.scope
     WHEN excluded.scope IN ('', ?) THEN clients.scope
     WHEN excluded.ip = clients.ip AND clients.scope = ? AND excluded.scope = ? THEN clients.scope
     ELSE excluded.scope
@@ -129,8 +137,13 @@ ON CONFLICT(device_id,mac) DO UPDATE SET
 		if c.MAC == "" {
 			continue
 		}
-		if _, err := stmt.ExecContext(ctx, c.MAC, c.Name, c.IPv4, c.Scope,
-			now, now, ScopeUnknown, ScopeLocal, ScopeUpstream); err != nil {
+		inventory := c.Scope
+		if c.InventoryScope != "" {
+			inventory = c.InventoryScope
+		}
+		if _, err := stmt.ExecContext(ctx, c.MAC, c.Name, c.IPv4, inventory,
+			now, now, c.InventoryScope == ScopeUnknown, ScopeUpstream,
+			ScopeUnknown, ScopeLocal, ScopeUpstream); err != nil {
 			return fmt.Errorf("store: upsert client %s: %w", c.MAC, err)
 		}
 		if c.DeviceID > 0 {
