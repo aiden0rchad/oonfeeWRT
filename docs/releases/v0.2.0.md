@@ -131,9 +131,13 @@ script.
   a v0.1.8 controller from schema 25 to 44.
   [@ishanpendharkar](https://github.com/ishanpendharkar) confirmed the WDS fix on
   Linksys WHW03 routers.
-- **The changes to Apply, the client count and the fast-roam log lines have not
-  run on real routers in their final form.** They are covered by automated tests
-  against a simulated router.
+- [@oddballza](https://github.com/oddballza) tested the final Apply changes on one
+  Extreme WS-AP3915i with OpenWrt 25.12.7: normal changes, and lost answers to the
+  apply and to the confirm. Each time the reported result matched the device.
+- **Not tried on real hardware:** an Apply to several devices in one run,
+  **Continue** after an interrupted run, a controller that stops during an Apply,
+  and the final form of the client count and the fast-roam log lines. Automated
+  tests against a simulated router cover these.
 - ntfy, Telegram, browser push, AdGuard Home, Home Assistant and assistant access
   were tested against local stand-ins, not the live services.
 - Most screenshots in the documentation show the earlier interface.
