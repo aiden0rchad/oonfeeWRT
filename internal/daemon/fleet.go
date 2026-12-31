@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -269,6 +270,7 @@ func (d *Daemon) purgeDeviceStateLocked(deviceID int64) {
 	delete(d.lastVitals, deviceID)
 	delete(d.lastStations, deviceID)
 	delete(d.lastPresence, deviceID)
+	delete(d.lastNetworks, deviceID)
 	apiServer, maint := d.api, d.maint
 	d.mu.Unlock()
 	// Flushes waiting for a successful write may hold the device's rows.
@@ -618,6 +620,14 @@ func (d *Daemon) stopMaintainer() error {
 // rather than by time. Telemetry is unbounded in time, which is why that goes
 // through the ring instead.
 func (d *Daemon) recordClients(ctx context.Context, s collector.Snapshot) {
+	if len(s.Networks) != 0 {
+		d.mu.Lock()
+		if d.lastNetworks == nil {
+			d.lastNetworks = map[int64][]collector.Network{}
+		}
+		d.lastNetworks[s.DeviceID] = s.Networks
+		d.mu.Unlock()
+	}
 	// Completeness does not matter here: a station that was listed is a
 	// positive sighting whatever another BSS failed to answer.
 	stations, _ := s.LiveStations()
@@ -633,7 +643,7 @@ func (d *Daemon) recordClients(ctx context.Context, s collector.Snapshot) {
 			own[strings.ToLower(iface.MAC)] = true
 		}
 	}
-	withoutGateway := d.noAdoptedGateway(ctx)
+	withoutGateway := d.noAdoptedGatewayFor(ctx, s)
 	seen := make([]store.SeenClient, 0, len(s.Hosts))
 	hosts := make(map[string]bool, len(s.Hosts))
 	for _, h := range s.Hosts {
@@ -666,27 +676,64 @@ func (d *Daemon) recordClients(ctx context.Context, s collector.Snapshot) {
 	}
 }
 
-// noAdoptedGateway reports whether the fleet has adopted devices and none of
-// them is a gateway, managed or monitor only. False when that cannot be read,
-// or when an adopted device's stored functions are invalid, since it may be
-// the gateway: the rules for a fleet with a gateway then stand.
-func (d *Daemon) noAdoptedGateway(ctx context.Context) bool {
+// noAdoptedGatewayFor reports whether no adopted gateway, managed or monitor
+// only, is on the network this device reaches its router through. That is so
+// when the fleet has none, and also for an access point on another subnet whose
+// own router is not adopted: a gateway elsewhere says nothing about its clients.
+//
+// Which networks a gateway is on is its own answer, upstream side included: a
+// gateway whose WAN is the access point's LAN sees the same hosts, and the two
+// must not give the shared inventory row different answers.
+//
+// False when the devices cannot be read, when an adopted device's stored
+// functions are invalid, since it may be the gateway, and until every gateway
+// has reported its networks: the ordinary rules then stand.
+func (d *Daemon) noAdoptedGatewayFor(ctx context.Context, s collector.Snapshot) bool {
 	devices, err := d.Store.Devices(ctx)
 	if err != nil {
 		d.Log.Warn("could not tell whether a gateway is adopted; client scopes follow the default route", "err", err)
 		return false
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	adopted := false
 	for _, dev := range devices {
 		if !dev.Adopted() {
 			continue
 		}
 		adopted = true
-		if dev.FunctionError != "" || model.DeviceFunctionsOf(dev.Functions, dev.Role).Routes() {
+		if dev.FunctionError != "" {
+			return false
+		}
+		if model.DeviceFunctionsOf(dev.Functions, dev.Role).Routes() &&
+			(dev.ID == s.DeviceID || !apartFrom(s.Networks, d.lastNetworks[dev.ID])) {
 			return false
 		}
 	}
 	return adopted
+}
+
+// apartFrom reports whether a gateway's networks are shown to share no address
+// with any network carrying the device's default route.
+func apartFrom(device, gateway []collector.Network) bool {
+	compared := false
+	for _, network := range device {
+		if !network.Upstream {
+			continue
+		}
+		ours, err := netip.ParsePrefix(network.CIDR)
+		if err != nil {
+			return false
+		}
+		for _, other := range gateway {
+			theirs, err := netip.ParsePrefix(other.CIDR)
+			if err != nil || ours.Overlaps(theirs) {
+				return false
+			}
+			compared = true
+		}
+	}
+	return compared
 }
 
 // joinedClient reports whether a MAC is on an access point's network as a
@@ -701,8 +748,8 @@ func joinedClient(sightings []collector.LiveStation) bool {
 	return false
 }
 
-// scopeWithoutGateway is a host's inventory scope in a fleet with no adopted
-// gateway, "" when the device's own answer stands.
+// scopeWithoutGateway is a host's inventory scope where no adopted gateway
+// serves the network, "" when the device's own answer stands.
 //
 // "Upstream" is read from the interface that carries the device's default
 // route. On a router that is the far side. On an access point it is the LAN

@@ -539,8 +539,7 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	if handleStoreErr(w, err, "station series") {
 		return
 	}
-	if _, gateway := s.dashboardGatewayTopology(ctx, []*store.Device{d}, s.now()); gateway != nil {
-		wan := gateway.RouteInterface
+	if wan := s.provenWANInterface(ctx, d, s.now()); wan != "" {
 		detail.WANInterface = &wan
 	}
 	writeJSON(w, http.StatusOK, detail)
@@ -1174,6 +1173,10 @@ type dashboardGatewayUplink struct {
 	ManagementMode      string `json:"management_mode,omitempty"`
 	ManagementModeError string `json:"management_mode_error,omitempty"`
 	FunctionError       string `json:"function_error,omitempty"`
+
+	// routeInterface is the proven default-route interface, set only when State
+	// is "up".
+	routeInterface string
 }
 
 const (
@@ -1457,7 +1460,7 @@ func (s *Server) dashboardGatewayTopology(ctx context.Context, devices []*store.
 					out = append(out, entry)
 					continue
 				}
-				entry.State = "up"
+				entry.State, entry.routeInterface = "up", edge.ParentPort
 				candidate := &dashboardWANGateway{DeviceID: device.ID,
 					Name: deviceDisplayName(device), RouteInterface: edge.ParentPort,
 					lastSeen: edge.LastSeen}
@@ -1480,6 +1483,18 @@ func (s *Server) dashboardGatewayTopology(ctx context.Context, devices []*store.
 		return out[i].Name < out[j].Name
 	})
 	return out, selected
+}
+
+// provenWANInterface is one device's own default-route interface, or "" when
+// nothing current proves it. Unlike the site WAN, which only a managed gateway
+// may supply, this holds for a monitor-only gateway too: the evidence is read,
+// not configured.
+func (s *Server) provenWANInterface(ctx context.Context, device *store.Device, now time.Time) string {
+	uplinks, _ := s.dashboardGatewayTopology(ctx, []*store.Device{device}, now)
+	if len(uplinks) == 0 {
+		return ""
+	}
+	return uplinks[0].routeInterface
 }
 
 func (s *Server) dashboardWANTelemetry(ctx context.Context, gateway *dashboardWANGateway,
