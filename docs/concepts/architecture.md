@@ -5,20 +5,17 @@ description: How oonfeeWRT is divided, where it runs, and how controller intent 
 
 # Architecture
 
-This page describes the architecture of the **unreleased branch after v0.1.8**. For the
+This page describes the architecture of **v0.2.0**. For the
 implementation record and historical design decisions, see
 [`ARCHITECTURE.md`](../ARCHITECTURE.md) and
 [`IMPLEMENTATION.md`](../IMPLEMENTATION.md).
 
-::: info v0.1.8 patch, unchanged schema and authority
-v0.1.8 keeps schema 25 while normalizing null LLDP package lists and preserving
-authoritative UCI radio section keys on shared-PHY devices. v0.1.7 introduced
-the Precision shell and navigation; v0.1.6 introduced
-Reports, Alerts, firmware-catalogue and
-integration readers, editable topology, an isolated demo, and
-mobile presentation. Schema 24 persists alerts; schema 25 persists encrypted
-AdGuard settings. The optional manually installed rpcd helper is an explicit
-extension to the historical no-controller-code-on-router rule. It does not
+::: info v0.2.0 and schema 44
+Supported older databases migrate directly to schema 44. Before migrating, the
+controller copies the database and keyring aside; keep the runtime passphrase
+and old version for rollback. v0.1.8 uses schema 25 and refuses schema 44.
+The redesigned interface and optional integrations keep router writes behind
+explicit access grants and Preview/Apply. The optional rpcd helper does not
 replace ordinary agent-free adoption or add a daemon or firmware-write path.
 :::
 
@@ -76,8 +73,7 @@ The React/TypeScript interface is built into `ui/dist` and embedded in the Go
 binary. It talks to the controller over same-origin REST and WebSocket
 connections, so a normal deployment has no cross-origin configuration.
 
-The redesigned interface (unreleased; the v0.1.7–v0.1.8 releases use the
-Precision sidebar) has an eight-destination rail: Dashboard, Devices, Clients,
+The redesigned v0.2.0 interface has an eight-destination rail: Dashboard, Devices, Clients,
 Topology, Radios, Policy, Insights (Statistics, Reports, Alerts and Logs as
 tabs) and Settings. Adoption is a sheet opened from Devices; `/adopt` still
 opens it. Settings sections have canonical URLs such as
@@ -167,7 +163,7 @@ The important state distinction is:
 - **unknown:** the controller has not established the fact.
 
 This prevents an unsupported driver counter from looking like a real `0`, or a
-failed topology read from looking like an empty network. The exact v0.1.8
+failed topology read from looking like an empty network. The exact v0.2.0
 feature and evidence boundary is in [Capabilities](../reference/capabilities.md).
 
 ### Shareable compatibility evidence
@@ -263,7 +259,12 @@ router. Router changes follow a separate workflow:
    does not retry the write.
 
 Polling is quiesced around a write so collection cannot race the change. The
-engine stops before later devices after the first failure. If connectivity is
+engine stops before later devices after the first non-applied result. Every
+device gets its full time budget. Normal Apply selects the full fleet; Continue
+requires a separate agreement naming untouched devices to write and those left
+as they are. Invalid passwords on enabled WLANs block the entire Apply.
+Applied and Reverted require evidence; without it the result stays Unknown.
+If connectivity is
 lost, OpenWrt's own timer is the recovery mechanism. See
 [Safety model](./safety.md) for operator recovery steps.
 

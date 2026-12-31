@@ -1,6 +1,6 @@
 # Wi-Fi, roaming, and overrides
 
-::: info v0.1.8 context
+::: info v0.2.0 context
 The new illustrated inventories and editable topology do not change WLAN
 ownership, device functions, or radio capability gates. Use
 [Statistics](./statistics.md) for retained radio evidence and
@@ -66,7 +66,7 @@ controller to display it.
 <DocScreenshot
   src="wireless-networks" :width="1600" :height="1000"
   alt="WLAN editor with SSID, security, network, AP group, and roaming controls"
-  caption="Select Edit under Settings → Wireless → Wireless networks to review this WLAN form. Choose the intended network and AP group, then review security and roaming before saving desired state."
+  caption="Earlier layout: Select Edit under Settings → Wireless → Wireless networks to review this WLAN form. Choose the intended network and AP group, then review security and roaming before saving desired state."
 />
 
 This picture shows the earlier layout.
@@ -86,6 +86,10 @@ This picture shows the earlier layout.
 Check that the preview fans out to the intended APs and does not silently omit
 a radio. An omission should include a reason, such as missing capability,
 incompatible band, device function, or unreadable source.
+
+Preview blocks Apply to **every device** if any enabled WLAN has an invalid
+password: 8 to 63 characters, or 64 hexadecimal digits for WPA2. Disabled WLANs
+are not checked. Correct the password and generate a fresh Preview before Apply.
 
 ## Security modes and PMF
 
@@ -126,8 +130,8 @@ entering `RESUME ROUTER WRITES`.
 
 ### Steering status (usteer)
 
-::: info Unreleased after v0.1.8
-The read-only usteer status view below is new after v0.1.8.
+::: info New in v0.2.0
+The read-only usteer status view below is new in v0.2.0.
 :::
 
 If you installed and configured usteer on your access points yourself,
@@ -182,7 +186,7 @@ recovery.
 ## Per-device overrides
 
 Overrides are for bounded hardware differences. They must not fork the WLAN's
-identity or security contract across APs. The v0.1.8 UI permits per-device
+identity or security contract across APs. The v0.2.0 UI permits per-device
 publication, hidden-SSID, and client-isolation overrides. It does not permit
 SSID, passphrase, security-mode, roaming, band, or radio-channel overrides.
 
@@ -203,7 +207,9 @@ includes the passphrase.
 
 ## Apply and test
 
-1. Apply to one test AP or the smallest practical group.
+1. Review the normal full-fleet Preview. Continue after a stopped run selects
+   only devices it never started, after a separate agreement names the devices
+   to write and those left as they are.
 2. Keep the device powered while the OpenWrt rollback window is active.
 3. Confirm the durable receipt reports success and expected state.
 4. From a test client, forget stale credentials if appropriate and associate.
@@ -222,7 +228,7 @@ Some MediaTek devices expose multiple configured radios, such as `radio0` and
 those targets, use this recovery sequence once for each already-adopted affected
 device:
 
-v0.1.8 preserves each configured UCI `wifi-device` section key as the radio's
+v0.2.0 preserves each configured UCI `wifi-device` section key as the radio's
 authoritative identity, even when several sections share one PHY. It does not
 derive configured identity from a runtime PHY or BSS name.
 
@@ -261,9 +267,9 @@ credentials.
 
 ## Read observed roaming support
 
-::: info Unreleased after v0.1.8
+::: info New in v0.2.0
 The per-SSID desired, read-back and runtime roaming-status view below is
-new after v0.1.8.
+new in v0.2.0.
 :::
 
 **Settings → Wireless → Roaming status** separates desired 802.11r/k/v

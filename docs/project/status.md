@@ -1,5 +1,25 @@
 # Where this project is
 
+> **v0.2.0 release preparation — 2026-12-30:** The release target uses
+> **schema 44**. Artifacts are usable only after the exact `v0.2.0` tag workflow
+> and GitHub release have completed. Source preparation and a tag alone do not
+> establish publication.
+>
+> This release adds the redesigned interface, read-only network views, alert
+> channels and optional integrations, safer Apply, and automatic pre-migration
+> safety copies. Supported older versions upgrade directly. Keep the runtime
+> passphrase and old binary/image with the copy for returning. `0.1` stays on
+> v0.1.8; `latest` and `0.2` point to v0.2.0. **Update from here** is switched
+> off because this build has no release-signing key.
+>
+> Final Apply, client-count, and fast-roam log changes have automated simulated
+> router coverage, not final-form real-router validation. External alert and
+> integration services were tested with local stand-ins. Most screenshots show
+> the **earlier layout**. See [v0.2.0 notes](../releases/v0.2.0.md) and
+> [upgrades](../installation/upgrades.md#upgrade-from-v018). Dated sections below
+> retain their original versions, schemas, and evidence limits.
+
+
 > **v0.1.8 release preparation — 2026-09-17:** The approved patch target is
 > v0.1.8, using database schema **25**. Publication is established only by the
 > completed exact-tag workflow and GitHub release, not this source banner.
@@ -31,7 +51,8 @@
 > See [v0.1.8 notes](../releases/v0.1.8.md), the
 > [release summary](../reference/releases.md#changes-in-v0-1-8), and
 > [capabilities](../reference/capabilities.md). The September 12 v0.1.7
-> screenshots remain representative. Dated sections below retain their
+> screenshots were representative of v0.1.8 and now show the earlier layout.
+> Dated sections below retain their
 > original checkpoints, schemas, and validation limits; §5br remains the
 > historical schema-19 live-lab checkpoint, not the current release state.
 

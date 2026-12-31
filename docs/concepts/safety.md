@@ -5,7 +5,7 @@ description: Which oonfeeWRT actions can affect routers, how Apply rollback work
 
 # Safety model
 
-oonfeeWRT v0.1.8 separates observation, controller desired state, and router
+oonfeeWRT v0.2.0 separates observation, controller desired state, and router
 mutation. A device appearing in the UI is never permission to change it.
 
 ## Know what an action can change
@@ -40,7 +40,7 @@ mutation. A device appearing in the UI is never permission to change it.
 
 ### Explicit actions and integration boundaries
 
-This table describes the unreleased branch after v0.1.8. The navigation
+This table describes v0.2.0. The navigation
 changes do not relax action permissions.
 Opening Settings → Firmware or Settings → Integrations loads stored state;
 it does not perform an external catalogue or service check.
@@ -210,6 +210,11 @@ Every Apply has two layers of protection.
 - Dirty or foreign configuration, missing capabilities, management-path risk,
   and other gates can block the operation.
 - The operation and actor are recorded durably.
+- Normal Apply selects the full fleet. Continue selects devices a stopped run
+  never started and requires a separate agreement naming the devices to write
+  and those left as they are. API subsets need the same acknowledgment.
+- An invalid password on any enabled WLAN blocks Apply to every device; a
+  disabled WLAN is not checked.
 
 If preflight fails, nothing should be written. Fix the named condition and
 generate a fresh Preview; do not reuse a stale plan.
@@ -228,7 +233,10 @@ change live and must be inspected before retrying.
 
 The operation continues independently of the browser request. Reloading the
 page reads the durable status; it does not submit the write again. A fleet
-operation stops before later devices after the first failed device.
+operation stops before later devices after the first non-applied result. Each
+selected device gets its full time budget; there is no shared fleet deadline.
+A lost router answer can be recognised as Applied only on evidence. Reverted
+requires a read of the old settings; without evidence the result stays Unknown.
 
 ## Safe operating procedure
 
@@ -236,7 +244,7 @@ For a change that could affect connectivity:
 
 1. Back up the router configuration using OpenWrt's normal backup facility.
 2. Back up the controller database/keyring pair or export a portable backup.
-3. Start with one non-critical device.
+3. Keep the first change small; review the full target fleet.
 4. Save the smallest useful desired-state change.
 5. Read every Preview row, capability gap, and acknowledgement.
 6. Confirm that the controller's path to the device is not being removed.
@@ -297,7 +305,7 @@ active. An owner must review inventory and desired state, reauthenticate, and
 type `RESUME ROUTER WRITES` to remove it. Removing the gate also permits
 automatic 802.11k neighbour maintenance, so review roaming intent first.
 
-In v0.1.8, restore separately pauses external webhook delivery, cancels
+In v0.2.0, restore separately pauses external webhook delivery, cancels
 the pending outbox, and resets alert continuity. Rules/history and the
 encrypted destination remain for review. An Owner explicitly re-enables only
 future delivery after checking the restored environment; resuming router
@@ -309,7 +317,7 @@ settings stay, sealed, until an Owner turns publishing on again.
 
 ## Security limits to keep visible
 
-- The controller has no native TLS listener in v0.1.8. Use loopback or a
+- The controller has no native TLS listener in v0.2.0. Use loopback or a
   trusted management LAN and a trusted reverse proxy.
 - No independent security audit or penetration test has been completed.
 - Hardware support is capability-driven. The two-device end-to-end record and
@@ -319,7 +327,7 @@ settings stay, sealed, until an Owner turns publishing on again.
   or power failures.
 - A portable backup contains sensitive controller state and saved credentials.
   Anyone with the file and export passphrase can recover that content.
-- The Phase 5 flow-visibility document is a feasibility plan. v0.1.8 installs
+- The Phase 5 flow-visibility document is a feasibility plan. v0.2.0 installs
   no DPI/flow package and stores no application-flow history.
 
 See [Permissions](./permissions.md), [Troubleshooting](../reference/troubleshooting.md),

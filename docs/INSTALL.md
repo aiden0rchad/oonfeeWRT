@@ -1,19 +1,17 @@
 # Install oonfeeWRT
 
-> **Upgrade caution:** v0.1.8 keeps v0.1.6 and v0.1.7 on schema **25**. Before opening existing state,
-> preserve a matching database, keyring, runtime passphrase, and old binary/image.
-> Returning to v0.1.5 requires its pre-upgrade schema-23 recovery unit. Follow
-> [migration and rollback](installation/upgrades.md#upgrade-v015-to-v016).
-> The optional read-only rpcd helper is manually packaged and installed;
-> ordinary adoption remains agent-free. Firmware checks do not flash routers.
-> The [isolated demo](guide/demo.md) is the no-router preview path.
+> **Upgrade caution:** v0.2.0 migrates supported older databases to **schema 44**.
+> Before migration the controller copies the database and keyring aside. Keep
+> the runtime passphrase and old binary/image. Returning requires that copy
+> and the old version. Follow [migration and rollback](installation/upgrades.md#upgrade-from-v018).
+> Ordinary adoption remains agent-free; firmware checks do not flash routers.
 
 oonfeeWRT is a controller that runs on a computer, NAS, or server. It does not
 replace OpenWrt firmware and no controller binary runs on a router.
 
-This guide targets `v0.1.8`, with controller schema **25**. Publication and
+This guide targets `v0.2.0`, with controller schema **44**. Publication and
 artifact availability are established only by the completed exact-tag workflow
-and [GitHub release](https://github.com/aiden0rchad/oonfeeWRT/releases/tag/v0.1.8),
+and [GitHub release](https://github.com/aiden0rchad/oonfeeWRT/releases/tag/v0.2.0),
 not source preparation or a tag alone. Back up both the
 controller and each router before using it on a network you cannot afford to
 interrupt. Upgrade and rollback from historical `v0.1.0-rc.1` are documented
@@ -81,7 +79,7 @@ Set the release and platform. On macOS, `uname -m` reports `x86_64` rather than
 the archive's `amd64`, so normalize it:
 
 ```sh
-VERSION=v0.1.8
+VERSION=v0.2.0
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$(uname -m)" in
   x86_64) ARCH=amd64 ;;
@@ -143,7 +141,7 @@ first run and once after each restart.
 ## Run the container
 
 After publication, the version-pinned release image is
-`ghcr.io/aiden0rchad/oonfeewrt:v0.1.8`. It is multi-platform, defaults to
+`ghcr.io/aiden0rchad/oonfeewrt:v0.2.0`. It is multi-platform, defaults to
 UID `65532`, and has no shell or package manager. The command below instead uses
 your non-root host UID with bind-mounted state, which keeps permissions and
 backups straightforward on both Linux and Docker Desktop.
@@ -151,8 +149,8 @@ backups straightforward on both Linux and Docker Desktop.
 Install `cosign` from the
 [official Sigstore instructions](https://docs.sigstore.dev/cosign/system_config/installation/),
 then verify the GitHub Actions keyless identity before first use. At publication,
-the `0.1.8`, `0.1`, and `latest` aliases resolve to the same final manifest, but
-the rolling `0.1` and `latest` aliases can advance. Pin `v0.1.8` for the release
+the `0.2.0`, `0.2`, and `latest` aliases point to v0.2.0. The `0.1` tag stays
+on v0.1.8; rolling aliases can advance. Pin `v0.2.0` for the release
 version, or its verified digest for immutable deployment identity.
 
 ```sh
@@ -172,9 +170,9 @@ by address.
 
 ```sh
 cosign verify \
-  --certificate-identity "https://github.com/aiden0rchad/oonfeeWRT/.github/workflows/release.yml@refs/tags/v0.1.8" \
+  --certificate-identity "https://github.com/aiden0rchad/oonfeeWRT/.github/workflows/release.yml@refs/tags/v0.2.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  ghcr.io/aiden0rchad/oonfeewrt:v0.1.8
+  ghcr.io/aiden0rchad/oonfeewrt:v0.2.0
 
 docker run -d \
   --name oonfeewrt \
@@ -191,11 +189,11 @@ docker run -d \
   -e OONFEE_DATA_DIR=/data \
   -e OONFEE_LISTEN=:8080 \
   -e OONFEE_PASSPHRASE_FILE=/run/secrets/oonfee-passphrase \
-  ghcr.io/aiden0rchad/oonfeewrt:v0.1.8
+  ghcr.io/aiden0rchad/oonfeewrt:v0.2.0
 ```
 
 To use Compose instead of the direct `docker run` command, create a private
-deployment directory, download the exact v0.1.8 file, and create its dedicated
+deployment directory, download the exact v0.2.0 file, and create its dedicated
 mode-0600 passphrase. The service uses the same release image, a named data
 volume, and a loopback-default bridge mapping. Its `OONFEE_HTTP_BIND` override
 can select one deliberate management address; host networking remains an
@@ -207,19 +205,19 @@ cd oonfeewrt-compose
 umask 077
 curl --fail --location \
   --output docker-compose.yml \
-  https://raw.githubusercontent.com/aiden0rchad/oonfeeWRT/v0.1.8/deploy/docker-compose.yml
+  https://raw.githubusercontent.com/aiden0rchad/oonfeeWRT/v0.2.0/deploy/docker-compose.yml
 head -c 32 /dev/urandom | base64 > passphrase
 sudo chown 65532:65532 passphrase
 sudo chmod 600 passphrase
 
 printf '%s\n' \
-  'OONFEE_VERSION=v0.1.8' \
+  'OONFEE_VERSION=v0.2.0' \
   'OONFEE_HTTP_BIND=127.0.0.1' > .env
 chmod 600 .env
 docker compose up -d
 ```
 
-The v0.1.8 Compose file keeps the loopback default but accepts
+The v0.2.0 Compose file keeps the loopback default but accepts
 `OONFEE_HTTP_BIND=<controller-LAN-IP>` when browsers must connect directly from
 a trusted management LAN. This changes only host-side publishing.
 `OONFEE_HTTP_BIND=0.0.0.0` explicitly publishes on every host IPv4 interface;
@@ -287,7 +285,7 @@ docker start oonfeewrt
 ```
 
 For a Compose named volume, stop the service and use trusted volume-snapshot
-tooling to preserve the whole volume before v0.1.8 opens it. Record the exact
+tooling to preserve the whole volume before v0.2.0 opens it. Record the exact
 Compose project/volume identity and retain the matching passphrase file. This
 raw snapshot is the simplest direct rollback path; never copy only the main
 SQLite file while WAL may be active.
@@ -299,100 +297,58 @@ To upgrade, retain that backup, stop the old process cleanly, replace the binary
 or container tag, and restart with the same data volume and passphrase file. The
 controller migrates its database on startup and refuses an unsupported downgrade.
 
+### Upgrade from v0.1.8 to v0.2.0
+
+Stop running Apply, backup, restore, and diagnostics jobs. Keep the runtime
+passphrase and v0.1.8 binary/image. Set `OONFEE_VERSION=v0.2.0` and pull/recreate
+the Compose service, or replace the standalone binary and matching recovery
+helper from the verified archive. `upgrade.sh` replaces only `oonfeewrtd`, leaving
+the old helper behind. The v0.1.8 helper accepts only schema 25 and refuses 44.
+
+On first start the controller copies the database and keyring to
+`<data-dir>/pre-upgrade/schema-25-to-44-<UTC time>/`, then migrates to schema 44.
+If the copy cannot be written, startup stops without changing the database.
+The runtime passphrase is never copied. To return, stop v0.2.0, restore that
+matching database/keyring pair and the old version, and restart with the same
+passphrase. Changes made since upgrading are lost; router changes are not undone.
+See [the exact commands](installation/upgrades.md#upgrade-from-v018).
+
 <span id="upgrade-from-v0-1-6"></span>
 
 ### Upgrade from v0.1.6 or v0.1.7
 
-v0.1.8 introduces no database migration over v0.1.6 or v0.1.7. Preserve and verify the
-matching recovery unit, stop the controller cleanly, replace its binary/image,
-and restart using the same data volume and runtime passphrase. Reauthenticate
-and refresh the browser, then verify inventory, health, and the router-write
-gate before resuming work. No re-adoption, router helper installation, new
-router permission, LLDP package action, or automatic Apply is required.
-
-If a null LLDP package ledger previously broke the Devices page, confirm it now
-shows **none recorded** without reinstalling LLDP. For an affected shared-PHY
-device, inspect any prior Apply outcome, re-probe, and require distinct UCI
-radio targets in a fresh Preview before separately authorizing Apply.
-For recovery checks and a controlled return to the prior deployment, use the
-[complete upgrade checklist](installation/upgrades.md#upgrade-v016-to-v017).
+Use the same direct procedure. These releases also start at schema 25 and end
+at schema 44. No intermediate install or re-adoption is required. Keep their
+matching old version and runtime passphrase with the safety copy.
 
 ### Upgrade from v0.1.5 and roll back
 
-v0.1.8 applies the schema **23 → 24 → 25** migrations introduced in v0.1.6.
-Schema 24 stores alert rules,
-incidents, evaluation state, cooldowns, and a bounded notification outbox;
-schema 25 stores encrypted AdGuard connection configuration. It does not
-create rules, enable a webhook, contact AdGuard, install a router helper, or
-flash firmware. Existing inventory, management modes, configuration, and
-history are retained.
-
-v0.1.5 cannot open the migrated database. To return to it, stop v0.1.8,
-preserve its schema-25 data separately, restore the matching pre-upgrade
-schema-23 database and keyring, and run v0.1.5 with that pair's runtime
-passphrase. A pre-upgrade portable backup must be restored through a separate
-clean v0.1.5 instance; a v0.1.8 portable backup cannot be imported into the
-older release. See the [complete upgrade checklist](installation/upgrades.md).
-
-Portable restores performed by v0.1.8 separately pause external alert
-delivery, cancel queued notifications, and reset evaluation continuity.
-Rules, incidents, cooldown history, and encrypted destination are preserved;
-an Owner must review and explicitly re-enable delivery. This does not replay
-cancelled history or replace the independent router-write suppression gate.
+Use the same direct procedure from schema 23 to schema 44. To return, restore
+the schema-23 safety copy with its keyring, passphrase, and v0.1.5 binary/image.
+A schema-44 portable backup cannot be imported by the older release.
 
 ### Upgrade from v0.1.4 and roll back
 
-v0.1.4 uses schema 20; v0.1.8 first applies the three migrations introduced in
-v0.1.5, then the schema 24 and 25 additions described above.
-Schema 21 adds device `management_mode` and assigns all existing devices
-**Managed**, preserving prior authority. Schema 22 adds named policy sets,
-exact-MAC members, and stable firewall `source_set_id` references. Schema 23
-adds source-relative `client_observations`, its MAC lookup, and the
-case-insensitive global-client MAC index used by bounded policy checks. It
-drops the legacy Gateway index before canonicalizing the compatibility role,
-then rebuilds the one-managed-Gateway uniqueness guard from `functions_json`
-plus `role`, so those representations cannot disagree and bypass it. The
-migration invents no sets, does not infer provenance from merged global client
-rows, and preserves existing policies, configuration, credentials, secrets,
-telemetry, and topology intervals.
+Use the same direct procedure from schema 20 to schema 44. To return, restore
+the schema-20 safety copy and matching old version. Devices predating management
+modes become Managed; no router configuration is applied by migration.
 
-The v0.1.4 daemon cannot open schema 23 or 25. To roll back, stop v0.1.8, retain its
-schema-25 data separately, restore the matching pre-upgrade schema-20 database
-and keyring, install v0.1.4, and start it with the corresponding passphrase.
-Changing only the binary or `OONFEE_VERSION` is not a valid rollback.
-
-If the portable `.oowrtbak` is your only schema-20 recovery point, start
-v0.1.4 against a new empty data directory or volume and restore the artifact
-through **Settings → Backup & Restore** with its export passphrase. Confirmation
-also uses that clean instance's runtime passphrase. Do not point v0.1.4 at the
-schema-25 live volume; the public recovery helper does not extract a portable
-backup in place.
-
-The upgrade itself makes no router change. Read-only polling resumes, and all
-existing devices remain Managed until an Administrator or Owner deliberately
-changes authority. A monitor-only selection installs the distinct read-only
-`oonfeewrt-monitor` ACL through the reviewed ACL lifecycle; it is not a silent
-startup change.
-
-Stable v0.1.1 through v0.1.3 use schema 19 and can migrate forward to v0.1.8,
-but rollback to one of those releases requires that version's matching
-pre-upgrade schema-19 database, keyring, and passphrase. Do not use a schema-20
-schema-23, or schema-25 volume with a schema-19 daemon.
+v0.1.0–v0.1.3 start at schema 19 and follow the same direct procedure to schema
+44. Retain the matching old release and passphrase with its schema-19 copy.
 
 ### Upgrade from v0.1.0-rc.1 and roll back
 
-`v0.1.0-rc.1` uses schema 17; v0.1.8 migrates supported state through schemas
-18–25. Before the upgrade, stop the RC cleanly and copy its
-database and matching keyring. Verify
-that pair with the RC archive's `oonfeewrt-recoverycheck`, then retain it without
-opening it with the final daemon. Start v0.1.8 with a copy of the same data pair
-and unchanged passphrase file.
+Use the same direct procedure from schema 17 to schema 44. Returning requires
+the schema-17 safety copy, matching keyring, runtime passphrase, and RC binary
+or image. Never point an older daemon at schema 44 or change schema metadata.
 
-Rollback is a data restore, not merely an image-tag change: stop v0.1.8, retain
-the schema-25 state separately, restore the untouched schema-17 database and
-matching keyring, then restart `v0.1.0-rc.1` with its prior passphrase. Never
-point the RC daemon at a schema-19, schema-20, schema-23, or schema-25 database. Controller migration
-and rollback make no router request and do not revert router configuration.
+After any upgrade, refresh the browser, check inventory and polling, and review
+the router-write gate. New WireGuard, temperature, and managed-AP usteer reads
+need a separately acknowledged access refresh on previously adopted devices.
+
+**Update from here** is switched off in v0.2.0 because the build has no
+release-signing key. Use Docker or the script. A standalone build with a pinned
+key supports the Owner-operated [update workflow](installation/upgrades.md#update-from-here).
 
 ## Portable backup and restore
 

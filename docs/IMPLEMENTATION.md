@@ -1,6 +1,8 @@
 # oonfeeWRT — Implementation Specification
 
-> The unreleased branch includes opt-in ntfy, Telegram and browser Web Push delivery.
+> **v0.2.0, schema 44:** Includes opt-in ntfy, Telegram and browser Web Push
+> delivery. Dated checkpoints below retain their original scope; see the
+> [v0.2.0 notes](releases/v0.2.0.md) for the current release.
 
 > **v0.1.6 supersession (2026-09-12):** Dated contracts and proof below
 > remain historical evidence. v0.1.6 uses schema 25; historical

@@ -2,7 +2,7 @@
 
 ::: info Added in v0.1.6
 The installable-app manifest, offline guidance, and mobile navigation drawer
-were introduced in v0.1.6 and remain available in v0.1.8. Installation does not
+were introduced in v0.1.6 and remain available in v0.2.0. Installation does not
 add offline access to private data.
 :::
 
@@ -16,16 +16,13 @@ At narrow widths, **Open navigation** in the top bar opens the complete
 sidebar. Choose a workspace, select **Close navigation**, tap the backdrop, or
 press Escape to close it. Keyboard focus stays inside the open navigation and
 returns to the menu button when dismissed. Pages use the full available width
-when the drawer is closed. Settings, Accounts, and Logs remain in the
-Controller group at the end of the navigation, followed by your compact
-profile shortcut to Accounts.
+when the drawer is closed.
 
-In the v0.1.8 Precision layout, **Workspace** contains network tools and
-**Insights** contains Statistics, Reports, and Alerts. Open **Settings** for
-the Firmware and Integrations tabs; they are no longer separate sidebar
-buttons. Existing bookmarked `/firmware` and `/integrations` URLs still work.
-The mobile drawer has visible labels and touch-sized targets regardless of
-the desktop sidebar's saved collapsed or expanded preference.
+In v0.2.0 the drawer has Dashboard, Devices, Clients, Topology, Radios, Policy,
+Insights, and Settings. Insights contains Statistics, Reports, Alerts, and Logs.
+Open Settings for Firmware, Integrations, and account administration; use the
+avatar menu for My account. Existing `/firmware` and `/integrations` bookmarks
+still work. The drawer has visible labels and touch-sized targets.
 
 The Dashboard fleet strip reflows from five desktop columns to two on tablets
 and one on narrow phones. Counts remain beside their labels; unavailable

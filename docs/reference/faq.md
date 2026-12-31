@@ -5,7 +5,7 @@ description: Direct answers about deployment, router changes, compatibility, sec
 
 # Frequently asked questions
 
-Answers below describe **oonfeeWRT v0.1.8** unless a historical release or
+Answers below describe **oonfeeWRT v0.2.0** unless a historical release or
 rollback target is named explicitly.
 
 ## What is oonfeeWRT?
@@ -294,11 +294,11 @@ to 30 seconds, and can temporarily saturate the WAN. Every run is confirmed on
 its own, and the Dashboard names the provider and endpoint before it starts.
 
 Gateway-run testing, loaded latency, and loaded jitter are unavailable in
-v0.1.8.
+v0.2.0.
 
 ## Does the controller have HTTPS?
 
-Not natively in v0.1.8. Bind it to loopback or a trusted isolated management
+Not natively in v0.2.0. Bind it to loopback or a trusted isolated management
 LAN and use a trusted reverse proxy for TLS. Do not expose port 8080 directly to
 the Internet.
 
@@ -365,23 +365,19 @@ preserve raw samples.
 
 <span id="can-i-downgrade-from-v0-1-7"></span>
 
-## Can I downgrade from v0.1.8?
+## Can I downgrade from v0.2.0?
 
-Yes, using a verified matching recovery unit. v0.1.8 retains schema 25 from
-v0.1.6 and v0.1.7, so returning to either version crosses no schema boundary.
-Still preserve the exact target binary/image, matching database, keyring, and
-runtime passphrase and follow
-the [controlled recovery procedure](../installation/upgrades.md#upgrade-v016-to-v017).
+Yes, by restoring the matching safety copy and old version. v0.2.0 uses
+schema 44; v0.1.8 uses schema 25 and refuses the migrated database. Before
+migration the controller copies the database and keyring aside. Keep the
+runtime passphrase and old binary/image. Stop v0.2.0, restore that pair, and
+start the old version with its passphrase. Changes since upgrading are lost;
+router changes are not undone. Follow the
+[recovery procedure](../installation/upgrades.md#upgrade-from-v018).
 
-Returning to v0.1.5 or earlier is different:
-v0.1.5 uses schema 23 and cannot open the newer database. Stop v0.1.8, retain
-its current recovery unit separately, and restore the schema-23 database,
-keyring, runtime passphrase, and v0.1.5 binary/image together. Replacing only
-the executable or image tag is not a rollback. A pre-upgrade v0.1.5 portable
-backup can instead be restored through a clean v0.1.5 instance.
-
-For an even older target, use its own supported schema and matching recovery
-unit—not a v0.1.5 backup. The historical boundaries below still apply.
+Earlier supported versions also upgrade directly to v0.2.0. To return to one,
+use its own pre-migration copy and version, not a schema-44 portable backup.
+The historical boundaries below still apply.
 
 ### Historical v0.1.5 to v0.1.4 rollback
 
@@ -405,7 +401,7 @@ does not revert configuration that was already Applied to routers.
 
 Historical `v0.1.0-rc.1` uses schema 17. Rolling back that far requires the
 untouched pre-upgrade schema-17 database, matching keyring, prior passphrase,
-and old binary/image together. Do not open schema-19, schema-20, schema-23, or schema-25 data with the
+and old binary/image together. Do not open schema-19, schema-20, schema-23, schema-25, or schema-44 data with the
 RC daemon.
 
 ## What is deliberately out of scope?
@@ -418,8 +414,19 @@ RC daemon.
 - native mobile apps;
 - continuous proprietary spectrum analysis, paid threat feeds, and branded AI
   features; and
-- DPI/application flow history on constrained routers in v0.1.8. The Phase 5
+- DPI/application flow history on constrained routers in v0.2.0. The Phase 5
   feasibility page does not install or ship a flow package.
+
+## What changed in v0.2.0?
+
+The redesigned interface has eight navigation sections, shared topology
+arrangement, more read-only network views, more alert channels, and safer Apply
+and upgrades. Preview blocks all Apply if an enabled WLAN has an invalid
+password. See [the release summary](./releases.md#changes-in-v0-2-0) and
+[the upgrade procedure](../installation/upgrades.md#upgrade-from-v018).
+
+**Update from here** is switched off in v0.2.0 because the build has no
+release-signing key. Use Docker or the upgrade script.
 
 ## What changed in v0.1.8?
 
@@ -482,7 +489,7 @@ for freshness, hold-window, cooldown, and retry boundaries.
 
 ## Does restoring a backup replay notifications?
 
-No. v0.1.8 portable restore pauses external alert delivery, cancels its pending
+No. v0.2.0 portable restore pauses external alert delivery, cancels its pending
 outbox, and resets pending evaluation continuity. It preserves rules, incident
 history, cooldowns, and the encrypted destination without claiming recovery.
 An Owner must review the restored environment and explicitly re-enable

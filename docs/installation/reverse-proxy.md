@@ -1,6 +1,6 @@
 # Put TLS in front of the controller
 
-oonfeeWRT v0.1.8 serves HTTP and WebSocket traffic but has no native TLS listener. Keep it on loopback and let a trusted reverse proxy terminate HTTPS.
+oonfeeWRT v0.2.0 serves HTTP and WebSocket traffic but has no native TLS listener. Keep it on loopback and let a trusted reverse proxy terminate HTTPS.
 
 > **Outcome:** Browsers connect to a trusted `https://` address while the controller remains reachable only as `127.0.0.1:8080` on its host.
 
@@ -84,9 +84,9 @@ Then:
 
 When `X-Forwarded-Proto` is `https`, oonfeeWRT marks both session and CSRF cookies `Secure`. The session cookie is also `HttpOnly` and `SameSite=Strict`.
 
-::: info Unreleased after v0.1.8
+::: info New in v0.2.0
 The `-trusted-proxies` flag and `OONFEE_TRUSTED_PROXIES` setting are new
-after v0.1.8.
+in v0.2.0.
 :::
 
 API tokens (assistant tokens on `/mcp` included), backups and restores need TLS end to end. oonfeeWRT accepts them over plain HTTP only from a direct loopback client that sends no forwarding headers. A proxied request counts as TLS only when the proxy's socket address is loopback or listed in `OONFEE_TRUSTED_PROXIES` (or `-trusted-proxies`) and it sends exactly one `X-Forwarded-Proto: https`; anything else gets `426 secure_transport_required`. Forwarding headers from any other address are ignored. A prefix broader than `/16` (IPv4) or `/64` (IPv6) is refused at startup.

@@ -5,7 +5,7 @@ description: Controller roles, step-up authentication, sessions, and the separat
 
 # Permissions and sessions
 
-oonfeeWRT v0.1.8 has local controller accounts with four enforced roles. These
+oonfeeWRT v0.2.0 has local controller accounts with four enforced roles. These
 are not OpenWrt accounts: controller authorization and router access are
 separate boundaries.
 
@@ -48,8 +48,8 @@ boundary.
 
 ### Permissions introduced in v0.1.6 {#additional-development-permissions}
 
-The table includes the v0.1.6 observation workspaces and the unreleased
-branch additions. Moving a feature into Settings does not grant access or
+The table includes the v0.1.6 observation workspaces and the v0.2.0
+additions. Moving a feature into Settings does not grant access or
 run its explicit check. The server enforces the role hierarchy.
 
 | Task | Read-only | Operator | Administrator | Owner |
@@ -76,7 +76,7 @@ permission. It is separate from automatic WireGuard collection: the managed
 and monitor-only adoption ACLs grant six distinct `/usr/bin/wg show` commands,
 including peers, endpoints and allowed IPs, polled every five minutes with no
 opt-out. Every signed-in role can view peers and tunnel evidence. See
-[WireGuard peers](../guide/devices.md#read-a-devices-wireguard-peers).
+[WireGuard peers](../guide/devices.md#read-a-device-s-wireguard-peers).
 
 The six command grants are:
 `/usr/bin/wg show interfaces`,
@@ -136,7 +136,7 @@ letting old authorization continue.
 Sessions exist only in controller memory. A controller restart signs everyone
 out, including a restart performed during restore.
 
-| Control | v0.1.8 behavior |
+| Control | v0.2.0 behavior |
 |---|---|
 | Idle expiry | 12 hours after last use |
 | Absolute expiry | 7 days after creation, even when active |
@@ -206,8 +206,8 @@ Step-up is required for:
 - creating or revoking an API token. A token itself never satisfies the
   confirmation; these routes refuse every token.
 
-v0.1.8 requires this confirmation when saving or removing AdGuard Home
-connection credentials. The unreleased branch also requires it for every MQTT
+v0.2.0 requires this confirmation when saving or removing AdGuard Home
+connection credentials. v0.2.0 also requires it for every MQTT
 publishing change: saving or removing the broker, turning publishing on or
 off, or changing Home Assistant discovery. Alert
 rule/delivery editing is Owner-only but does not use the recent-password gate;
@@ -285,7 +285,7 @@ or require re-adoption.
 
 ## Deployment implications
 
-The v0.1.8 listener is plain HTTP. Cookies are marked `Secure` only when the
+The v0.2.0 listener is plain HTTP. Cookies are marked `Secure` only when the
 request is TLS or the reverse proxy supplies `X-Forwarded-Proto: https`.
 Therefore:
 

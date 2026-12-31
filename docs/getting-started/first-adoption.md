@@ -46,7 +46,7 @@ Sign in and open **Devices** and select **Adopt a device**.
 <DocScreenshot
   src="adoption-overview" :width="1600" :height="1000"
   alt="Adopt a device workspace with the connection and device-use steps"
-  caption="The adoption page separates connecting, choosing how to use the device, and reviewing controller access. Opening this form does not adopt or configure a router."
+  caption="Earlier layout: The adoption page separates connecting, choosing how to use the device, and reviewing controller access. Opening this form does not adopt or configure a router."
 />
 
 This picture shows the earlier layout.
@@ -154,14 +154,14 @@ Switch behavior is capability-dependent:
 - `unknown` retains the uncertainty;
 - `none` means no switch capability was observed.
 
-A generic single-interface LAN is separate from legacy `swconfig`. v0.1.8
+A generic single-interface LAN is separate from legacy `swconfig`. v0.2.0
 does not create tagged VLAN attachments on that layout and leaves its existing
 LAN/VLAN configuration unchanged. See [Networks, VLANs, and DHCP](../guide/networks.md)
 before planning a tagged network.
 
 ## 5. Review the controller access payload
 
-In v0.1.8, find **Install the oonfeeWRT
+In v0.2.0, find **Install the oonfeeWRT
 controller access payload?** in **Review access and adopt**, then expand
 **View access details**. The short explanation, full access details, and consent
 checkbox are grouped together; the checkbox is not selected automatically.
@@ -171,7 +171,7 @@ separate access notice.
 <DocScreenshot
   src="adoption-access" :width="1600" :height="1000"
   alt="Review access and adopt section with the controller access payload consent and details"
-  caption="The concise access explanation and consent checkbox are grouped together. Open View access details before accepting; leaving the checkbox unchecked keeps Adopt unavailable."
+  caption="Earlier layout: The concise access explanation and consent checkbox are grouped together. Open View access details before accepting; leaving the checkbox unchecked keeps Adopt unavailable."
 />
 
 This picture shows the earlier layout.

@@ -1,6 +1,6 @@
 # Read-only integrations
 
-::: info Find Integrations in v0.1.8
+::: info Find Integrations in v0.2.0
 Open **Settings → Integrations**, or bookmark `/settings?section=integrations`
 on your controller. The older `/integrations` URL remains an alias for this
 tab. The page heading is **Settings**; the selected **Integrations** tab
@@ -21,7 +21,7 @@ The screenshots were captured on 12 September 2026 from the v0.1.7 release-candi
 UI source before tagging. No service was connected for these captures.
 :::
 
-<DocScreenshot src="integrations-overview" :width="1600" :height="1000" alt="Integrations overview before connecting AdGuard Home or requesting a WireGuard observation" caption="Not connected means no AdGuard Home connection is configured; it is not evidence that DNS or a VPN is failing. No external service was connected for this capture." />
+<DocScreenshot src="integrations-overview" :width="1600" :height="1000" alt="Integrations overview before connecting AdGuard Home or requesting a WireGuard observation" caption="Earlier layout: Not connected means no AdGuard Home connection is configured; it is not evidence that DNS or a VPN is failing. No external service was connected for this capture." />
 
 ## Permissions and effects
 
@@ -62,7 +62,7 @@ or device actually checked and include the observation time.
 5. Explicitly check the service. Review the endpoint and check time next to the
    results before comparing them with another source.
 
-<DocScreenshot src="integrations-connection" :width="1600" :height="1000" alt="Unsaved AdGuard Home connection form with HTTPS origin, account credentials, and optional certificate fingerprint" caption="The connection form was opened for illustration and left unsaved. No credentials were stored, no service was contacted, and no DNS configuration was changed." />
+<DocScreenshot src="integrations-connection" :width="1600" :height="1000" alt="Unsaved AdGuard Home connection form with HTTPS origin, account credentials, and optional certificate fingerprint" caption="Earlier layout: The connection form was opened for illustration and left unsaved. No credentials were stored, no service was contacted, and no DNS configuration was changed." />
 
 For a certificate file obtained through a trusted channel, its fingerprint can
 be inspected locally:
@@ -122,8 +122,8 @@ is a valid measured zero only when the service actually returned it.
 
 ### History
 
-::: info Unreleased after v0.1.8
-Scheduled AdGuard Home aggregate history is new after v0.1.8.
+::: info New in v0.2.0
+Scheduled AdGuard Home aggregate history is new in v0.2.0.
 :::
 
 History is a separate Owner switch, off by default. Turning it on needs a saved
@@ -256,8 +256,8 @@ rights within AdGuard Home itself. Restrict access to that credential accordingl
 
 ### Automatic peers collection
 
-::: info Unreleased after v0.1.8
-Automatic five-minute WireGuard peer collection is new after v0.1.8.
+::: info New in v0.2.0
+Automatic five-minute WireGuard peer collection is new in v0.2.0.
 The separate optional helper check below already existed.
 :::
 
@@ -267,7 +267,7 @@ distinct `wg show` commands (seven executions, including an interfaces recheck).
 They read public keys, endpoints, allowed IPs, handshakes and counters, never
 private or preshared keys. There is no opt-out. Older adoptions need an
 acknowledged access refresh for these grants. Every role can read the device's
-WireGuard tab and tunnel evidence. See [device peers](./devices.md#read-a-devices-wireguard-peers).
+WireGuard tab and tunnel evidence. See [device peers](./devices.md#read-a-device-s-wireguard-peers).
 
 To stop these reads, pause device polling (all collection stops), or remove
 the six exec grants from the router ACL (WireGuard becomes unavailable and
@@ -324,9 +324,9 @@ ambiguous output is rejected instead of being turned into a plausible graph.
 
 ## MQTT publishing
 
-::: info Unreleased after v0.1.8
+::: info New in v0.2.0
 MQTT publishing and the Home Assistant discovery option below are new
-after v0.1.8.
+in v0.2.0.
 :::
 
 Off by default. No state or alert is published to any broker until the Owner

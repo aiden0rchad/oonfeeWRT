@@ -1,6 +1,6 @@
 # oonfeeWRT — UI Specification
 
-> **Interface redesign (unreleased, Phases 1a–3g):** the app shell, tokens,
+> **Interface redesign (v0.2.0, Phases 1a–3g):** the app shell, tokens,
 > navigation map, search and tables in sections 1, 2, 3 and 5 below describe
 > the redesigned interface. Every screen has one form: there is no Clean/Full
 > view switch, no per-screen purpose line under the title, no filter rail and
@@ -17,7 +17,7 @@
 > section keys when multiple sections share one PHY; invalid, duplicate, or
 > ambiguous targets fail before router writes. These corrections add no new
 > screen, permission, package action, or authority, and the v0.1.7 screenshots
-> remain representative.
+> show the earlier layout.
 
 > **v0.1.7 Precision refinement (2026-09-12):** The interface uses a 56px
 > collapsed / 184px expanded sidebar, separate Workspace and Insights groups,
@@ -207,7 +207,7 @@ and mobile browser coverage runs in light and dark themes; tokens, focus,
 status-without-color, and responsive no-overflow behavior remain release
 gates.
 
-The v0.1.8 UI also preserves the selected light/dark theme across
+The v0.2.0 UI also preserves the selected light/dark theme across
 reloads, including native form controls and scrollbars. Shared cards and form
 controls use a consistent spacing scale. Adoption is grouped into connection,
 device responsibility, and access review, with discovery alongside the form on
@@ -352,7 +352,7 @@ return focus, and no key typed in it reaches a panel behind it. The shortcut
 does nothing while another modal is open, so it cannot discard an editor in
 progress.
 
-The larger map below is the long-term target; entries absent from v0.1.8
+The larger map below is the long-term target; entries absent from v0.2.0
 remain specifications only.
 
 ```
@@ -902,12 +902,12 @@ middleware, My Account and owner account-management screens are implemented.
 Logout, password change, role/enable/delete/reset, explicit revocation, REST expiry and
 Sweep close affected `/live` sockets and cancel in-flight requests.
 
-**Accounts → My account (v0.1.6–v0.1.8); Settings → My account (v0.1.5).**
+**Avatar menu → My account (v0.2.0).** Earlier v0.1.6–v0.1.8 releases used Accounts → My account; v0.1.5 used Settings → My account.
 Every signed-in user can change their own password and list/revoke their own
 in-memory sessions. Sessions state plainly that
 controller restart invalidates them.
 
-**Accounts → Manage accounts (v0.1.6–v0.1.8); Settings → Accounts (v0.1.5).**
+**Settings → Accounts (v0.2.0).** Earlier v0.1.6–v0.1.8 releases used Accounts → Manage accounts; v0.1.5 used Settings → Accounts.
 Owner-only management lists accounts, canonical role (`owner`, `admin`,
 `operator` or `viewer`), enabled state and recent login without
 exposing password material. Owner can create, change role, enable/disable,
@@ -926,7 +926,7 @@ members, a manifest and checksums. Stored evidence gaps do not fail the whole
 bundle.
 
 **Settings → Backup & Restore.** Implemented for `owner`; current restore
-previews migrate supported artifacts to schema 25, unchanged from v0.1.6.
+previews migrate supported artifacts to schema 44.
 The historical schema-19
 owner screen passed route/render smoke, but its workflow actions are not
 claimed by that smoke.
@@ -1087,7 +1087,9 @@ edit clears the preview and every acknowledgment; a fresh Preview must earn
 them again. The server also rebuilds and verifies the site, fleet, ownership
 ledger and plans, so a second tab cannot authorize an unseen policy change.
 Before the first router write, every selected device must be plannable and
-unblocked. Traversal changes, radio-death driver defects and behavior cautions
+unblocked. Any invalid password on an enabled WLAN blocks Apply to every device:
+8 to 63 characters are required, or 64 hexadecimal digits for WPA2. Disabled
+WLANs are not checked. Traversal changes, radio-death driver defects and behavior cautions
 each get their own exact acknowledgment. Normal Apply selects the full fleet.
 Continue selects devices a stopped run never started, after a separate checkbox
 names those to write and those left as they are. Only that agreement

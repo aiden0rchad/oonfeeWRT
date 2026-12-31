@@ -22,7 +22,7 @@ and not confirmation that an existing incident recovered.
 
 <div class="write-impact"><strong>Router write impact</strong><span>Alert rules are controller-local. Evaluation uses existing inventory and stored telemetry; it does not contact, reconfigure, restart, or install software on a router. Optional webhook, ntfy and Telegram delivery makes outbound HTTPS requests from the controller only after an Owner explicitly configures and enables it.</span></div>
 
-<DocScreenshot src="alerts-overview" :width="1600" :height="1000" alt="Alerts workspace with rule, incident, and notification-delivery sections" caption="Rules, incidents, and optional external delivery are separate. No rule was saved and no notification delivery was configured for this capture." />
+<DocScreenshot src="alerts-overview" :width="1600" :height="1000" alt="Alerts workspace with rule, incident, and notification-delivery sections" caption="Earlier layout: Rules, incidents, and optional external delivery are separate. No rule was saved and no notification delivery was configured for this capture." />
 
 ## Create a rule
 
@@ -36,19 +36,17 @@ and not confirmation that an existing incident recovered.
    which reads the latest completed test), notification cooldown, and urgency.
 5. Enable and save the rule. Allow the next one-minute evaluation to run.
 
-<DocScreenshot src="alerts-rule" :width="1600" :height="1000" alt="Unsaved alert rule form with device, condition, sustained-duration, and cooldown controls" caption="Review the target, condition, sustained duration, and cooldown before saving. This form was left unsaved; it did not create a rule or send a notification." />
+<DocScreenshot src="alerts-rule" :width="1600" :height="1000" alt="Unsaved alert rule form with device, condition, sustained-duration, and cooldown controls" caption="Earlier layout: Review the target, condition, sustained duration, and cooldown before saving. This form was left unsaved; it did not create a rule or send a notification." />
 
 All signed-in roles can read rules and incidents. Only Owners can create,
 change, or remove rules and configure notification delivery. The endpoints
 retain the controller's normal session and CSRF protections.
 
-::: info Unreleased after v0.1.8
-The conditions added after v0.1.8 are memory use, CPU use, high temperature,
+The conditions added in v0.2.0 are memory use, CPU use, high temperature,
 frequent roaming, client offline, speed below plan, stale WireGuard handshakes,
 port flapping, degraded port links and ghost devices. Categories and urgency
 are also new. Device-offline, WAN latency/loss rules, incidents and webhook
 delivery shipped in v0.1.6.
-:::
 
 | Condition | Category | Default urgency | Threshold | Required evidence |
 |---|---|---|---|---|
@@ -58,7 +56,7 @@ delivery shipped in v0.1.6.
 | Memory use | System | Warning | Greater than the configured percentage of the device's memory | Fresh, consecutive, complete five-minute memory-share rollups (`sys_mem_pct`) from the selected device |
 | CPU use | System | Warning | Greater than the configured percentage of the device's CPU time (all cores) | Fresh, consecutive, complete five-minute CPU-share rollups (`sys_cpu_pct`, busy over total between two `/proc/stat` readings) from the selected device. A router whose access list does not allow the read, or that has just restarted, stores no reading, so the rule awaits evidence rather than reading 0% |
 | High temperature | System | Warning | Greater than the configured whole number of degrees Celsius (1 to 149) | Fresh, consecutive, complete five-minute temperature rollups (`sys_temp_c`, the hottest valid thermal zone of each poll) from the selected device. A device with no thermal zone, an access list that does not allow the read, or a sensor that gives no valid reading stores nothing, so the rule awaits evidence rather than reading 0 °C. While the device's newest poll has no temperature, or its polling is paused, a stored bucket is not used either, so an incident is neither opened nor resolved. What is too hot depends on the chip; check the board maker's figure |
-| WireGuard handshake older than threshold | Device | Warning | Not applicable: each peer's stale threshold is set on the peer, on the device's [WireGuard tab](./devices.md#read-a-devices-wireguard-peers); a peer without one is never counted. Sustained time at least 5 minutes | A current polled WireGuard read of the selected device. Every read across the sustained time must find at least one thresholded peer whose latest handshake is older than its threshold, or that has never handshaken (not necessarily the same peer). An unavailable, missing or out-of-date read, or paused polling, awaits evidence. A handshake age is not proof the tunnel is down: an idle peer stops handshaking. While at least one such rule is enabled for the device, a thresholded peer crossing its threshold either way is also written to the event log; with no enabled rule nothing is judged or written |
+| WireGuard handshake older than threshold | Device | Warning | Not applicable: each peer's stale threshold is set on the peer, on the device's [WireGuard tab](./devices.md#read-a-device-s-wireguard-peers); a peer without one is never counted. Sustained time at least 5 minutes | A current polled WireGuard read of the selected device. Every read across the sustained time must find at least one thresholded peer whose latest handshake is older than its threshold, or that has never handshaken (not necessarily the same peer). An unavailable, missing or out-of-date read, or paused polling, awaits evidence. A handshake age is not proof the tunnel is down: an idle peer stops handshaking. While at least one such rule is enabled for the device, a thresholded peer crossing its threshold either way is also written to the event log; with no enabled rule nothing is judged or written |
 | Frequent roaming | Wi-Fi | Warning | More than the configured whole number of roams to or from the access point in an hour | The last hour of every Wi-Fi router's log, read without a break and freshly, with no association history removed by retention inside it, from an access point that logs Wi-Fi associations |
 | Speed below plan | Internet | Warning | Below the configured whole percentage of the [internet plan](./dashboard.md#set-the-internet-plan) | The latest completed Cloudflare speed test someone ran by hand, which must have finished within the last 24 hours and run under the plan still in force. A test against your own LibreSpeed server measures the path to that server, not the internet connection, and is never used. Nothing runs tests on a schedule |
 | Port flapping | Port | Warning | More than N observed link changes in one hour; N is 2–11, so the minimum firing count is 3 | Complete, fresh port observations; changes between reads can be missed. Sustained time at least 5 minutes |
@@ -108,9 +106,7 @@ rather than any one client or the router's health.
 
 ### Offline alerts for a chosen client
 
-::: info Unreleased after v0.1.8
-Opt-in Client offline rules from client panels are new after v0.1.8.
-:::
+Opt-in Client offline rules from client panels are new in v0.2.0.
 
 No client is followed by default. An Owner opts one in from its panel: open it
 on **Clients**, and under **Offline alert** read what the rule will do, then
@@ -455,10 +451,8 @@ evaluation can resume independently of external delivery.
 
 ## Send to ntfy or Telegram
 
-::: info Unreleased after v0.1.8
 ntfy and Telegram channels, including the private-LAN ntfy permission below,
-are new after v0.1.8. Existing webhook delivery keeps its separate queue.
-:::
+are new in v0.2.0. Existing webhook delivery keeps its separate queue.
 
 Beside the webhook, an Owner can add up to four **channels** in
 **Alerts → Delivery**, each an [ntfy](https://ntfy.sh) topic or a Telegram chat.
@@ -566,9 +560,7 @@ changed.
 
 ## Browser push notifications
 
-::: info Unreleased after v0.1.8
-Browser Web Push delivery is new after v0.1.8.
-:::
+Browser Web Push delivery is new in v0.2.0.
 
 An Owner can have alerts shown as **notifications in a browser**, on a desktop
 or a phone, with the browser's own Web Push. Open **Alerts → Delivery** in the

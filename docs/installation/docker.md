@@ -1,8 +1,8 @@
 # Install with Docker
 
-The v0.1.8 container is a multi-platform Linux image containing one static controller binary, CA roots, licenses, and release material. The final image has no shell or package manager.
+The v0.2.0 container is a multi-platform Linux image containing one static controller binary, CA roots, licenses, and release material. The final image has no shell or package manager.
 
-Use these artifact instructions only after the completed exact `v0.1.8` tag
+Use these artifact instructions only after the completed exact `v0.2.0` tag
 workflow and GitHub release establish publication. Source preparation, a
 version string, or a tag alone does not prove that the image is available.
 
@@ -35,7 +35,7 @@ Keep `docker-compose.yml` and `passphrase` in this private directory. The contro
 ```sh
 curl --fail --location \
   --output docker-compose.yml \
-  https://raw.githubusercontent.com/aiden0rchad/oonfeeWRT/v0.1.8/deploy/docker-compose.yml
+  https://raw.githubusercontent.com/aiden0rchad/oonfeeWRT/v0.2.0/deploy/docker-compose.yml
 ```
 
 The file pins the image version through the required `OONFEE_VERSION` value instead of silently following `latest`.
@@ -54,14 +54,14 @@ This is the controller runtime/boot passphrase, not an owner account password. S
 
 <span id="_4-pin-and-start-v0-1-7"></span>
 
-## 4. Pin and start v0.1.8
+## 4. Pin and start v0.2.0
 
 Store the image tag and host publish address in `.env` so every Compose
 lifecycle command uses the same values:
 
 ```sh
 printf '%s\n' \
-  'OONFEE_VERSION=v0.1.8' \
+  'OONFEE_VERSION=v0.2.0' \
   'OONFEE_HTTP_BIND=127.0.0.1' > .env
 chmod 600 .env
 docker compose up -d
@@ -70,7 +70,7 @@ docker compose up -d
 The release image is:
 
 ```text
-ghcr.io/aiden0rchad/oonfeewrt:v0.1.8
+ghcr.io/aiden0rchad/oonfeewrt:v0.2.0
 ```
 
 The supplied service hardening includes:
@@ -103,7 +103,7 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080) on the controller host and c
 
 ## Choose where Docker publishes HTTP
 
-The v0.1.8 Compose file keeps loopback as the safe default and accepts
+The v0.2.0 Compose file keeps loopback as the safe default and accepts
 `OONFEE_HTTP_BIND`, a Compose-only host publish IP. It does not replace
 `OONFEE_LISTEN`; the container must continue listening on `:8080` internally.
 
@@ -162,16 +162,16 @@ Host mode exposes the daemon directly according to its listen address. Review ho
 
 ## Optional: verify the published image signature
 
-Install `cosign` using Sigstore's official instructions, then verify the v0.1.8 GitHub Actions identity:
+Install `cosign` using Sigstore's official instructions, then verify the v0.2.0 GitHub Actions identity:
 
 ```sh
 cosign verify \
-  --certificate-identity "https://github.com/aiden0rchad/oonfeeWRT/.github/workflows/release.yml@refs/tags/v0.1.8" \
+  --certificate-identity "https://github.com/aiden0rchad/oonfeeWRT/.github/workflows/release.yml@refs/tags/v0.2.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  ghcr.io/aiden0rchad/oonfeewrt:v0.1.8
+  ghcr.io/aiden0rchad/oonfeewrt:v0.2.0
 ```
 
-Deployments should pin `v0.1.8` or the reported digest. The `0.1.8`, `0.1`, and `latest` aliases may resolve to the same manifest but are not immutable deployment intent.
+Deployments should pin `v0.2.0` or the reported digest. The `0.2.0`, `0.2`, and `latest` aliases point to v0.2.0; `0.1` stays on v0.1.8. Only a digest pin is immutable.
 
 ## Optional: run without Compose
 
@@ -201,7 +201,7 @@ docker run -d \
   -e OONFEE_DATA_DIR=/data \
   -e OONFEE_LISTEN=:8080 \
   -e OONFEE_PASSPHRASE_FILE=/run/secrets/oonfee-passphrase \
-  ghcr.io/aiden0rchad/oonfeewrt:v0.1.8
+  ghcr.io/aiden0rchad/oonfeewrt:v0.2.0
 ```
 
 ## Stop and restart safely

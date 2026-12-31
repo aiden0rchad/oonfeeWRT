@@ -4,11 +4,11 @@ The Clients and Topology workspaces connect endpoint presence with the
 infrastructure path used to observe it. Both preserve evidence confidence and
 coverage gaps so an inferred link never looks like a measured cable.
 
-::: info Client and topology features retained in v0.1.8
-v0.1.6 introduced a clearer client summary and illustrated topology nodes,
-plus a browser-local editable map. These are presentation changes: they do not
-add packet capture, virtual-machine discovery, new link evidence, or router
-configuration authority. Published v0.1.5 keeps its original map and inventory.
+::: info Client and topology views in v0.2.0
+Clients and Devices each use one table with property panels. Topology
+arrangement and pins are shared by everyone on the controller. These views do
+not add packet capture, virtual-machine discovery, or router configuration
+authority. Read-only views preserve their source and coverage limits.
 :::
 
 <div class="write-impact"><strong>Router write impact</strong><span>Viewing, filtering, and investigating clients or topology is read-only. Optional LLDP is a separate reviewed package/configuration workflow.</span></div>
@@ -21,7 +21,7 @@ infrastructure from the client count without deleting it from inventory.
 <DocScreenshot
   src="clients-inventory" :width="1600" :height="1000"
   alt="Client Devices workspace with inventory and scope, presence, and connection filters"
-  caption="Start with network scope and presence filters. The result count applies to the complete filtered inventory, not just the visible page."
+  caption="Earlier layout: Start with network scope and presence filters. The result count applies to the complete filtered inventory, not just the visible page."
 />
 
 ### Use the filters
@@ -37,7 +37,7 @@ Filters operate on the complete matching result before pagination:
 Applied filters appear as chips above the table (a new visit starts with **Network: local** and **Presence: online**): press a chip's × to remove it or **Add filter** to change one, and the choice stays in the page address, so a reload or the back button returns to the same list. The **Columns** button in the table toolbar shows, hides and reorders columns, and this browser remembers the choice; on a phone the chips become one **Filter** button and the table becomes two-line rows.
 
 The current table does not claim that an endpoint is wired merely because no
-managed AP reports it, and v0.1.8 has no client text-search or source-coverage
+managed AP reports it, and v0.2.0 has no client-table text-search or source-coverage
 filter.
 
 The count above the table is the filtered total, not merely the number of rows
@@ -57,9 +57,7 @@ operating system. Names and vendor hints are not authentication.
 
 ### Read the inferred type
 
-::: info Unreleased after v0.1.8
-The Inferred type column and its client-panel evidence are new after v0.1.8.
-:::
+The Inferred type column and its client-panel evidence are new in v0.2.0.
 
 The **Inferred type** column is a guess at what kind of device a client is,
 and reads as one: "Likely phone, by name" or "Likely speaker, by vendor". The
@@ -158,7 +156,7 @@ comparing each screen's latest value after the incident has passed.
 <DocScreenshot
   src="client-observability" :width="1600" :height="1000"
   alt="Client Observability workspace with a shared investigation time cursor"
-  caption="Move the shared cursor to investigate one moment across client, path, and event evidence. Empty panes or metrics remain evidence limits, not proof that nothing happened."
+  caption="Earlier layout: Move the shared cursor to investigate one moment across client, path, and event evidence. Empty panes or metrics remain evidence limits, not proof that nothing happened."
 />
 
 ### A client investigation sequence
@@ -188,7 +186,7 @@ not the importance of the device.
 <DocScreenshot
   src="topology-current" :width="1600" :height="1000"
   alt="Topology workspace in Current mode with infrastructure placement and evidence controls"
-  caption="Current topology shows supported placement with its confidence and source coverage. An unplaced node is still part of inventory; the controller is not inventing an attachment for it."
+  caption="Earlier layout: Current topology shows supported placement with its confidence and source coverage. An unplaced node is still part of inventory; the controller is not inventing an attachment for it."
 />
 
 For the Internet edge, the selector introduced in v0.1.3 chooses the unique usable lowest-metric IPv4
@@ -314,9 +312,7 @@ evidence answer different questions: an online device can still be unplaced.
 
 ## Pin where a node connects
 
-::: info Unreleased after v0.1.8
-Operator pins on the topology map are new after v0.1.8.
-:::
+Operator pins on the topology map are new in v0.2.0.
 
 A pin is an operator stating where a device or client connects, for a placement
 the routers cannot report (an unmanaged switch, a port without LLDP). It is a
@@ -387,9 +383,7 @@ keeps drawing the old place. Review pins after recabling.
 
 ## Draw the rack
 
-::: info Unreleased after v0.1.8
-The shared rack drawing below is new after v0.1.8.
-:::
+The shared rack drawing below is new in v0.2.0.
 
 **Rack** in the topology toolbar shows the site's physical rack: the devices in
 it, by slot, and the current map's links between them. The controller cannot
@@ -453,9 +447,7 @@ before and after. Nothing is sent to a router.
 
 ### Check cables
 
-::: info Unreleased after v0.1.8
-The rack's Check cables view is new after v0.1.8.
-:::
+The rack's Check cables view is new in v0.2.0.
 
 **Check cables** above the rack drawing is off each time the rack is opened,
 for every account; the choice is not remembered. While it is off the
@@ -544,9 +536,7 @@ router.
 
 ## WireGuard tunnels
 
-::: info Unreleased after v0.1.8
-WireGuard tunnel links on the current topology map are new after v0.1.8.
-:::
+WireGuard tunnel links on the current topology map are new in v0.2.0.
 
 On the current map, each WireGuard peer of a router whose read is current is a
 tunnel, listed under **WireGuard tunnels** below the map or table. The reads are
@@ -625,7 +615,7 @@ placement may be shown separately from a currently supported link.
 <DocScreenshot
   src="topology-history" :width="1600" :height="1000"
   alt="Topology workspace in History mode with retained interval and time controls"
-  caption="History, scrolled to the time selector and graph at 75% map zoom. Missing intervals stay missing; historical placement is not reconstructed from today's graph."
+  caption="Earlier layout: History, scrolled to the time selector and graph at 75% map zoom. Missing intervals stay missing; historical placement is not reconstructed from today's graph."
 />
 
 Topology history is retained for 31 days. A request near or beyond that bound
@@ -686,10 +676,8 @@ each source answers a different question and must still be fresh.
 
 ## Sticky clients and the signal matrix
 
-::: info Unreleased after v0.1.8
 The signal matrix and sticky-client inference, including the Owner threshold
-setting below, are new after v0.1.8.
-:::
+setting below, are new in v0.2.0.
 
 Open **Settings → Wireless** for **Signal matrix** and the **Sticky-client
 threshold**. The matrix shows each access point's current associated clients

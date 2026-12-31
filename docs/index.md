@@ -37,31 +37,20 @@ features:
     details: Export encrypted portable backups, validate them in staging, restore through a controlled restart, and keep router writes suppressed until an owner reviews the result.
 ---
 
-<p class="doc-kicker">Documentation for v0.1.8</p>
+<p class="doc-kicker">Documentation for v0.2.0</p>
 
-::: tip Current release — v0.1.8 · LLDP and shared-PHY reliability
-The Devices page now handles a null LLDP package list and displays an empty
-controller-added list as **none recorded**. Configured radios that share one
-physical PHY retain distinct, authoritative UCI `wifi-device` section keys;
-invalid, duplicate, or ambiguous targets fail before router writes.
-
-The v0.1.7 Precision interface, v0.1.6 feature set, and existing safety
-boundaries remain. Affected shared-PHY devices should be re-probed and checked
-in a fresh Preview before an explicitly authorized Apply.
-[See the v0.1.8 changes](/reference/releases#changes-in-v0-1-8).
+::: tip Current release — v0.2.0
+A redesigned interface, more read-only network views, more alert channels,
+safer Apply results and continuation, and automatic pre-migration safety copies.
+[See the v0.2.0 changes](/reference/releases#changes-in-v0-2-0).
 :::
 
 ::: info Schema-safe upgrades
-This development branch is **unreleased after v0.1.8** and uses **schema 44**.
-The first start migrates schema 25 → 44; v0.1.8 cannot open it afterwards.
-Keep a verified pre-upgrade backup and its matching keyring, runtime passphrase,
-and v0.1.8 binary/image before upgrading.
-
-v0.1.8 retains **schema 25** from v0.1.6 and v0.1.7, with no new migration
-between those versions. Older v0.1.5 data still migrates **23 → 24 → 25**. Preserve the matching
-pre-upgrade database, keyring, runtime passphrase, and old binary/image before
-starting the new controller. A binary-only downgrade cannot restore older
-state. [Follow the migration and rollback guide](/installation/upgrades).
+v0.2.0 uses **schema 44**. Supported older versions upgrade directly; v0.1.8
+starts at schema 25 and cannot open the migrated database. The controller copies
+the database and keyring aside before migrating. Keep the runtime passphrase
+and old binary/image. Returning restores that copy with the old version.
+[Follow the migration and rollback guide](/installation/upgrades#upgrade-from-v018).
 :::
 
 ## One control plane, explicit boundaries
@@ -79,7 +68,7 @@ observation reads only. The controller-managed optional package workflow is LLDP
 with a separate plan and rollback.
 
 The source tree also includes a separately opt-in, manually packaged rpcd helper
-introduced in v0.1.6 and unchanged in v0.1.8.
+introduced in v0.1.6 and retained in v0.2.0.
 It is not installed by adoption and does not add a daemon, listener, arbitrary
 command channel, or firmware flashing. Ordinary management remains agent-free.
 
@@ -154,14 +143,14 @@ command channel, or firmware flashing. Ordinary management remains agent-free.
 
 ## See the controller
 
-These screenshots show the v0.1.7 interface, which remains visually
-representative of v0.1.8, using a real development controller in dark mode. The documentation supports both
+These screenshots show the **earlier layout**, captured from a real development
+controller in dark mode before the v0.2.0 redesign. The documentation supports both
 light and dark themes; screenshots remain dark. Select any image to see it at
 full size.
 
-<DocScreenshot src="dashboard-overview" :width="1600" :height="1000" alt="oonfeeWRT Dashboard with fleet health, Internet observations, and sidebar navigation" caption="Start with fleet health, then follow a device, client, or historical trend for more detail." />
+<DocScreenshot src="dashboard-overview" :width="1600" :height="1000" alt="oonfeeWRT Dashboard with fleet health, Internet observations, and sidebar navigation" caption="Earlier layout: Start with fleet health, then follow a device, client, or historical trend for more detail." />
 
-<DocScreenshot src="statistics-internet" :width="1600" :height="1000" alt="Statistics workspace showing the 24-hour range and Internet history charts" caption="Statistics brings retained traffic and ICMP observations into a dedicated workspace. This capture uses the 24-hour range, with gaps kept visible." />
+<DocScreenshot src="statistics-internet" :width="1600" :height="1000" alt="Statistics workspace showing the 24-hour range and Internet history charts" caption="Earlier layout: Statistics brings retained traffic and ICMP observations into a dedicated workspace. This capture uses the 24-hour range, with gaps kept visible." />
 
 [Take the visual tour of every workspace →](/getting-started/visual-tour)
 
@@ -199,7 +188,7 @@ running on a router or a remote-access tunnel.
 
 ## Current boundaries
 
-oonfeeWRT v0.1.8 deliberately does not claim capabilities it cannot prove.
+oonfeeWRT v0.2.0 deliberately does not claim capabilities it cannot prove.
 
 - One managed Gateway; multiple reachable monitor-only routers are allowed but
   are not failover gateways or configuration targets. No controller high

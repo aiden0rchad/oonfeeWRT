@@ -6,7 +6,7 @@ description: Read WAN, system, interface, and radio history without hiding missi
 # Statistics and historical telemetry
 
 ::: info Added in v0.1.6
-Statistics was introduced in v0.1.6 and remains available in v0.1.8.
+Statistics was introduced in v0.1.6 and remains available in v0.2.0.
 The underlying rollup API and retention described here already exist in
 v0.1.5; this workspace is the presentation layer for those observations.
 :::
@@ -57,7 +57,7 @@ the stored evidence was last populated; it is not the browser refresh time.
 <DocScreenshot
   src="statistics-internet" :width="1600" :height="1000"
   alt="Statistics Internet traffic, latency, and loss charts with retained observations and collection gaps"
-  caption="Use one time range to compare traffic and ICMP evidence. History gaps describe missing stored observations; they do not establish downtime or measured zero traffic."
+  caption="Earlier layout: Use one time range to compare traffic and ICMP evidence. History gaps describe missing stored observations; they do not establish downtime or measured zero traffic."
 />
 
 The Internet section combines four related—but distinct—kinds of evidence:
@@ -120,8 +120,8 @@ fresh evidence rather than visual interpolation across chart gaps.
 
 ## Read the speed test history
 
-::: info Unreleased after v0.1.8
-The Speed test history view in Statistics is new after v0.1.8.
+::: info New in v0.2.0
+The Speed test history view in Statistics is new in v0.2.0.
 :::
 
 **Speed test history** lists every retained controller speed test (the newest
@@ -175,7 +175,7 @@ series keys proven to exist.
 <DocScreenshot
   src="statistics-device" :width="1600" :height="1000"
   alt="Statistics Device history section with interface and stable-radio controls"
-  caption="Device history follows the selected device, interface, and stable radio. Changing this selection does not change the managed Gateway or request new router collection."
+  caption="Earlier layout: Device history follows the selected device, interface, and stable radio. Changing this selection does not change the managed Gateway or request new router collection."
 />
 
 ### System

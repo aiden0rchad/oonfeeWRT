@@ -5,7 +5,7 @@ redacted subset of stored controller evidence for support. Diagnostics do not
 poll or change routers while generating a bundle.
 
 The [Alerts](./alerts.md) workspace introduced in v0.1.6 remains available
-under **Insights → Alerts** in v0.1.8 for
+under **Insights → Alerts** in v0.2.0 for
 configured sustained conditions, incident history, and opt-in webhook delivery.
 It does not replace General/Audit logs or their coverage record. A delivery
 failure describes the notification path, not necessarily the router; use the
@@ -30,13 +30,13 @@ dense for the table.
 <DocScreenshot
   src="logs-general" :width="1600" :height="1000"
   alt="Logs General view with event filters, source information, and the event table"
-  caption="Logs → General combines operational events with source and coverage information. The optional Detail column is hidden here for a cleaner overview; use View to inspect a row's exact evidence."
+  caption="Earlier layout: Logs → General combines operational events with source and coverage information. The optional Detail column is hidden here for a cleaner overview; use View to inspect a row's exact evidence."
 />
 
 <DocScreenshot
   src="logs-audit" :width="1600" :height="1000"
   alt="Logs Audit view for controller administrative and security events"
-  caption="Logs → Audit is the separate view for administrative and security-relevant actions. Access depends on the signed-in role."
+  caption="Earlier layout: Logs → Audit is the separate view for administrative and security-relevant actions. Access depends on the signed-in role."
 />
 
 ## Filter effectively
@@ -57,7 +57,7 @@ A useful incident filter sequence:
 6. note source gaps and timestamps;
 7. correlate with Dashboard, Client Observability, or Topology at the same time.
 
-v0.1.8 does not provide a device or free-text search filter on the Logs page.
+v0.2.0 does not provide a device or free-text search filter on the Logs page.
 
 ### "Key addition failed" during fast roaming
 
@@ -90,7 +90,7 @@ Coverage describes which router-log intervals the controller can establish.
 It is not a warning that logs grow without a limit, and a stored cursor alone
 does not prove that a router is currently reachable.
 
-In v0.1.8, **Router log coverage** separates two cases:
+In v0.2.0, **Router log coverage** separates two cases:
 
 - **Current collection is up to date; earlier history is unavailable.** The
   compact information disclosure preserves the affected routers and gap
@@ -188,7 +188,7 @@ Diagnostics**.
 <DocScreenshot
   src="diagnostics" :width="1600" :height="1000"
   alt="Settings Diagnostics tab with the stored-only bundle disclosure"
-  caption="Open More information in Settings → Diagnostics to review included sections and excluded secret classes before generation. Opening this page does not create or download a bundle."
+  caption="Earlier layout: Open More information in Settings → Diagnostics to review included sections and excluded secret classes before generation. Opening this page does not create or download a bundle."
 />
 
 1. Read the descriptor before generation. It lists included sections, excluded

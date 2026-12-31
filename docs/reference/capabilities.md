@@ -1,11 +1,11 @@
 ---
 title: Capabilities and limits
-description: What the unreleased oonfeeWRT branch can do, what depends on device evidence, and what is unavailable.
+description: What oonfeeWRT v0.2.0 can do, what depends on device evidence, and what is unavailable.
 ---
 
 # Capabilities and limits
 
-This is the user-facing capability boundary for the **unreleased branch after v0.1.8**.
+This is the user-facing capability boundary for **v0.2.0**.
 The release-specific rows below retain their named version boundaries.
 It is intentionally narrower than the long-term roadmap. Release inclusion
 does not imply that every optional capability has physical-hardware evidence;
@@ -15,12 +15,12 @@ the boundaries below distinguish source tests from live validation.
 
 | Status | Meaning |
 |---|---|
-| **Shipped** | Present in branch source, UI/API, and automated tests; not a published release claim |
+| **Shipped** | Present in v0.2.0 source, UI/API, and automated tests; not a published release claim |
 | **Hardware-verified** | Exercised on the published physical-router validation setup |
 | **Capability-dependent** | Shipped, but visibility or operation depends on the router, driver, package set, and measured source |
 | **Source-tested only** | Automated contracts exist, but the published hardware run did not execute the disruptive or optional operation |
 | **Unverified** | Intended/shipped path lacks the stated physical topology or hardware proof |
-| **Unavailable** | Not provided by this branch or deliberately outside the project boundary |
+| **Unavailable** | Not provided by v0.2.0 or deliberately outside the project boundary |
 
 An unavailable measurement is not a zero. The UI distinguishes unknown,
 unsupported, stale, partial, and observed-empty evidence.
@@ -61,7 +61,7 @@ See the [visual tour](../getting-started/visual-tour.md) for the current navigat
 
 ## Capabilities introduced in v0.1.6
 
-These additions remain available in v0.1.8. They do not imply hardware validation
+These additions remain available in v0.2.0. They do not imply hardware validation
 beyond the evidence stated in their guides.
 
 | Capability | What is available | Boundary |
@@ -90,8 +90,8 @@ product parity or a successful physical-network operation.
 | Linux container/Compose deployment | **Shipped** | amd64/arm64, non-root scratch image, read-only root filesystem, loopback publish by default; `OONFEE_HTTP_BIND` may deliberately select one management address |
 | Embedded web UI | **Shipped** | One process; no separate web server |
 | Local SQLite storage | **Shipped** | WAL mode; database and keyring must be backed up together |
-| Unreleased schema-44 upgrade | **Development branch** | First start migrates schema 25 → 44. v0.1.8 refuses the result; returning requires the matching pre-upgrade backup, keyring, runtime passphrase and v0.1.8 binary/image |
-| Schema-25 upgrade | **Shipped** | v0.1.8 retains schema 25 from v0.1.6 and v0.1.7. Upgrading schema 23 applies the existing durable alert state/outbox and encrypted AdGuard migrations. Earlier supported databases run prior management-mode, policy-set, and source-relative provenance migrations first. No external integration or router helper is enabled automatically. v0.1.5 cannot open schema 25; rollback requires its matching pre-upgrade database, keyring, runtime passphrase, and binary/image |
+| Schema-44 upgrade | **Shipped** | Supported older versions migrate directly to schema 44 after the controller copies the database and keyring aside. v0.1.8 refuses the result; returning requires the matching pre-upgrade backup, keyring, runtime passphrase and v0.1.8 binary/image |
+| Historical schema-25 upgrade | **Shipped in v0.1.8** | v0.1.8 retains schema 25 from v0.1.6 and v0.1.7. Upgrading schema 23 applies the existing durable alert state/outbox and encrypted AdGuard migrations. Earlier supported databases run prior management-mode, policy-set, and source-relative provenance migrations first. No external integration or router helper is enabled automatically. v0.1.5 cannot open schema 25; rollback requires its matching pre-upgrade database, keyring, runtime passphrase, and binary/image |
 | Responsive light and dark controller UI | **Shipped** | Desktop/mobile browser coverage in both themes, a focus-managed mobile navigation drawer, and a separate Accounts workspace; the UI defaults to dark and persists the theme in the current browser |
 | Native controller TLS | **Unavailable** | Use a trusted reverse proxy or trusted isolated management LAN |
 | Cloud account or relay | **Unavailable** | Self-hosted only |
@@ -128,7 +128,7 @@ product parity or a successful physical-network operation.
 | Current IPv6 warning condition status | **Shipped in v0.1.4** | Current state and retained occurrence count are independent of event filters and page; the UI names affected routers and links to the primary-network IPv6 editor, while verified quiet coverage clears only the banner, not history |
 | Router event-time status | **Shipped, source-tested only** | UTC comes from `luci.getUnixtime` with `luci.getLocaltime` fallback; the UI warns at five minutes of offset, does not set router clocks, and older adoptions need a separately reviewed access-payload refresh for this read only |
 | Live UI updates | **Shipped** | Bounded WebSocket `device.stats`; durable history remains SQLite-backed |
-| Application/DPI identification and flow history | **Unavailable** | v0.1.8 ships a feasibility and pilot-gate document only; it installs neither `nlbwmon` nor `netifyd`, and makes no application-identity claim |
+| Application/DPI identification and flow history | **Unavailable** | v0.2.0 ships a feasibility and pilot-gate document only; it installs neither `nlbwmon` nor `netifyd`, and makes no application-identity claim |
 
 ## Dashboard and WAN evidence
 
@@ -141,7 +141,7 @@ product parity or a successful physical-network operation.
 | Statistics WAN history | **Shipped** | Reuses the Dashboard's exact current Gateway/route-series proof for traffic and keeps ICMP latency, loss, and reachability scoped to the fixed target. Missing buckets are visible; this is not ISP uptime or multi-WAN/failover history |
 | Device Detail interface chart | **Shipped** | Uses the current proved route-device candidate directly and can remain empty until that series has samples; explicit `null` from a v0.1.3 server prevents guessing, while omission from an older server retains the rolling-version fallback |
 | Controller-host speed test | **Shipped** | Cloudflare endpoint by default, or the Owner's own LibreSpeed server (audited Owner setting); about 15 MiB, one active job, 30-second hard bound, run only when someone acknowledges it; the newest 500 terminal results are retained, each with its provider and endpoint, read against the contracted plan in force when it ran and labelled "Measured from the controller host". Results of different providers or servers are never combined or charted as one series. LibreSpeed verified against a local fake of its documented backend only, not a real server; public LibreSpeed servers, Ookla and M-Lab NDT7 are not offered |
-| Gateway-run speed test | **Unavailable in v0.1.8** | Would need a separately approved router capability |
+| Gateway-run speed test | **Unavailable in v0.2.0** | Would need a separately approved router capability |
 | Loaded latency and loaded jitter | **Unavailable** | The controller-host method reports idle latency/jitter only |
 
 The WAN proof is a composite of the installed kernel route table and netifd's
@@ -174,7 +174,7 @@ The baseline 15-minute collection cadence is not rapid failover detection.
 | Wi-Fi experience score | **Shipped, capability-dependent** | Requires RSSI, retry delta, and TX-failure delta in one sample; missing inputs do not get reweighted |
 | Private-MAC indication | **Shipped** | Warning from the locally administered MAC bit, not identity proof |
 | [Inferred client type](../guide/clients-topology.md#read-the-inferred-type) | **Shipped, source-tested only** | A guess labelled **Inferred type**, shown with its evidence: a hostname rule or the vendor of the MAC prefix. Not checked against a real client list |
-| Durable per-client application usage | **Unavailable** | Requires optional accounting/DPI not shipped as a v0.1.8 controller capability; see the gated [flow-visibility feasibility review](./flows-feasibility.md) |
+| Durable per-client application usage | **Unavailable** | Requires optional accounting/DPI not shipped as a v0.2.0 controller capability; see the gated [flow-visibility feasibility review](./flows-feasibility.md) |
 
 The controller now infers a client's type, which earlier releases did not.
 It reads two things it already holds: the name the client reported and the
@@ -225,9 +225,9 @@ from. What it does not do:
 | IPv4 policy records, static routes, and port forwards | **Shipped** | Preview/gates remain authoritative; application-based matching is unavailable without DPI |
 | Named exact-MAC policy sets | **Shipped, source-tested only** | CRUD is controller-side desired state; rules reference a stable set ID and resolve concrete canonical members before rendering. Every member needs a stored `local` observation from the currently adopted Managed Gateway. Empty/malformed sets, missing references, mixed source definitions, and Gateway observations marked `upstream` or `unknown` fail closed; referenced sets cannot be deleted |
 | Set-aware Object Manager and Master Table | **Shipped, source-tested only** | Object Manager Secure creates a reviewable set-backed IPv4 draft; Master Table resolves affected members. Direct/set MAC drafts require the same local managed-Gateway proof. Schema-23 observations are source-relative, so Monitor-only observations neither satisfy nor contaminate the proof, including after un-adoption. Set membership is not authentication and changing it requires a fresh Preview and Apply to affect a router |
-| Client block and fixed-IPv4 desired policy | **Shipped** | Both are MAC-scoped and require a stored `local` observation from the currently adopted Managed Gateway. Active intent blocks Preview while that proof is absent, including after an upgrade or portable restore until the next successful managed-Gateway poll; portable restore deliberately clears nonportable source-controller observations, while existing intent can still be cleared one client at a time. Per-client rate limiting, QoS/SQM, and application/DPI policy backends are unavailable in v0.1.8 |
+| Client block and fixed-IPv4 desired policy | **Shipped** | Both are MAC-scoped and require a stored `local` observation from the currently adopted Managed Gateway. Active intent blocks Preview while that proof is absent, including after an upgrade or portable restore until the next successful managed-Gateway poll; portable restore deliberately clears nonportable source-controller observations, while existing intent can still be cleared one client at a time. Per-client rate limiting, QoS/SQM, and application/DPI policy backends are unavailable in v0.2.0 |
 | Per-device overrides | **Shipped** | Limited to WLAN publication, hidden beacon, isolation, and client limit; SSID/key/security/PMF/roaming settings cannot diverge per AP |
-| Preview and multi-device Apply | **Shipped, hardware-verified** | Full-fleet preflight, duplicate/ambiguous radio-target rejection before writes, OpenWrt rollback timer, runtime verification, durable receipts |
+| Preview and multi-device Apply | **Shipped; v0.2.0 changes source-tested only** | Full-fleet preflight, invalid enabled-WLAN password and ambiguous radio-target rejection before writes, full time budget per device, acknowledged partial-fleet continuation, OpenWrt rollback timer, evidence-based results and durable receipts. Final Apply changes have not run on real routers |
 | Automatic silent reconciliation of every desired edit | **Unavailable by design** | Saving does not Apply; operator review remains required |
 
 ## Roaming, mesh, and uplink
@@ -292,7 +292,7 @@ cycle. The safely demonstrated configuration was WPA2-only, PMF disabled, FT
 disabled, and 802.11k/v enabled after cold boot. Do not generalize a WLAN option
 being present in the model into proof that this router can run it safely.
 
-The current controller serves REST/WebSocket routes under `/api/v1`, but v0.1.8
+The current controller serves REST/WebSocket routes under `/api/v1`, but v0.2.0
 does not publish a stable third-party API compatibility guarantee. Treat that
 surface as the controller/UI contract unless a future release documents one.
 
