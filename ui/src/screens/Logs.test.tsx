@@ -30,3 +30,21 @@ it.each([9e15, -9e15, Number.NaN, Number.POSITIVE_INFINITY])('renders an unrepre
   expect(within(panel).getByText('Time').parentElement?.textContent).toContain('—')
   expect(container.textContent).not.toMatch(/NaN|Invalid Date|undefined/)
 })
+
+it('shows why a stored line is information beside the router text it explains', async () => {
+  const message = 'hostapd: phy1-ap0: nl80211: kernel reports: key addition failed'
+  const event = { ID: 2, TS: 1_800_000_000, Event: 'openwrt.log', Severity: 'info', Category: 'system', InIface: 'phy1-ap0',
+    Detail: { message, condition: 'wifi_fast_roam_followed', explanation: 'Probably harmless.' } } as EventRow
+  mocks.events.mockResolvedValue({
+    events: [event], total: 1, limit: 100, scope: 'general', next_before: null,
+    facets: { category: [], severity: [] },
+    coverage: { complete: true, expected_devices: 0, observed_devices: 0, gaps: [] },
+  })
+  mocks.eventDetail.mockResolvedValue(event)
+  render(<Logs />)
+  fireEvent.click(await screen.findByText(message))
+  const panel = await screen.findByRole('dialog')
+  expect(await within(panel).findByText('What this means')).toBeTruthy()
+  expect(within(panel).getByText('Probably harmless.')).toBeTruthy()
+  expect(within(panel).getByText(message)).toBeTruthy()
+})

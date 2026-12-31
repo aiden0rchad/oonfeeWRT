@@ -545,6 +545,7 @@ function EventPanel({
     ['Policy', event.PolicyID == null ? '' : String(event.PolicyID)],
   ] as [string, string][]).filter(([, value]) => value !== '')
   const message = event ? messageOf(event) : ''
+  const explanation = event ? detailOf(event)?.explanation : undefined
 
   return (
     <PropertyPanel
@@ -558,6 +559,7 @@ function EventPanel({
       {!event && !failed && <p className="panel-vitals-note" role="status">Loading event detail…</p>}
       {failed && <StateLine tone="critical">{failed}</StateLine>}
       {message && <PanelSection title="Message"><p className="logs-panel-message">{message}</p></PanelSection>}
+      {typeof explanation === 'string' && <PanelSection title="What this means"><p className="logs-panel-message">{explanation}</p></PanelSection>}
       {event && <PanelSection title="Event">
         <PropList>
           {facts.map(([label, value]) => <PropRow key={label} label={label} copy={label === 'Client'}>{value}</PropRow>)}

@@ -36,6 +36,7 @@ var (
 	connectLog    = regexp.MustCompile(stationPrefix + `(?:AP-STA-CONNECTED\s+(` + macText + `)|STA\s+(` + macText + `)\s+IEEE 802\.11:\s+associated)`)
 	disconnectLog = regexp.MustCompile(stationPrefix + `(?:AP-STA-DISCONNECTED\s+(` + macText + `)|STA\s+(` + macText + `)\s+IEEE 802\.11:\s+disassociated)`)
 	ftLog         = regexp.MustCompile(stationPrefix + `(?:(?i:\bFT\b|fast transition).*?(` + macText + `)|(` + macText + `).*?(?i:\bFT\b|fast transition))`)
+	keyAddLog     = regexp.MustCompile(`^hostapd(?:\[\d+\])?:\s+([A-Za-z0-9_.-]{1,32}):\s+nl80211: kernel reports: key addition failed$`)
 	ftAuth        = regexp.MustCompile(`\bauth_alg=ft\b`)
 	secretValue   = regexp.MustCompile(`(?i)(["']?\b(?:password|passwd|passphrase|wpa_passphrase|psk|private_key|secret|token|authorization)\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^,\s}\]]+)`)
 	bearerValue   = regexp.MustCompile(`(?i)\bbearer\s+\S+`)
@@ -72,6 +73,23 @@ func ParseWirelessLog(message string) (WirelessLog, bool) {
 	}
 	return WirelessLog{}, false
 }
+
+// ParseKeyAdditionFailure returns the interface on which hostapd logged that
+// the kernel refused an encryption key. The line names no client.
+func ParseKeyAdditionFailure(message string) (string, bool) {
+	match := keyAddLog.FindStringSubmatch(message)
+	if match == nil {
+		return "", false
+	}
+	return match[1], true
+}
+
+// missingFTKeyLog is hostapd refusing a fast-transition attempt because it
+// holds no key for it. It names neither the client nor the interface.
+var missingFTKeyLog = regexp.MustCompile(`^hostapd(?:\[\d+\])?: FT: Unsupported KCK length 0$`)
+
+// MissingFTKey reports whether message is that line.
+func MissingFTKey(message string) bool { return missingFTKeyLog.MatchString(message) }
 
 func firstNonempty(values []string) string {
 	for _, value := range values {

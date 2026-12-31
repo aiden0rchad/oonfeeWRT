@@ -167,6 +167,9 @@ func (l *logIngestor) record(ctx context.Context, deviceID int64, ingestedAt tim
 	events := make([]store.Event, 0, len(entries))
 	var associations []store.AssociationRecord
 	station := false
+	// The time range, in event seconds, of the page's lines that complete a
+	// fast transition or that one may explain.
+	var fastRoamFrom, fastRoamThrough int64
 	// The last late line kept per client on this page: hostapd logs each
 	// association and departure twice, and a late repeat adds nothing.
 	lastLate := map[string]store.AssociationRecord{}
@@ -177,6 +180,12 @@ func (l *logIngestor) record(ctx context.Context, deviceID int64, ingestedAt tim
 		}
 		event, association := logStoreEvent(deviceID, ingestedAt.UnixMilli(), advance.Cursor.SourceBoot(), row, correlator)
 		station = station || event.Category == "client"
+		if event.TS > 0 && fastRoamLine(row.Message) {
+			if fastRoamFrom == 0 || event.TS < fastRoamFrom {
+				fastRoamFrom = event.TS
+			}
+			fastRoamThrough = max(fastRoamThrough, event.TS)
+		}
 		if reset {
 			detail, _ := event.Detail.(map[string]any)
 			detail["ingest_gap"] = advance.Gap
@@ -221,6 +230,7 @@ func (l *logIngestor) record(ctx context.Context, deviceID int64, ingestedAt tim
 	}
 	if _, err := l.store.AppendLogPage(ctx, store.LogPage{
 		Events: events, Associations: associations, Cursor: next, Coverage: coverage, Wireless: station,
+		FastRoamFrom: fastRoamFrom, FastRoamThrough: fastRoamThrough,
 	}); err != nil {
 		return fmt.Errorf("log ingest: persist page: %w", err)
 	}
@@ -336,6 +346,17 @@ func logStoreEvent(deviceID, ingestedAt int64, sourceBoot string,
 		detail["router_advertisement_lifetime"] = 0
 		return event, nil
 	}
+	if iface, ok := observability.ParseKeyAdditionFailure(message); ok && event.Severity == "error" {
+		// An error until a completed fast transition explains it, on this
+		// page or a later one (store.LogPage.FastRoamFrom).
+		event.InIface = iface
+		detail["condition"] = store.ConditionKeyAddFailed
+		return event, nil
+	}
+	if observability.MissingFTKey(message) && event.Severity == "warning" {
+		detail["condition"] = store.ConditionFTKeyMissing
+		return event, nil
+	}
 	wireless, ok := observability.ParseWirelessLog(row.Message)
 	if !ok {
 		return event, nil
@@ -343,6 +364,14 @@ func logStoreEvent(deviceID, ingestedAt int64, sourceBoot string,
 	event.Category = "client"
 	event.ClientMAC = wireless.MAC
 	event.InIface = wireless.Iface
+	if wireless.Action == observability.WirelessConnect {
+		// What the line itself says, whatever the correlator makes of it: a
+		// line read out of order or repeating an attachment is still a join.
+		detail[store.DetailStationJoined] = true
+		if wireless.FastTransition {
+			detail[store.DetailFastJoin] = true
+		}
+	}
 	event.Action = string(wireless.Action)
 	event.Event = "client." + string(wireless.Action)
 	transition, emitted := correlator.Observe(deviceID, row.TimeMS, wireless)
@@ -391,6 +420,16 @@ func logStoreEvent(deviceID, ingestedAt int64, sourceBoot string,
 		return event, nil
 	}
 	return event, association
+}
+
+// fastRoamLine reports whether message completes a fast transition or is one
+// of the lines a completed one may explain.
+func fastRoamLine(message string) bool {
+	if _, ok := observability.ParseKeyAdditionFailure(message); ok || observability.MissingFTKey(message) {
+		return true
+	}
+	wireless, ok := observability.ParseWirelessLog(message)
+	return ok && wireless.FastTransition
 }
 
 func logSeverity(priority uint32) string {
