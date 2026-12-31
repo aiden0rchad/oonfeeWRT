@@ -417,6 +417,72 @@ func TestScopeWithoutGatewayDoesNotDependOnWhoPolledLast(t *testing.T) {
 	}
 }
 
+// Several subnets under one controller (#33): a gateway adopted on one of them
+// says nothing about an access point on another, whose own router is not
+// adopted.
+func TestClientsOnAnotherSubnetCountBesideAnAdoptedGateway(t *testing.T) {
+	ctx := context.Background()
+	d := openDaemon(t)
+	adopted := int64(1)
+	add := func(mac, host, role string) *store.Device {
+		dev := &store.Device{MAC: mac, Host: host, Name: role, Role: role, Functions: []string{role},
+			ManagementMode: "monitor_only", AdoptedAt: &adopted}
+		if err := d.Store.UpsertDevice(ctx, dev); err != nil {
+			t.Fatal(err)
+		}
+		return dev
+	}
+	ap := add("02:00:00:00:00:01", "198.51.100.10", "ap")
+	gateway := add("02:00:00:00:00:99", "192.0.2.1", "gateway")
+	const phone, quiet, neighbour = "02:00:00:00:c0:01", "02:00:00:00:c0:02", "02:00:00:00:f0:01"
+	joined := collector.LiveStation{Iface: "phy0-ap0", Authorized: true}
+	d.recordClients(ctx, collector.Snapshot{DeviceID: ap.ID, MAC: ap.MAC, At: time.Now(), APsFresh: true,
+		Networks: []collector.Network{{Name: "lan", CIDR: "198.51.100.10/24", Upstream: true}},
+		Hosts: []collector.Host{{MAC: phone, IPv4: []string{"198.51.100.50"}},
+			{MAC: neighbour, IPv4: []string{"198.51.100.1"}}},
+		APs: []collector.AP{{Iface: "phy0-ap0", Stations: map[string]collector.LiveStation{phone: joined, quiet: joined}}}})
+	// The gateway's own upstream side stays upstream.
+	const isp = "02:00:00:00:f0:02"
+	d.recordClients(ctx, collector.Snapshot{DeviceID: gateway.ID, MAC: gateway.MAC, At: time.Now(),
+		Networks: []collector.Network{{Name: "wan", CIDR: "203.0.113.2/24", Upstream: true}},
+		Hosts:    []collector.Host{{MAC: isp, IPv4: []string{"203.0.113.1"}}}})
+
+	clients, err := d.Store.Clients(ctx, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, c := range clients {
+		got[c.MAC] = c.Scope
+	}
+	for mac, want := range map[string]string{phone: store.ScopeLocal, quiet: store.ScopeLocal,
+		neighbour: store.ScopeUnknown, isp: store.ScopeUpstream} {
+		if got[mac] != want {
+			t.Errorf("%s scope=%q, want %q", mac, got[mac], want)
+		}
+	}
+}
+
+func TestOutsideUpstreamNeedsProof(t *testing.T) {
+	lan := collector.Network{Name: "lan", CIDR: "198.51.100.10/24", Upstream: true}
+	for name, c := range map[string]struct {
+		networks []collector.Network
+		host     string
+		want     bool
+	}{
+		"other subnet":        {[]collector.Network{lan}, "192.0.2.1", true},
+		"same subnet":         {[]collector.Network{lan}, "198.51.100.1", false},
+		"host name":           {[]collector.Network{lan}, "router.lan", false},
+		"IPv6 host":           {[]collector.Network{lan}, "2001:db8::1", false},
+		"no upstream network": {[]collector.Network{{Name: "lan", CIDR: "198.51.100.10/24"}}, "192.0.2.1", false},
+		"unreadable network":  {[]collector.Network{lan, {Name: "x", Upstream: true}}, "192.0.2.1", false},
+	} {
+		if got := outsideUpstream(c.networks, c.host); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 // A label from joining an access point must never become policy authority, not
 // even when that same device, with its row and its observations, becomes the
 // managed gateway.
@@ -493,7 +559,7 @@ func TestNoAdoptedGateway(t *testing.T) {
 			if tc.breakDB != nil {
 				tc.breakDB(t, d)
 			}
-			if got := d.noAdoptedGateway(ctx); got != tc.want {
+			if got := d.noAdoptedGatewayFor(ctx, collector.Snapshot{}); got != tc.want {
 				t.Fatalf("noAdoptedGateway=%v, want %v", got, tc.want)
 			}
 		})

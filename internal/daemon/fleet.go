@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"strings"
 	"time"
 
@@ -633,7 +634,7 @@ func (d *Daemon) recordClients(ctx context.Context, s collector.Snapshot) {
 			own[strings.ToLower(iface.MAC)] = true
 		}
 	}
-	withoutGateway := d.noAdoptedGateway(ctx)
+	withoutGateway := d.noAdoptedGatewayFor(ctx, s)
 	seen := make([]store.SeenClient, 0, len(s.Hosts))
 	hosts := make(map[string]bool, len(s.Hosts))
 	for _, h := range s.Hosts {
@@ -666,11 +667,15 @@ func (d *Daemon) recordClients(ctx context.Context, s collector.Snapshot) {
 	}
 }
 
-// noAdoptedGateway reports whether the fleet has adopted devices and none of
-// them is a gateway, managed or monitor only. False when that cannot be read,
-// or when an adopted device's stored functions are invalid, since it may be
-// the gateway: the rules for a fleet with a gateway then stand.
-func (d *Daemon) noAdoptedGateway(ctx context.Context) bool {
+// noAdoptedGatewayFor reports whether no adopted gateway, managed or monitor
+// only, serves the network this device reaches its router through. That is so
+// when the fleet has none, and also for an access point on another subnet whose
+// own router is not adopted: a gateway elsewhere says nothing about its clients.
+//
+// False when the devices cannot be read, when an adopted device's stored
+// functions are invalid, since it may be the gateway, and when a gateway cannot
+// be placed outside that network: the ordinary rules then stand.
+func (d *Daemon) noAdoptedGatewayFor(ctx context.Context, s collector.Snapshot) bool {
 	devices, err := d.Store.Devices(ctx)
 	if err != nil {
 		d.Log.Warn("could not tell whether a gateway is adopted; client scopes follow the default route", "err", err)
@@ -682,11 +687,37 @@ func (d *Daemon) noAdoptedGateway(ctx context.Context) bool {
 			continue
 		}
 		adopted = true
-		if dev.FunctionError != "" || model.DeviceFunctionsOf(dev.Functions, dev.Role).Routes() {
+		if dev.FunctionError != "" {
+			return false
+		}
+		if model.DeviceFunctionsOf(dev.Functions, dev.Role).Routes() &&
+			(dev.ID == s.DeviceID || !outsideUpstream(s.Networks, dev.Host)) {
 			return false
 		}
 	}
 	return adopted
+}
+
+// outsideUpstream reports whether host is shown to be outside every network
+// carrying the device's default route. Without an IPv4 host or such a network
+// there is nothing to compare, and the answer is no.
+func outsideUpstream(networks []collector.Network, host string) bool {
+	ip := net.ParseIP(host).To4()
+	if ip == nil {
+		return false
+	}
+	compared := false
+	for _, network := range networks {
+		if !network.Upstream {
+			continue
+		}
+		_, subnet, err := net.ParseCIDR(network.CIDR)
+		if err != nil || subnet.IP.To4() == nil || subnet.Contains(ip) {
+			return false
+		}
+		compared = true
+	}
+	return compared
 }
 
 // joinedClient reports whether a MAC is on an access point's network as a
@@ -701,8 +732,8 @@ func joinedClient(sightings []collector.LiveStation) bool {
 	return false
 }
 
-// scopeWithoutGateway is a host's inventory scope in a fleet with no adopted
-// gateway, "" when the device's own answer stands.
+// scopeWithoutGateway is a host's inventory scope where no adopted gateway
+// serves the network, "" when the device's own answer stands.
 //
 // "Upstream" is read from the interface that carries the device's default
 // route. On a router that is the far side. On an access point it is the LAN

@@ -116,7 +116,8 @@ the managed Gateway. **Upstream** and **Unknown** clients can remain useful for
 inventory and topology.
 
 If no gateway is adopted, for example because the router does not run OpenWrt,
-an access point reaches the router through its LAN, so the interface with its
+or if the adopted gateways are all on other subnets than the access point, that
+access point reaches the router through its LAN, so the interface with its
 default route is not an upstream side. A client that has joined an adopted
 access point then counts as **This network**. A host known only as a neighbour
 on the network with that route is **Unknown**: it may be a wired client or the
