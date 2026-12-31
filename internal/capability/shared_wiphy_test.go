@@ -111,6 +111,34 @@ func TestRadioEntriesOnlyCarryAuthoritativeSections(t *testing.T) {
 	})
 }
 
+// Issue #49, on the probe side. A connected 4-address station adds
+// `<ap>.sta<N>` to iwinfo.devices. Recorded as a radio, it made the renderer
+// resolve two radios to one wifi-device and refuse Preview and Apply for as
+// long as the station stayed connected.
+func TestWDSStationInterfacesAreNotRadios(t *testing.T) {
+	ctx := context.Background()
+	listed := []string{"wlan0", "wlan1", "wlan1.sta1", "wlan9.sta1"}
+
+	c := dial(t)
+	if err := c.Call(ctx, "__test", "reset", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := radiosWithInterfaces(ctx, c, listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// wlan9.sta1 has no parent in the list, so its name proves nothing.
+	assertEntrySections(t, entries, map[string]string{
+		"radio0": "radio0", "radio1": "radio1", "wlan9.sta1": ""})
+
+	entries, err = radiosWithInterfaces(ctx, emptyWirelessInventoryClient(t), listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEntrySections(t, entries, map[string]string{
+		"wlan0": "", "wlan1": "", "wlan9.sta1": ""})
+}
+
 func assertEntrySections(t *testing.T, entries []radioEntry, want map[string]string) {
 	t.Helper()
 	if len(entries) != len(want) {

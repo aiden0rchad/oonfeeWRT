@@ -287,6 +287,38 @@ func TestWirelessRuntimePlanIncludesEveryDesiredSectionAndDeletedSection(t *test
 	}
 }
 
+// A wireless uplink is a station. hostapd publishes no object for one, so asking
+// it failed the check, and with it every apply on a device with an uplink.
+func TestWirelessRuntimeDoesNotAskHostapdAboutAnUplink(t *testing.T) {
+	plan := wirelessRuntimePlanFor(&reconcile.DevicePlan{
+		Doc: render.Doc{Sections: []render.Section{
+			{Config: "wireless", Name: "oowrt_up1_radio0", Values: map[string]string{
+				"mode": "sta", "wds": "1", "ssid": "Home"}},
+			{Config: "wireless", Name: "oowrt_wlan1_radio0", Values: map[string]string{
+				"mode": "ap", "ssid": "Home"}},
+		}},
+	})
+	rows := func(uplink ...map[string]any) *wirelessHealthFake {
+		return &wirelessHealthFake{values: map[string]any{
+			"luci-rpc.getWirelessDevices": wirelessRuntimeFixture(append(uplink,
+				wirelessRuntimeRow("oowrt_wlan1_radio0", "phy0-ap0", "Home"))...),
+			"hostapd.phy0-ap0.get_status": map[string]any{"ssid": "Home", "status": "ENABLED"},
+		}}
+	}
+
+	f := rows(wirelessRuntimeRow("oowrt_up1_radio0", "phy0-sta0", "Home"))
+	if err := checkWirelessRuntimeOnce(context.Background(), f, plan); err != nil {
+		t.Fatalf("a mapped uplink failed the check: %v", err)
+	}
+	if !wirelessCallsContain(f.calls, "hostapd.phy0-ap0.get_status") {
+		t.Error("the access point beside the uplink was no longer checked")
+	}
+	// The uplink's own mapping is still required.
+	if err := checkWirelessRuntimeOnce(context.Background(), rows(), plan); err == nil {
+		t.Error("an uplink with no runtime interface passed")
+	}
+}
+
 func wirelessCallsContain(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {

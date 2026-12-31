@@ -21,6 +21,7 @@ type wirelessRuntimeBSS struct {
 	section  string
 	ssid     string
 	isolated bool
+	station  bool // a wireless uplink: joins a network, does not publish one
 }
 
 type wirelessRuntimePlan struct {
@@ -59,6 +60,7 @@ func wirelessRuntimePlanFor(plan *reconcile.DevicePlan) *wirelessRuntimePlan {
 			section:  section.Name,
 			ssid:     section.Values["ssid"],
 			isolated: section.Values["isolate"] == "1",
+			station:  section.Values["mode"] == "sta",
 		}
 	}
 
@@ -159,6 +161,14 @@ func checkWirelessRuntimeOnce(ctx context.Context, c wirelessRuntimeCaller,
 			return &wirelessRuntimeFailure{message: fmt.Sprintf(
 				"health: wireless.%s maps to %s with configured SSID %q, want %q",
 				want.section, got.ifname, got.ssid, want.ssid)}
+		}
+		if want.station {
+			// hostapd has no object for a station, so asking it failed every
+			// apply on a device with a wireless uplink. The mapping above is
+			// what can be shown here; it does not show that the station
+			// associated. If the uplink is the only path to the device, a
+			// failed one also loses the confirm, and the device reverts.
+			continue
 		}
 
 		var status struct {

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -104,10 +105,13 @@ func DialSSH(ctx context.Context, opt SSHOptions) (*SSHBootstrap, error) {
 	for {
 		b, wrongType, err := dialSSHOnce(ctx, opt, host, algos)
 		if wrongType == "" {
-			if err != nil && mismatch != nil {
+			var noCommon *ssh.AlgorithmNegotiationError
+			if mismatch != nil && errors.As(err, &noCommon) {
 				// The device ran out of key types without presenting the
 				// pinned one. The first refusal is what happened; "no common
-				// algorithm" is only how the search ended.
+				// algorithm" is only how the search ended. Any other error is
+				// its own answer: a wrong password on the pinned key is not a
+				// changed host key.
 				return nil, mismatch
 			}
 			return b, err

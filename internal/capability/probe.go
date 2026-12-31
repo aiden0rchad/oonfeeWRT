@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiden0rchad/oonfeewrt/internal/radio"
 	"github.com/aiden0rchad/oonfeewrt/internal/ubus"
 )
 
@@ -1488,7 +1489,17 @@ type radioEntry struct {
 // could record neither. On a stock router with nothing broadcasting, a refused
 // getWirelessDevices then produced an empty radio list that the rest of the
 // probe read as a fact about the hardware.
-func radiosWithInterfaces(ctx context.Context, c *ubus.Client, ifaces []string) ([]radioEntry, error) {
+//
+// A WDS per-station netdev is left out on every path. It lives only as long as
+// its station is connected, and recording it as a radio made the renderer map
+// two radios to one wifi-device and refuse Preview and Apply (#49).
+func radiosWithInterfaces(ctx context.Context, c *ubus.Client, listed []string) ([]radioEntry, error) {
+	ifaces := make([]string, 0, len(listed))
+	for _, i := range listed {
+		if !radio.IsWDSStation(listed, i) {
+			ifaces = append(ifaces, i)
+		}
+	}
 	var wl map[string]struct {
 		Up     bool `json:"up"`
 		Config struct {

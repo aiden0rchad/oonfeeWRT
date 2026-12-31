@@ -309,8 +309,17 @@ func hostSigner(t *testing.T, key any) ssh.Signer {
 // the way a dropbear with several key files does.
 func sshServerWithKeys(t *testing.T, signers ...ssh.Signer) (addr string) {
 	t.Helper()
+	return sshServerAccepting(t, "", signers...)
+}
+
+// sshServerAccepting takes only password, or any password when it is "".
+func sshServerAccepting(t *testing.T, password string, signers ...ssh.Signer) (addr string) {
+	t.Helper()
 	cfg := &ssh.ServerConfig{
-		PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) {
+		PasswordCallback: func(_ ssh.ConnMetadata, got []byte) (*ssh.Permissions, error) {
+			if password != "" && string(got) != password {
+				return nil, errors.New("wrong password")
+			}
 			return &ssh.Permissions{}, nil
 		},
 	}
@@ -497,5 +506,36 @@ func TestDialSSHFindsThePinnedKeyAmongSeveralHostKeyTypes(t *testing.T) {
 	if !strings.Contains(err.Error(), "host key changed") {
 		t.Errorf("the search for the pinned key replaced the refusal with how "+
 			"the search ended: %v", err)
+	}
+}
+
+// A device that gained a key type still presents the pinned key on the second
+// attempt. If that attempt then fails for another reason, the operator must be
+// told that reason: "host key changed" for a mistyped password sends them
+// looking for an impersonator (#45).
+func TestDialSSHReportsAWrongPasswordOnThePinnedKeyAsThat(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaSigner := hostSigner(t, rsaKey)
+	b, err := DialSSH(context.Background(), SSHOptions{
+		Host:     sshServerAccepting(t, "right", rsaSigner, hostSigner(t, ecKey)),
+		Username: "root", Password: "mistyped",
+		HostKeyFP: ssh.FingerprintSHA256(rsaSigner.PublicKey()), Timeout: 5 * time.Second,
+	})
+	if err == nil {
+		b.Close()
+		t.Fatal("a wrong password was accepted")
+	}
+	if strings.Contains(err.Error(), "host key changed") {
+		t.Errorf("a wrong password was reported as a changed host key: %v", err)
+	}
+	if !strings.Contains(err.Error(), "unable to authenticate") {
+		t.Errorf("the refusal does not say that authentication failed: %v", err)
 	}
 }
