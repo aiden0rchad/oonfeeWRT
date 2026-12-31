@@ -1,6 +1,6 @@
 # Release notes
 
-This page describes v0.2.0, database **schema 44**, prepared December 30, 2026.
+This page describes v0.2.0, database **schema 44**, prepared December 31, 2026.
 Artifacts are usable only after the exact `v0.2.0` tag workflow and GitHub
 release have completed. Source preparation or a tag alone does not establish
 publication. Historical sections retain each named version's behavior.

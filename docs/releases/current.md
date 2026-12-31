@@ -8,7 +8,7 @@ schema 25 to schema 44. This is one-way: v0.1.8 cannot open the database
 afterwards. The new version copies the old database and keyring aside first, so
 you can go back. The steps are under **Upgrade and go back** below.
 
-Prepared December 30, 2026. Publication is established only by a completed
+Prepared December 31, 2026. Publication is established only by a completed
 exact `v0.2.0` tag workflow and the GitHub release. Source notes, pull-request
 checks, or a tag alone do not establish that artifacts are ready. Verify
 standalone archives with `SHA256SUMS` and verify the container's keyless
@@ -73,7 +73,13 @@ any device until you correct it.** A disabled network is not checked.
   ([#45](https://github.com/aiden0rchad/oonfeeWRT/issues/45)).
 - Missing Wi-Fi client totals on routers with a WDS link
   ([#49](https://github.com/aiden0rchad/oonfeeWRT/issues/49)).
-- Clients left out of the counts when no gateway is adopted.
+- Preview and Apply refused for an access point that was probed while a WDS link
+  was connected.
+- Every Apply reverted on an access point that joins the network over the air.
+  Wireless uplinks are still not verified on real hardware.
+- Clients left out of the counts when no gateway is adopted, or when the adopted
+  gateways are on other subnets.
+- No WAN interface and no traffic chart for a monitor-only gateway.
 - Key errors that hostapd logs during a normal fast roam are shown as
   information, with the reason.
 - Go is 1.26.12, which fixes three vulnerabilities in the HTTP code the
@@ -136,8 +142,9 @@ script.
   apply and to the confirm. Each time the reported result matched the device.
 - **Not tried on real hardware:** an Apply to several devices in one run,
   **Continue** after an interrupted run, a controller that stops during an Apply,
-  and the final form of the client count and the fast-roam log lines. Automated
-  tests against a simulated router cover these.
+  the final form of the client count and the fast-roam log lines, and the later
+  fixes for WDS links, wireless uplinks and several subnets. Automated tests
+  against a simulated router cover these.
 - ntfy, Telegram, browser push, AdGuard Home, Home Assistant and assistant access
   were tested against local stand-ins, not the live services.
 - Most screenshots in the documentation show the earlier interface.
