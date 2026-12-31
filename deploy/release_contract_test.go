@@ -20,7 +20,7 @@ func TestReleaseBuildContract(t *testing.T) {
 		"-buildid= -X main.version=$VERSION",
 		"-X main.installKind=container",
 		"node:22-alpine@sha256:",
-		"golang:1.26.11-alpine@sha256:",
+		"golang:1.26.12-alpine@sha256:",
 		`LABEL org.opencontainers.image.licenses="Apache-2.0"`,
 		"COPY LICENSE NOTICE third_party/THIRD_PARTY_LICENSES /licenses/",
 		"COPY docs/releases/current.md /release/RELEASE-NOTES.md",
@@ -158,7 +158,7 @@ func TestReleaseBuildContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, required := range []string{
-		"Go toolchain/runtime and standard library: go1.26.11",
+		"Go toolchain/runtime and standard library: go1.26.12",
 		"Runtime CA roots: Alpine ca-certificates-bundle 20261020-r0",
 		"License expression: MPL-2.0 AND MIT",
 		"Mozilla Public License Version 2.0",
