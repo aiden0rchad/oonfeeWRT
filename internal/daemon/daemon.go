@@ -141,6 +141,9 @@ type Daemon struct {
 	// hints and DHCP leases are deliberately absent: they are inventory and can
 	// remain after a client leaves.
 	lastPresence map[int64]*clientPresenceCache
+	// lastNetworks is the IPv4 networks each device last reported having, which
+	// place an adopted gateway relative to an access point.
+	lastNetworks map[int64][]collector.Network
 
 	// sinkMu guards the poll sink's identity-keyed carry-forward state. These
 	// values are deliberately process-local, but device IDs are reusable, so
