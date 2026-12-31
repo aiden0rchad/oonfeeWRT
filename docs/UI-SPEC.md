@@ -1088,14 +1088,16 @@ them again. The server also rebuilds and verifies the site, fleet, ownership
 ledger and plans, so a second tab cannot authorize an unseen policy change.
 Before the first router write, every selected device must be plannable and
 unblocked. Traversal changes, radio-death driver defects and behavior cautions
-each get their own exact acknowledgment. The normal UI always selects the full
-fleet; only an API client can request a subset, and it must explicitly
-acknowledge partial-fleet inconsistency.
+each get their own exact acknowledgment. Normal Apply selects the full fleet.
+Continue selects devices a stopped run never started, after a separate checkbox
+names those to write and those left as they are. Only that agreement
+sends `acknowledge_partial_fleet:true`; API subsets require it too.
 
 Apply runs serially, Gateway last, and stops after the first non-applied result;
 the result names the stopping device and leaves later devices untouched. Once
-admitted it continues under a bounded server deadline even if the browser
-disconnects, because abandoning an armed rollback is less safe than finishing.
+admitted it continues even if the browser disconnects, with a full
+`ApplyDrain` budget per device and no fleet deadline. Shutdown finishes the
+current device and stops before the next device with changes.
 The browser generates a UUID before the request and retains it through reload;
 Settings loads its durable parent/per-device status instead of retrying the
 write. An HTTP error with `write_state:"none"` may be shown as a definite
@@ -1134,6 +1136,10 @@ a third state, and the UI must not collapse it:
 | **Applied** | health passed, confirm landed | green, normal |
 | **Reverted** | we declined to confirm, or couldn't; device restored itself | neutral, *not* an error — the safety net worked. Show why health failed |
 | **⚠️ Unknown** | confirm failed *and* the change is still present on re-read | the only alarming state. Offer "reverse this change" as an explicit action |
+
+A lost confirm reply counts as Applied only after a transport failure followed
+by NO_DATA, every distinguishing probe matches on an independent session, and
+health passes again. A live change without that evidence is Unknown and Stranded.
 
 That third row is not hypothetical: an rpcd restart inside the confirmation
 window destroys both the session that would confirm and the timer that would

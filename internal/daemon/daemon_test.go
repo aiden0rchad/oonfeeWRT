@@ -690,31 +690,26 @@ func TestTrackApplyDetachesFromCallerCancellation(t *testing.T) {
 	}
 }
 
-func TestNestedTrackApplyKeepsTheFleetDeadline(t *testing.T) {
+func TestEveryDeviceOfAFleetGetsTheFullBudget(t *testing.T) {
 	d := &Daemon{Config: DefaultConfig()}
-	d.Config.ApplyDrain = 2 * time.Minute
+	d.Config.ApplyDrain = 400 * time.Millisecond
 	caller, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
 
-	if err := d.TrackApply(caller, 0, func(outer context.Context) error {
-		outerDeadline, ok := outer.Deadline()
-		if !ok {
-			t.Fatal("outer apply has no deadline")
+	if err := d.trackFleet(caller, func(run context.Context) error {
+		for device := int64(1); device <= 4; device++ {
+			if err := d.TrackApply(run, device, func(ctx context.Context) error {
+				deadline, ok := ctx.Deadline()
+				if left := time.Until(deadline); !ok || left < 300*time.Millisecond {
+					t.Errorf("device %d has %s left of its budget", device, left)
+				}
+				time.Sleep(150 * time.Millisecond)
+				return ctx.Err()
+			}); err != nil {
+				return err
+			}
 		}
-		return d.TrackApply(outer, 7, func(inner context.Context) error {
-			innerDeadline, ok := inner.Deadline()
-			if !ok {
-				t.Fatal("nested apply has no deadline")
-			}
-			if !innerDeadline.Equal(outerDeadline) {
-				t.Fatalf("nested deadline %s reset outer deadline %s",
-					innerDeadline, outerDeadline)
-			}
-			if time.Until(innerDeadline) < time.Minute {
-				t.Fatal("caller's short HTTP deadline leaked into the fleet run")
-			}
-			return nil
-		})
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

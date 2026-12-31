@@ -108,7 +108,7 @@ func waitForOwnedInterfaces(ctx context.Context, c dhcpRuntimeCaller, required [
 			return nil
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%w; managed interfaces did not settle within %s, so the device will revert",
+			return fmt.Errorf("%w; managed interfaces did not settle within %s",
 				last, dhcpSettleTimeout)
 		}
 		select {
@@ -290,7 +290,7 @@ func waitForDHCPRuntime(ctx context.Context, c dhcpRuntimeCaller, check *dhcpRun
 			return last
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%w; DHCP runtime did not settle within %s, so the device will revert",
+			return fmt.Errorf("%w; DHCP runtime did not settle within %s",
 				last, dhcpSettleTimeout)
 		}
 		select {

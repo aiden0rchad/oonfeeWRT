@@ -2,8 +2,11 @@ package applyengine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -153,6 +156,16 @@ func (e *Engine) Apply(ctx context.Context, applier *ubus.Client, plan Plan, hea
 		if errors.As(err, &se) && se.Status == ubus.StatusPermissionDenied {
 			return res, fmt.Errorf("another apply is already armed on this device; retry after its window: %w", err)
 		}
+		if ubus.ReplyLost(err) {
+			// The device may have applied it and armed the rollback. Nobody
+			// will confirm, so see what became of it.
+			endWindow()
+			out := e.awaitRevert(ctx, applier, plan, armed, timeout,
+				fmt.Sprintf("the answer to the apply was lost: %v", err), before, nil)
+			e.discardStaged(ctx, applier, plan)
+			out.Started = res.Started
+			return out, nil
+		}
 		return res, fmt.Errorf("apply: %w", err)
 	}
 
@@ -163,7 +176,7 @@ func (e *Engine) Apply(ctx context.Context, applier *ubus.Client, plan Plan, hea
 		// the device reverts itself and we pay nothing.
 		endWindow()
 		out := e.awaitRevert(ctx, applier, plan, armed, timeout,
-			fmt.Sprintf("health check failed: %v", healthErr), before)
+			fmt.Sprintf("health check failed: %v", healthErr), before, nil)
 		e.discardStaged(ctx, applier, plan)
 		out.HealthErr = healthErr
 		out.Started = res.Started
@@ -171,15 +184,19 @@ func (e *Engine) Apply(ctx context.Context, applier *ubus.Client, plan Plan, hea
 	}
 
 	// ---- CONFIRM (on the applying session, always) ---------------------
-	confirmErr := e.confirmPoll(ctx, applier, armed.Add(timeout))
+	mayHaveLanded, confirmErr := e.confirmPoll(ctx, applier, armed.Add(timeout))
 	endWindow()
 	if confirmErr == nil {
 		res.Outcome = Applied
 		res.Reason = "health passed and confirm landed"
 		return res, nil
 	}
+	recheck := func(verify *ubus.Client) error { return e.runHealth(ctx, verify, health) }
+	if !mayHaveLanded {
+		recheck = nil
+	}
 	out := e.awaitRevert(ctx, applier, plan, armed, timeout,
-		fmt.Sprintf("confirm never landed: %v", confirmErr), before)
+		fmt.Sprintf("confirm never landed: %v", confirmErr), before, recheck)
 	e.discardStaged(ctx, applier, plan)
 	out.Started = res.Started
 	return out, nil
@@ -477,12 +494,18 @@ func (e *Engine) runHealth(ctx context.Context, applier *ubus.Client, health Hea
 //
 // Always on the applying session. Reconnecting the socket is fine; the token,
 // not the connection, is what confirm is bound to.
-func (e *Engine) confirmPoll(ctx context.Context, applier *ubus.Client, deadline time.Time) error {
+//
+// A failure can still be a success: when the reply to a confirm is lost, the
+// device has taken it, and answers the next one with "no data" because nothing
+// is armed any more. mayHaveLanded reports that, for the caller to settle by
+// looking once the window is over.
+func (e *Engine) confirmPoll(ctx context.Context, applier *ubus.Client, deadline time.Time) (mayHaveLanded bool, _ error) {
 	var last error
+	noReply := false
 	for e.now().Before(deadline) {
 		err := applier.Call(ctx, "uci", "confirm", struct{}{}, nil)
 		if err == nil {
-			return nil
+			return false, nil
 		}
 		last = err
 		// A wrong-session confirm returns status 6 and does NOT cancel the
@@ -490,18 +513,23 @@ func (e *Engine) confirmPoll(ctx context.Context, applier *ubus.Client, deadline
 		// window on a call that cannot succeed.
 		var se *ubus.StatusError
 		if errors.As(err, &se) && se.Status == ubus.StatusPermissionDenied {
-			return fmt.Errorf("confirm refused: not the applying session (%w)", err)
+			return false, fmt.Errorf("confirm refused: not the applying session (%w)", err)
 		}
+		if se != nil && se.Status == ubus.StatusNoData {
+			return noReply, fmt.Errorf("the device has no change waiting to be confirmed (%w)", err)
+		}
+		// Any answer, and a request that was never delivered, prove nothing.
+		noReply = noReply || ubus.ReplyLost(err)
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		case <-time.After(e.ConfirmInterval):
 		}
 	}
 	if last == nil {
 		last = errors.New("window expired")
 	}
-	return last
+	return false, last
 }
 
 // awaitRevert waits out the timer and then checks, from a fresh session,
@@ -510,7 +538,10 @@ func (e *Engine) confirmPoll(ctx context.Context, applier *ubus.Client, deadline
 // It assumes nothing. An rpcd restart inside the window destroys the timer, so
 // "we did not confirm" does not imply "it reverted" — that is the Unknown
 // outcome, and it is the only alarming one.
-func (e *Engine) awaitRevert(ctx context.Context, applier *ubus.Client, plan Plan, armed time.Time, timeout time.Duration, reason string, before preApply) Result {
+//
+// recheck is given when the confirm may have been taken after all: a change
+// that is still there past the deadline, and passes it, was.
+func (e *Engine) awaitRevert(ctx context.Context, applier *ubus.Client, plan Plan, armed time.Time, timeout time.Duration, reason string, before preApply, recheck func(*ubus.Client) error) Result {
 	res := Result{Started: e.now(), Reason: reason}
 
 	// What is LEFT of the device's window, not another whole one. On the
@@ -529,8 +560,36 @@ func (e *Engine) awaitRevert(ctx context.Context, applier *ubus.Client, plan Pla
 		}
 	}
 
-	verify, err := applier.FreshSession(ctx)
-	if err != nil {
+	// A rollback restarts the network, so the first look may fail. One lost
+	// answer must not turn a clean revert into an alarm.
+	var (
+		verify   *ubus.Client
+		state    planState
+		checked  bool
+		checkErr error
+	)
+	for attempt := 1; ; attempt++ {
+		var err error
+		if verify, err = applier.FreshSession(ctx); err == nil {
+			state, checked, checkErr = planStillApplied(ctx, verify, plan, before)
+			if checkErr == nil {
+				break
+			}
+			err = checkErr
+		}
+		if attempt < verifyAttempts && ctx.Err() == nil {
+			if verify != nil {
+				verify.Close()
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(e.ConfirmInterval):
+			}
+			continue
+		}
+		if verify != nil {
+			break // it answered the login; report what it could not tell
+		}
 		res.Outcome = Unknown
 		res.Stranded = true
 		res.Reason = fmt.Sprintf("%s; could not open a session to verify the revert: %v", reason, err)
@@ -545,24 +604,41 @@ func (e *Engine) awaitRevert(ctx context.Context, applier *ubus.Client, plan Pla
 	// somebody else's config.
 	defer verify.Close()
 
-	stillThere, checked, checkErr := planStillApplied(ctx, verify, plan, before)
 	res.Finished = e.now()
 	switch {
 	case checkErr == nil && !checked:
 		res.Outcome = Unknown
 		res.Stranded = true
-		res.Reason = reason + "; the plan has nothing readable to verify " +
-			"(deletes only), so the revert could not be confirmed"
+		res.Reason = reason + "; nothing this plan changes could be read " +
+			"beforehand, so the revert could not be confirmed"
 	case checkErr != nil:
 		res.Outcome = Unknown
 		res.Stranded = true
 		res.Reason = fmt.Sprintf("%s; could not verify: %v", reason, checkErr)
-	case stillThere:
+	case state.differs != "":
 		res.Outcome = Unknown
 		res.Stranded = true
-		res.Reason = reason + "; the change is STILL PRESENT — the device did not " +
-			"revert (rpcd likely restarted inside the window). Reverse it by " +
-			"applying the previous model."
+		res.Reason = reason + "; " + state.differs
+	case state.every && recheck != nil && !verify.Shared():
+		if err := recheck(verify); err != nil {
+			res.Outcome = Unknown
+			res.Stranded = true
+			res.HealthErr = err
+			what := fmt.Sprintf("it is not healthy: %v", err)
+			if ctx.Err() != nil {
+				what = "its health could not be checked again in time"
+			}
+			res.Reason = fmt.Sprintf("%s; the change is STILL PRESENT and %s. It will not revert by "+
+				"itself; reverse it by applying the previous model", reason, what)
+			break
+		}
+		res.Outcome = Applied
+		res.Reason = "health passed and the device kept the change; its answer to the confirm was lost"
+	case state.every:
+		res.Outcome = Unknown
+		res.Stranded = true
+		res.Reason = reason + "; the change is STILL PRESENT and was not shown to be confirmed. " +
+			"It will not revert by itself; reverse it by applying the previous model"
 	default:
 		res.Outcome = Reverted
 		res.Reason = reason + "; the device reverted itself"
@@ -570,37 +646,18 @@ func (e *Engine) awaitRevert(ctx context.Context, applier *ubus.Client, plan Pla
 	return res
 }
 
-// preApply is what each planned option held before anything was staged, keyed
-// by config/section/option. A missing entry means the read failed.
-//
-// found is vestigial on the reference firmware and the reason is worth knowing.
-// Measured 2026-08-17 (IMPLEMENTATION §14): rpcd answers a missing OPTION — and
-// a missing section — with status 0 and an empty body, never NotFound or
-// NoData. So the branch below that would set found=false cannot fire here, and
-// an option that does not exist is recorded as found=true with an empty value.
-//
-// planStillApplied is unaffected, because it only asks whether the value equals
-// what was written and "" never equals a non-empty want: a reverted add still
-// reads as reverted. The branch is kept as insurance for builds that answer
-// with a status, which is why this says so rather than deleting it.
-type preApply map[[3]string]struct {
-	value string
-	found bool
-}
+// verifyAttempts bounds how often awaitRevert looks again after a failed read,
+// ConfirmInterval apart. The caller's deadline ends it sooner.
+const verifyAttempts = 6
 
-// snapshotPlanned records the committed value of every option the plan will
-// write, so the revert check can tell which of them carry information.
-//
-// Errors are recorded as absence-of-entry rather than failing the apply: a
-// snapshot is an aid to the verdict, not a precondition for applying. What it
-// must not do is pretend — an option it could not read simply does not appear,
-// and planStillApplied treats that as "cannot distinguish".
-func (e *Engine) snapshotPlanned(ctx context.Context, c *ubus.Client, plan Plan) preApply {
-	out := preApply{}
+// probe is one place where a planned change can be seen on the device.
+type probe struct{ config, section, option string }
+
+// planned lists what the plan leaves behind at each probe. A deleted option, or
+// a deleted section (option ""), leaves nothing.
+func planned(plan Plan) map[probe]string {
+	out := map[probe]string{}
 	for _, op := range plan.Ops {
-		if op.Kind == OpDelete || len(op.Values) == 0 {
-			continue
-		}
 		section := op.Section
 		if section == "" {
 			section = op.Name
@@ -608,88 +665,155 @@ func (e *Engine) snapshotPlanned(ctx context.Context, c *ubus.Client, plan Plan)
 		if section == "" {
 			continue
 		}
-		for k := range op.Values {
-			var got struct {
-				Value string `json:"value"`
+		if op.Kind == OpDelete && op.Option == "" {
+			for at := range out {
+				if at.config == op.Config && at.section == section {
+					delete(out, at)
+				}
 			}
-			err := c.Call(ctx, "uci", "get", map[string]any{
-				"config": op.Config, "section": section, "option": k}, &got)
-			key := [3]string{op.Config, section, k}
-			if err == nil {
-				out[key] = struct {
-					value string
-					found bool
-				}{got.Value, true}
-				continue
+		}
+		if op.Kind == OpDelete {
+			out[probe{op.Config, section, op.Option}] = ""
+			continue
+		}
+		delete(out, probe{op.Config, section, ""})
+		for option, value := range op.Values {
+			at := probe{op.Config, section, option}
+			if out[at] = strconv.Quote(value); value == "" {
+				out[at] = "" // uci removes an option set to nothing
 			}
-			var se *ubus.StatusError
-			if errors.As(err, &se) &&
-				(se.Status == ubus.StatusNotFound || se.Status == ubus.StatusNoData) {
-				out[key] = struct {
-					value string
-					found bool
-				}{"", false}
-			}
-			// Anything else: no entry, so this option cannot vote.
+		}
+		for option, values := range op.Lists {
+			out[probe{op.Config, section, option}] = listValue(values)
 		}
 	}
 	return out
 }
 
-// planStillApplied reports whether the plan's writes survive, and whether it
-// was able to check anything at all. "Nothing to check" must not read as
-// "reverted" — a plan of pure deletes leaves no value to look for, and
-// answering Reverted there is a guess wearing a verdict's clothes.
+// Lists and scalars are different UCI types, even with one equal item.
+func listValue(values []string) string {
+	if len(values) == 0 {
+		return "" // Empty lists remove the option.
+	}
+	encoded, _ := json.Marshal(values)
+	return string(encoded)
+}
+
+// look reads one probe. rpcd answers a missing option, and a missing section,
+// with status 0 and an empty body (measured 2026-08-17, IMPLEMENTATION §14);
+// other builds may answer with a status. Both read as "".
+func look(ctx context.Context, c *ubus.Client, at probe) (string, error) {
+	args := map[string]any{"config": at.config, "section": at.section}
+	if at.option != "" {
+		args["option"] = at.option
+	}
+	var got struct {
+		Value  any            `json:"value"`
+		Values map[string]any `json:"values"`
+	}
+	if err := c.Call(ctx, "uci", "get", args, &got); err != nil {
+		var se *ubus.StatusError
+		if errors.As(err, &se) && (se.Status == ubus.StatusNotFound || se.Status == ubus.StatusNoData) {
+			return "", nil
+		}
+		return "", err
+	}
+	if at.option == "" {
+		if len(got.Values) > 0 {
+			return "present", nil
+		}
+		return "", nil
+	}
+	switch v := got.Value.(type) {
+	case string:
+		return strconv.Quote(v), nil
+	case []any:
+		parts := make([]string, len(v))
+		for i := range v {
+			parts[i] = fmt.Sprint(v[i])
+		}
+		return listValue(parts), nil
+	}
+	return "", nil
+}
+
+// preApply is what each probe held before anything was staged. A missing entry
+// means the read failed.
+type preApply map[probe]string
+
+// snapshotPlanned records the committed value at every probe, so the revert
+// check can tell which of them carry information.
 //
-// Only options that can DISTINGUISH the two states are consulted. render emits
-// an OpSet carrying the whole section, so most of its keys hold the value they
-// already held — the ownership tag above all, which a section we already own
-// still has after a clean revert. Comparing those matched on a key that could
-// never have differed and reported a perfect revert as Unknown and Stranded,
-// which is the engine's one alarming signal spent on a non-event.
-func planStillApplied(ctx context.Context, verify *ubus.Client, plan Plan, before preApply) (still, checked bool, err error) {
-	for _, op := range plan.Ops {
-		if op.Kind == OpDelete || len(op.Values) == 0 {
-			continue
-		}
-		section := op.Section
-		if section == "" {
-			section = op.Name
-		}
-		if section == "" {
-			continue
-		}
-		for k, want := range op.Values {
-			// Skip options that already held the planned value: after a revert
-			// they read the same as after an apply, so they answer a different
-			// question from the one being asked. An option we could not read
-			// beforehand is skipped for the same reason — we do not know
-			// whether it distinguishes.
-			prev, known := before[[3]string{op.Config, section, k}]
-			if !known || (prev.found && prev.value == want) {
-				continue
-			}
-			var out struct {
-				Value string `json:"value"`
-			}
-			callErr := verify.Call(ctx, "uci", "get", map[string]any{
-				"config": op.Config, "section": section, "option": k}, &out)
-			if callErr != nil {
-				var se *ubus.StatusError
-				if errors.As(callErr, &se) &&
-					(se.Status == ubus.StatusNotFound || se.Status == ubus.StatusNoData) {
-					checked = true
-					continue // gone: consistent with a revert
-				}
-				return false, checked, callErr
-			}
-			checked = true
-			if out.Value == want {
-				return true, checked, nil
-			}
+// Errors are recorded as absence-of-entry rather than failing the apply: a
+// snapshot is an aid to the verdict, not a precondition for applying.
+func (e *Engine) snapshotPlanned(ctx context.Context, c *ubus.Client, plan Plan) preApply {
+	out := preApply{}
+	for at := range planned(plan) {
+		if value, err := look(ctx, c, at); err == nil {
+			out[at] = value
 		}
 	}
-	return false, checked, nil
+	return out
+}
+
+// planState is what a look at the device found of a plan. The zero value means
+// that everything is back to what it was.
+type planState struct {
+	every bool
+	// differs says how the device holds neither all of the plan nor what was
+	// there before. It names options, never values.
+	differs string
+}
+
+// planStillApplied checks every distinguishing probe. Unchanged ownership
+// tags cannot distinguish a kept plan from a revert; unreadable baselines
+// cannot either. Nothing checked must not read as reverted.
+func planStillApplied(ctx context.Context, verify *ubus.Client, plan Plan, before preApply) (state planState, checked bool, _ error) {
+	wants := planned(plan)
+	var probes []probe
+	for at := range wants {
+		probes = append(probes, at)
+	}
+	sort.Slice(probes, func(i, j int) bool { return probeName(probes[i]) < probeName(probes[j]) })
+	kept, back := 0, 0
+	var differ []string
+	for _, at := range probes {
+		prev, known := before[at]
+		if !known || prev == wants[at] {
+			continue
+		}
+		value, err := look(ctx, verify, at)
+		if err != nil {
+			return planState{}, checked, err
+		}
+		checked = true
+		switch value {
+		case wants[at]:
+			kept++
+			continue
+		case prev:
+			back++
+		}
+		differ = append(differ, probeName(at))
+	}
+	switch {
+	case kept > 0 && len(differ) > 0:
+		state.differs = "only part of the change is STILL PRESENT. It will not revert by itself; " +
+			"reverse it by applying the previous model. Not as planned: " + strings.Join(differ, ", ")
+	case kept > 0:
+		state.every = true
+	case back == 0 && len(differ) > 0:
+		// Neither value: somebody edited it since, or the device stores it
+		// differently. A rollback restores whole files, so one option that is
+		// back shows the revert, and nothing here does.
+		state.differs = "the device holds neither the change nor what was there before, so the revert " +
+			"could not be confirmed. Check on the device: " + strings.Join(differ, ", ")
+	}
+	return state, checked, nil
+}
+
+func probeName(at probe) string {
+	return strings.TrimSuffix(at.config+"."+at.section+"."+at.option, ".")
 }
 
 func (e *Engine) now() time.Time {

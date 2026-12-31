@@ -241,6 +241,9 @@ func TestTokenFleetApplyRevokedAfterAWriteStopsBeforeTheNextDevice(t *testing.T)
 		!strings.Contains(row.Reason, "revoked") {
 		t.Fatalf("second device = %+v, want refused with no changes", row)
 	}
+	if len(res.Remaining) != 1 || res.Remaining[0].DeviceID != second.ID {
+		t.Fatalf("remaining = %+v, want the refused second device", res.Remaining)
+	}
 	if bindingConfigFingerprint(t, d, second.ID) != before {
 		t.Fatal("the device after the revocation was written")
 	}

@@ -17,9 +17,21 @@ type applyBarrier struct {
 	mu   sync.Mutex
 	n    int
 	idle chan struct{} // created lazily by wait, closed when n reaches zero
+	// closing tells a run over several devices to stop after the current one.
+	closing bool
 }
 
-type trackedApplyContextKey struct{}
+func (b *applyBarrier) close() {
+	b.mu.Lock()
+	b.closing = true
+	b.mu.Unlock()
+}
+
+func (b *applyBarrier) isClosing() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.closing
+}
 
 // begin registers an apply and returns the function that ends it. The returned
 // function is safe to call more than once, so it can be deferred and also called
@@ -102,24 +114,18 @@ func (d *Daemon) TrackApply(ctx context.Context, deviceID int64, fn func(context
 		}
 	}
 
-	base := context.WithoutCancel(ctx)
-	var actx context.Context
-	var cancel context.CancelFunc
-	if tracked, _ := ctx.Value(trackedApplyContextKey{}).(bool); tracked {
-		// A nested per-device tracker is part of the already-counted fleet run.
-		// Keep the outer deadline; resetting ApplyDrain here would let each
-		// device silently buy a fresh full drain budget.
-		if deadline, ok := ctx.Deadline(); ok {
-			actx, cancel = context.WithDeadline(base, deadline)
-		} else {
-			actx, cancel = context.WithTimeout(base, d.Config.ApplyDrain)
-		}
-	} else {
-		// The first tracker intentionally ignores the caller's cancellation and
-		// deadline: an armed router rollback outlives an HTTP request.
-		actx, cancel = context.WithTimeout(base, d.Config.ApplyDrain)
-	}
+	// Every device gets the full budget, also inside a run over the fleet. One
+	// budget for the whole run is spent after the first few devices, and leaves
+	// half of them on the new settings.
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.Config.ApplyDrain)
 	defer cancel()
-	actx = context.WithValue(actx, trackedApplyContextKey{}, true)
 	return fn(actx)
+}
+
+// trackFleet counts a run over several devices as one apply. It has no deadline
+// of its own: each device brings one, and shutdown ends the run between two.
+func (d *Daemon) trackFleet(ctx context.Context, fn func(context.Context) error) error {
+	end := d.applies.begin()
+	defer end()
+	return fn(context.WithoutCancel(ctx))
 }

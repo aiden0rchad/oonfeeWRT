@@ -983,9 +983,11 @@ machines starts, Apply rebuilds a full-fleet preview and constant-time verifies
 the opaque keyed token returned by Preview. It rejects the whole run for a site
 error, device plan error/conflict, missing traversal/driver/caution
 acknowledgment, or an intentionally narrowed fleet without
-`acknowledge_partial_fleet`. The token binds site intent, adopted device state,
-ownership rows and plans—including secret-bearing inputs without exposing a
-secret-derived verifier to the browser.
+`acknowledge_partial_fleet`. Continue in the UI requires a separate checkbox
+naming devices to write and those left as they are; only that agreement
+sends the partial-fleet acknowledgment. The token binds site intent, adopted
+device state, ownership rows and plans, including secret-bearing inputs without
+exposing a secret-derived verifier to the browser.
 
 Devices execute serially
 in dependency order; **a device with the Gateway function applies last**
@@ -1010,6 +1012,10 @@ IDLE → RENDER → PREFLIGHT → STAGE → APPLY → HEALTH → CONFIRM_POLL �
 | CONFIRM_POLL | poll `uci.confirm` every 3 s **on the applying session token** — reconnecting the socket is fine, re-authenticating is fatal, and a token refresh here is an unrecoverable abort. Stop on success or T expiry | CONFIRMED (record `owned_sections`, then audit/return, then resume collector) |
 | AWAIT_REVERT | confirm never landed: wait T + grace (15 s), touching nothing | VERIFY_REVERTED |
 | VERIFY_REVERTED | **log in afresh** (the applying session's staged delta masks a revert) and compare against the pre-apply snapshot. **Do not assume the device reverted** — if rpcd restarted inside the window the timer was lost and the change is permanent. If the change is still present, reverse it by applying the previous model. Emit an event either way | FAILED |
+
+A lost confirm reply counts as Applied only after a transport failure followed
+by NO_DATA, every distinguishing probe matches on an independent session, and
+health passes again. A live change without that evidence is Unknown and Stranded.
 
 > **`uci.changes` is blind to LuCI and SSH edits.** rpcd scopes staged deltas to
 > a per-session savedir (`/var/run/rpcd/uci-<sid>`), while the `uci` CLI and LuCI
@@ -1038,11 +1044,10 @@ state), never by hand-editing. Traversal-sensitive changes require a separate
 acknowledgment but remain rollback-protected; there is no unsafe
 apply-without-rollback path.
 
-The fleet run is detached from request cancellation once admitted and has one
-outer `ApplyDrain` deadline. Nested device runs inherit that deadline rather
-than buying another full budget, and a device does not start unless enough time
-remains for a complete rollback-confirm cycle. Shutdown waits for tracked
-applies. Per-device `Quiesce` first waits for any running collector cycle
+The fleet run is detached from request cancellation once admitted. It has no
+deadline of its own: each device gets a full `ApplyDrain` budget, and the site
+lock is held for the whole fleet run. Shutdown ends
+the run between two devices and waits for the one in progress. Per-device `Quiesce` first waits for any running collector cycle
 through sink emission; release wakes an immediate poll. A confirmed or
 already-matching result is not logged/returned as clean success until ownership
 recording succeeds. Ledger failure preserves the device outcome in the reason,
@@ -1174,8 +1179,11 @@ detached from request cancellation after admission:
  "acknowledge_partial_fleet":true}
 ```
 
-`device_ids` omitted means the complete adopted fleet. The UI does not request
-a partial fleet. The lowercase UUID idempotently binds one request; reusing it
+`device_ids` omitted means the complete adopted fleet. The UI requests
+a partial fleet only through Continue for devices a stopped run never started.
+Its separate checkbox names those to write and those left as they are;
+only that agreement sends `acknowledge_partial_fleet:true`. The lowercase UUID
+idempotently binds one request; reusing it
 with different input is rejected, while replaying the same request returns its
 current/terminal receipt instead of repeating device writes. Missing/stale
 preview token is 409; other full-fleet preflight refusals are 400. Errors carry

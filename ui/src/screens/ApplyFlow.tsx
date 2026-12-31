@@ -185,6 +185,8 @@ export interface ApplyFlowValue {
   ackTraversal: boolean
   ackFatal: boolean
   ackCautions: boolean
+  ackPartial: boolean
+  setAckPartial: (value: boolean) => void
   setAckTraversal: (value: boolean) => void
   setAckFatal: (value: boolean) => void
   setAckCautions: (value: boolean) => void
@@ -218,6 +220,14 @@ export interface ApplyFlowValue {
   operationNeedsAttention: boolean
   runPreview: () => Promise<void>
   runApply: () => Promise<void>
+  /** Devices a stopped run never started, that still have changes. */
+  remaining: PreviewDevice[]
+  remainingDisabled: boolean
+  showContinue: boolean
+  remainingReason: string
+  leftOut: PreviewDevice[]
+  /** Applies to `remaining` only. */
+  runRemaining: () => Promise<void>
   checkStatus: () => void
   stage: () => void
   /** Opens the review sheet; with no preview yet it runs one. */
@@ -241,6 +251,13 @@ export function useApplyFlow(): ApplyFlowValue {
   return flow
 }
 
+function stoppedRunOf(result: ApplyResult) {
+  return {
+    remaining: (result.remaining ?? []).map((d) => d.device_id),
+    stoppedAt: result.aborted ? result.devices[result.devices.length - 1]?.device_id : undefined,
+  }
+}
+
 export function ApplyFlowProvider({
   canWrite = true,
   readOnlyReason = '',
@@ -260,6 +277,9 @@ export function ApplyFlowProvider({
   const [ackTraversal, setAckTraversal] = useState(false)
   const [ackFatal, setAckFatal] = useState(false)
   const [ackCautions, setAckCautions] = useState(false)
+  const [ackPartial, setAckPartial] = useState(false)
+  // What a stopped run left: the devices it did not write, and the one it stopped at.
+  const [stoppedRun, setStoppedRun] = useState<{ remaining: number[]; stoppedAt?: number }>({ remaining: [] })
   const [operationID, setOperationID] = useState(retainedApplyOperationID)
   const [operation, setOperation] = useState<ApplyOperation | null>(null)
   const [recoveringOperation, setRecoveringOperation] = useState(
@@ -273,6 +293,8 @@ export function ApplyFlowProvider({
   // Edits saved so far, and the count when the last Apply was submitted: an older Apply never clears newer edits.
   const editGeneration = useRef(0)
   const applyEditGeneration = useRef(0)
+  const continuationGeneration = useRef(0)
+  const applyContinuationGeneration = useRef(0)
   const [sheetOpen, setSheetOpen] = useState(false)
   // A refreshed plan needs to be shown again, even if the server reuses its token.
   useEffect(() => {
@@ -288,6 +310,7 @@ export function ApplyFlowProvider({
     setAckTraversal(false)
     setAckFatal(false)
     setAckCautions(false)
+    setAckPartial(false)
   }
 
   // Any desired-state write invalidates the whole fleet preview. Apply must
@@ -302,18 +325,24 @@ export function ApplyFlowProvider({
     setAckTraversal(false)
     setAckFatal(false)
     setAckCautions(false)
+    setAckPartial(false)
+    setStoppedRun({ remaining: [] })
+    continuationGeneration.current += 1
     editGeneration.current += 1
     setStaged(true)
   }, [])
 
   // A change to the fleet that is not an edit (adopt, un-adopt, restore): the preview and consent go, nothing is staged.
   const invalidate = useCallback(() => {
+    continuationGeneration.current += 1
+    setStoppedRun({ remaining: [] })
     previewGeneration.current += 1
     setPreview(null)
     setBusy((current) => current === 'preview' ? '' : current)
     setAckTraversal(false)
     setAckFatal(false)
     setAckCautions(false)
+    setAckPartial(false)
   }, [])
 
   useEffect(() => {
@@ -343,9 +372,11 @@ export function ApplyFlowProvider({
         setAckTraversal(false)
         setAckFatal(false)
         setAckCautions(false)
+        setAckPartial(false)
         // A recovered Apply covers the edits that preceded its submission, not edits saved since.
         const covers = () => { setHasApplied(true); if (editGeneration.current === applyEditGeneration.current) setStaged(false) }
         if (found.result) {
+          if (continuationGeneration.current === applyContinuationGeneration.current) setStoppedRun(stoppedRunOf(found.result))
           covers()
           setApplied(`Previous result: ${applyResultMessage(found.result)}`)
           setResultKind(found.result.aborted || found.state !== 'completed' ? 'attention' : 'success')
@@ -437,12 +468,13 @@ export function ApplyFlowProvider({
     }
   }, [])
 
-  const runApply = useCallback(async () => {
-    if (!preview || (!sheetOpen && preview !== reviewedPreview)) return
+  const submitApply = useCallback(async (only: number[] = []) => {
+    if (!preview || (!sheetOpen && preview !== reviewedPreview) || (only.length > 0 && !ackPartial)) return
     setDismissed(noneDismissed)
     setBusy('apply')
     setApplyInFlight(true)
     applyEditGeneration.current = editGeneration.current
+    applyContinuationGeneration.current = continuationGeneration.current
     const operationID = newApplyOperationID()
     const createdAt = Math.floor(Date.now() / 1000)
     retainApplyOperationID(operationID)
@@ -459,8 +491,10 @@ export function ApplyFlowProvider({
         acknowledge_traversal: ackTraversal,
         acknowledge_driver_risk: ackFatal,
         acknowledge_cautions: ackCautions,
+        ...(only.length > 0 ? { device_ids: only, acknowledge_partial_fleet: ackPartial } : {}),
       })
       setApplyInFlight(false)
+      if (continuationGeneration.current === applyContinuationGeneration.current) setStoppedRun(stoppedRunOf(res))
       resultMessage = applyResultMessage(res)
       setOperation({
         operation_id: res.operation_id ?? operationID,
@@ -485,6 +519,7 @@ export function ApplyFlowProvider({
       setAckTraversal(false)
       setAckFatal(false)
       setAckCautions(false)
+      setAckPartial(false)
       setApplied(null)
       setResultKind(null)
       if (e instanceof ApiError && e.writeState === 'none') {
@@ -516,6 +551,7 @@ export function ApplyFlowProvider({
     setAckTraversal(false)
     setAckFatal(false)
     setAckCautions(false)
+    setAckPartial(false)
     const generation = ++previewGeneration.current
     try {
       const next = await api.preview()
@@ -535,7 +571,7 @@ export function ApplyFlowProvider({
     } finally {
       setBusy((current) => current === 'apply' ? '' : current)
     }
-  }, [preview, reviewedPreview, sheetOpen, ackTraversal, ackFatal, ackCautions])
+  }, [preview, reviewedPreview, sheetOpen, ackTraversal, ackFatal, ackCautions, ackPartial])
 
   const checkStatus = useCallback(() => { setDismissed(noneDismissed); setRecoveringOperation(true) }, [])
   const closeReview = useCallback(() => setSheetOpen(false), [])
@@ -613,32 +649,51 @@ export function ApplyFlowProvider({
           .map((f) => ({ device: d.name, ...f })),
       ) ?? []
 
-    const applyDisabled =
+    const disabledFor = (devices: PreviewDevice[]) =>
       busy !== '' ||
       !preview ||
       (!sheetOpen && preview !== reviewedPreview) ||
-      pending === 0 ||
+      devices.every((d) => d.changes.length === 0) ||
       (preview.site_errors?.length ?? 0) > 0 ||
-      preview.devices.some((d) => Boolean(d.error)) ||
-      preview.devices.some((d) => d.blocked) ||
+      devices.some((d) => Boolean(d.error)) ||
+      devices.some((d) => d.blocked) ||
       (traversal.length > 0 && !ackTraversal) ||
       (cautions.length > 0 && !ackCautions) ||
       (fatal.length > 0 && !ackFatal) ||
       !canWrite
+    const applyDisabled = disabledFor(preview?.devices ?? [])
+    const remaining = preview?.devices.filter((d) => stoppedRun.remaining.includes(d.device_id) && d.changes.length > 0) ?? []
+    const leftOut = preview?.devices.filter((d) => !remaining.includes(d) &&
+      (d.changes.length > 0 || d.error || d.blocked || d.device_id === stoppedRun.stoppedAt)) ?? []
+    // A full Apply would stop at the same device again, also when that device has nothing left to change.
+    const showContinue = remaining.length > 0 && (remaining.length < changedDevices || applyDisabled ||
+      (stoppedRun.stoppedAt != null && !stoppedRun.remaining.includes(stoppedRun.stoppedAt)))
+    const remainingReason = disabledFor(remaining)
+      ? !canWrite ? readOnlyReason || 'This session cannot write to devices.'
+        : busy !== '' ? 'Wait for the current request to finish.'
+        : !sheetOpen && preview !== reviewedPreview ? 'Open Review first: this plan has not been shown.'
+        : (preview?.site_errors?.length ?? 0) > 0 || remaining.some((d) => d.error || d.blocked)
+          ? 'Resolve the problems for the remaining devices first.'
+          : 'Acknowledge the notices above first.'
+      : !ackPartial ? 'Agree to apply only to the named devices first.' : ''
+    const remainingDisabled = disabledFor(remaining) || !ackPartial
+    const runApply = () => submitApply()
+    const runRemaining = () => submitApply(remaining.map((d) => d.device_id))
     const writeState = deriveWriteState({ canWrite, applyInFlight, hasApplied, recoveringOperation, operationID, operation, applied, resultKind, staged })
     return {
       writeState, applyInFlight, hasApplied,
       preview, previewReviewed: preview != null && (sheetOpen || preview === reviewedPreview), busy, err, applied, resultKind,
-      ackTraversal, ackFatal, ackCautions, setAckTraversal, setAckFatal, setAckCautions,
+      ackTraversal, ackFatal, ackCautions, ackPartial, setAckPartial, setAckTraversal, setAckFatal, setAckCautions,
       operationID, dismissed, quietErr, operation, recoveringOperation, staged, sheetOpen, canWrite, readOnlyReason,
       siteProblems, setSiteProblems,
       pending, changedDevices, traversal, cautions, fatal, applyDisabled, showOperation, operationNeedsAttention,
+      remaining, remainingDisabled, showContinue, remainingReason, leftOut, runRemaining,
       runPreview, runApply, checkStatus, stage, openReview, previewChanges, closeReview, dismissResult,
     }
   }, [
-    preview, reviewedPreview, busy, err, applied, resultKind, ackTraversal, ackFatal, ackCautions, operationID, operation, applyInFlight, hasApplied,
+    preview, reviewedPreview, busy, err, applied, resultKind, ackTraversal, ackFatal, ackCautions, ackPartial, stoppedRun, operationID, operation, applyInFlight, hasApplied,
     recoveringOperation, staged, sheetOpen, canWrite, readOnlyReason, siteProblems, dismissed, quietErr, applyInFlight, hasApplied,
-    runPreview, runApply, checkStatus, stage, openReview, previewChanges, closeReview, dismissResult,
+    runPreview, submitApply, checkStatus, stage, openReview, previewChanges, closeReview, dismissResult,
   ])
 
   return <ApplyFlowContext.Provider value={value}>{children}</ApplyFlowContext.Provider>
@@ -715,7 +770,8 @@ export function applyReason(flow: ApplyFlowValue, where: 'bar' | 'sheet' = 'bar'
   if (!flow.previewReviewed) return 'Open Review first: this plan has not been shown.'
   if (flow.pending === 0) return 'Nothing to apply.'
   if ((flow.preview.site_errors?.length ?? 0) > 0 || flow.preview.devices.some((d) => Boolean(d.error) || d.blocked)) {
-    return where === 'sheet' ? 'Blocked: see the problems above.' : 'Blocked: see the problems in Review.'
+    const blocked = where === 'sheet' ? 'Blocked: see the problems above.' : 'Blocked: see the problems in Review.'
+    return blocked + (flow.showContinue ? ' The remaining devices can continue after review and agreement.' : '')
   }
   if ((flow.traversal.length > 0 && !flow.ackTraversal) ||
     (flow.cautions.length > 0 && !flow.ackCautions) ||
@@ -811,6 +867,7 @@ export function ReviewSheet() {
   const ref = useRef<HTMLDivElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const titleID = useId()
+  const remainingReasonID = useId()
   const close = useRef(flow.closeReview)
   close.current = flow.closeReview
 
@@ -1107,10 +1164,26 @@ export function ReviewSheet() {
           {(reason || resultKind === 'attention') && (
             <p className="review-sheet-reason" id={reasonID}>{reason}</p>
           )}
+          {flow.showContinue && (
+            <>
+              <Toggle
+                label={`I agree to write ${flow.remaining.map((d) => d.name).join(', ')} only; ${flow.leftOut.length > 0 ? `leave ${flow.leftOut.map((d) => d.name).join(', ')} as they are` : 'no other devices will be written'}.`}
+                on={flow.ackPartial}
+                onChange={flow.setAckPartial}
+              />
+              {flow.remainingReason && <p className="review-sheet-reason" id={remainingReasonID}>{flow.remainingReason}</p>}
+            </>
+          )}
           <div className="review-sheet-actions">
             <Button onClick={() => void flow.runPreview()} disabled={busy !== '' || !canWrite}>
               {busy === 'preview' ? 'Checking every device…' : 'Preview changes'}
             </Button>
+            {flow.showContinue && (
+              <Button onClick={() => void flow.runRemaining()} disabled={flow.remainingDisabled}
+                aria-describedby={flow.remainingDisabled && flow.remainingReason ? remainingReasonID : undefined}>
+                Continue with {flow.remaining.length === 1 ? flow.remaining[0].name : `the other ${flow.remaining.length}`}
+              </Button>
+            )}
             <Button
               kind="primary"
               disabled={flow.applyDisabled}
