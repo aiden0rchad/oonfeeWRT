@@ -137,7 +137,8 @@ describe('AdGuardHistory', () => {
     const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1).map((row) => row.textContent)
     expect(rows[0]).toBe(`${hourSpan(to - 3_600_000)}804`)
     expect(rows[1]).toBe(`${screen.getByRole('table').querySelector('.adguard-history-gap th')!.textContent}Nothing stored (3 hours)`)
-    expect(rows[1]).toMatch(/^\d{1,2} \w+, \d\d:00–\d\d:00Nothing/)
+    // The label names the year once the fixture's year is no longer the current one.
+    expect(rows[1]).toMatch(/^\d{1,2} \w+( \d{4})?, \d\d:00–\d\d:00Nothing/)
     expect(rows[2]).toBe(`${hourSpan(to - 5 * 3_600_000)}12012`)
     expect(rows.at(-1)).toMatch(/Nothing stored \(19 hours\)$/)
   })
