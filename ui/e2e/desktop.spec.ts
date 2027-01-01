@@ -3873,7 +3873,7 @@ test('the neighbour chart is a dated snapshot, names unknown channels, agrees wi
   await page.goto('/radios')
   const article = page.getByRole('article', { name: 'Fixture AP · radio0' })
   await expect(article).toContainText('Snapshot, not continuous')
-  await expect(article).toContainText(/Scanned \d+ \w+, \d\d:\d\d \(\d+ \w+ ago\)/)
+  await expect(article).toContainText(/Scanned \d+ \w+( \d{4})?, \d\d:\d\d \(\d+ \w+ ago\)/)
   const strip = article.getByRole('listbox', { name: /^Scan congestion by channel/ })
   // A channel without a value says why, in its name and on its face; it is never a blank cell, and it never claims
   // the channel is empty.
