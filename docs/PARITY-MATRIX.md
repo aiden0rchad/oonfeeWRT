@@ -9,7 +9,8 @@
 > [capability matrix](reference/capabilities.md)
 > for v0.1.6: Reports, Alerts, editable topology, read-only firmware
 > metadata and integrations, mobile presentation, and the isolated demo.
-> Firmware execution, SNMP, full
+> SNMP reads device status and ports but is not on the map or in alerts.
+> Firmware execution, full
 > localization, and VM nesting remain pending. The historical no-device-code
 > prohibition has one explicit exception: a manually installed on-demand
 > read-only rpcd helper, never an automatic adoption payload or daemon.

@@ -4,7 +4,7 @@ import { Integrations } from './Integrations'
 import { ApiError } from '../lib/api'
 import type { Device, SessionInfo } from '../lib/api'
 
-const mocks = vi.hoisted(() => ({ adguard: vi.fn(), saveAdguard: vi.fn(), deleteAdguard: vi.fn(), reauthenticate: vi.fn(), checkAdguard: vi.fn(), checkWireGuard: vi.fn(), mqtt: vi.fn(), adguardHistory: vi.fn(), setAdguardHistory: vi.fn() }))
+const mocks = vi.hoisted(() => ({ adguard: vi.fn(), saveAdguard: vi.fn(), deleteAdguard: vi.fn(), reauthenticate: vi.fn(), checkAdguard: vi.fn(), checkWireGuard: vi.fn(), mqtt: vi.fn(), snmp: vi.fn(), adguardHistory: vi.fn(), setAdguardHistory: vi.fn() }))
 vi.mock('../lib/api', async (original) => ({ ...(await original<typeof import('../lib/api')>()), api: mocks }))
 // jsdom has no canvas: only uPlot is replaced, so the history charts render with their text alternatives.
 vi.mock('uplot', () => ({ default: class { setSize() {} destroy() {} } }))
@@ -12,7 +12,7 @@ const devices = [{ id: 7, name: 'Gateway', adopted: true }, { id: 8, name: 'Offi
 const config = { configured: true, url: 'https://dns.example', username: 'service', has_password: true, tls_fingerprint: '', revision: 3 }
 
 describe('Integrations', () => {
-  beforeEach(() => { vi.clearAllMocks(); mocks.adguard.mockResolvedValue(config); mocks.reauthenticate.mockResolvedValue({}); mocks.saveAdguard.mockResolvedValue(config); mocks.mqtt.mockReturnValue(new Promise(() => {})); mocks.adguardHistory.mockReturnValue(new Promise(() => {})) })
+  beforeEach(() => { vi.clearAllMocks(); mocks.adguard.mockResolvedValue(config); mocks.reauthenticate.mockResolvedValue({}); mocks.saveAdguard.mockResolvedValue(config); mocks.mqtt.mockReturnValue(new Promise(() => {})); mocks.snmp.mockReturnValue(new Promise(() => {})); mocks.adguardHistory.mockReturnValue(new Promise(() => {})) })
   it('loads only saved configuration and does not auto-contact services or routers', async () => {
     render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
     await screen.findByText('https://dns.example')
@@ -147,11 +147,11 @@ describe('Integrations', () => {
     await screen.findByText('Last check: service unavailable')
     expect(screen.queryByText('Configured endpoint, not checked')).toBeNull()
   })
-  it('round 3 (B): the two disclosures have different visible summaries and no overriding label', async () => {
+  it('round 3 (B): the disclosures have different visible summaries and no overriding label', async () => {
     render(<Integrations devices={devices} session={{ role: 'owner' } as SessionInfo} />)
     await screen.findByText('https://dns.example')
     const summaries = screen.getAllByText(/^What this reads: /)
-    expect(summaries.map((node) => node.textContent)).toEqual(['What this reads: AdGuard Home', 'What this reads: WireGuard'])
+    expect(summaries.map((node) => node.textContent)).toEqual(['What this reads: AdGuard Home', 'What this reads: SNMP', 'What this reads: WireGuard'])
     for (const node of summaries) expect(node.getAttribute('aria-label')).toBeNull()
   })
   it('round 3 (A): a failed save is a save error, not "Last check failed"; a check says so while running and when it fails', async () => {

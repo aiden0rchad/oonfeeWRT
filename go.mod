@@ -7,6 +7,7 @@ toolchain go1.26.12
 require (
 	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/coder/websocket v1.8.15
+	github.com/gosnmp/gosnmp v1.47.0
 	github.com/pascaldekloe/mqtt v1.2.0
 	golang.org/x/crypto v0.56.0
 	golang.org/x/sys v0.47.0

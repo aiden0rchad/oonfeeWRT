@@ -39,7 +39,7 @@ on-device image validation, image authenticity checks, router backup and
 package preservation, durable staging/confirmation, recovery procedures, and
 post-reboot hardware proof. Catalogue metadata must not enable a Flash button.
 
-Also track separately: SNMP switch monitoring, full interface localization, hypervisor/VM inventory, richer
+Also track separately: SNMP devices on the topology map and in alerts, full interface localization, hypervisor/VM inventory, richer
 per-client traffic attribution, router service orchestration, and an externally
 hosted public demo. A local demo does not validate these pending capabilities. Native SDK package builds and real router helper validation
 must be recorded separately from source/fixture tests.

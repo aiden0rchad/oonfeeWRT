@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aiden0rchad/oonfeewrt/internal/alerts"
+	"github.com/aiden0rchad/oonfeewrt/internal/integrations"
 )
 
 // These ceilings are intentionally far above a practical controller site but
@@ -75,6 +76,8 @@ var recoveryBounds = []recoveryBound{
 	{"API tokens", "api_tokens", "", bytesOf("id", "admin_id", "name", "secret_hash", "role", "created_at", "expires_at", "last_used_at"), recoveryMaxAPITokens, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
 	{"assistant tokens", "mcp_tokens", "", bytesOf("token_id"), recoveryMaxAPITokens, recoveryMaxStateBytes, recoveryMaxAdminRowBytes},
 	{"assistant access setting", "mcp_settings", "", bytesOf("id", "enabled", "changed_at", "changed_by"), 1, recoveryMaxAdminRowBytes, recoveryMaxAdminRowBytes},
+	{"SNMP targets", "snmp_targets", "", bytesOf("id", "config_enc", "enabled", "revision", "changed_at", "changed_by"),
+		integrations.MaxSNMPTargets, integrations.MaxSNMPTargets * (16384 + recoveryMaxAdminRowBytes), 16384 + recoveryMaxAdminRowBytes},
 	{"MQTT broker setting", "controller_mqtt_config", "", bytesOf("id", "config_enc", "enabled", "revision", "changed_at", "changed_by", "retained_json",
 		"discovery", "discovery_prefix", "discovery_node", "discovery_retained_prefix", "discovery_retained_json"), 1,
 		16384 + 131072 + 262144 + recoveryMaxAdminRowBytes, 16384 + 131072 + 262144 + recoveryMaxAdminRowBytes},

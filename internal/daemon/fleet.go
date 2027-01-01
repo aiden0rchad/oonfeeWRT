@@ -582,6 +582,14 @@ func (d *Daemon) StartMaintenance(ctx context.Context) {
 			}
 		}()
 		defer func() { <-adguardDone }()
+		snmpDone := make(chan struct{})
+		go func() {
+			defer close(snmpDone)
+			if d.api != nil && d.api.SNMP != nil {
+				d.api.SNMP.Run(mctx)
+			}
+		}()
+		defer func() { <-snmpDone }()
 		m.Run(mctx)
 		<-alertDone
 	}()

@@ -32,6 +32,8 @@ UI source before tagging. No service was connected for these captures.
 | Check AdGuard Home | Admin or Owner | Makes two HTTPS GET requests to the explicitly configured server. |
 | View AdGuard Home history | Any signed-in role | Reads the hourly totals already stored in the controller. Does not contact AdGuard Home. |
 | Turn AdGuard Home history on or off, or change its interval | Owner; every change needs recent reauthentication | Changes only the controller's schedule record; one audit record for turning it on or off and one for changing the interval. While it is on, the controller makes two HTTPS GET requests to the saved server on that schedule. |
+| View SNMP devices | Any signed-in role | Reads the saved list and the last readings held by the controller. Communities are never returned. |
+| Add, change or remove an SNMP device | Owner; every change needs recent reauthentication | Changes only the controller's encrypted record and its audit log. While a device is on, the controller sends it SNMP read requests every 60 seconds. |
 | Check WireGuard | Admin or Owner | Reads one fixed method from the manually installed helper on the selected router. |
 | View, save, remove, turn on or off MQTT publishing | Owner; every change needs recent reauthentication | Changes only the controller's encrypted broker record and its audit log. |
 | Test the MQTT connection | Owner | Connects to the saved broker. Sends one message to the test topic only while publishing is on. |
@@ -322,6 +324,61 @@ data is **unavailable evidence**, not zero peers or “VPN offline.”
 Read responses are capped at 64 interfaces and 1,024 peers. Unsupported or
 ambiguous output is rejected instead of being turned into a plausible graph.
 
+## SNMP devices
+
+::: info Unreleased after v0.2.0
+SNMP devices are not in v0.2.0. They need a database migration; see the
+[unreleased notes](../releases/unreleased.md).
+:::
+
+The controller can read switches and routers that do not run OpenWrt over
+**SNMP v2c**, with read requests only (`GET`, `GETNEXT` and `GETBULK`). It has
+no code that sends an SNMP `SET`, so it cannot change them. These devices are
+**monitored, not adopted**: they are listed only here, not under **Devices**, and
+each is marked **Monitored over SNMP, not adopted**. None is read until the
+Owner adds it.
+
+### Add a device
+
+1. On the device, turn SNMP v2c on with a **read-only community** that is not
+   `public` and is not used as a password anywhere. Where it can, limit SNMP to
+   the controller's address.
+2. Open **Settings → Integrations → SNMP devices**, select **Add SNMP
+   device**, and enter a name, the address, the UDP port (normally 161) and the
+   community.
+3. Confirm your controller password. The first reading takes a few seconds;
+   traffic rates appear after the second, a minute later.
+
+SNMP v2c sends the community **unencrypted**. Use it only on a network you
+trust. The controller encrypts the saved community and never shows it again,
+and asks for it anew when you change the address or port.
+
+### What is shown
+
+| Figure | Source | Notes |
+| --- | --- | --- |
+| Description, name, uptime | SNMPv2-MIB | |
+| Port name, state, errors | IF-MIB | Error counts run since the device started counting. |
+| Speed | IF-MIB `ifSpeed`, and `ifHighSpeed` above 4.29 Gbps | Only while a port is up. Some switches report a port's highest speed in `ifHighSpeed` whatever it negotiated, so where the two disagree the bit-exact `ifSpeed` is used and a note says so. |
+| Duplex | EtherLike-MIB | |
+| Traffic in and out | IF-MIB 64-bit counters | The average between the last two readings. None is shown across a restart or a counter reset. |
+| Processor, memory | HOST-RESOURCES-MIB | Many switches do not have it. |
+| PoE state and power | RFC 3621 | The standard has no per-port power. Port states are shown only when the PoE port numbers match the interfaces, which a stack's do not. A device that contradicts itself (PoE both on and disabled, or more power used than it has) gets **Unknown** and a note. The Axis T8516 does this in a known way and is read correctly. |
+
+The reader was run against two devices: a MikroTik RB3011 (RouterOS 6) and an
+Axis T8516 PoE switch. Their recorded answers are replayed by the tests. Other
+devices are read through the same standard MIBs and are untested.
+
+A dash means the device did not give the figure, never zero. When a device
+stops answering, the last reading stays with its time and is marked old. A
+wrong address, a wrong community and a device that refuses the controller all
+look the same: SNMP v2c does not answer any of them.
+
+At most 16 devices and 512 interfaces per device are read. Readings are held
+in memory and are not stored, so they start again when the controller
+restarts. A portable restore, or `oonfeewrtd -revoke-all-api-tokens` on a
+filesystem copy, keeps the devices and turns them off.
+
 ## MQTT publishing
 
 ::: info New in v0.2.0
@@ -515,7 +572,7 @@ Assistant instance has not been tested.
 
 ## Current boundaries
 
-SNMP switch discovery, integration-driven alerts, historical integration
+SNMP discovery, SNMPv3, traps, SNMP writes, SNMP devices on the topology map, integration-driven alerts, historical integration
 rollups, AdGuard protection controls, WireGuard provisioning, automatic helper
 deployment and MQTT commands are not included.
 Configure those services in their native administration tools; use this

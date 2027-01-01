@@ -42,7 +42,7 @@ internal/telemetry/      counter deltas and experience calculations
 internal/topology/       route/FDB/neighbor/association/LLDP graph inference
 internal/alerts/         sustained rules, incidents and bounded webhook delivery
 internal/firmware/       official same-branch catalogue metadata checks
-internal/integrations/   bounded read-only AdGuard Home and WireGuard adapters, MQTT broker settings
+internal/integrations/   bounded read-only AdGuard Home, WireGuard and SNMP adapters, MQTT broker settings
 internal/mqttpub/        publish-only MQTT client: device state and alert transitions (D31)
 internal/store/          SQLite schema, migrations, queries, retention and recovery
 internal/secrets/        keyring, sealing and password hashing

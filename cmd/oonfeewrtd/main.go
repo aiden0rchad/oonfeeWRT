@@ -83,7 +83,7 @@ func runWithConfig(cfg daemon.Config, args []string) error {
 			"check the configured controller health endpoint and exit")
 		revokeTokens = flags.Bool("revoke-all-api-tokens", false,
 			"remove every API token from the stopped controller's database, turn MQTT publishing, Home Assistant "+
-				"discovery and AdGuard Home history polling off, give discovery a new identifier, and exit; run after "+
+				"discovery, AdGuard Home history and SNMP polling off, give discovery a new identifier, and exit; run after "+
 				"putting a filesystem backup back")
 		logLevel = flags.String("log-level", "info", "debug|info|warn|error")
 	)
@@ -124,6 +124,9 @@ func runWithConfig(cfg daemon.Config, args []string) error {
 		}
 		if done.AdGuardHistoryPaused {
 			fmt.Println("AdGuard Home history polling was on and is now off; turn it on again in Settings, Integrations")
+		}
+		if done.SNMPPaused {
+			fmt.Println("SNMP polling was on and is now off; turn it on again in Settings, Integrations")
 		}
 		return nil
 	}

@@ -1,5 +1,5 @@
 import type { api as ControllerAPI, AccountSession, Client, ClientObservability, EventPage, SessionInfo } from '../lib/api'
-import { adguardConfig, adguardHistory, alerts, assertRange, catalog, clientReport, clients, controllerUpdate, dashboard, demoCabling, demoNow, demoRack, demoSeconds, deviceDetail, deviceTrends, devices, events, lastNeighbours, meshHealth, mqttSetting, policyMaster, radios, roamingStatus, roamReport, routerReport, series, signalMatrix, site, speedTests, steeringStatus, switchPortsReport, topology, uplinkChain, uplinkMedium, wifiQuality, wireGuardReport } from './fixtures'
+import { adguardConfig, adguardHistory, alerts, assertRange, catalog, clientReport, clients, controllerUpdate, dashboard, demoCabling, demoNow, demoRack, demoSeconds, deviceDetail, deviceTrends, devices, events, lastNeighbours, meshHealth, mqttSetting, policyMaster, radios, roamingStatus, roamReport, routerReport, series, signalMatrix, site, snmpTargets, speedTests, steeringStatus, switchPortsReport, topology, uplinkChain, uplinkMedium, wifiQuality, wireGuardReport } from './fixtures'
 
 export type * from '../lib/api'
 export const onUnauthorized = new Set<() => void>()
@@ -173,6 +173,7 @@ const readers = {
   },
   alerts: (signal?: AbortSignal) => reply(alerts, signal),
   adguard: () => reply(adguardConfig),
+  snmp: () => reply(snmpTargets),
   adguardHistory: (range: '24h' | '7d' | '30d' | '90d' = '24h') => {
     if (!['24h', '7d', '30d', '90d'].includes(range)) throw new ApiError(400, 'Unknown demo history range.')
     return reply(adguardHistory(range))

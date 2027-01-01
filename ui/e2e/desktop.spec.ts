@@ -1164,6 +1164,8 @@ async function installControllerFixture(
         last_success_at: null, last_outcome: '', bucket_s: 3600, retention_days: 90, range: '24h',
         from: 1_787_914_000_000, to: 1_788_000_400_000, points: [],
       },
+      // No SNMP device is saved (the default): nothing is read.
+      '/api/v1/integrations/snmp': { targets: [], max_targets: 16, interval_s: 60 },
       '/api/v1/integrations/mqtt': {
         configured: false, host: '', port: 0, tls: false, tls_fingerprint: '', username: '', has_password: false,
         topic_prefix: '', client_id: '', enabled: false, revision: 0, changed_at: null, changed_by: '',

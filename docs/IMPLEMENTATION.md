@@ -12,7 +12,7 @@
 > editable topology, firmware metadata, and read-only integrations. A manually
 > installed on-demand rpcd helper is the narrow exception to old blanket
 > no-device-code wording; ordinary adoption stays agent-free. Firmware
-> execution, SNMP, localization, and VM
+> execution, SNMP beyond reading device status and ports, localization, and VM
 > nesting are not completed features. No new screenshot or demo is hardware
 > validation of an optional operation. The helper remains experimental source;
 > SDK builds and real-router helper tests are still required.

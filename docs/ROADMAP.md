@@ -8,7 +8,8 @@
 > 23. v0.1.6 uses schema 25 and adds
 > Reports, Alerts, editable topology, inventory presentation, explicit firmware
 > metadata/integration checks, mobile presentation, and an isolated demo.
-> These features are not complete parity. Firmware execution, SNMP,
+> These features are not complete parity. SNMP reads device
+> status and ports but is not on the map or in alerts. Firmware execution,
 > full localization, and VM nesting
 > remain pending. The historical no-device-code rule below is superseded only
 > for the manually installed, on-demand read-only rpcd helper; ordinary adoption

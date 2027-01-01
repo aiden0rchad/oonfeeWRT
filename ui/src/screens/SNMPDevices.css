@@ -1,0 +1,8 @@
+/* A wide table scrolls inside its own box, so the page never scrolls sideways. */
+.snmp-ports { overflow-x: auto; min-width: 0; }
+.snmp-ports table { width: 100%; border-collapse: collapse; font-size: var(--text-xs); line-height: calc(16 / 12); font-variant-numeric: tabular-nums; }
+.snmp-ports th, .snmp-ports td { padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+.snmp-ports thead th { color: var(--text-secondary); font-weight: var(--weight-medium); }
+.snmp-ports tbody th { font-weight: var(--weight-medium); }
+.snmp-alias { display: block; color: var(--text-secondary); font-weight: var(--weight-regular, 400); }
+.snmp-monitored { justify-self: start; display: inline-block; padding: 0 var(--space-2); border: 1px solid var(--border); border-radius: 4px; color: var(--text-secondary); font-size: var(--text-xs); }
