@@ -564,12 +564,14 @@ type OfflineRecovery struct {
 	MQTTPaused bool
 	// AdGuardHistoryPaused: the AdGuard Home history schedule had been on.
 	AdGuardHistoryPaused bool
+	// SNMPPaused: at least one SNMP target had been on.
+	SNMPPaused bool
 }
 
 // RevokeAllAPITokensOffline removes every API token from a stopped
 // controller's database file, turns MQTT publishing, Home Assistant
-// discovery and the AdGuard Home history schedule off, and gives discovery a
-// new identifier. It is the supported step after putting a filesystem copy
+// discovery, the AdGuard Home history schedule and SNMP polling off, and
+// gives discovery a new identifier. It is the supported step after putting a filesystem copy
 // back: the copy holds every token that existed when it was taken, including
 // ones revoked since, whether it was publishing to the owner's broker or
 // polling AdGuard Home with the saved credentials, and the original's
@@ -577,7 +579,8 @@ type OfflineRecovery struct {
 // restored. The caller must hold the data directory's process lock. It opens
 // no keyring and needs no passphrase: it touches only the token table, the
 // MQTT flags and identifiers, the AdGuard Home history schedule's on/off
-// flag and revision, and the audit history.
+// flag and revision, the SNMP targets' on/off flags and revisions, and the
+// audit history.
 func RevokeAllAPITokensOffline(ctx context.Context, driverName, path string) (_ OfflineRecovery, retErr error) {
 	existing, err := existingDatabase(path)
 	if err != nil {
@@ -617,7 +620,10 @@ func RevokeAllAPITokensOffline(ctx context.Context, driverName, path string) (_ 
 	if done.MQTTPaused, err = pauseMQTTOffline(ctx, sqldb); err != nil {
 		return done, err
 	}
-	done.AdGuardHistoryPaused, err = pauseAdGuardHistoryOffline(ctx, sqldb)
+	if done.AdGuardHistoryPaused, err = pauseAdGuardHistoryOffline(ctx, sqldb); err != nil {
+		return done, err
+	}
+	done.SNMPPaused, err = pauseSNMPOffline(ctx, sqldb)
 	return done, err
 }
 

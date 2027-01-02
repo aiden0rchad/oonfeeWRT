@@ -547,6 +547,17 @@ CREATE TABLE IF NOT EXISTS rack_layouts (
  changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
 ) WITHOUT ROWID;
 
+-- The owner's read-only SNMP targets (schema_snmp.go). config_enc holds the
+-- name, address and community, sealed with the id. Keep the two in step.
+CREATE TABLE IF NOT EXISTS snmp_targets (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ config_enc BLOB NOT NULL CHECK (length(config_enc)>0 AND length(config_enc)<=16384),
+ enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+ revision INTEGER NOT NULL CHECK (revision>=1),
+ changed_at INTEGER NOT NULL,
+ changed_by TEXT NOT NULL CHECK (length(changed_by)<=64)
+);
+
 -- ===== explicit RF scans =====
 -- radio_key is the UCI wifi-device section (radio0, radio1, ...), never a
 -- runtime phy/interface. Scans are operator-triggered; no schedule lives here.

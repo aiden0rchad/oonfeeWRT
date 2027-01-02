@@ -8,6 +8,7 @@ import { Disclosure, Group, Row } from '../components/SettingsParts'
 import { dateTimeMs, decimal, latency, volume } from '../lib/format'
 import { Quantity } from '../components/Quantity'
 import { MQTTPublish } from './MQTTPublish'
+import { SNMPDevices } from './SNMPDevices'
 import { AdGuardHistory } from './AdGuardHistory'
 import './Integrations.css'
 
@@ -135,7 +136,7 @@ export function Integrations({ devices, session }: { devices: Device[]; session:
     : result ? (result.state === 'observed' ? 'Last check: observed' : result.state === 'partial' ? 'Last check: partial' : 'Last check: service unavailable')
     : 'Configured endpoint, not checked'
   return <div className="integrations-page settings-sections">
-    <p className="settings-note">These checks do not create VPN tunnels, change DNS protection, install packages, or alter your network. Nothing is polled automatically until the Owner turns AdGuard Home history on, and nothing is published until the Owner turns MQTT publishing on.</p>
+    <p className="settings-note">These checks do not create VPN tunnels, change DNS protection, install packages, or alter your network. Nothing is polled automatically until the Owner turns AdGuard Home history on or adds an SNMP device, and nothing is published until the Owner turns MQTT publishing on.</p>
 
     <Group title="AdGuard Home" anchor="integrations-adguard"
       description={<>Review DNS protection and aggregate statistics from your own AdGuard Home service. <strong className="integration-state">{adguardState}</strong></>}>
@@ -204,6 +205,8 @@ export function Integrations({ devices, session }: { devices: Device[]; session:
         endpoint={config?.configured ? config.url : undefined} connectionRevision={config?.configured ? config.revision : undefined}
         onScheduleSaved={scheduleSaved} onConflict={() => setRevision((value) => value + 1)} refresh={revision} />
     </Group>
+
+    <SNMPDevices session={session} />
 
     <MQTTPublish session={session} />
 

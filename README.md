@@ -468,7 +468,10 @@ passphrases.
   (see [permissions](docs/concepts/permissions.md)). AdGuard Home checks are explicit; its optional
   aggregate history schedule is off by default. ntfy, Telegram and Web Push
   delivery require Owner setup. The controller does not provision AdGuard or
-  WireGuard, add SNMP monitoring, identify VMs, or host a public demo.
+  WireGuard, identify VMs, or host a public demo. Unreleased after v0.2.0:
+  switches and routers without OpenWrt can be read over SNMP v2c once the Owner
+  adds them; nothing on them is ever changed, and they are not on the topology
+  map.
 
 Detailed hardware evidence and known gaps are in the
 [fresh-start validation record](docs/FRESH-START-VALIDATION.md) and

@@ -504,7 +504,7 @@ VM nesting, device manufacturers, or new cables from an icon or its location.
 An operator can [pin](../guide/clients-topology.md#pin-where-a-node-connects)
 where a device or client connects; that link is drawn and labelled as the
 operator's statement, never as measured, and the screen says so when routers
-report otherwise. SNMP, firmware execution, full localization, and VM nesting
+report otherwise. SNMP devices on the map, firmware execution, full localization, and VM nesting
 remain pending, not completed parity features.
 
 ## Where should I start?

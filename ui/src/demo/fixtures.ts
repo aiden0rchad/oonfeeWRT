@@ -5,6 +5,7 @@ import type {
 } from '../lib/api'
 import demoScans from './radioScans.json'
 import type { AlertResponse } from '../lib/alerts'
+import type { SNMPPort, SNMPTargets } from '../lib/snmp'
 import type { AdGuardConfig, AdGuardHistory, AdGuardHistoryRange, AdGuardHour, MQTTSetting } from '../lib/integrations'
 import type { CablingLeftOut, CablingNotConsidered, CablingProposals, ControllerUpdateStatus, PortVLANs, RackLayout, TopologyEvidence, TopologyTunnel, TopologyWireGuardState, WireGuardPeer, WireGuardPeersResult } from '../lib/api'
 
@@ -1687,6 +1688,16 @@ export const speedTests: SpeedTestCollection = {
   below_plan_evidence: { usable: false, job_id: 'demo-speed-0',
     reason: 'The latest completed Cloudflare speed test is more than 24 hours old; a stale test is never evidence, and nothing runs tests on a schedule. Run a new test against Cloudflare' },
 }
+
+/** One SNMP switch: a PoE port linked at 100 Mbps, an uplink, an empty port and one its owner turned off. */
+const snmpPort = (index: number, values: Partial<SNMPPort>): SNMPPort => ({ index, name: `Port ${index}`, physical: true, admin: 'up', oper: 'up', speed_mbps: 1000, duplex: 'full',
+  rx_bps: 0, tx_bps: 0, rx_errors: 0, tx_errors: 0, poe: { enabled: true, state: 'searching', class: null }, ...values })
+export const snmpTargets: SNMPTargets = { max_targets: 16, interval_s: 60, targets: [{ id: 1, name: 'Rack switch', host: 'switch.example.net', port: 161, enabled: true, readable: true,
+  revision: 1, changed_at: demoNow - 9 * day * 1000, changed_by: 'demo-owner', state: 'ok', attempted_at: demoNow - 20_000, reading: { read_at: demoNow - 20_000, sys_name: 'rack-switch',
+    sys_descr: 'Example 4-port PoE switch', uptime_s: 41 * day, cpu_percent: null, memory_used_bytes: null, memory_total_bytes: null, poe_budget_w: 60, poe_used_w: 11, notes: [],
+    ports: [snmpPort(1, { speed_mbps: 100, rx_bps: 1_900_000, tx_bps: 240_000, poe: { enabled: true, state: 'delivering', class: 4 } }),
+      snmpPort(2, { rx_bps: 420_000, tx_bps: 38_000_000 }), snmpPort(3, { oper: 'down', speed_mbps: null, duplex: undefined }),
+      snmpPort(4, { admin: 'down', oper: 'down', speed_mbps: null, duplex: undefined, poe: { enabled: false, state: 'disabled', class: null } })] } }] }
 
 /** A saved AdGuard Home connection on an example host. The demo never checks it. */
 export const adguardConfig: AdGuardConfig = { configured: true, url: 'https://dns.example.net', username: 'demo-reader', has_password: true, tls_fingerprint: '', revision: 4 }

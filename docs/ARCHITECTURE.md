@@ -1684,6 +1684,19 @@ trust boundaries are not optional:
   revision, so a stale form changes nothing and an in-flight poll stores
   nothing; hours carry the connection's opaque source id, and another origin
   clears them with the last poll's status. Checked only against a fake AdGuard Home built from the OpenAPI file;
+- SNMP devices (`internal/integrations/snmp.go`) are Owner-added
+  SNMP v2c targets, each sealed with its row id and audited without its address
+  or community. A poller with no Fleet reference reads every enabled one each
+  60 s, at most four at once, with GET and GETBULK only: the reader's session
+  interface has no SET. Destinations pass `internal/netguard`, and the library
+  is given the checked address. `ifSpeed` is preferred to `ifHighSpeed` below
+  its 32-bit end, because a real switch answered the port maximum in
+  `ifHighSpeed`. Readings and rates are held in memory and are not stored;
+  only the targets are (`snmp_targets`). A changed target's revision keeps a
+  read in flight from being shown. A portable
+  restore or `-revoke-all-api-tokens` turns every target off. Read on one
+  RouterOS router and one PoE switch; otherwise tested against an in-process
+  agent;
 - controller speed tests are explicitly started, bounded and cancellable and
   make no router management/API/SSH call or write/install. Their traffic follows
   the controller host's normal route and may saturate its gateway/

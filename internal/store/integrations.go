@@ -235,5 +235,8 @@ FROM adguard_history`, time.Now().Unix()).Scan(&hours, &bad); err != nil {
 	} else if config == nil || config.SourceID != setting.SourceID {
 		return errAdGuardHistoryUnbound
 	}
+	if err := validateRecoverySNMP(ctx, tx, db); err != nil {
+		return err
+	}
 	return validateRecoveryMQTT(ctx, tx, db)
 }

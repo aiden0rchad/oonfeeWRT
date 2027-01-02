@@ -198,6 +198,9 @@ type Server struct {
 	// schedule, which is off by default (D32). It has no Fleet reference, so
 	// it cannot make a router call.
 	AdGuardHistory *integrations.AdGuardHistoryPoller
+	// SNMP reads the owner's SNMP targets. It has no Fleet reference, so it
+	// cannot make a router call, and it never writes to a device.
+	SNMP *integrations.SNMPPoller
 	// MQTT publishes device state and alert transitions to the owner's
 	// broker while publishing is on (D31). It has no Fleet reference, so it
 	// cannot make a router call, and it never subscribes.
@@ -388,6 +391,8 @@ func New(db *store.DB, fleet Fleet, enroll Enroller, log *slog.Logger) *Server {
 	srv.AdGuardChecker = adguard
 	srv.AdGuardHistory = newAdGuardHistoryPoller(db, adguard, srv.now)
 	srv.AdGuardHistory.Log = log
+	srv.SNMP = newSNMPPoller(db, integrations.NewSNMPReader())
+	srv.SNMP.Log = log
 	srv.MQTT = mqttpub.New(log, func(ctx context.Context) (mqttpub.Setting, error) {
 		setting, err := db.LoadMQTTSetting(ctx)
 		return mqttpub.Setting{Config: setting.Config, Enabled: setting.Enabled, Revision: setting.Revision,
@@ -602,6 +607,7 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"POST /api/v1/devices/{id}/firmware/check", store.RoleAdmin, s.handleFirmwareCheck},
 		{"GET /api/v1/integrations/adguard", store.RoleViewer, s.handleAdGuardConfig},
 		{"GET /api/v1/integrations/adguard/history", store.RoleViewer, s.handleAdGuardHistory},
+		{"GET /api/v1/integrations/snmp", store.RoleViewer, s.handleSNMP},
 		{"GET /api/v1/integrations/mqtt", store.RoleOwner, s.handleMQTT},
 		{"POST /api/v1/integrations/mqtt/test", store.RoleOwner, s.handleMQTTTest},
 		{"POST /api/v1/integrations/adguard/check", store.RoleAdmin, s.handleAdGuardCheck},
@@ -648,6 +654,9 @@ func (s *Server) reauthenticatedRoutes() []protectedRoute {
 		{"POST /api/v1/integrations/adguard", store.RoleOwner, s.handleSaveAdGuard},
 		{"DELETE /api/v1/integrations/adguard", store.RoleOwner, s.handleDeleteAdGuard},
 		{"PUT /api/v1/integrations/adguard/history", store.RoleOwner, s.handleSetAdGuardHistory},
+		{"POST /api/v1/integrations/snmp", store.RoleOwner, s.handleAddSNMP},
+		{"PUT /api/v1/integrations/snmp/{id}", store.RoleOwner, s.handleSaveSNMP},
+		{"DELETE /api/v1/integrations/snmp/{id}", store.RoleOwner, s.handleDeleteSNMP},
 		{"PUT /api/v1/speedtests/provider", store.RoleOwner, s.handleSetSpeedTestProvider},
 		{"PUT /api/v1/clients/sticky-threshold", store.RoleOwner, s.handleSetStickyThreshold},
 		{"PUT /api/v1/alerts/private-ntfy", store.RoleOwner, s.handleSetPrivateNtfy},

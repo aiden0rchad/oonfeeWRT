@@ -12,6 +12,7 @@
 
 import type { AlertChannel, AlertChannelInput, AlertDelivery, AlertResponse, AlertRule, AlertRuleInput, PrivateNtfy, PushSubscriptionInput } from './alerts'
 import type { FirmwareInventory, FirmwareResult } from './firmware'
+import type { SNMPInput, SNMPTargets } from './snmp'
 import type { AdGuardConfig, AdGuardHistory, AdGuardHistoryRange, AdGuardResult, MQTTBrokerInput, MQTTSetting, MQTTTestResult, WireGuardResult } from './integrations'
 import { notifyInvalidated, notifyStaged } from './stagedChanges'
 
@@ -2981,6 +2982,12 @@ export const api = {
   /** Needs a recent `reauthenticate`; audited, one record each for turning on, turning off and changing the interval. `revision` is the schedule's when the form opened: a stale one is refused with 409 and changes nothing. `changed` is false when nothing differed. */
   setAdguardHistory: (enabled: boolean, intervalSeconds: number, revision: number) => request<AdGuardHistory & { changed: boolean }>('/integrations/adguard/history', { method: 'PUT', body: JSON.stringify({ enabled, interval_s: intervalSeconds, revision }) }),
   checkWireGuard: (id: number) => post<WireGuardResult>(`/devices/${id}/wireguard/check`, {}),
+  /** The saved SNMP devices and their last readings; reads only the controller. */
+  snmp: () => get<SNMPTargets>('/integrations/snmp'),
+  /** The three changes need a recent `reauthenticate` and are audited; each answers with the list as it now is. A stale `revision` is refused with 409. */
+  addSnmp: (input: SNMPInput & { community: string }) => post<SNMPTargets>('/integrations/snmp', input),
+  saveSnmp: (id: number, revision: number, input: SNMPInput) => put<SNMPTargets>(`/integrations/snmp/${id}`, { ...input, revision }),
+  deleteSnmp: (id: number, revision: number) => del<SNMPTargets>(`/integrations/snmp/${id}?revision=${revision}`),
   mqtt: () => get<MQTTSetting>('/integrations/mqtt'),
   /** Needs a recent `reauthenticate`; audited. Saving publishes nothing and keeps publishing on or off as it was. `changed` is false when nothing differed. */
   saveMqtt: (input: MQTTBrokerInput) => post<MQTTSetting & { changed: boolean }>('/integrations/mqtt', input),
