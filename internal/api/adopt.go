@@ -21,6 +21,7 @@ type Enroller interface {
 	Adopt(ctx context.Context, req AdoptRequest) (*AdoptResult, error)
 	RefreshACL(ctx context.Context, req RefreshACLRequest) (*RefreshACLResult, error)
 	LLDPCapability(ctx context.Context, req LLDPCapabilityRequest) (*LLDPCapabilityResult, error)
+	PreviewUnadopt(ctx context.Context, deviceID int64) (*UnadoptPreview, error)
 	Unadopt(ctx context.Context, req UnadoptRequest) (*UnadoptResult, error)
 }
 
@@ -293,6 +294,30 @@ type UnadoptRequest struct {
 	// Force removes the device from the inventory even if the device could not
 	// be reached at all — for hardware that is gone for good.
 	Force bool `json:"force,omitempty"`
+	// LanIPAddr, LanNetmask and LanGateway write network.lan before owned
+	// sections are removed. All three are required together. Empty means keep
+	// an address that already survives un-adopt.
+	LanIPAddr  string `json:"lan_ipaddr,omitempty"`
+	LanNetmask string `json:"lan_netmask,omitempty"`
+	LanGateway string `json:"lan_gateway,omitempty"`
+}
+
+// UnadoptAccess is one address the operator can use after un-adopt.
+type UnadoptAccess struct {
+	IPAddr         string   `json:"ipaddr"`
+	Interface      string   `json:"interface"`
+	Device         string   `json:"device"`
+	Ports          []string `json:"ports"`
+	FirewallAllows bool     `json:"firewall_allows"`
+}
+
+// UnadoptPreview is the access check shown before un-adopt.
+type UnadoptPreview struct {
+	Surviving    []UnadoptAccess `json:"surviving"`
+	Lost         []UnadoptAccess `json:"lost"`
+	Ports        []string        `json:"ports"`
+	FormRequired bool            `json:"form_required"`
+	LANDevice    string          `json:"lan_device"`
 }
 
 // UnadoptResult says exactly what was and was not removed.
@@ -316,6 +341,9 @@ type UnadoptResult struct {
 	// string. Named to match what every other endpoint puts in an error body,
 	// so a generic client reads it without knowing about un-adopt.
 	Error string `json:"error,omitempty"`
+	// Access is the address, interface and LAN ports that remain after removal.
+	Access []UnadoptAccess `json:"access,omitempty"`
+	Ports  []string        `json:"ports,omitempty"`
 }
 
 // ErrOperatorRequired is returned by an Enroller when phase 2 needs the
@@ -414,6 +442,23 @@ func (s *Server) handleAdopt(w http.ResponseWriter, r *http.Request) {
 	// on, go out now rather than at the next sweep.
 	s.MQTT.Refresh()
 	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleUnadoptPreview(w http.ResponseWriter, r *http.Request) {
+	if s.Enroll == nil {
+		writeErr(w, http.StatusServiceUnavailable, "adoption is not available")
+		return
+	}
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	res, err := s.Enroll.PreviewUnadopt(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleUnadopt(w http.ResponseWriter, r *http.Request) {

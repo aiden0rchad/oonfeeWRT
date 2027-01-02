@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../lib/api'
-import type { UnadoptResult } from '../lib/api'
+import type { UnadoptPreview, UnadoptResult } from '../lib/api'
 import { Button, Field, TextAreaField, Banner, Card, Toggle } from '../components/ui'
 
 /**
@@ -33,6 +33,20 @@ import { Button, Field, TextAreaField, Banner, Card, Toggle } from '../component
  * omitted would read a real report as a plain error whenever it happened to be
  * empty.
  */
+function canUnadopt(
+  preview: UnadoptPreview | null | undefined,
+  ip: string,
+  mask: string,
+  gateway: string,
+): boolean {
+  if (!preview) return false
+  const filled = ip.trim() !== '' || gateway.trim() !== ''
+  if (preview.form_required || filled) {
+    return ip.trim() !== '' && mask.trim() !== '' && gateway.trim() !== ''
+  }
+  return true
+}
+
 function isReport(b: unknown): b is UnadoptResult {
   return (
     typeof b === 'object' && b !== null && 'removed_from_inventory' in b
@@ -54,6 +68,10 @@ export function Unadopt({
   // undefined is loading, null is unreadable, and [] is known empty. Un-adopt
   // is not rollback-armed, so those three states must never collapse.
   const [sections, setSections] = useState<string[] | null | undefined>()
+  const [preview, setPreview] = useState<UnadoptPreview | null | undefined>()
+  const [lanIP, setLanIP] = useState('')
+  const [lanMask, setLanMask] = useState('255.255.255.0')
+  const [lanGateway, setLanGateway] = useState('')
   const [username, setUsername] = useState('root')
 
   useEffect(() => {
@@ -69,6 +87,10 @@ export function Unadopt({
         ),
       )
       .catch(() => setSections(null))
+    api
+      .unadoptPreview(deviceID)
+      .then((next) => setPreview(next))
+      .catch(() => setPreview(null))
   }, [deviceID])
   const [password, setPassword] = useState('')
   const [privateKey, setPrivateKey] = useState('')
@@ -135,6 +157,7 @@ export function Unadopt({
     // same operation does not withdraw.
     setForceOK(false)
     try {
+      const lanFilled = lanIP.trim() !== '' || lanGateway.trim() !== ''
       const res = await api.unadopt(deviceID, {
         ...(withCredential
           ? {
@@ -144,6 +167,13 @@ export function Unadopt({
             }
           : {}),
         ...(force ? { force: true } : {}),
+        ...(lanFilled
+          ? {
+              lan_ipaddr: lanIP.trim(),
+              lan_netmask: lanMask.trim(),
+              lan_gateway: lanGateway.trim(),
+            }
+          : {}),
       })
       accept(res)
       setPassword('')
@@ -254,6 +284,12 @@ export function Unadopt({
               </li>
             ))}
             {result.notes?.map((note) => <li key={note}>{note}</li>)}
+            {result.access?.map((path) => (
+              <li key={`${path.interface}-${path.ipaddr}`}>
+                Reachable at <code>{path.ipaddr}</code> on <code>{path.interface}</code>
+                {path.ports?.length ? <> , ports <code>{path.ports.join(', ')}</code></> : null}
+              </li>
+            ))}
             <li>rpcd login {result.login_removed ? 'removed' : 'still present'}</li>
             <li>ACL file {result.acl_removed ? 'removed' : 'still present'}</li>
           </ul>
@@ -346,7 +382,56 @@ export function Unadopt({
           the one operation with no rollback armed — yet it used to report a
           number, once it was already done, while the safer apply path got a
           full preview and a confirmation. */}
-      <Card title="What will be reverted on the device">
+        <Card title="Access after un-adopt">
+          {preview === undefined ? (
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              Reading the addresses that will remain…
+            </div>
+          ) : preview === null ? (
+            <div style={{ fontSize: 12, color: 'var(--warning)' }}>
+              The remaining access could not be read, so un-adopt is blocked.
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gap: 8, fontSize: 12 }}>
+              {preview.lost?.map((path) => (
+                <div key={`${path.interface}-${path.ipaddr}`}>
+                  Address <code>{path.ipaddr}</code> on <code>{path.interface}</code> will
+                  disappear, because that interface uses a controller network.
+                </div>
+              ))}
+              {preview.surviving?.length ? (
+                preview.surviving.map((path) => (
+                  <div key={`${path.interface}-${path.ipaddr}`}>
+                    After un-adopt the device will stay reachable at{' '}
+                    <code>{path.ipaddr}</code> on interface <code>{path.interface}</code>
+                    {path.ports?.length ? (
+                      <>
+                        , LAN ports <code>{path.ports.join(', ')}</code>
+                      </>
+                    ) : null}
+                    .
+                  </div>
+                ))
+              ) : (
+                <div>
+                  No address will remain after the controller networks are removed.
+                  Enter an address, mask and gateway for <code>lan</code> first.
+                  Otherwise the device will be unreachable and un-adopt stays blocked.
+                </div>
+              )}
+              <Field label="LAN address" value={lanIP} autoComplete="off" onChange={(e) => setLanIP(e.target.value)} />
+              <Field label="LAN mask" value={lanMask} autoComplete="off" onChange={(e) => setLanMask(e.target.value)} />
+              <Field label="LAN gateway" value={lanGateway} autoComplete="off" onChange={(e) => setLanGateway(e.target.value)} />
+              <div style={{ color: 'var(--text-muted)' }}>
+                Leave the form empty to keep an address that already remains. Filling it
+                writes <code>lan</code> on {preview.lan_device || 'the LAN device'} and opens
+                the firewall for that address before anything is removed.
+              </div>
+            </div>
+          )}
+        </Card>
+
+        <Card title="What will be reverted on the device">
         {sections === undefined ? (
           <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
             Reading the ownership ledger…
@@ -425,13 +510,13 @@ export function Unadopt({
         {/* Not the primary button. The visually dominant action should not be
             the irreversible one. */}
         <Button
-          disabled={busy || !username || !confirmed || !Array.isArray(sections)}
+          disabled={busy || !username || !confirmed || !Array.isArray(sections) || !canUnadopt(preview, lanIP, lanMask, lanGateway)}
           onClick={() => run(true)}
         >
           {busy ? 'Removing…' : 'Remove completely'}
         </Button>
         <Button
-          disabled={busy || !confirmed || !Array.isArray(sections)}
+          disabled={busy || !confirmed || !Array.isArray(sections) || !canUnadopt(preview, lanIP, lanMask, lanGateway)}
           onClick={() => run(false)}
         >
           Revert config only

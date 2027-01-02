@@ -512,6 +512,7 @@ func (s *Server) protectedRoutes() []protectedRoute {
 		{"POST /api/v1/devices/{id}/name", store.RoleAdmin, s.handleRename},
 		{"POST /api/v1/devices/adopt", store.RoleAdmin, s.handleAdopt},
 		{"POST /api/v1/devices/inspect", store.RoleAdmin, s.handleInspect},
+		{"GET /api/v1/devices/{id}/unadopt", store.RoleAdmin, s.handleUnadoptPreview},
 		{"POST /api/v1/devices/{id}/unadopt", store.RoleAdmin, s.handleUnadopt},
 		{"POST /api/v1/devices/{id}/refresh-acl", store.RoleAdmin, s.handleRefreshACL},
 		{"GET /api/v1/devices/{id}/capabilities/lldp", store.RoleAdmin, s.handleLLDPStatus},

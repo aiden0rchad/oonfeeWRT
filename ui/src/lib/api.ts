@@ -1749,6 +1749,24 @@ export interface UnadoptResult {
    *  still carries the whole report — a phase-2 failure, or a forced removal
    *  that connected and then could not commit. */
   error?: string
+  access?: UnadoptAccess[]
+  ports?: string[]
+}
+
+export interface UnadoptAccess {
+  ipaddr: string
+  interface: string
+  device: string
+  ports: string[]
+  firewall_allows: boolean
+}
+
+export interface UnadoptPreview {
+  surviving: UnadoptAccess[]
+  lost: UnadoptAccess[]
+  ports: string[]
+  form_required: boolean
+  lan_device: string
 }
 
 /** What a scan would cover, before running one. */
@@ -3318,9 +3336,18 @@ export const api = {
     scheme?: 'http' | 'https'
     port?: number
   }) => post<InspectResult>('/devices/inspect', req),
+  unadoptPreview: (id: number) => get<UnadoptPreview>(`/devices/${id}/unadopt`),
   unadopt: (
     id: number,
-    req?: { username?: string; password?: string; private_key?: string; force?: boolean },
+    req?: {
+      username?: string
+      password?: string
+      private_key?: string
+      force?: boolean
+      lan_ipaddr?: string
+      lan_netmask?: string
+      lan_gateway?: string
+    },
   ) => post<UnadoptResult>(`/devices/${id}/unadopt`, req ?? {}),
   site: () => get<Site>('/site'),
   setSiteName: (name: string) => post<{ name: string }>('/site/name', { name }),

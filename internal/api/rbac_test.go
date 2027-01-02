@@ -91,6 +91,7 @@ func expectedProtectedRouteRoles() map[string]store.AccountRole {
 		"PUT /api/v1/devices/{id}/ports/order",
 		"POST /api/v1/devices/adopt",
 		"POST /api/v1/devices/inspect",
+		"GET /api/v1/devices/{id}/unadopt",
 		"POST /api/v1/devices/{id}/unadopt",
 		"POST /api/v1/devices/{id}/refresh-acl",
 		"GET /api/v1/devices/{id}/capabilities/lldp",

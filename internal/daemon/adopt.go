@@ -391,6 +391,22 @@ func (d *Daemon) Unadopt(ctx context.Context, req api.UnadoptRequest) (*api.Unad
 		}
 	}
 
+	// Keep a reachable address before any owned network is deleted. A device
+	// that is already unreachable can still be forced out of the inventory.
+	if controller != nil {
+		preview, err := adoption.EnsureUnadoptAccess(ctx, controller, owned, adoption.Handoff{
+			IPAddr: req.LanIPAddr, Netmask: req.LanNetmask, Gateway: req.LanGateway,
+		})
+		if preview != nil {
+			out.Access = accessPaths(preview.Surviving)
+			out.Ports = preview.Ports
+		}
+		if err != nil {
+			out.Error = err.Error()
+			return out, err
+		}
+	}
+
 	// Phase 2 goes over SSH, because that is the only channel that can remove
 	// what only SSH could install.
 	//
@@ -535,6 +551,43 @@ func (d *Daemon) Unadopt(ctx context.Context, req api.UnadoptRequest) (*api.Unad
 		return out, uerr
 	}
 	return out, nil
+}
+
+// PreviewUnadopt reports which addresses survive un-adopt and which LAN ports
+// will carry them. It writes nothing.
+func (d *Daemon) PreviewUnadopt(ctx context.Context, deviceID int64) (*api.UnadoptPreview, error) {
+	dev, err := d.Store.DeviceByID(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	owned, err := d.ownedSections(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	controller, err := d.Connect(ctx, dev)
+	if err != nil {
+		return nil, fmt.Errorf("daemon: cannot read remaining access on %s: %w", dev.Name, err)
+	}
+	defer controller.Close()
+	preview, err := adoption.PreviewUnadoptAccess(ctx, controller, owned)
+	if err != nil {
+		return nil, err
+	}
+	return &api.UnadoptPreview{
+		Surviving: accessPaths(preview.Surviving), Lost: accessPaths(preview.Lost),
+		Ports: preview.Ports, FormRequired: preview.FormRequired, LANDevice: preview.LANDevice,
+	}, nil
+}
+
+func accessPaths(in []adoption.AccessPath) []api.UnadoptAccess {
+	out := make([]api.UnadoptAccess, 0, len(in))
+	for _, path := range in {
+		out = append(out, api.UnadoptAccess{
+			IPAddr: path.IPAddr, Interface: path.Interface, Device: path.Device,
+			Ports: path.Ports, FirewallAllows: path.FirewallAllows,
+		})
+	}
+	return out
 }
 
 // ownedSections lists the UCI sections we wrote, so un-adopt can revert exactly

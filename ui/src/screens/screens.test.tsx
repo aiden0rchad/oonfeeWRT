@@ -55,6 +55,7 @@ const api = {
   saveUplink: vi.fn(),
   deleteUplink: vi.fn(),
   unadopt: vi.fn(),
+  unadoptPreview: vi.fn(),
   stats: vi.fn(),
   scanPlan: vi.fn(),
   scan: vi.fn(),
@@ -4688,6 +4689,22 @@ describe('Devices — poll degradation', () => {
 })
 
 describe('Unadopt', () => {
+  beforeEach(() => {
+    api.unadoptPreview.mockResolvedValue({
+      surviving: [{
+        ipaddr: '192.168.1.2',
+        interface: 'lan',
+        device: 'br-lan.1',
+        ports: ['lan1', 'lan2'],
+        firewall_allows: true,
+      }],
+      lost: [],
+      ports: ['lan1', 'lan2'],
+      form_required: false,
+      lan_device: 'br-lan.1',
+    })
+  })
+
   const dev = {
     id: 4,
     mac: 'aa:bb:cc:dd:ee:04',
@@ -4701,6 +4718,42 @@ describe('Unadopt', () => {
   // Un-adopt is the most destructive thing the controller does and the one
   // operation with NO rollback armed — yet it reported a count, after the
   // fact, while the safer apply path got a full preview and a confirmation.
+  it('blocks un-adopt until lan has an address that will remain', async () => {
+    api.device.mockResolvedValue({
+      ...dev,
+      capabilities: null,
+      interfaces: [],
+      radios: [],
+      stations: [],
+      broadcast_known: false,
+      owned_sections_known: true,
+      owned_sections: ['network.oowrt_net_dom'],
+    })
+    api.unadoptPreview.mockResolvedValue({
+      surviving: [],
+      lost: [{
+        ipaddr: '192.168.50.3',
+        interface: 'mgmt',
+        device: 'br-lan.50',
+        ports: ['lan1', 'lan2', 'lan3'],
+        firewall_allows: false,
+      }],
+      ports: ['lan1', 'lan2', 'lan3'],
+      form_required: true,
+      lan_device: 'br-lan.1',
+    })
+    const { Unadopt } = await import('./Unadopt')
+    render(<Unadopt deviceID={4} deviceName="ap-c6" onDone={() => {}} onCancel={() => {}} />)
+
+    await waitFor(() => expect(screen.getByText(/192.168.50.3/)).toBeTruthy())
+    expect(screen.getByText(/un-adopt stays blocked/)).toBeTruthy()
+    fireEvent.click(screen.getByText(/reverts the sections above/))
+    expect((screen.getByText('Remove completely') as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('LAN address'), { target: { value: '192.168.50.3' } })
+    fireEvent.change(screen.getByLabelText('LAN gateway'), { target: { value: '192.168.50.1' } })
+    expect((screen.getByText('Remove completely') as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('names the sections it will revert, before anything is done', async () => {
     api.device.mockResolvedValue({
       ...dev,

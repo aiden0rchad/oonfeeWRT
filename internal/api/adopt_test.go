@@ -84,6 +84,10 @@ func (e *stubEnroller) Adopt(_ context.Context, req AdoptRequest) (*AdoptResult,
 	return &AdoptResult{DeviceID: 1, MAC: "aa:bb:cc:dd:ee:ff", Name: req.Name}, nil
 }
 
+func (e *stubEnroller) PreviewUnadopt(_ context.Context, _ int64) (*UnadoptPreview, error) {
+	return &UnadoptPreview{FormRequired: false, Ports: []string{"lan1"}}, nil
+}
+
 func (e *stubEnroller) Unadopt(_ context.Context, req UnadoptRequest) (*UnadoptResult, error) {
 	e.mu.Lock()
 	e.unadopt = append(e.unadopt, req)
